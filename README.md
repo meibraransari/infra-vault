@@ -24,9 +24,9 @@
 
 ## 🚀 Complete Feature Highlights
 
-### 📊 0. Redesigned Enterprise Operations Dashboard, Page-Level Dashboards & Card/Row Views (`/dashboard`, `Sidebar`, `?tab=dashboard`)
+### 📊 0. Redesigned Enterprise Operations Dashboard, Page-Level Dashboard Tabs & Card/Row Views (`/dashboard`, `?tab=dashboard`)
 - **📈 Executive Security & Operations Dashboard (`/dashboard`):** Redesigned control-plane command center covering your entire infrastructure footprint — multi-organization & project KPIs with live sparklines, **14-day Multi-Series Activity Trend Chart** (writes, decrypted reads, shares granted, security alerts), **Interactive Pie & Donut Charts** (credential categories, alert channels, audit actor origins), **Bar Charts** (lifecycle environments, top audited actions), and live status summaries linking every page.
-- **🗂️ Left Sidebar Dual-Page Selection & In-Page Dashboard Tabs:** Selecting any feature page on the left sidebar (**Org & Project**, **Vault Explorer**, **Shared With Me**, **Manage Orgs**, **Access & Roles**, **Audit Logs**, **Alerts**, **Runtime CLI**, plus **Profile**) displays **two nested views** right underneath it (**📊 Dashboard** via `?tab=dashboard` and the **Page Workspace** itself as-is), synchronized seamlessly with an interactive **Dashboard / Workspace tab bar** at the top of each page *(intentionally excluded on **System Info** and **Settings**)*.
+- **📊 Dedicated In-Page Dashboard Tabs (`?tab=dashboard`):** Every feature page (**Org & Project**, **Vault Explorer**, **Shared With Me**, **Manage Orgs**, **Access & Roles**, **Audit Logs**, **Alerts**, **Runtime CLI**, plus **Profile**) includes an interactive top tab switcher (**📊 Dashboard** vs the **Page Workspace**) featuring page-specific KPIs, **Pie/Donut charts**, **Bar charts**, and **14-day Trend charts** *(excluded on **System Info** and **Settings**; left sidebar stays streamlined with a single top-level **Dashboard** entry)*.
 - **⊞ Card View & ☰ Row View Everywhere (`ViewModeToggle`):** Switch cleanly between responsive multi-column **Card View** grids and dense **Row View** tables across Dashboards, Org & Project directory, Vault Explorer credentials, Shared With Me, and Alert Channels (preferences persisted per section).
 
 ### 🏢 1. Multi-Organization, Project, Environment & Nested Folder Hierarchy

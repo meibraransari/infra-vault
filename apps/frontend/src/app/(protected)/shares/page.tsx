@@ -1,6 +1,7 @@
 'use client';
 
 import AppPageHeader from '@/components/AppPageHeader';
+import CloseButton from '@/components/CloseButton';
 import { useAuth } from '@/lib/auth-context';
 import { useToast } from '@/lib/toast-context';
 import { getCredentialTypeDef } from '@/lib/credential-types';
@@ -429,11 +430,16 @@ export default function SharesPage() {
       {revealed && (
         <div className="modal-overlay" onClick={() => setRevealed(null)}>
           <div className="modal" style={{ maxWidth: 560 }} onClick={e => e.stopPropagation()}>
-            <h3 style={{ marginBottom: 4 }}>
-              🔗 {getCredentialTypeDef(revealed.credentialType).emoji} {revealed.name}
-            </h3>
-            <div style={{ fontSize: '0.75rem', color: 'var(--outline)', marginBottom: 'var(--space-md)' }}>
-              Permission: <strong>{revealed.permission}</strong> · Expires: {new Date(revealed.expiresAt).toLocaleString()}
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.75rem', marginBottom: 'var(--space-md)' }}>
+              <div>
+                <h3 style={{ margin: 0, marginBottom: 4 }}>
+                  🔗 {getCredentialTypeDef(revealed.credentialType).emoji} {revealed.name}
+                </h3>
+                <div style={{ fontSize: '0.75rem', color: 'var(--outline)' }}>
+                  Permission: <strong>{revealed.permission}</strong> · Expires: {new Date(revealed.expiresAt).toLocaleString()}
+                </div>
+              </div>
+              <CloseButton onClick={() => setRevealed(null)} />
             </div>
 
             {revealed.payload ? (

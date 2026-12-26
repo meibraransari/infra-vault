@@ -1,6 +1,9 @@
 'use client';
 
 import AppPageHeader from '@/components/AppPageHeader';
+import CalendarPicker from '@/components/CalendarPicker';
+import CloseButton from '@/components/CloseButton';
+import SmoothSelect from '@/components/SmoothSelect';
 import { useAuth } from '@/lib/auth-context';
 import { useToast } from '@/lib/toast-context';
 import { CREDENTIAL_TYPE_CATALOG, getCredentialTypeDef } from '@/lib/credential-types';
@@ -1792,24 +1795,22 @@ export default function VaultExplorerPage() {
                 </p>
               </div>
               <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
-                <select
-                  className="form-input"
+                <SmoothSelect
+                  compact
                   value={activeEnv}
-                  onChange={e => {
-                    setActiveEnv(e.target.value);
+                  onChange={val => {
+                    setActiveEnv(val);
                     setActiveFolder('__ALL__');
                   }}
-                  style={{ width: 'auto', padding: '0.28rem 0.5rem', fontSize: '0.78rem' }}
-                >
-                  {environments.map(e => {
+                  options={environments.map(e => {
                     const meta = envDetails.find(ed => ed.slug === e);
-                    return (
-                      <option key={e} value={e}>
-                        {getEnvIcon(e, meta?.icon)} {meta?.name || e}
-                      </option>
-                    );
+                    return {
+                      value: e,
+                      label: `${getEnvIcon(e, meta?.icon)} ${meta?.name || e}`,
+                    };
                   })}
-                </select>
+                  style={{ width: 'auto', minWidth: 160 }}
+                />
                 <button type="button" className="btn btn-primary" style={{ padding: '0.28rem 0.7rem', fontSize: '0.76rem' }} onClick={() => openCreateFolderModal('')}>
                   + New Folder
                 </button>
@@ -2082,19 +2083,20 @@ export default function VaultExplorerPage() {
                   style={{ paddingLeft: 32, height: 38, width: '100%' }}
                 />
               </div>
-              <select
-                className="form-input"
+              <SmoothSelect
                 value={typeFilter}
-                onChange={e => setTypeFilter(e.target.value)}
-                style={{ width: 'auto', minWidth: 195, height: 38 }}
-              >
-                <option value="__ALL__">All Credential Types ({CREDENTIAL_TYPE_CATALOG.length})</option>
-                {CREDENTIAL_TYPE_CATALOG.map(t => (
-                  <option key={t.id} value={t.id}>
-                    {t.emoji} {t.label}
-                  </option>
-                ))}
-              </select>
+                onChange={setTypeFilter}
+                searchable
+                options={[
+                  { value: '__ALL__', label: `All Credential Types (${CREDENTIAL_TYPE_CATALOG.length})` },
+                  ...CREDENTIAL_TYPE_CATALOG.map(t => ({
+                    value: t.id,
+                    label: `${t.emoji} ${t.label}`,
+                    group: t.category,
+                  })),
+                ]}
+                style={{ width: 'auto', minWidth: 235 }}
+              />
             </div>
 
             {/* Credentials List Card */}
@@ -2384,9 +2386,7 @@ export default function VaultExplorerPage() {
                   Encrypted in RAM with a unique AES-256-GCM DEK wrapped by the master KEK.
                 </p>
               </div>
-              <button type="button" className="btn btn-ghost" style={{ padding: '0.25rem 0.6rem', fontSize: '0.8rem' }} onClick={() => setEditorMode('closed')}>
-                ✕
-              </button>
+              <CloseButton onClick={() => setEditorMode('closed')} />
             </div>
 
             <form onSubmit={handleSaveCredential} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-md)' }}>
@@ -2460,79 +2460,65 @@ export default function VaultExplorerPage() {
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))', gap: '0.55rem' }}>
                   <div>
                     <label className="form-label">Environment *</label>
-                    <select
-                      className="form-input"
+                    <SmoothSelect
                       value={formEnv}
-                      onChange={e => {
-                        setFormEnv(e.target.value);
+                      onChange={val => {
+                        setFormEnv(val);
                         setFormTopFolder('');
                         setFormSubFolder('');
                         setFormFolder('');
                       }}
-                    >
-                      {environments.map(slug => {
+                      options={environments.map(slug => {
                         const meta = envDetails.find(ed => ed.slug === slug);
-                        return (
-                          <option key={slug} value={slug}>
-                            {getEnvIcon(slug, meta?.icon)} {meta?.name || slug}
-                          </option>
-                        );
+                        return {
+                          value: slug,
+                          label: `${getEnvIcon(slug, meta?.icon)} ${meta?.name || slug}`,
+                        };
                       })}
-                    </select>
+                    />
                   </div>
                   <div>
                     <label className="form-label">Folder</label>
-                    <select
-                      className="form-input"
+                    <SmoothSelect
                       value={formTopFolder}
-                      onChange={e => {
-                        const nextTop = e.target.value;
+                      disabled={loadingModalFolders}
+                      onChange={nextTop => {
                         setFormTopFolder(nextTop);
                         setFormSubFolder('');
                         if (nextTop !== '__CUSTOM__') {
                           setFormFolder(nextTop);
                         }
                       }}
-                      disabled={loadingModalFolders}
-                    >
-                      <option value="">/ (Environment Root)</option>
-                      {modalTopFolders.map(tf => (
-                        <option key={tf} value={tf}>
-                          📁 {tf}
-                        </option>
-                      ))}
-                      {formTopFolder && formTopFolder !== '__CUSTOM__' && !modalTopFolders.includes(formTopFolder) && (
-                        <option value={formTopFolder}>📁 {formTopFolder}</option>
-                      )}
-                      <option value="__CUSTOM__">✍️ Custom / New path…</option>
-                    </select>
+                      options={[
+                        { value: '', label: '/ (Environment Root)' },
+                        ...modalTopFolders.map(tf => ({ value: tf, label: `📁 ${tf}` })),
+                        ...(formTopFolder && formTopFolder !== '__CUSTOM__' && !modalTopFolders.includes(formTopFolder)
+                          ? [{ value: formTopFolder, label: `📁 ${formTopFolder}` }]
+                          : []),
+                        { value: '__CUSTOM__', label: '✍️ Custom / New path…' },
+                      ]}
+                    />
                   </div>
                   <div>
                     <label className="form-label">Subfolder</label>
-                    <select
-                      className="form-input"
+                    <SmoothSelect
                       value={formSubFolder}
-                      onChange={e => setFormSubFolder(e.target.value)}
+                      onChange={setFormSubFolder}
                       disabled={!formTopFolder || formTopFolder === '__CUSTOM__' || (modalSubfolders.length === 0 && !formSubFolder)}
-                    >
-                      {!formTopFolder || formTopFolder === '__CUSTOM__' ? (
-                        <option value="">Select folder first</option>
-                      ) : modalSubfolders.length === 0 && !formSubFolder ? (
-                        <option value="">No nested subfolders</option>
-                      ) : (
-                        <>
-                          <option value="">(Save directly in {formTopFolder})</option>
-                          {modalSubfolders.map(sf => (
-                            <option key={sf} value={sf}>
-                              └ 📂 {sf}
-                            </option>
-                          ))}
-                          {formSubFolder && !modalSubfolders.includes(formSubFolder) && (
-                            <option value={formSubFolder}>└ 📂 {formSubFolder}</option>
-                          )}
-                        </>
-                      )}
-                    </select>
+                      options={
+                        !formTopFolder || formTopFolder === '__CUSTOM__'
+                          ? [{ value: '', label: 'Select folder first' }]
+                          : modalSubfolders.length === 0 && !formSubFolder
+                            ? [{ value: '', label: 'No nested subfolders' }]
+                            : [
+                                { value: '', label: `(Save directly in ${formTopFolder})` },
+                                ...modalSubfolders.map(sf => ({ value: sf, label: `└ 📂 ${sf}` })),
+                                ...(formSubFolder && !modalSubfolders.includes(formSubFolder)
+                                  ? [{ value: formSubFolder, label: `└ 📂 ${formSubFolder}` }]
+                                  : []),
+                              ]
+                      }
+                    />
                   </div>
                 </div>
 
@@ -2700,15 +2686,11 @@ export default function VaultExplorerPage() {
                           🎲
                         </button>
                         {envPairs.length > 1 && (
-                          <button
-                            type="button"
-                            className="btn btn-ghost"
-                            style={{ padding: '0.42rem 0.65rem', fontSize: '0.78rem', color: 'var(--error)' }}
+                          <CloseButton
                             onClick={() => setEnvPairs(prev => prev.filter((_, i) => i !== idx))}
-                            title="Remove pair"
-                          >
-                            ✕
-                          </button>
+                            label="Remove pair"
+                            size={13}
+                          />
                         )}
                       </div>
                     ))}
@@ -2889,6 +2871,7 @@ export default function VaultExplorerPage() {
                   </button>
                 )}
                 <span className="badge badge-primary">Memory-Only</span>
+                <CloseButton onClick={() => setRevealed(null)} />
               </div>
             </div>
 
@@ -2961,9 +2944,7 @@ export default function VaultExplorerPage() {
                   Active version: <strong style={{ color: 'var(--primary)' }}>v{historyTarget.version}</strong> · {versions.length} stored version(s). Every edit creates &amp; activates a new version; you can inspect or reactivate any prior version anytime.
                 </p>
               </div>
-              <button type="button" className="btn btn-ghost" style={{ padding: '0.25rem 0.6rem', fontSize: '0.8rem' }} onClick={() => setHistoryTarget(null)}>
-                ✕
-              </button>
+              <CloseButton onClick={() => setHistoryTarget(null)} />
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem', maxHeight: '58vh', overflowY: 'auto' }}>
               {versions.map(v => {
@@ -3068,11 +3049,16 @@ export default function VaultExplorerPage() {
       {shareTarget && (
         <div className="modal-overlay" onClick={() => setShareTarget(null)}>
           <div className="modal" style={{ maxWidth: 660 }} onClick={e => e.stopPropagation()}>
-            <h3 style={{ marginBottom: 4 }}>🔗 Share Credential</h3>
-            <p style={{ fontSize: '0.78rem', fontFamily: 'var(--font-mono)', color: 'var(--primary)', marginBottom: 'var(--space-md)' }}>
-              🏢 {activeOrganization?.name} › 📁 {activeProject.name} › 🌿 {shareTarget.environment}
-              {shareTarget.folderPath ? ` › 📂 ${shareTarget.folderPath}` : ''} › {shareTarget.name}
-            </p>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.75rem', marginBottom: 'var(--space-md)' }}>
+              <div>
+                <h3 style={{ margin: 0, marginBottom: 4 }}>🔗 Share Credential</h3>
+                <p style={{ fontSize: '0.78rem', fontFamily: 'var(--font-mono)', color: 'var(--primary)', margin: 0 }}>
+                  🏢 {activeOrganization?.name} › 📁 {activeProject.name} › 🌿 {shareTarget.environment}
+                  {shareTarget.folderPath ? ` › 📂 ${shareTarget.folderPath}` : ''} › {shareTarget.name}
+                </p>
+              </div>
+              <CloseButton onClick={() => setShareTarget(null)} />
+            </div>
 
             <div style={{ display: 'flex', gap: '0.5rem', marginBottom: 'var(--space-md)' }}>
               <button
@@ -3101,27 +3087,25 @@ export default function VaultExplorerPage() {
                     </div>
                     <div>
                       <label className="form-label">Access Level *</label>
-                      <select className="form-input" value={sharePermission} onChange={e => setSharePermission(e.target.value as 'READ' | 'WRITE')}>
-                        <option value="READ">👁️ Read-Only</option>
-                        <option value="WRITE">✏️ Read &amp; Write</option>
-                      </select>
+                      <SmoothSelect
+                        value={sharePermission}
+                        onChange={val => setSharePermission(val as 'READ' | 'WRITE')}
+                        options={[
+                          { value: 'READ', label: '👁️ Read-Only' },
+                          { value: 'WRITE', label: '✏️ Read & Write' },
+                        ]}
+                      />
                     </div>
                   </div>
                   <div>
                     <label className="form-label">Expires At (Date &amp; Time) *</label>
-                    <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap', alignItems: 'center' }}>
-                      <input className="form-input" type="datetime-local" value={shareExpiry} onChange={e => setShareExpiry(e.target.value)} style={{ flex: '1 1 220px' }} required />
-                      {[
-                        { label: '+1h', hrs: 1 },
-                        { label: '+24h', hrs: 24 },
-                        { label: '+7d', hrs: 24 * 7 },
-                        { label: '+30d', hrs: 24 * 30 },
-                      ].map(preset => (
-                        <button key={preset.label} type="button" className="btn btn-ghost" style={{ padding: '0.35rem 0.55rem', fontSize: '0.72rem' }} onClick={() => setShareExpiry(toLocalDateTimeInput(new Date(Date.now() + preset.hrs * 3600 * 1000)))}>
-                          {preset.label}
-                        </button>
-                      ))}
-                    </div>
+                    <CalendarPicker
+                      mode="datetime"
+                      minNow
+                      allowClear={false}
+                      value={shareExpiry}
+                      onChange={setShareExpiry}
+                    />
                   </div>
                   <div>
                     <label className="form-label">Note (optional)</label>
@@ -3182,7 +3166,13 @@ export default function VaultExplorerPage() {
                   </div>
                   <div>
                     <label className="form-label">Expires At *</label>
-                    <input className="form-input" type="datetime-local" value={extExpiry} onChange={e => setExtExpiry(e.target.value)} required />
+                    <CalendarPicker
+                      mode="datetime"
+                      minNow
+                      allowClear={false}
+                      value={extExpiry}
+                      onChange={setExtExpiry}
+                    />
                   </div>
                   <div>
                     <label className="form-label">Note for Recipient</label>
@@ -3249,10 +3239,15 @@ export default function VaultExplorerPage() {
       {folderShareOpen && activeFolder !== '__ALL__' && (
         <div className="modal-overlay" onClick={() => setFolderShareOpen(false)}>
           <div className="modal" style={{ maxWidth: 540 }} onClick={e => e.stopPropagation()}>
-            <h3 style={{ marginBottom: 4 }}>🔗 Share Entire Folder</h3>
-            <p style={{ fontSize: '0.78rem', fontFamily: 'var(--font-mono)', color: 'var(--primary)', marginBottom: 'var(--space-md)' }}>
-              🏢 {activeOrganization?.name} › 📁 {activeProject.name} › 🌿 {activeEnv} › 📂 {activeFolder}/*
-            </p>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.75rem', marginBottom: 'var(--space-md)' }}>
+              <div>
+                <h3 style={{ margin: 0, marginBottom: 4 }}>🔗 Share Entire Folder</h3>
+                <p style={{ fontSize: '0.78rem', fontFamily: 'var(--font-mono)', color: 'var(--primary)', margin: 0 }}>
+                  🏢 {activeOrganization?.name} › 📁 {activeProject.name} › 🌿 {activeEnv} › 📂 {activeFolder}/*
+                </p>
+              </div>
+              <CloseButton onClick={() => setFolderShareOpen(false)} />
+            </div>
             <form onSubmit={handleCreateFolderShare} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-sm)' }}>
               <div>
                 <label className="form-label">Recipient Email *</label>
@@ -3260,14 +3255,24 @@ export default function VaultExplorerPage() {
               </div>
               <div>
                 <label className="form-label">Permission</label>
-                <select className="form-input" value={folderSharePerm} onChange={e => setFolderSharePerm(e.target.value as 'READ' | 'WRITE')}>
-                  <option value="READ">👁️ Read-Only</option>
-                  <option value="WRITE">✏️ Read &amp; Write</option>
-                </select>
+                <SmoothSelect
+                  value={folderSharePerm}
+                  onChange={val => setFolderSharePerm(val as 'READ' | 'WRITE')}
+                  options={[
+                    { value: 'READ', label: '👁️ Read-Only' },
+                    { value: 'WRITE', label: '✏️ Read & Write' },
+                  ]}
+                />
               </div>
               <div>
                 <label className="form-label">Expires At *</label>
-                <input className="form-input" type="datetime-local" value={folderShareExpiry} onChange={e => setFolderShareExpiry(e.target.value)} required />
+                <CalendarPicker
+                  mode="datetime"
+                  minNow
+                  allowClear={false}
+                  value={folderShareExpiry}
+                  onChange={setFolderShareExpiry}
+                />
               </div>
               <div>
                 <label className="form-label">Note</label>
@@ -3288,10 +3293,13 @@ export default function VaultExplorerPage() {
       {viewEnvModal && (
         <div className="modal-overlay" onClick={() => setViewEnvModal(null)}>
           <div className="modal" style={{ maxWidth: 520 }} onClick={e => e.stopPropagation()}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', marginBottom: 4 }}>
-              <span style={{ width: 14, height: 14, borderRadius: '50%', background: viewEnvModal.color, display: 'inline-block' }} />
-              <h3 style={{ margin: 0 }}>{getEnvIcon(viewEnvModal.slug, viewEnvModal.icon)} Environment: {viewEnvModal.name}</h3>
-              {viewEnvModal.isProtected && <span className="badge badge-primary">🔒 Protected</span>}
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.75rem', marginBottom: 4 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
+                <span style={{ width: 14, height: 14, borderRadius: '50%', background: viewEnvModal.color, display: 'inline-block' }} />
+                <h3 style={{ margin: 0 }}>{getEnvIcon(viewEnvModal.slug, viewEnvModal.icon)} Environment: {viewEnvModal.name}</h3>
+                {viewEnvModal.isProtected && <span className="badge badge-primary">🔒 Protected</span>}
+              </div>
+              <CloseButton onClick={() => setViewEnvModal(null)} />
             </div>
             <div style={{ fontFamily: 'var(--font-mono)', fontSize: '0.72rem', color: 'var(--outline)', marginBottom: 'var(--space-md)' }}>
               ID: {viewEnvModal.id} · Slug: {viewEnvModal.slug}
@@ -3335,7 +3343,10 @@ export default function VaultExplorerPage() {
       {editEnvModal && (
         <div className="modal-overlay" onClick={() => setEditEnvModal(null)}>
           <div className="modal" style={{ maxWidth: 540 }} onClick={e => e.stopPropagation()}>
-            <h3 style={{ marginBottom: 4 }}>✏️ Edit / Rename Environment</h3>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', marginBottom: 4 }}>
+              <h3 style={{ margin: 0 }}>✏️ Edit / Rename Environment</h3>
+              <CloseButton onClick={() => setEditEnvModal(null)} />
+            </div>
             <p style={{ fontSize: '0.78rem', color: 'var(--outline)', marginBottom: 'var(--space-md)' }}>
               Renaming <code>{editEnvModal.slug}</code> automatically cascades across all secrets, folders, and shares in this project.
             </p>
@@ -3422,7 +3433,10 @@ export default function VaultExplorerPage() {
       {viewFolderModal && (
         <div className="modal-overlay" onClick={() => setViewFolderModal(null)}>
           <div className="modal" style={{ maxWidth: 520 }} onClick={e => e.stopPropagation()}>
-            <h3 style={{ marginBottom: 4 }}>📂 Folder: {viewFolderModal.path}</h3>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', marginBottom: 4 }}>
+              <h3 style={{ margin: 0 }}>📂 Folder: {viewFolderModal.path}</h3>
+              <CloseButton onClick={() => setViewFolderModal(null)} />
+            </div>
             <div style={{ fontFamily: 'var(--font-mono)', fontSize: '0.72rem', color: 'var(--outline)', marginBottom: 'var(--space-md)' }}>
               Environment: {viewFolderModal.envSlug} · ID: {viewFolderModal.id}
             </div>
@@ -3465,33 +3479,32 @@ export default function VaultExplorerPage() {
       {folderModalMode !== 'closed' && (
         <div className="modal-overlay" onClick={() => setFolderModalMode('closed')}>
           <div className="modal" style={{ maxWidth: 540 }} onClick={e => e.stopPropagation()}>
-            <h3 style={{ marginBottom: 4 }}>
-              {folderModalMode === 'create'
-                ? folderFormParent
-                  ? `📂 Create Subfolder inside "${folderFormParent}"`
-                  : `📂 Create Folder in ${activeEnv}`
-                : `✏️ Rename / Move / Edit Folder`}
-            </h3>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.75rem', marginBottom: 4 }}>
+              <h3 style={{ margin: 0 }}>
+                {folderModalMode === 'create'
+                  ? folderFormParent
+                    ? `📂 Create Subfolder inside "${folderFormParent}"`
+                    : `📂 Create Folder in ${activeEnv}`
+                  : `✏️ Rename / Move / Edit Folder`}
+              </h3>
+              <CloseButton onClick={() => setFolderModalMode('closed')} />
+            </div>
             <p style={{ fontSize: '0.78rem', color: 'var(--outline)', marginBottom: 'var(--space-md)' }}>
               Create nested directories at any depth just like Linux/Windows (or move folders cleanly with automatic cascade).
             </p>
             <form onSubmit={handleSaveFolder} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-sm)' }}>
               <div>
                 <label className="form-label">Parent Folder</label>
-                <select
-                  className="form-input"
+                <SmoothSelect
                   value={folderFormParent}
-                  onChange={e => setFolderFormParent(e.target.value)}
-                >
-                  <option value="">/ (Top Level in {activeEnv})</option>
-                  {foldersInEnv
-                    .filter(p => !editingFolder || (p !== editingFolder.path && !p.startsWith(`${editingFolder.path}/`)))
-                    .map(p => (
-                      <option key={p} value={p}>
-                        📁 {p}
-                      </option>
-                    ))}
-                </select>
+                  onChange={setFolderFormParent}
+                  options={[
+                    { value: '', label: `/ (Top Level in ${activeEnv})` },
+                    ...foldersInEnv
+                      .filter(p => !editingFolder || (p !== editingFolder.path && !p.startsWith(`${editingFolder.path}/`)))
+                      .map(p => ({ value: p, label: `📁 ${p}` })),
+                  ]}
+                />
               </div>
               <div>
                 <label className="form-label">Folder Name *</label>
@@ -3545,7 +3558,10 @@ export default function VaultExplorerPage() {
       {deleteFolderTarget && (
         <div className="modal-overlay" onClick={() => setDeleteFolderTarget(null)}>
           <div className="modal" style={{ maxWidth: 480 }} onClick={e => e.stopPropagation()}>
-            <h3 style={{ marginBottom: 6 }}>🗑️ Delete Folder: {deleteFolderTarget.path}</h3>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', marginBottom: 6 }}>
+              <h3 style={{ margin: 0 }}>🗑️ Delete Folder: {deleteFolderTarget.path}</h3>
+              <CloseButton onClick={() => setDeleteFolderTarget(null)} />
+            </div>
             <p style={{ fontSize: '0.82rem', color: 'var(--on-surface-variant)', marginBottom: 'var(--space-md)' }}>
               This folder contains <strong>{deleteFolderTarget.totalSecretCount ?? deleteFolderTarget.secretCount}</strong> credential(s)
               {(deleteFolderTarget.subfolderCount ?? 0) > 0 && (
@@ -3577,7 +3593,10 @@ export default function VaultExplorerPage() {
       {deleteEnvTarget && (
         <div className="modal-overlay" onClick={() => setDeleteEnvTarget(null)}>
           <div className="modal" style={{ maxWidth: 480 }} onClick={e => e.stopPropagation()}>
-            <h3 style={{ marginBottom: 6 }}>🗑️ Delete Environment: {deleteEnvTarget.slug}</h3>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', marginBottom: 6 }}>
+              <h3 style={{ margin: 0 }}>🗑️ Delete Environment: {deleteEnvTarget.slug}</h3>
+              <CloseButton onClick={() => setDeleteEnvTarget(null)} />
+            </div>
             <p style={{ fontSize: '0.82rem', color: 'var(--on-surface-variant)', marginBottom: 'var(--space-md)' }}>
               This environment currently contains <strong>{deleteEnvTarget.secretCount}</strong> credential(s) and <strong>{deleteEnvTarget.folderCount}</strong> folder(s). Deleting it removes those folders and soft-deletes its credentials.
             </p>

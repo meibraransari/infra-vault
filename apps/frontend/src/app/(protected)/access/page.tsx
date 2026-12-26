@@ -1,6 +1,8 @@
 'use client';
 
 import AppPageHeader from '@/components/AppPageHeader';
+import CloseButton from '@/components/CloseButton';
+import SmoothSelect from '@/components/SmoothSelect';
 import {
   IconBuilding,
   IconClock,
@@ -608,23 +610,22 @@ export default function AccessManagementPage() {
               </div>
               <div>
                 <label className="form-label">Organization Role *</label>
-                <select className="form-input" value={inviteRoleSelection} onChange={e => setInviteRoleSelection(e.target.value)}>
-                  <optgroup label="Built-In Roles">
-                    <option value="builtin:USER">USER (Project-scoped)</option>
-                    <option value="builtin:AUDITOR">AUDITOR (Read Audit &amp; Meta)</option>
-                    <option value="builtin:ADMIN">ADMIN (Manage Org)</option>
-                    {isOwner && <option value="builtin:OWNER">OWNER (Full Control)</option>}
-                  </optgroup>
-                  {customRoles.length > 0 && (
-                    <optgroup label="Custom Roles">
-                      {customRoles.map(cr => (
-                        <option key={cr.id} value={`custom:${cr.id}`}>
-                          🎭 {cr.name} ({cr.permissions.length} perms)
-                        </option>
-                      ))}
-                    </optgroup>
-                  )}
-                </select>
+                <SmoothSelect
+                  value={inviteRoleSelection}
+                  onChange={setInviteRoleSelection}
+                  options={[
+                    { value: 'builtin:USER', label: 'USER (Project-scoped)', group: 'Built-In Roles' },
+                    { value: 'builtin:AUDITOR', label: 'AUDITOR (Read Audit & Meta)', group: 'Built-In Roles' },
+                    { value: 'builtin:ADMIN', label: 'ADMIN (Manage Org)', group: 'Built-In Roles' },
+                    ...(isOwner ? [{ value: 'builtin:OWNER', label: 'OWNER (Full Control)', group: 'Built-In Roles' }] : []),
+                    ...customRoles.map(cr => ({
+                      value: `custom:${cr.id}`,
+                      label: `🎭 ${cr.name}`,
+                      description: `${cr.permissions.length} perms`,
+                      group: 'Custom Roles',
+                    })),
+                  ]}
+                />
               </div>
               <div>
                 <label className="form-label">Initial Password (if new user)</label>
@@ -674,29 +675,24 @@ export default function AccessManagementPage() {
                         )}
                       </td>
                       <td>
-                        <select
-                          className="form-input"
+                        <SmoothSelect
+                          compact
                           value={m.customRoleId ? `custom:${m.customRoleId}` : `builtin:${m.role}`}
                           disabled={!canEditRole}
-                          onChange={e => void handleOrgRoleChange(m.userId, e.target.value)}
-                          style={{ width: 'auto', padding: '0.25rem 0.5rem', fontSize: '0.78rem' }}
-                        >
-                          <optgroup label="Built-In Roles">
-                            {(targetIsOwner || isOwner) && <option value="builtin:OWNER">OWNER</option>}
-                            <option value="builtin:ADMIN">ADMIN</option>
-                            <option value="builtin:AUDITOR">AUDITOR</option>
-                            <option value="builtin:USER">USER</option>
-                          </optgroup>
-                          {customRoles.length > 0 && (
-                            <optgroup label="Custom Roles">
-                              {customRoles.map(cr => (
-                                <option key={cr.id} value={`custom:${cr.id}`}>
-                                  🎭 {cr.name}
-                                </option>
-                              ))}
-                            </optgroup>
-                          )}
-                        </select>
+                          onChange={val => void handleOrgRoleChange(m.userId, val)}
+                          options={[
+                            ...((targetIsOwner || isOwner) ? [{ value: 'builtin:OWNER', label: 'OWNER', group: 'Built-In Roles' }] : []),
+                            { value: 'builtin:ADMIN', label: 'ADMIN', group: 'Built-In Roles' },
+                            { value: 'builtin:AUDITOR', label: 'AUDITOR', group: 'Built-In Roles' },
+                            { value: 'builtin:USER', label: 'USER', group: 'Built-In Roles' },
+                            ...customRoles.map(cr => ({
+                              value: `custom:${cr.id}`,
+                              label: `🎭 ${cr.name}`,
+                              group: 'Custom Roles',
+                            })),
+                          ]}
+                          style={{ width: 'auto', minWidth: 145 }}
+                        />
                       </td>
                       <td style={{ fontSize: '0.78rem', color: 'var(--outline)' }}>
                         {new Date(m.joinedAt).toLocaleDateString()}
@@ -745,13 +741,17 @@ export default function AccessManagementPage() {
                     <label className="form-label">User Email *</label>
                     <input className="form-input" type="email" placeholder="developer@company.com" value={projEmail} onChange={e => setProjEmail(e.target.value)} required />
                   </div>
-                  <div style={{ minWidth: 180 }}>
+                  <div style={{ minWidth: 195 }}>
                     <label className="form-label">Project Role</label>
-                    <select className="form-input" value={projRole} onChange={e => setProjRole(e.target.value as 'ADMIN' | 'EDITOR' | 'VIEWER')}>
-                      <option value="VIEWER">VIEWER (Read Secrets)</option>
-                      <option value="EDITOR">EDITOR (Create / Edit)</option>
-                      <option value="ADMIN">ADMIN (Full + Delete)</option>
-                    </select>
+                    <SmoothSelect
+                      value={projRole}
+                      onChange={val => setProjRole(val as 'ADMIN' | 'EDITOR' | 'VIEWER')}
+                      options={[
+                        { value: 'VIEWER', label: 'VIEWER (Read Secrets)' },
+                        { value: 'EDITOR', label: 'EDITOR (Create / Edit)' },
+                        { value: 'ADMIN', label: 'ADMIN (Full + Delete)' },
+                      ]}
+                    />
                   </div>
                   <button type="submit" className="btn btn-primary" disabled={assigningProj}>
                     {assigningProj ? 'Saving…' : 'Assign Role'}
@@ -773,17 +773,18 @@ export default function AccessManagementPage() {
                       <tr key={pm.id}>
                         <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.82rem' }}>{pm.email}</td>
                         <td>
-                          <select
-                            className="form-input"
+                          <SmoothSelect
+                            compact
                             value={pm.role}
                             disabled={!isOrgAdmin}
-                            onChange={e => void handleUpdateProjectMemberRole(pm.userId, e.target.value as 'ADMIN' | 'EDITOR' | 'VIEWER')}
-                            style={{ width: 'auto', padding: '0.25rem 0.5rem', fontSize: '0.78rem' }}
-                          >
-                            <option value="VIEWER">VIEWER (Read Secrets)</option>
-                            <option value="EDITOR">EDITOR (Write Secrets)</option>
-                            <option value="ADMIN">ADMIN (Manage + Share)</option>
-                          </select>
+                            onChange={val => void handleUpdateProjectMemberRole(pm.userId, val as 'ADMIN' | 'EDITOR' | 'VIEWER')}
+                            options={[
+                              { value: 'VIEWER', label: 'VIEWER (Read Secrets)' },
+                              { value: 'EDITOR', label: 'EDITOR (Write Secrets)' },
+                              { value: 'ADMIN', label: 'ADMIN (Manage + Share)' },
+                            ]}
+                            style={{ width: 'auto', minWidth: 175 }}
+                          />
                         </td>
                         <td style={{ textAlign: 'right' }}>
                           {isOrgAdmin && (
@@ -809,19 +810,23 @@ export default function AccessManagementPage() {
             <form onSubmit={handleCreateJitRequest} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 'var(--space-sm)', alignItems: 'end' }}>
               <div>
                 <label className="form-label">Project</label>
-                <select className="form-input" value={jitProjectId || activeProject?.id || ''} onChange={e => setJitProjectId(e.target.value)}>
-                  {projects.map(p => (
-                    <option key={p.id} value={p.id}>{p.name}</option>
-                  ))}
-                </select>
+                <SmoothSelect
+                  value={jitProjectId || activeProject?.id || ''}
+                  onChange={setJitProjectId}
+                  options={projects.map(p => ({ value: p.id, label: p.name }))}
+                />
               </div>
               <div>
                 <label className="form-label">Requested Role</label>
-                <select className="form-input" value={jitRole} onChange={e => setJitRole(e.target.value as 'VIEWER' | 'EDITOR' | 'ADMIN')}>
-                  <option value="VIEWER">VIEWER</option>
-                  <option value="EDITOR">EDITOR</option>
-                  <option value="ADMIN">ADMIN</option>
-                </select>
+                <SmoothSelect
+                  value={jitRole}
+                  onChange={val => setJitRole(val as 'VIEWER' | 'EDITOR' | 'ADMIN')}
+                  options={[
+                    { value: 'VIEWER', label: 'VIEWER' },
+                    { value: 'EDITOR', label: 'EDITOR' },
+                    { value: 'ADMIN', label: 'ADMIN' },
+                  ]}
+                />
               </div>
               <div>
                 <label className="form-label">Duration (hours)</label>
@@ -945,7 +950,10 @@ export default function AccessManagementPage() {
       {createdPassport && (
         <div className="modal-overlay" onClick={() => setCreatedPassport(null)}>
           <div className="modal" style={{ maxWidth: 540 }} onClick={e => e.stopPropagation()}>
-            <h3 style={{ marginBottom: 6 }}>🔑 Passport Token (Shown Once)</h3>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', marginBottom: 6 }}>
+              <h3 style={{ margin: 0 }}>🔑 Passport Token (Shown Once)</h3>
+              <CloseButton onClick={() => setCreatedPassport(null)} />
+            </div>
             <p style={{ fontSize: '0.8rem', color: 'var(--outline)', marginBottom: 'var(--space-md)' }}>
               Store this in your workload secret manager and pass it via <code>X-Passport-Token</code>.
             </p>
@@ -974,7 +982,10 @@ export default function AccessManagementPage() {
       {resetTarget && (
         <div className="modal-overlay" onClick={() => setResetTarget(null)}>
           <div className="modal" style={{ maxWidth: 460 }} onClick={e => e.stopPropagation()}>
-            <h3 style={{ marginBottom: 6 }}>🔑 Reset Temporary Password</h3>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', marginBottom: 6 }}>
+              <h3 style={{ margin: 0 }}>🔑 Reset Temporary Password</h3>
+              <CloseButton onClick={() => setResetTarget(null)} />
+            </div>
             <p style={{ fontSize: '0.8rem', color: 'var(--outline)', marginBottom: 'var(--space-md)' }}>
               Set a temporary password for <code>{resetTarget.email}</code>. They will be forced to change it on next login.
             </p>
@@ -1020,9 +1031,7 @@ export default function AccessManagementPage() {
                   {viewingRole.description || 'No description provided.'}
                 </p>
               </div>
-              <button type="button" className="btn btn-ghost" style={{ padding: '0.25rem 0.6rem', fontSize: '0.8rem' }} onClick={() => setViewingRole(null)}>
-                ✕
-              </button>
+              <CloseButton onClick={() => setViewingRole(null)} />
             </div>
 
             <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', marginBottom: 'var(--space-md)' }}>
@@ -1101,13 +1110,16 @@ export default function AccessManagementPage() {
       {roleModalOpen && (
         <div className="modal-overlay" onClick={() => setRoleModalOpen(false)}>
           <div className="modal" style={{ maxWidth: 660, maxHeight: '88vh', overflowY: 'auto' }} onClick={e => e.stopPropagation()}>
-            <h3 style={{ marginBottom: 6 }}>
-              {editingRole?.isSystem
-                ? `Edit Built-In Role: ${editingRole.id} (${editingRole.name})`
-                : editingRole
-                  ? `Edit Custom Role: ${editingRole.name}`
-                  : 'Create Custom Role'}
-            </h3>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.75rem', marginBottom: 6 }}>
+              <h3 style={{ margin: 0 }}>
+                {editingRole?.isSystem
+                  ? `Edit Built-In Role: ${editingRole.id} (${editingRole.name})`
+                  : editingRole
+                    ? `Edit Custom Role: ${editingRole.name}`
+                    : 'Create Custom Role'}
+              </h3>
+              <CloseButton onClick={() => setRoleModalOpen(false)} />
+            </div>
             <p style={{ fontSize: '0.8rem', color: 'var(--outline)', marginBottom: 'var(--space-md)' }}>
               {editingRole?.isSystem
                 ? `Customize display label, description, color, and effective permissions for built-in ${editingRole.id} members in ${activeOrganization?.name}.`
@@ -1121,17 +1133,17 @@ export default function AccessManagementPage() {
                 </div>
                 <div>
                   <label className="form-label">Base Role Tier</label>
-                  <select
-                    className="form-input"
+                  <SmoothSelect
                     value={editingRole?.isSystem ? editingRole.id : roleBase}
                     disabled={!!editingRole?.isSystem}
-                    onChange={e => setRoleBase(e.target.value as 'USER' | 'AUDITOR' | 'ADMIN')}
-                  >
-                    {editingRole?.isSystem && editingRole.id === 'OWNER' && <option value="OWNER">OWNER</option>}
-                    <option value="USER">USER</option>
-                    <option value="AUDITOR">AUDITOR</option>
-                    <option value="ADMIN">ADMIN</option>
-                  </select>
+                    onChange={val => setRoleBase(val as 'USER' | 'AUDITOR' | 'ADMIN')}
+                    options={[
+                      ...(editingRole?.isSystem && editingRole.id === 'OWNER' ? [{ value: 'OWNER', label: 'OWNER' }] : []),
+                      { value: 'USER', label: 'USER' },
+                      { value: 'AUDITOR', label: 'AUDITOR' },
+                      { value: 'ADMIN', label: 'ADMIN' },
+                    ]}
+                  />
                 </div>
                 <div>
                   <label className="form-label">Color</label>

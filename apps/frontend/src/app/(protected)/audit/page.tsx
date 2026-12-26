@@ -1,6 +1,8 @@
 'use client';
 
 import AppPageHeader from '@/components/AppPageHeader';
+import CalendarPicker from '@/components/CalendarPicker';
+import SmoothSelect from '@/components/SmoothSelect';
 import {
   IconChevronRight,
   IconCopy,
@@ -236,40 +238,64 @@ export default function AuditPage() {
 
       <div className="card" style={{ marginBottom: 'var(--space-lg)' }}>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--space-md)', alignItems: 'flex-end' }}>
-          <div className="form-group" style={{ minWidth: '170px', marginBottom: 0 }}>
+          <div className="form-group" style={{ minWidth: '185px', marginBottom: 0, flex: '1 1 185px' }}>
             <label className="form-label" htmlFor="audit-project-filter">Project</label>
-            <select id="audit-project-filter" className="form-input" value={projectFilter} onChange={e => setProjectFilter(e.target.value)}>
-              <option value="">All Projects</option>
-              {projects.map(p => (
-                <option key={p.id} value={p.id}>{p.name}</option>
-              ))}
-            </select>
+            <SmoothSelect
+              id="audit-project-filter"
+              value={projectFilter}
+              onChange={setProjectFilter}
+              options={[
+                { value: '', label: 'All Projects' },
+                ...projects.map(p => ({ value: p.id, label: p.name })),
+              ]}
+            />
           </div>
-          <div className="form-group" style={{ minWidth: '190px', marginBottom: 0 }}>
+          <div className="form-group" style={{ minWidth: '210px', marginBottom: 0, flex: '1 1 210px' }}>
             <label className="form-label" htmlFor="audit-action-filter">Action</label>
-            <select id="audit-action-filter" className="form-input" value={action} onChange={e => setAction(e.target.value)}>
-              <option value="">All Actions</option>
-              {ACTION_OPTIONS.map(act => (
-                <option key={act} value={act}>{act}</option>
-              ))}
-            </select>
+            <SmoothSelect
+              id="audit-action-filter"
+              searchable
+              value={action}
+              onChange={setAction}
+              options={[
+                { value: '', label: 'All Actions' },
+                ...ACTION_OPTIONS.map(act => ({ value: act, label: act })),
+              ]}
+            />
           </div>
-          <div className="form-group" style={{ minWidth: '160px', marginBottom: 0 }}>
+          <div className="form-group" style={{ minWidth: '175px', marginBottom: 0, flex: '1 1 175px' }}>
             <label className="form-label" htmlFor="audit-actor-filter">Actor Type</label>
-            <select id="audit-actor-filter" className="form-input" value={actorType} onChange={e => setActorType(e.target.value)}>
-              <option value="">All</option>
-              <option value="USER">USER</option>
-              <option value="MACHINE_IDENTITY">MACHINE_IDENTITY</option>
-              <option value="EXTERNAL_LINK">EXTERNAL_LINK</option>
-            </select>
+            <SmoothSelect
+              id="audit-actor-filter"
+              value={actorType}
+              onChange={setActorType}
+              options={[
+                { value: '', label: 'All Actor Types' },
+                { value: 'USER', label: 'USER' },
+                { value: 'MACHINE_IDENTITY', label: 'MACHINE_IDENTITY' },
+                { value: 'EXTERNAL_LINK', label: 'EXTERNAL_LINK' },
+              ]}
+            />
           </div>
-          <div className="form-group" style={{ minWidth: '145px', marginBottom: 0 }}>
-            <label className="form-label" htmlFor="audit-from-filter">From</label>
-            <input id="audit-from-filter" type="date" className="form-input" value={fromDate} onChange={e => setFromDate(e.target.value)} />
+          <div className="form-group" style={{ minWidth: '165px', marginBottom: 0 }}>
+            <label className="form-label" htmlFor="audit-from-filter">From Date</label>
+            <CalendarPicker
+              id="audit-from-filter"
+              mode="date"
+              value={fromDate}
+              onChange={setFromDate}
+              placeholder="Start date…"
+            />
           </div>
-          <div className="form-group" style={{ minWidth: '145px', marginBottom: 0 }}>
-            <label className="form-label" htmlFor="audit-to-filter">To</label>
-            <input id="audit-to-filter" type="date" className="form-input" value={toDate} onChange={e => setToDate(e.target.value)} />
+          <div className="form-group" style={{ minWidth: '165px', marginBottom: 0 }}>
+            <label className="form-label" htmlFor="audit-to-filter">To Date</label>
+            <CalendarPicker
+              id="audit-to-filter"
+              mode="date"
+              value={toDate}
+              onChange={setToDate}
+              placeholder="End date…"
+            />
           </div>
           <button
             type="button"
@@ -282,7 +308,7 @@ export default function AuditPage() {
               setToDate('');
             }}
           >
-            Reset
+            Reset Filters
           </button>
         </div>
       </div>

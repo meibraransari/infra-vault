@@ -2,6 +2,7 @@
 
 import AppPageHeader from '@/components/AppPageHeader';
 import OrgAvatar from '@/components/OrgAvatar';
+import SmoothSelect from '@/components/SmoothSelect';
 import { IconBuilding, IconCompass, IconCopy, IconKey, IconTerminal } from '@/components/kv-icons';
 import { useAuth } from '@/lib/auth-context';
 import { useToast } from '@/lib/toast-context';
@@ -146,32 +147,27 @@ export default function RuntimeCliPage() {
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '0.5rem', marginBottom: 'var(--space-md)' }}>
             <div>
               <label className="form-label">Project</label>
-              <select
-                className="form-input"
+              <SmoothSelect
                 value={selectedProjId}
-                onChange={e => {
-                  setSelectedProjId(e.target.value);
-                  if (e.target.value) selectProject(e.target.value);
+                onChange={val => {
+                  setSelectedProjId(val);
+                  if (val) selectProject(val);
                 }}
-              >
-                {projects.length === 0 && <option value="">No project available</option>}
-                {projects.map(p => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
+                options={
+                  projects.length === 0
+                    ? [{ value: '', label: 'No project available' }]
+                    : projects.map(p => ({ value: p.id, label: p.name }))
+                }
+              />
             </div>
 
             <div>
               <label className="form-label">Environment</label>
-              <select className="form-input" value={selectedEnv} onChange={e => setSelectedEnv(e.target.value)}>
-                {availableEnvs.map(env => (
-                  <option key={env} value={env}>
-                    {env}
-                  </option>
-                ))}
-              </select>
+              <SmoothSelect
+                value={selectedEnv}
+                onChange={setSelectedEnv}
+                options={availableEnvs.map(env => ({ value: env, label: env }))}
+              />
             </div>
 
             <div>

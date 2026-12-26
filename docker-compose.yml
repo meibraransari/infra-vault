@@ -1,3 +1,4 @@
+name: infra_vault
 services:
   # ─── Frontend (Next.js) ──────────────────────────────────────────────────
   frontend:

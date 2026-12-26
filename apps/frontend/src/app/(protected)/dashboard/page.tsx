@@ -1,6 +1,7 @@
 'use client';
 
 import AppPageHeader from '@/components/AppPageHeader';
+import SmoothSelect from '@/components/SmoothSelect';
 import { useAuth } from '@/lib/auth-context';
 import { useToast } from '@/lib/toast-context';
 import { getCredentialTypeDef } from '@/lib/credential-types';
@@ -122,37 +123,34 @@ export default function DashboardPage() {
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--space-md)', flex: 1 }}>
             <div style={{ minWidth: 220, flex: '1 1 220px' }}>
               <label className="form-label" htmlFor="dash-org-select">1. Active Organization</label>
-              <select
+              <SmoothSelect
                 id="dash-org-select"
-                className="form-input"
                 value={activeOrganization?.id || ''}
-                onChange={e => handleOrgSelect(e.target.value)}
-              >
-                {organizations.map(org => (
-                  <option key={org.id} value={org.id}>
-                    🏢 {org.name} ({org.role})
-                  </option>
-                ))}
-              </select>
+                onChange={handleOrgSelect}
+                options={organizations.map(org => ({
+                  value: org.id,
+                  label: `🏢 ${org.name} (${org.role})`,
+                }))}
+              />
             </div>
             <div style={{ minWidth: 240, flex: '1 1 240px' }}>
               <label className="form-label" htmlFor="dash-proj-select">2. Active Project</label>
-              <select
+              <SmoothSelect
                 id="dash-proj-select"
-                className="form-input"
                 value={activeProject?.id || ''}
-                onChange={e => {
-                  selectProject(e.target.value || null);
-                  if (e.target.value) addToast('Project selected');
+                onChange={val => {
+                  selectProject(val || null);
+                  if (val) addToast('Project selected');
                 }}
-              >
-                <option value="">Select a project in {activeOrganization?.name || 'organization'}…</option>
-                {projects.map(p => (
-                  <option key={p.id} value={p.id}>
-                    📁 {p.name} ({p.secretCount ?? 0} credentials)
-                  </option>
-                ))}
-              </select>
+                options={[
+                  { value: '', label: `Select a project in ${activeOrganization?.name || 'organization'}…` },
+                  ...projects.map(p => ({
+                    value: p.id,
+                    label: `📁 ${p.name}`,
+                    description: `${p.secretCount ?? 0} credentials`,
+                  })),
+                ]}
+              />
             </div>
           </div>
 

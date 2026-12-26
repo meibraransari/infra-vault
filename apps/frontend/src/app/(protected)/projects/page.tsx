@@ -1,7 +1,9 @@
 'use client';
 
 import AppPageHeader from '@/components/AppPageHeader';
+import CloseButton from '@/components/CloseButton';
 import OrgAvatar from '@/components/OrgAvatar';
+import SmoothSelect from '@/components/SmoothSelect';
 import { useAuth } from '@/lib/auth-context';
 import { useToast } from '@/lib/toast-context';
 import * as api from '@/lib/api';
@@ -287,17 +289,13 @@ export default function OrgsAndProjectsPage() {
           <h3 style={{ fontSize: '1rem', marginBottom: 'var(--space-md)' }}>🏢 Organizations ({organizations.length})</h3>
           <form onSubmit={handleCreateOrg} style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', marginBottom: 'var(--space-md)', paddingBottom: 'var(--space-md)', borderBottom: '1px solid var(--border-subtle)' }}>
             <div style={{ display: 'flex', gap: '0.5rem' }}>
-              <select
-                className="form-input"
-                style={{ width: 64, padding: '0.35rem', textAlign: 'center', fontSize: '1rem' }}
+              <SmoothSelect
+                ariaLabel="Choose Organization Icon"
                 value={newOrgIcon}
-                onChange={e => setNewOrgIcon(e.target.value)}
-                title="Choose Organization Icon"
-              >
-                {CURATED_ORG_ICONS.map(ic => (
-                  <option key={ic} value={ic}>{ic}</option>
-                ))}
-              </select>
+                onChange={setNewOrgIcon}
+                options={CURATED_ORG_ICONS.map(ic => ({ value: ic, label: ic }))}
+                style={{ width: 72 }}
+              />
               <input className="form-input" placeholder="New organization name" value={newOrgName} onChange={e => setNewOrgName(e.target.value)} />
               <button type="submit" className="btn btn-primary" style={{ flexShrink: 0 }} disabled={creatingOrg || !newOrgName.trim()}>
                 {creatingOrg ? '…' : '+ New Org'}
@@ -386,12 +384,16 @@ export default function OrgsAndProjectsPage() {
                 <input className="form-input" style={{ fontSize: '0.78rem' }} placeholder="Owner Team (Platform)" value={newProjOwnerTeam} onChange={e => setNewProjOwnerTeam(e.target.value)} />
                 <input className="form-input" style={{ fontSize: '0.78rem' }} placeholder="Stack (Next.js/PG18)" value={newProjStack} onChange={e => setNewProjStack(e.target.value)} />
                 <input className="form-input" style={{ fontSize: '0.78rem' }} placeholder="Region (us-east-1)" value={newProjRegion} onChange={e => setNewProjRegion(e.target.value)} />
-                <select className="form-input" style={{ fontSize: '0.78rem' }} value={newProjCriticality} onChange={e => setNewProjCriticality(e.target.value as 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL')}>
-                  <option value="LOW">Low</option>
-                  <option value="MEDIUM">Medium</option>
-                  <option value="HIGH">High</option>
-                  <option value="CRITICAL">Critical</option>
-                </select>
+                <SmoothSelect
+                  value={newProjCriticality}
+                  onChange={val => setNewProjCriticality(val as 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL')}
+                  options={[
+                    { value: 'LOW', label: 'Low' },
+                    { value: 'MEDIUM', label: 'Medium' },
+                    { value: 'HIGH', label: 'High' },
+                    { value: 'CRITICAL', label: 'Critical' },
+                  ]}
+                />
               </div>
             </form>
           )}
@@ -470,12 +472,15 @@ export default function OrgsAndProjectsPage() {
       {viewOrgDetail && (
         <div className="modal-overlay" onClick={() => setViewOrgDetail(null)}>
           <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 520 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: 'var(--space-md)' }}>
-              <OrgAvatar name={viewOrgDetail.name} icon={viewOrgDetail.icon} imageUrl={viewOrgDetail.imageUrl} size={48} />
-              <div>
-                <h3 style={{ margin: 0 }}>{viewOrgDetail.name}</h3>
-                <div style={{ fontFamily: 'var(--font-mono)', fontSize: '0.74rem', color: 'var(--outline)' }}>{viewOrgDetail.slug}</div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.75rem', marginBottom: 'var(--space-md)' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+                <OrgAvatar name={viewOrgDetail.name} icon={viewOrgDetail.icon} imageUrl={viewOrgDetail.imageUrl} size={48} />
+                <div>
+                  <h3 style={{ margin: 0 }}>{viewOrgDetail.name}</h3>
+                  <div style={{ fontFamily: 'var(--font-mono)', fontSize: '0.74rem', color: 'var(--outline)' }}>{viewOrgDetail.slug}</div>
+                </div>
               </div>
+              <CloseButton onClick={() => setViewOrgDetail(null)} />
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.65rem', fontSize: '0.82rem', marginBottom: 'var(--space-md)' }}>
               <div><div className="form-label">Organization ID</div><code style={{ fontSize: '0.72rem' }}>{viewOrgDetail.id}</code></div>
@@ -504,7 +509,10 @@ export default function OrgsAndProjectsPage() {
       {editOrgTarget && (
         <div className="modal-overlay" onClick={() => setEditOrgTarget(null)}>
           <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 520 }}>
-            <h3 style={{ marginBottom: 'var(--space-md)' }}>✏️ Edit Organization &amp; Icon</h3>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', marginBottom: 'var(--space-md)' }}>
+              <h3 style={{ margin: 0 }}>✏️ Edit Organization &amp; Icon</h3>
+              <CloseButton onClick={() => setEditOrgTarget(null)} />
+            </div>
             <form onSubmit={handleSaveOrg} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-sm)' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem', marginBottom: 4 }}>
                 <OrgAvatar name={editOrgName} icon={editOrgIcon} imageUrl={editOrgImageUrl} size={52} />
@@ -577,9 +585,14 @@ export default function OrgsAndProjectsPage() {
       {viewProjDetail && (
         <div className="modal-overlay" onClick={() => setViewProjDetail(null)}>
           <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 560 }}>
-            <h3 style={{ marginBottom: 4 }}>📁 {viewProjDetail.name}</h3>
-            <div style={{ fontFamily: 'var(--font-mono)', fontSize: '0.74rem', color: 'var(--outline)', marginBottom: 'var(--space-md)' }}>
-              ID: {viewProjDetail.id} · Slug: {viewProjDetail.slug}
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.75rem', marginBottom: 'var(--space-md)' }}>
+              <div>
+                <h3 style={{ margin: 0, marginBottom: 4 }}>📁 {viewProjDetail.name}</h3>
+                <div style={{ fontFamily: 'var(--font-mono)', fontSize: '0.74rem', color: 'var(--outline)' }}>
+                  ID: {viewProjDetail.id} · Slug: {viewProjDetail.slug}
+                </div>
+              </div>
+              <CloseButton onClick={() => setViewProjDetail(null)} />
             </div>
 
             {viewProjDetail.description && (
@@ -649,7 +662,10 @@ export default function OrgsAndProjectsPage() {
       {editProjTarget && (
         <div className="modal-overlay" onClick={() => setEditProjTarget(null)}>
           <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 540 }}>
-            <h3 style={{ marginBottom: 'var(--space-md)' }}>✏️ Rename / Edit Project</h3>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', marginBottom: 'var(--space-md)' }}>
+              <h3 style={{ margin: 0 }}>✏️ Rename / Edit Project</h3>
+              <CloseButton onClick={() => setEditProjTarget(null)} />
+            </div>
             <form onSubmit={handleSaveProject} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-sm)' }}>
               <div>
                 <label className="form-label">Project Name *</label>
@@ -678,12 +694,16 @@ export default function OrgsAndProjectsPage() {
                 </div>
                 <div>
                   <label className="form-label">Criticality</label>
-                  <select className="form-input" value={editProjCriticality} onChange={e => setEditProjCriticality(e.target.value)}>
-                    <option value="LOW">LOW</option>
-                    <option value="MEDIUM">MEDIUM</option>
-                    <option value="HIGH">HIGH</option>
-                    <option value="CRITICAL">CRITICAL</option>
-                  </select>
+                  <SmoothSelect
+                    value={editProjCriticality}
+                    onChange={setEditProjCriticality}
+                    options={[
+                      { value: 'LOW', label: 'LOW' },
+                      { value: 'MEDIUM', label: 'MEDIUM' },
+                      { value: 'HIGH', label: 'HIGH' },
+                      { value: 'CRITICAL', label: 'CRITICAL' },
+                    ]}
+                  />
                 </div>
               </div>
               <div>

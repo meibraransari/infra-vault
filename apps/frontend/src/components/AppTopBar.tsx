@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useAuth } from '@/lib/auth-context';
 import { useToast } from '@/lib/toast-context';
+import SmoothSelect from '@/components/SmoothSelect';
 import {
   IconBuilding,
   IconChevronRight,
@@ -114,49 +115,33 @@ export default function AppTopBar({
         <IconChevronRight aria-hidden className="opacity-50" />
         <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem' }}>
           <IconBuilding size={13} style={{ color: 'var(--outline)' }} />
-          <select
-            aria-label="Active Organization"
+          <SmoothSelect
+            ariaLabel="Active Organization"
+            compact
             value={activeOrganization?.id || ''}
-            onChange={e => handleOrgChange(e.target.value)}
-            className="form-input"
-            style={{
-              width: 'auto',
-              minWidth: 155,
-              padding: '0.25rem 0.6rem',
-              fontSize: '0.78rem',
-              background: 'var(--surface-container-low)',
-            }}
-          >
-            {organizations.map(org => (
-              <option key={org.id} value={org.id}>
-                {org.name} ({org.role})
-              </option>
-            ))}
-          </select>
+            onChange={handleOrgChange}
+            options={organizations.map(org => ({
+              value: org.id,
+              label: `${org.name} (${org.role})`,
+            }))}
+            style={{ width: 'auto', minWidth: 165 }}
+          />
         </div>
         <IconChevronRight aria-hidden className="opacity-50" />
         <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem' }}>
           <IconFolder size={13} style={{ color: 'var(--outline)' }} />
-          <select
-            aria-label="Active Project"
+          <SmoothSelect
+            ariaLabel="Active Project"
+            compact
             value={activeProject?.id || ''}
-            onChange={e => handleProjectChange(e.target.value)}
-            className="form-input"
-            style={{
-              width: 'auto',
-              minWidth: 160,
-              padding: '0.25rem 0.6rem',
-              fontSize: '0.78rem',
-              background: 'var(--surface-container-low)',
-            }}
-          >
-            <option value="">Select project…</option>
-            {projects.map(p => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
+            onChange={handleProjectChange}
+            placeholder="Select project…"
+            options={[
+              { value: '', label: 'Select project…' },
+              ...projects.map(p => ({ value: p.id, label: p.name })),
+            ]}
+            style={{ width: 'auto', minWidth: 165 }}
+          />
         </div>
         <IconChevronRight aria-hidden className="opacity-50" />
         <strong>{title}</strong>

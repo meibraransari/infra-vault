@@ -2,6 +2,7 @@
 
 import AppPageHeader from '@/components/AppPageHeader';
 import OrgAvatar from '@/components/OrgAvatar';
+import SmoothSelect from '@/components/SmoothSelect';
 import { useAuth } from '@/lib/auth-context';
 import { useToast } from '@/lib/toast-context';
 import * as api from '@/lib/api';
@@ -146,19 +147,16 @@ export default function WorkspacePickerPage() {
             <label className="form-label" htmlFor="top-org-select" style={{ marginBottom: 2 }}>
               Organization
             </label>
-            <select
+            <SmoothSelect
               id="top-org-select"
-              className="form-input"
               disabled={busyOrg || organizations.length === 0}
               value={activeOrganization?.id || ''}
-              onChange={e => void handleDropdownOrgChange(e.target.value)}
-            >
-              {organizations.map(org => (
-                <option key={org.id} value={org.id}>
-                  {org.icon || '🏢'} {org.name} ({org.role})
-                </option>
-              ))}
-            </select>
+              onChange={val => void handleDropdownOrgChange(val)}
+              options={organizations.map(org => ({
+                value: org.id,
+                label: `${org.icon || '🏢'} ${org.name} (${org.role})`,
+              }))}
+            />
           </div>
         </div>
 
@@ -170,20 +168,20 @@ export default function WorkspacePickerPage() {
           <label className="form-label" htmlFor="top-project-select" style={{ marginBottom: 2 }}>
             Project
           </label>
-          <select
+          <SmoothSelect
             id="top-project-select"
-            className="form-input"
             disabled={busyOrg || projects.length === 0}
             value={activeProject?.id || ''}
-            onChange={e => handleDropdownProjectChange(e.target.value)}
-          >
-            <option value="">-- Select Project --</option>
-            {projects.map(p => (
-              <option key={p.id} value={p.id}>
-                📁 {p.name} ({p.secretCount ?? 0} secrets · {p.role})
-              </option>
-            ))}
-          </select>
+            onChange={handleDropdownProjectChange}
+            options={[
+              { value: '', label: 'Select Project…' },
+              ...projects.map(p => ({
+                value: p.id,
+                label: `📁 ${p.name}`,
+                description: `${p.secretCount ?? 0} secrets · ${p.role}`,
+              })),
+            ]}
+          />
         </div>
 
         <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', paddingTop: 16, flexWrap: 'wrap' }}>

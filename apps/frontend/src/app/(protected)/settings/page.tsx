@@ -1,6 +1,8 @@
 'use client';
 
 import AppPageHeader from '@/components/AppPageHeader';
+import CloseButton from '@/components/CloseButton';
+import SmoothSelect from '@/components/SmoothSelect';
 import { IconCheck, IconSearch, IconSettings, IconSliders } from '@/components/kv-icons';
 import { useAuth } from '@/lib/auth-context';
 import { useToast } from '@/lib/toast-context';
@@ -769,17 +771,11 @@ export default function SettingsPage() {
                             </button>
                           </div>
                         ) : item.valueType === 'select' ? (
-                          <select
-                            className="form-input"
+                          <SmoothSelect
                             value={val}
-                            onChange={e => updateDraft(item.key, e.target.value)}
-                          >
-                            {item.options.map(opt => (
-                              <option key={opt} value={opt}>
-                                {opt}
-                              </option>
-                            ))}
-                          </select>
+                            onChange={nextVal => updateDraft(item.key, nextVal)}
+                            options={item.options.map(opt => ({ value: opt, label: opt }))}
+                          />
                         ) : item.isSecret ? (
                           <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
                             <input
@@ -977,9 +973,7 @@ export default function SettingsPage() {
                       <button type="button" className="btn btn-ghost" style={{ padding: '0.2rem 0.55rem', fontSize: '0.72rem' }} onClick={() => handlePingWebhook(w.id)}>
                         Ping
                       </button>
-                      <button type="button" className="btn btn-ghost" style={{ padding: '0.2rem 0.55rem', fontSize: '0.72rem', color: 'var(--error)' }} onClick={() => handleDeleteWebhook(w.id)}>
-                        ✕
-                      </button>
+                      <CloseButton onClick={() => handleDeleteWebhook(w.id)} label={`Delete webhook ${w.name}`} />
                     </div>
                   </div>
                 ))}

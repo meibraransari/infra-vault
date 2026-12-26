@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { useAuth } from '@/lib/auth-context';
 import { useToast } from '@/lib/toast-context';
 import * as api from '@/lib/api';
+import CloseButton from '@/components/CloseButton';
 import { IconSearch } from '@/components/kv-icons';
 
 interface CommandPaletteProps {
@@ -146,9 +147,7 @@ export default function CommandPalette({ open, onClose }: CommandPaletteProps) {
               autoFocus
             />
           </div>
-          <button type="button" className="btn btn-ghost" style={{ padding: '0.35rem 0.6rem', fontSize: '0.74rem' }} onClick={onClose}>
-            Esc
-          </button>
+          <CloseButton onClick={onClose} label="Close Quick Jump (Esc)" />
         </div>
 
         <div style={{ maxHeight: '52vh', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>

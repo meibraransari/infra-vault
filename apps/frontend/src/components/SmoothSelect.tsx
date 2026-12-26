@@ -1,0 +1,223 @@
+'use client';
+
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { IconCheck, IconChevronDown, IconSearch } from '@/components/kv-icons';
+
+export interface SmoothSelectOption {
+  value: string;
+  label: string;
+  description?: string;
+  group?: string;
+  disabled?: boolean;
+}
+
+interface SmoothSelectProps {
+  id?: string;
+  ariaLabel?: string;
+  value: string;
+  options: SmoothSelectOption[];
+  onChange: (value: string) => void;
+  placeholder?: string;
+  disabled?: boolean;
+  searchable?: boolean;
+  minWidth?: number | string;
+  compact?: boolean;
+  className?: string;
+  style?: React.CSSProperties;
+}
+
+export default function SmoothSelect({
+  id,
+  ariaLabel,
+  value,
+  options,
+  onChange,
+  placeholder = 'Select…',
+  disabled = false,
+  searchable,
+  compact = false,
+  className = '',
+  style,
+}: SmoothSelectProps) {
+  const [open, setOpen] = useState(false);
+  const [search, setSearch] = useState('');
+  const [coords, setCoords] = useState<{ top: number; left: number; width: number; maxHeight: number } | null>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  const selected = useMemo(
+    () => options.find(o => o.value === value) || null,
+    [options, value],
+  );
+
+  const showSearch = searchable ?? options.length > 9;
+
+  const filteredOptions = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return options;
+    return options.filter(
+      o =>
+        o.label.toLowerCase().includes(q) ||
+        (o.description && o.description.toLowerCase().includes(q)) ||
+        (o.group && o.group.toLowerCase().includes(q)),
+    );
+  }, [options, search]);
+
+  const groupedSections = useMemo(() => {
+    const groups: Array<{ group: string | null; items: SmoothSelectOption[] }> = [];
+    for (const item of filteredOptions) {
+      const grp = item.group || null;
+      const last = groups[groups.length - 1];
+      if (last && last.group === grp) {
+        last.items.push(item);
+      } else {
+        groups.push({ group: grp, items: [item] });
+      }
+    }
+    return groups;
+  }, [filteredOptions]);
+
+  function updatePosition() {
+    const el = triggerRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const spaceBelow = window.innerHeight - rect.bottom - 12;
+    const spaceAbove = rect.top - 12;
+    const desiredHeight = Math.min(320, Math.max(180, options.length * 36 + (showSearch ? 52 : 16)));
+    const openUpward = spaceBelow < 210 && spaceAbove > spaceBelow;
+    const maxHeight = Math.max(150, Math.min(340, openUpward ? spaceAbove : spaceBelow));
+    const estimatedActualHeight = Math.min(desiredHeight, maxHeight);
+    const width = Math.max(rect.width, 190);
+    const left = Math.min(rect.left, window.innerWidth - width - 12);
+    const top = openUpward ? Math.max(12, rect.top - estimatedActualHeight - 6) : rect.bottom + 6;
+    setCoords({ top, left: Math.max(12, left), width, maxHeight });
+  }
+
+  useEffect(() => {
+    if (!open) {
+      setSearch('');
+      return;
+    }
+    updatePosition();
+    const onResizeOrScroll = () => updatePosition();
+    const onMouseDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (triggerRef.current?.contains(target) || menuRef.current?.contains(target)) return;
+      setOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setOpen(false);
+        triggerRef.current?.focus();
+      }
+    };
+    window.addEventListener('resize', onResizeOrScroll);
+    window.addEventListener('scroll', onResizeOrScroll, true);
+    document.addEventListener('mousedown', onMouseDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('resize', onResizeOrScroll);
+      window.removeEventListener('scroll', onResizeOrScroll, true);
+      document.removeEventListener('mousedown', onMouseDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, options.length]);
+
+  return (
+    <>
+      <button
+        ref={triggerRef}
+        id={id}
+        type="button"
+        role="combobox"
+        aria-expanded={open}
+        aria-label={ariaLabel}
+        disabled={disabled}
+        onClick={() => !disabled && setOpen(prev => !prev)}
+        className={`smooth-select-trigger ${compact ? 'is-compact' : ''} ${open ? 'is-open' : ''} ${className}`}
+        style={style}
+      >
+        <span className="smooth-select-label">
+          {selected ? selected.label : <span style={{ color: 'var(--outline)' }}>{placeholder}</span>}
+        </span>
+        <span className={`smooth-select-chevron ${open ? 'is-open' : ''}`} aria-hidden>
+          <IconChevronDown size={14} />
+        </span>
+      </button>
+
+      {open &&
+        coords &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            ref={menuRef}
+            className="smooth-select-menu"
+            role="listbox"
+            style={{
+              top: coords.top,
+              left: coords.left,
+              width: coords.width,
+              maxHeight: coords.maxHeight,
+            }}
+          >
+            {showSearch && (
+              <div className="smooth-select-search">
+                <IconSearch size={13} style={{ color: 'var(--outline)', flexShrink: 0 }} />
+                <input
+                  type="text"
+                  value={search}
+                  onChange={e => setSearch(e.target.value)}
+                  placeholder="Filter options…"
+                  autoFocus
+                />
+              </div>
+            )}
+            <div className="smooth-select-list">
+              {filteredOptions.length === 0 ? (
+                <div className="smooth-select-empty">No matching options</div>
+              ) : (
+                groupedSections.map((sec, sIdx) => (
+                  <div key={sec.group ?? `grp-${sIdx}`}>
+                    {sec.group && <div className="smooth-select-group">{sec.group}</div>}
+                    {sec.items.map(opt => {
+                      const active = opt.value === value;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          role="option"
+                          aria-selected={active}
+                          disabled={opt.disabled}
+                          className={`smooth-select-option ${active ? 'is-selected' : ''}`}
+                          onClick={() => {
+                            if (opt.disabled) return;
+                            onChange(opt.value);
+                            setOpen(false);
+                          }}
+                        >
+                          <div style={{ minWidth: 0, textAlign: 'left' }}>
+                            <div className="smooth-select-opt-title">{opt.label}</div>
+                            {opt.description && (
+                              <div className="smooth-select-opt-desc">{opt.description}</div>
+                            )}
+                          </div>
+                          {active && (
+                            <span style={{ color: 'var(--primary)', flexShrink: 0, display: 'inline-flex' }}>
+                              <IconCheck size={14} />
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                ))
+              )}
+            </div>
+          </div>,
+          document.body,
+        )}
+    </>
+  );
+}

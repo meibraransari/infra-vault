@@ -73,7 +73,11 @@
   - Configure **Nodemailer SMTP** relay + encrypted `SMTP_PASS` + **OTP Console Log Fallback** (`OTP_CONSOLE_FALLBACK` & `.env` `PRINT_OTP_IN_LOG=true`) + live **Verify SMTP** button
   - Configure `APP_BASE_URL`, `CORS_ORIGINS`, `ENABLE_CONSOLE_LOG`, `LOG_LEVEL`, `ALLOW_PASSWORD_LOGIN`, `OTP_EXPIRY_MINUTES`, `CLIPBOARD_CLEAR_SECONDS`, `AUDIT_RETENTION_DAYS`, `MAX_EXTERNAL_SHARE_HOURS`
 - **🖥️ Live System Info & Telemetry (`/system-info`):** Displays overall cluster status, API version/uptime/memory, PostgreSQL 18 version/ping & live table counts, Redis 8 latency, and encryption/auth subsystem health.
-- **🔗 Consistent Navigation & Branding:** Collapsible/expandable left rail, top-right **GitHub repository link** across both pre-login (`/`, `/login`, `/docs`, `/share/[token]`) and authenticated views, and first-run lock on public registration.
+- **🔗 Consistent Navigation, Smooth Controls & Professional UI Components:**
+  - **🎛️ Smooth Animated Dropdowns (`SmoothSelect`):** Portal-mounted, dark-glass select menus across every page and modal with animated chevron rotation, automatic search filtering, and grouped options (`Built-In Roles` / `Custom Roles`).
+  - **📅 Professional Date & Date-Time Calendar (`CalendarPicker`):** Custom dark-theme calendar and 24-hour time selector with quick expiry presets (`+1h`, `+24h`, `+7d`, `+30d`) for micro-shares and date-range filtering in Audit Logs.
+  - **✖️ Unified Close & Action Buttons (`CloseButton`):** Consistent vector close buttons across every modal and tactile hover/focus/disabled button states across the console.
+  - Collapsible/expandable left rail, top-right **GitHub repository link** across both pre-login (`/`, `/login`, `/docs`, `/share/[token]`) and authenticated views, and first-run lock on public registration.
 
 ---
 

@@ -2416,7 +2416,20 @@ export default function VaultExplorerPage() {
                     ))}
                   </div>
                 </div>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(128px, 1fr))', gap: '0.38rem', maxHeight: 168, overflowY: 'auto', paddingRight: 2 }}>
+                <div
+                  className="credential-type-scroll"
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fill, minmax(128px, 1fr))',
+                    gap: '0.38rem',
+                    maxHeight: 184,
+                    padding: '0.45rem',
+                    paddingRight: '0.55rem',
+                    borderRadius: 'var(--radius-md)',
+                    border: '1px solid var(--border-subtle)',
+                    background: 'rgba(10, 17, 29, 0.55)',
+                  }}
+                >
                   {filteredTypeCatalog.map(t => (
                     <button
                       key={t.id}

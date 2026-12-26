@@ -83,7 +83,7 @@ services:
 
   # ─── Redis ───────────────────────────────────────────────────────────────
   redis:
-    image: redis:7-alpine
+    image: redis:8.12.2-alpine
     environment:
       - REDISCLI_AUTH=${REDIS_PASSWORD:?REDIS_PASSWORD is required}
     command: redis-server --appendonly yes --requirepass ${REDIS_PASSWORD:?REDIS_PASSWORD is required}
@@ -96,18 +96,6 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
-
-  # ─── Redis Commander (Dev Monitoring) ────────────────────────────────────
-  redis-commander:
-    image: rediscommander/redis-commander:latest
-    environment:
-      - REDIS_HOSTS=local:redis:6379:0:${REDIS_PASSWORD:?REDIS_PASSWORD is required}
-    ports:
-      - "${REDIS_COMMANDER_PORT:-8081}:8081"
-    depends_on:
-      - redis
-    networks:
-      - infravault-net
 
 volumes:
   postgres_data:

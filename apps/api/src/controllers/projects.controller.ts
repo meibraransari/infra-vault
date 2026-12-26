@@ -657,9 +657,9 @@ export async function createProject(req: Request, res: Response): Promise<void> 
 
     await prisma.project.create({
       data: {
-        name: 'Core Infrastructure',
-        slug: 'core-infrastructure',
-        environmentDefaults: ['dev', 'preview', 'prod'],
+        name: 'Project A',
+        slug: 'project-a',
+        environmentDefaults: ['development', 'quality', 'staging', 'production'],
         tenantId: tenant.id,
       },
     });

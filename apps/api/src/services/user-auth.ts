@@ -182,8 +182,8 @@ export class AuthService {
       rawRecoveryCodes.map(code => bcrypt.hash(code, 10)),
     );
 
-    const orgLabel = (user.organizationName || user.tenantName || '').trim() || 'Infra Vault';
-    const orgSlugBase = slugifyName(orgLabel, 'infra-vault');
+    const orgLabel = (user.organizationName || user.tenantName || '').trim() || 'Organization A';
+    const orgSlugBase = slugifyName(orgLabel, 'organization-a');
     const uniqueSlug = `${orgSlugBase}-${Date.now().toString(36)}`;
 
     const tenant = await prisma.tenant.create({
@@ -212,9 +212,9 @@ export class AuthService {
 
     const defaultProject = await prisma.project.create({
       data: {
-        name: 'Core Infrastructure',
-        slug: 'core-infrastructure',
-        description: 'Default infrastructure project',
+        name: 'Project A',
+        slug: 'project-a',
+        description: 'Default project',
         environmentDefaults: ['development', 'quality', 'staging', 'production'],
         tenantId: tenant.id,
       },
@@ -521,7 +521,7 @@ export class AuthService {
       },
     });
 
-    const projName = defaultProjectName?.trim() || 'Core Infrastructure';
+    const projName = defaultProjectName?.trim() || 'Project A';
     const project = await prisma.project.create({
       data: {
         name: projName,

@@ -99,8 +99,8 @@ export class SecretService {
 
     const created = await prisma.project.create({
       data: {
-        name: 'Core Infrastructure',
-        slug: 'core-infrastructure',
+        name: 'Project A',
+        slug: 'project-a',
         description: 'Default project',
         environmentDefaults: ['development', 'quality', 'staging', 'production'],
         tenantId,

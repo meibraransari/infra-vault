@@ -22,9 +22,15 @@ function StatusPill({ status }: { status: 'HEALTHY' | 'DEGRADED' | 'ENABLED' | '
   return (
     <span
       style={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: '0.35rem',
+        whiteSpace: 'nowrap',
+        flexShrink: 0,
         fontSize: '0.68rem',
         fontWeight: 700,
-        padding: '0.16rem 0.55rem',
+        letterSpacing: '0.04em',
+        padding: '0.2rem 0.65rem',
         borderRadius: 999,
         fontFamily: 'var(--font-mono)',
         background: good ? 'rgba(16, 185, 129, 0.16)' : 'rgba(244, 63, 94, 0.16)',
@@ -32,8 +38,46 @@ function StatusPill({ status }: { status: 'HEALTHY' | 'DEGRADED' | 'ENABLED' | '
         border: good ? '1px solid rgba(16, 185, 129, 0.35)' : '1px solid rgba(244, 63, 94, 0.35)',
       }}
     >
-      ● {status}
+      <span
+        aria-hidden
+        style={{
+          width: 6,
+          height: 6,
+          borderRadius: '50%',
+          background: good ? '#34d399' : '#fb7185',
+          display: 'inline-block',
+        }}
+      />
+      {status}
     </span>
+  );
+}
+
+function MetricRow({ label, value, mono = false }: { label: string; value: React.ReactNode; mono?: boolean }) {
+  return (
+    <div
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: '1rem',
+        padding: '0.5rem 0',
+        borderBottom: '1px solid var(--border-subtle)',
+        fontSize: '0.82rem',
+      }}
+    >
+      <span style={{ color: 'var(--outline)', whiteSpace: 'nowrap' }}>{label}</span>
+      <span
+        style={{
+          fontWeight: 600,
+          fontFamily: mono ? 'var(--font-mono)' : undefined,
+          textAlign: 'right',
+          color: 'var(--on-surface)',
+        }}
+      >
+        {value}
+      </span>
+    </div>
   );
 }
 
@@ -79,17 +123,34 @@ export default function SystemInfoPage() {
           gap: 'var(--space-md)',
           flexWrap: 'wrap',
           borderColor: info?.overallStatus === 'DEGRADED' ? 'rgba(244, 63, 94, 0.4)' : 'rgba(16, 185, 129, 0.32)',
+          background: 'linear-gradient(135deg, rgba(16, 185, 129, 0.07), rgba(15, 23, 42, 0.92))',
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.8rem' }}>
-          <div style={{ fontSize: '1.5rem' }}>{info?.overallStatus === 'DEGRADED' ? '⚠️' : '🟢'}</div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem' }}>
+          <div
+            style={{
+              width: 40,
+              height: 40,
+              borderRadius: 'var(--radius-md)',
+              background: info?.overallStatus === 'DEGRADED' ? 'rgba(244, 63, 94, 0.16)' : 'rgba(16, 185, 129, 0.16)',
+              border: info?.overallStatus === 'DEGRADED' ? '1px solid rgba(244, 63, 94, 0.35)' : '1px solid rgba(16, 185, 129, 0.35)',
+              display: 'grid',
+              placeItems: 'center',
+              fontSize: '1.15rem',
+              flexShrink: 0,
+            }}
+          >
+            {info?.overallStatus === 'DEGRADED' ? '⚠️' : '🟢'}
+          </div>
           <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', flexWrap: 'wrap' }}>
               <h2 style={{ margin: 0, fontSize: '1.05rem' }}>Infra Vault Cluster Status</h2>
               {info && <StatusPill status={info.overallStatus} />}
             </div>
-            <div style={{ fontSize: '0.76rem', color: 'var(--outline)', marginTop: 2 }}>
-              {info ? `Last checked ${new Date(info.timestamp).toLocaleTimeString()} · Environment: ${info.services.api.environment}` : 'Probing backend services…'}
+            <div style={{ fontSize: '0.78rem', color: 'var(--outline)', marginTop: 3 }}>
+              {info
+                ? `Last checked ${new Date(info.timestamp).toLocaleTimeString()} · Environment: ${info.services.api.environment}`
+                : 'Probing backend services…'}
             </div>
           </div>
         </div>
@@ -98,105 +159,169 @@ export default function SystemInfoPage() {
         </button>
       </div>
 
-      {/* Services Status Matrix */}
+      {/* Balanced 2x2 Services Status Grid */}
       {info && (
         <div
           style={{
             display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fit, minmax(290px, 1fr))',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 420px), 1fr))',
             gap: 'var(--space-lg)',
           }}
         >
-          {/* API Service */}
+          {/* Control Plane API */}
           <div className="card">
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 'var(--space-md)' }}>
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: '0.75rem',
+                paddingBottom: 'var(--space-sm)',
+                marginBottom: 'var(--space-xs)',
+                borderBottom: '1px solid var(--border-subtle)',
+              }}
+            >
               <h3 style={{ margin: 0, fontSize: '1rem' }}>⚡ Control Plane API</h3>
               <StatusPill status={info.services.api.status} />
             </div>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.55rem', fontSize: '0.8rem' }}>
-              <div><div className="form-label">Service</div>{info.services.api.name}</div>
-              <div><div className="form-label">API Version</div><code>v{info.services.api.version}</code></div>
-              <div><div className="form-label">Node Runtime</div><code>{info.services.api.nodeVersion}</code></div>
-              <div><div className="form-label">Platform</div><code>{info.services.api.platform}</code></div>
-              <div><div className="form-label">Process Uptime</div>{formatUptime(info.services.api.uptimeSeconds)}</div>
-              <div><div className="form-label">RAM (RSS / Heap)</div>{info.services.api.memoryMb.rss} / {info.services.api.memoryMb.heapUsed} MB</div>
+            <div>
+              <MetricRow label="Service Name" value={info.services.api.name} />
+              <MetricRow label="API Version" value={`v${info.services.api.version}`} mono />
+              <MetricRow label="Node Runtime" value={info.services.api.nodeVersion} mono />
+              <MetricRow label="Host Platform" value={info.services.api.platform} mono />
+              <MetricRow label="Process Uptime" value={formatUptime(info.services.api.uptimeSeconds)} mono />
+              <MetricRow
+                label="Memory Usage (RSS / Heap)"
+                value={`${info.services.api.memoryMb.rss} MB / ${info.services.api.memoryMb.heapUsed} MB`}
+                mono
+              />
             </div>
           </div>
 
           {/* PostgreSQL 18 */}
           <div className="card">
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 'var(--space-md)' }}>
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: '0.75rem',
+                paddingBottom: 'var(--space-sm)',
+                marginBottom: 'var(--space-sm)',
+                borderBottom: '1px solid var(--border-subtle)',
+              }}
+            >
               <h3 style={{ margin: 0, fontSize: '1rem' }}>🐘 PostgreSQL Database</h3>
               <StatusPill status={info.services.database.status} />
             </div>
-            <div style={{ fontSize: '0.78rem', color: 'var(--on-surface-variant)', marginBottom: '0.6rem', fontFamily: 'var(--font-mono)' }}>
-              {info.services.database.engine} · Ping: {info.services.database.latencyMs ?? '—'} ms
+
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: '0.5rem',
+                fontSize: '0.78rem',
+                fontFamily: 'var(--font-mono)',
+                color: 'var(--on-surface-variant)',
+                marginBottom: 'var(--space-md)',
+              }}
+            >
+              <span>{info.services.database.engine}</span>
+              <span className="badge badge-primary" style={{ whiteSpace: 'nowrap' }}>
+                Ping: {info.services.database.latencyMs ?? '—'} ms
+              </span>
             </div>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '0.45rem', fontSize: '0.78rem' }}>
-              <div style={{ padding: '0.45rem', borderRadius: 8, background: 'var(--surface-container-low)' }}>
-                <div className="form-label" style={{ fontSize: '0.65rem' }}>Orgs</div>
-                <strong>{info.services.database.counts.organizations}</strong>
-              </div>
-              <div style={{ padding: '0.45rem', borderRadius: 8, background: 'var(--surface-container-low)' }}>
-                <div className="form-label" style={{ fontSize: '0.65rem' }}>Projects</div>
-                <strong>{info.services.database.counts.projects}</strong>
-              </div>
-              <div style={{ padding: '0.45rem', borderRadius: 8, background: 'var(--surface-container-low)' }}>
-                <div className="form-label" style={{ fontSize: '0.65rem' }}>Users</div>
-                <strong>{info.services.database.counts.users}</strong>
-              </div>
-              <div style={{ padding: '0.45rem', borderRadius: 8, background: 'var(--surface-container-low)' }}>
-                <div className="form-label" style={{ fontSize: '0.65rem' }}>Credentials</div>
-                <strong>{info.services.database.counts.secrets}</strong>
-              </div>
-              <div style={{ padding: '0.45rem', borderRadius: 8, background: 'var(--surface-container-low)' }}>
-                <div className="form-label" style={{ fontSize: '0.65rem' }}>Custom Roles</div>
-                <strong>{info.services.database.counts.customRoles}</strong>
-              </div>
-              <div style={{ padding: '0.45rem', borderRadius: 8, background: 'var(--surface-container-low)' }}>
-                <div className="form-label" style={{ fontSize: '0.65rem' }}>Settings</div>
-                <strong>{info.services.database.counts.systemSettings}</strong>
-              </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '0.55rem' }}>
+              {[
+                { label: 'Orgs', count: info.services.database.counts.organizations },
+                { label: 'Projects', count: info.services.database.counts.projects },
+                { label: 'Users', count: info.services.database.counts.users },
+                { label: 'Credentials', count: info.services.database.counts.secrets },
+                { label: 'Custom Roles', count: info.services.database.counts.customRoles },
+                { label: 'Settings', count: info.services.database.counts.systemSettings },
+              ].map(tile => (
+                <div
+                  key={tile.label}
+                  style={{
+                    padding: '0.6rem 0.7rem',
+                    borderRadius: 'var(--radius-md)',
+                    background: 'var(--surface-container-low)',
+                    border: '1px solid var(--border-subtle)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '0.2rem',
+                  }}
+                >
+                  <span style={{ fontSize: '0.68rem', textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--outline)', whiteSpace: 'nowrap' }}>
+                    {tile.label}
+                  </span>
+                  <strong style={{ fontSize: '1.15rem', fontFamily: 'var(--font-mono)', color: 'var(--on-surface)' }}>
+                    {tile.count}
+                  </strong>
+                </div>
+              ))}
             </div>
           </div>
 
           {/* Redis & Caching */}
           <div className="card">
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 'var(--space-md)' }}>
-              <h3 style={{ margin: 0, fontSize: '1rem' }}>🧠 Redis Rate-Limit &amp; Cache</h3>
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: '0.75rem',
+                paddingBottom: 'var(--space-sm)',
+                marginBottom: 'var(--space-xs)',
+                borderBottom: '1px solid var(--border-subtle)',
+              }}
+            >
+              <h3 style={{ margin: 0, fontSize: '1rem' }}>🧠 Redis Cache &amp; Control Plane</h3>
               <StatusPill status={info.services.redis.status} />
             </div>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.55rem', fontSize: '0.8rem', marginBottom: 'var(--space-md)' }}>
-              <div><div className="form-label">Ping Latency</div>{info.services.redis.latencyMs ?? '—'} ms</div>
-              <div><div className="form-label">Audit Records</div>{info.services.database.counts.auditLogs}</div>
-              <div><div className="form-label">Swagger Docs</div><StatusPill status={info.services.security.swaggerEnabled ? 'ENABLED' : 'DISABLED'} /></div>
-              <div><div className="form-label">Log Level</div><code>{info.services.security.logLevel}</code></div>
+            <div>
+              <MetricRow label="Redis Ping Latency" value={`${info.services.redis.latencyMs ?? '—'} ms`} mono />
+              <MetricRow label="Audit Chain Records" value={info.services.database.counts.auditLogs} mono />
+              <MetricRow
+                label="Swagger OpenAPI UI"
+                value={<StatusPill status={info.services.security.swaggerEnabled ? 'ENABLED' : 'DISABLED'} />}
+              />
+              <MetricRow label="Console Log Level" value={info.services.security.logLevel} mono />
             </div>
           </div>
 
-          {/* Security & Encryption Engine */}
+          {/* Encryption & Auth Subsystems */}
           <div className="card">
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 'var(--space-md)' }}>
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: '0.75rem',
+                paddingBottom: 'var(--space-sm)',
+                marginBottom: 'var(--space-xs)',
+                borderBottom: '1px solid var(--border-subtle)',
+              }}
+            >
               <h3 style={{ margin: 0, fontSize: '1rem' }}>🔐 Encryption &amp; Auth Subsystems</h3>
               <StatusPill status={info.services.security.kekConfigured ? 'HEALTHY' : 'DEGRADED'} />
             </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem', fontSize: '0.8rem' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                <span style={{ color: 'var(--outline)' }}>Envelope Cipher</span>
-                <code>{info.services.security.encryptionAlgorithm}</code>
-              </div>
-              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                <span style={{ color: 'var(--outline)' }}>HMAC Audit Signer</span>
-                <strong>{info.services.security.hmacAuditChain ? 'Active' : 'Missing Key'}</strong>
-              </div>
-              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                <span style={{ color: 'var(--outline)' }}>Password Login</span>
-                <strong>{info.services.security.allowPasswordLogin ? 'Enabled' : 'Disabled'}</strong>
-              </div>
-              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                <span style={{ color: 'var(--outline)' }}>SMTP Relay</span>
-                <strong>{info.services.security.smtpConfigured ? 'Configured' : info.services.security.otpConsoleFallback ? 'Console OTP Fallback' : 'Disabled'}</strong>
-              </div>
+            <div>
+              <MetricRow label="Envelope Cipher" value={info.services.security.encryptionAlgorithm} mono />
+              <MetricRow label="HMAC Audit Signer" value={info.services.security.hmacAuditChain ? 'Active' : 'Missing Key'} />
+              <MetricRow label="Password Login" value={info.services.security.allowPasswordLogin ? 'Enabled' : 'Disabled'} />
+              <MetricRow
+                label="SMTP Relay"
+                value={
+                  info.services.security.smtpConfigured
+                    ? 'Configured'
+                    : info.services.security.otpConsoleFallback
+                      ? 'Console OTP Fallback'
+                      : 'Disabled'
+                }
+              />
             </div>
           </div>
         </div>

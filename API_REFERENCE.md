@@ -1,0 +1,286 @@
+# 📘 Infra Vault — Complete API Reference
+
+**Base URL (Local):** `http://localhost:8081`  
+**Base URL (LAN Example):** `http://192.168.1.11:8081`  
+**Interactive Swagger OpenAPI UI:** `http://<HOST>:8081/api-docs/` (or `/docs`; hot-toggled via `ENABLE_SWAGGER` in `system_setting`)  
+**OpenAPI JSON Spec:** `http://<HOST>:8081/api-docs/swagger.json`
+
+---
+
+## 🔑 Authentication & Authorization
+
+Infra Vault supports **two authentication mechanisms** across `/api/v1/*`:
+
+| Method | Header | Intended Actor | Notes |
+| :--- | :--- | :--- | :--- |
+| **Human Operator JWT** | `Authorization: Bearer <accessToken>` | Web UI / Operators | Live-validated against PostgreSQL `User`, `UserTenant`, `CustomRole`, and `BuiltinRoleOverride` on every request |
+| **Machine Identity Passport** | `X-Passport-Token: bv_<token>` | CI/CD, Docker, `scripts/iv-run.sh` | Hashed with SHA-256; enforces environment:action scopes (e.g. `production:read`) |
+
+### 🛡️ Role Hierarchy & Permission Keys
+
+- **Built-in Organization Roles** *(customizable per org in Role Manager)*: `OWNER` > `ADMIN` > `AUDITOR` > `USER`
+- **Custom Organization Roles** (`custom_role`): inherit a base tier (`USER`, `AUDITOR`, or `ADMIN`) with granular permission keys:
+  - `access_all_projects`, `manage_projects`
+  - `read_secrets`, `manage_secrets`, `rotate_secrets`, `delete_secrets`
+  - `share_secrets`
+  - `read_audit`, `verify_audit`
+  - `manage_identities`, `invite_users`, `manage_roles`, `manage_webhooks`, `manage_tenant`, `manage_system_settings`
+- **Project-Level Roles:** `ADMIN`, `EDITOR`, `VIEWER`
+
+### 🔒 Security Response Headers
+
+Every API response includes strict zero-trust headers:
+- `Cache-Control: no-store, no-cache, must-revalidate, private`
+- `Pragma: no-cache`
+- `X-Content-Type-Options: nosniff`
+- `X-Frame-Options: DENY`
+- Rate limit headers when active: `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset`
+
+---
+
+## ❤️ 1. Health & Documentation
+
+| Method | Path | Auth | Description |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/health` | Public | Returns `{ status: "OK", service: "infra-vault-api", version, redis, swaggerEnabled, timestamp }` |
+| `GET` | `/api/v1/health` | Public | Detailed health controller status |
+| `GET` | `/api-docs/` | Public *(gated by `ENABLE_SWAGGER`)* | Interactive Swagger UI |
+| `GET` | `/docs` | Public *(gated by `ENABLE_SWAGGER`)* | Alias redirecting/serving Swagger UI |
+| `GET` | `/api-docs/swagger.json` | Public *(gated by `ENABLE_SWAGGER`)* | Generated OpenAPI 3.0 JSON specification |
+
+---
+
+## 🔐 2. Authentication & Session Context (`/api/v1/auth`)
+
+| Method | Path | Auth | Rate Limit | Description |
+| :--- | :--- | :--- | :--- | :--- |
+| `GET` | `/api/v1/auth/setup-status` | Public | — | Returns `{ initialized: boolean }` (`true` once first Owner account exists) |
+| `POST` | `/api/v1/auth/register` | Public *(locks after 1st user)* | 5 / 300s | Registers initial Owner, creates default **Organization A** & **Project A** with `development`, `quality`, `staging`, `production`, returns 8 one-time recovery codes |
+| `POST` | `/api/v1/auth/otp/send` | Public | 5 / 300s | Generates 6-digit OTP; sends via SMTP if configured or prints in API logs when `PRINT_OTP_IN_LOG=true` / `OTP_CONSOLE_FALLBACK=true` |
+| `POST` | `/api/v1/auth/login` | Public | 10 / 300s | Sign in via `{ email, password }` or `{ email, otp }` (accepts 6-digit OTP or recovery code); returns `accessToken`, `refreshToken`, `organizations`, `mustChangePassword` |
+| `POST` | `/api/v1/auth/refresh` | Public | 20 / 300s | Exchanges `{ refreshToken }` for a fresh `accessToken` + `refreshToken` using live DB permissions |
+| `GET` | `/api/v1/auth/me` | Bearer | — | Returns authenticated user profile, organizations, visible projects, and live effective permissions |
+| `POST` | `/api/v1/auth/change-password` | Bearer | 10 / 300s | Updates `{ currentPassword, newPassword }` and clears `mustChangePassword` flag |
+| `POST` | `/api/v1/auth/recovery-codes/regenerate` | Bearer | 5 / 300s | Generates 8 new backup recovery codes (invalidates unused previous codes) |
+| `POST` | `/api/v1/auth/switch-tenant` | Bearer | 30 / 300s | Switches active organization context `{ tenantId }` and issues freshly scoped JWTs |
+| `POST` | `/api/v1/auth/invite` | Bearer (`ADMIN`) | 20 / 300s | Invites/assigns an existing registered user `{ email, role }` to active organization |
+
+---
+
+## 🏢 3. Organizations, Members & Role Manager (`/api/v1/organizations`)
+
+### Organizations
+
+| Method | Path | Auth / Permission | Description |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/api/v1/organizations` | Bearer | Lists all organizations the caller belongs to with role, icon/image, and project summaries |
+| `POST` | `/api/v1/organizations` | Bearer (20 / 300s) | Creates a new organization `{ name, description?, icon?, imageUrl? }` and provisions initial project |
+| `GET` | `/api/v1/organizations/:tenantId` | Bearer (`VIEWER`) | Returns organization details & entity counts (`projects`, `memberships`, `secrets`, shares) |
+| `PATCH` | `/api/v1/organizations/:tenantId` | Bearer (`ADMIN` / `manage_tenant`) | Renames or updates `{ name, description, icon, imageUrl }` (supports emoji or base64/HTTP logo URL) |
+| `DELETE` | `/api/v1/organizations/:tenantId` | Bearer (`OWNER`) | Permanently deletes organization and cascades projects/secrets (blocked if only remaining org) |
+| `GET` | `/api/v1/organizations/:tenantId/settings` | Bearer (`VIEWER`) | Fetches organization guardrails & security settings |
+| `PUT` | `/api/v1/organizations/:tenantId/settings` | Bearer (`ADMIN` / `manage_tenant`) | Updates organization guardrails (e.g. production confirmation rules, required metadata) |
+| `GET` | `/api/v1/:tenantId/secrets` | Bearer (`VIEWER`) | Lists organization-wide secret metadata (cached 30s in Redis) |
+
+### Organization Members & Password Governance
+
+| Method | Path | Auth / Permission | Description |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/api/v1/organizations/:tenantId/members` | Bearer (`VIEWER`) | Lists all organization members with built-in/custom role details |
+| `POST` | `/api/v1/organizations/:tenantId/members` | Bearer (`ADMIN` / `invite_users`) | Adds existing user OR provisions brand-new user account `{ email, role, customRoleId?, password? }` (sets `mustChangePassword=true` for provisioned passwords) |
+| `PATCH` | `/api/v1/organizations/:tenantId/members/:userId` | Bearer (`ADMIN` / `invite_users`) | Updates member role `{ role, customRoleId }` (only `OWNER` can assign/modify `OWNER`) |
+| `POST` | `/api/v1/organizations/:tenantId/members/:userId/reset-password` | Bearer (`ADMIN` / `invite_users`) | Sets temporary password `{ password }` and enforces `mustChangePassword=true` on next login |
+| `DELETE` | `/api/v1/organizations/:tenantId/members/:userId` | Bearer (`ADMIN` / `invite_users`) | Removes member from organization and revokes access |
+
+### Built-In & Custom Role Manager
+
+| Method | Path | Auth / Permission | Description |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/api/v1/organizations/:tenantId/roles` | Bearer (`VIEWER`) | Returns `builtinRoles` (merged with `builtin_role_override`), `customRoles`, and `permissionCatalog` (15 permission definitions) |
+| `POST` | `/api/v1/organizations/:tenantId/roles` | Bearer (`ADMIN` / `manage_roles`) | Creates a custom RBAC role `{ name, description?, baseRole, color?, permissions[] }` |
+| `PATCH` | `/api/v1/organizations/:tenantId/roles/:roleId` | Bearer (`ADMIN` / `manage_roles`) | Updates a custom role (`name`, `description`, `baseRole`, `color`, `permissions`) |
+| `DELETE` | `/api/v1/organizations/:tenantId/roles/:roleId` | Bearer (`ADMIN` / `manage_roles`) | Deletes custom role and resets assigned members back to `USER` |
+| `PATCH` | `/api/v1/organizations/:tenantId/builtin-roles/:roleKey` | Bearer (`ADMIN` / `manage_roles`; `OWNER` required for `OWNER`) | Customizes a built-in role (`OWNER`, `ADMIN`, `AUDITOR`, `USER`) in `builtin_role_override` (`name`, `description`, `color`, `permissions`) |
+| `DELETE` | `/api/v1/organizations/:tenantId/builtin-roles/:roleKey` | Bearer (`ADMIN` / `manage_roles`; `OWNER` required for `OWNER`) | Resets a customized built-in role back to platform defaults |
+
+---
+
+## 📁 4. Projects & Project Members (`/api/v1/organizations/:tenantId/projects`)
+
+| Method | Path | Auth / Permission | Description |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/api/v1/organizations/:tenantId/projects` | Bearer (`VIEWER`) | Lists projects visible to caller with secret count, member count, metadata, and role |
+| `POST` | `/api/v1/organizations/:tenantId/projects` | Bearer (`ADMIN` / `manage_projects`) | Creates project `{ name, description?, environmentDefaults?, metadata? }` (`metadata`: `ownerTeam`, `stack`, `region`, `criticality`, `repoUrl`) and initializes default environments (`development`, `quality`, `staging`, `production`) |
+| `GET` | `/api/v1/organizations/:tenantId/projects/:projectId` | Bearer (`VIEWER`) | Returns full project details, metadata, counts, and memberships |
+| `PATCH` | `/api/v1/organizations/:tenantId/projects/:projectId` | Bearer (`ADMIN` / `manage_projects`) | Renames/updates project name, description, `environmentDefaults`, or `metadata` |
+| `DELETE` | `/api/v1/organizations/:tenantId/projects/:projectId` | Bearer (`ADMIN` / `manage_projects`) | Deletes project and cascades its secrets, environments, folders, and shares |
+| `GET` | `/api/v1/organizations/:tenantId/projects/:projectId/members` | Bearer (`VIEWER`) | Lists members assigned directly to the project |
+| `POST` | `/api/v1/organizations/:tenantId/projects/:projectId/members` | Bearer (`ADMIN` / `manage_projects`) | Assigns `{ email, role: 'ADMIN' \| 'EDITOR' \| 'VIEWER' }` on the project |
+| `PATCH` | `/api/v1/organizations/:tenantId/projects/:projectId/members/:userId` | Bearer (`ADMIN` / `manage_projects`) | Updates member's per-project role |
+| `DELETE` | `/api/v1/organizations/:tenantId/projects/:projectId/members/:userId` | Bearer (`ADMIN` / `manage_projects`) | Removes member from the project |
+
+---
+
+## 🔐 5. Vault Explorer: Environments, Folders, Credentials & Versioning (`/api/v1/vault`)
+
+### Tools & Summary Matrix
+
+| Method | Path | Auth / Scope | Description |
+| :--- | :--- | :--- | :--- |
+| `POST` | `/api/v1/vault/tools/generate-ssh` | Bearer | Generates an ephemeral Ed25519 SSH keypair (`{ algorithm, publicKey, privateKey }`) in RAM |
+| `GET` | `/api/v1/vault/:projectId/summary` | Bearer (`VIEWER`) | Returns project environments, nested folders, and credential counts by environment and type |
+| `GET` | `/api/v1/vault/:projectId/diff` | Bearer (`VIEWER`) | Returns side-by-side credential & version drift matrix across environments (`?envs=development,quality,staging,production`) |
+
+### Environment Manager
+
+| Method | Path | Auth / Scope | Description |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/api/v1/vault/:projectId/environments` | Bearer (`VIEWER`) | Lists all `VaultEnvironment` records with icon, color, protection flag, metadata, secret/folder counts |
+| `POST` | `/api/v1/vault/:projectId/environments` | Bearer (`EDITOR`) | Creates environment `{ name, slug?, description?, icon?, color?, isProtected?, metadata? }` |
+| `GET` | `/api/v1/vault/:projectId/environments/:environment/details` | Bearer (`VIEWER`) | Returns detailed metadata (`region`, `cluster`, `url`, `ownerTeam`), folder count, and credential count |
+| `PATCH` | `/api/v1/vault/:projectId/environments/:environment` | Bearer (`EDITOR`) | Edits/renames environment (`name`, `newSlug`, `description`, `icon`, `color`, `isProtected`, `metadata`) and cascades slug renames across secrets, folders, and folder shares |
+| `DELETE` | `/api/v1/vault/:projectId/environments/:environment` | Bearer (`ADMIN`) | Deletes environment (requires `{ confirmProtected: true }` or unlocking if `isProtected`) |
+
+### Nested Folder Manager (e.g. `server-9/db/read-only`)
+
+| Method | Path | Auth / Scope | Description |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/api/v1/vault/:projectId/environments/:environment/folders` | Bearer (`VIEWER`) | Lists folders and subfolders with credential counts and active folder share counts |
+| `GET` | `/api/v1/vault/:projectId/environments/:environment/folders/details?path=<path>` | Bearer (`VIEWER`) | Inspects folder metadata (`serverHost`, `serviceType`, `ownerTeam`, `notes`) and counts |
+| `POST` | `/api/v1/vault/:projectId/environments/:environment/folders` | Bearer (`EDITOR`) | Creates folder/subfolder path `{ path, description?, metadata? }` |
+| `PATCH` | `/api/v1/vault/:projectId/environments/:environment/folders` | Bearer (`EDITOR`) | Renames/moves folder `{ path, newPath?, description?, metadata? }` and cascades to child subfolders, secrets, and folder shares |
+| `DELETE` | `/api/v1/vault/:projectId/environments/:environment/folders?path=<path>&mode=unlink\|purge` | Bearer (`ADMIN`) | Deletes folder either by unlinking credentials to root (`unlink`) or soft-deleting contained credentials (`purge`) |
+
+### Encrypted Credentials CRUD & Bulk `.env` Import
+
+| Method | Path | Auth / Rate Limit | Description |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/api/v1/vault/:projectId/environments/:environment/secrets` | Bearer (`VIEWER`, 120/60s) | Lists credential metadata (optional `?folderPath=`). **Never returns encrypted blobs or plaintext** |
+| `POST` | `/api/v1/vault/:projectId/environments/:environment/secrets` | Bearer (`EDITOR`, 30/60s) | Encrypts credential in RAM with unique AES-256-GCM DEK (`{ name, credentialType, folderPath?, description?, value?, payload?, metadata? }`) and creates `v1` (`isActive: true`) |
+| `POST` | `/api/v1/vault/:projectId/environments/:environment/import` | Bearer (`EDITOR`, 20/60s) | Bulk imports parsed `.env` key=value entries (`entries[]`, up to 100 per batch) into optional `folderPath` |
+| `GET` | `/api/v1/vault/:projectId/secrets/:secretId/value` | Bearer (`VIEWER`, 60/60s) | Decrypts active credential value/payload in RAM (`?resolve=true` substitutes `${VAR}` placeholders) and logs `ACCESS_VALUE` audit event |
+| `PUT` | `/api/v1/vault/:projectId/secrets/:secretId` | Bearer (`EDITOR`, 30/60s) | Edits credential value/payload/location/description/note (`changeNote?`), creates next sequential `SecretVersion`, **activates it by default**, and logs `UPDATE` |
+| `DELETE` | `/api/v1/vault/:projectId/secrets/:secretId` | Bearer (`ADMIN` / `delete_secrets`, 30/60s) | Soft-deletes credential (`isDeleted=true`, renames slug cleanly to free namespace) and logs `DELETE` |
+
+### Credential Version History & Reactivation
+
+| Method | Path | Auth / Permission | Description |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/api/v1/vault/:projectId/secrets/:secretId/versions` | Bearer (`VIEWER`) | Lists all `SecretVersion` snapshots ordered newest-first with `version`, `isActive`, `changeNote`, author email, and timestamp |
+| `GET` | `/api/v1/vault/:projectId/secrets/:secretId/versions/:version/value` | Bearer (`VIEWER`) | Decrypts any historical version snapshot in RAM for inspection (audit logged) |
+| `POST` | `/api/v1/vault/:projectId/secrets/:secretId/versions/:version/activate` | Bearer (`EDITOR`) | Reactivates an older version (`Secret.version = targetVersion`, updates active DEK cipher & `isActive` flags, logs `VERSION_ACTIVATE`) |
+| `POST` | `/api/v1/vault/:projectId/secrets/:secretId/versions/:version/rollback` | Bearer (`EDITOR`) | Alias for version reactivation (`/activate`) |
+
+---
+
+## 🔗 6. Micro-Level Sharing, Folder Sharing & Burn-After-Reading Links
+
+### Granting & Managing Shares (`/api/v1/vault/:projectId`)
+
+| Method | Path | Auth / Rate Limit | Description |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/api/v1/vault/:projectId/secrets/:secretId/shares` | Bearer (`VIEWER`) | Lists micro-shares granted for a specific credential |
+| `POST` | `/api/v1/vault/:projectId/secrets/:secretId/shares` | Bearer (`EDITOR` + `share_secrets`, 30/60s) | Shares single credential with user `{ email, permission: 'READ' \| 'WRITE', expiresAt, note? }` without exposing org/project |
+| `POST` | `/api/v1/vault/:projectId/folders/shares` | Bearer (`EDITOR` + `share_secrets`, 20/60s) | Grants time-bound folder share `{ environment, folderPath, email, permission, expiresAt, note? }` |
+| `GET` | `/api/v1/vault/:projectId/secrets/:secretId/external-links` | Bearer (`VIEWER`) | Lists active/revoked external burn-after-reading links for a credential |
+| `POST` | `/api/v1/vault/:projectId/secrets/:secretId/external-links` | Bearer (`EDITOR` + `share_secrets`, 20/60s) | Creates one-time/view-capped public link `{ maxViews, expiresAt, pin?, note? }` (PIN hashed via bcrypt) |
+
+### Recipient & Org Share Endpoints (`/api/v1/shares`)
+
+| Method | Path | Auth / Rate Limit | Description |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/api/v1/shares/received` | Bearer (any authenticated user) | Lists active, unexpired individual credentials shared with caller (no org/project membership required) |
+| `GET` | `/api/v1/shares/received/:shareId/value` | Bearer (60/60s) | Decrypts shared credential value (`lastAccessedAt` updated, audit logged `SHARE_ACCESS`) |
+| `PUT` | `/api/v1/shares/received/:shareId/value` | Bearer (30/60s) | Updates shared credential value if share permission is `WRITE` (creates new active version, audit logged `SHARE_UPDATE`) |
+| `GET` | `/api/v1/shares/folders/received` | Bearer | Lists active folder shares granted to caller along with contained credential metadata |
+| `GET` | `/api/v1/shares/folders/received/:folderShareId/secrets/:secretId/value` | Bearer (60/60s) | Decrypts a credential inside a shared folder (audit logged `FOLDER_SHARE_ACCESS`) |
+| `GET` | `/api/v1/shares/granted` | Bearer (`ADMIN` / `share_secrets`) | Lists micro-shares granted in active organization |
+| `GET` | `/api/v1/shares/folders/granted` | Bearer (`ADMIN` / `share_secrets`) | Lists folder shares granted in active organization |
+| `DELETE` | `/api/v1/shares/:shareId` | Bearer (`ADMIN` / `share_secrets`) | Revokes individual micro-share |
+| `DELETE` | `/api/v1/shares/folders/:folderShareId` | Bearer (`ADMIN` / `share_secrets`) | Revokes folder share |
+| `DELETE` | `/api/v1/shares/external/:linkId` | Bearer (`ADMIN` / `share_secrets`) | Revokes external burn-after-reading share link |
+
+### Public External Burn-After-Reading Drops (`/api/v1/public`)
+
+| Method | Path | Auth / Rate Limit | Description |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/api/v1/public/share/:token` | Public (30/60s) | Returns share metadata (`credentialName`, `requiresPin`, `remainingViews`, `maxViews`, `expiresAt`) without revealing secret |
+| `POST` | `/api/v1/public/share/:token/reveal` | Public (15/60s) | Validates optional `{ pin }`, atomically decrements remaining views (`remainingViews`), decrypts value once, and logs `EXTERNAL_LINK_ACCESS` |
+
+---
+
+## 📜 7. Tamper-Evident Audit Trail, JIT Access & Webhooks (`/api/v1/organizations/:tenantId`)
+
+### Audit Logs & Cryptographic Verification
+
+| Method | Path | Auth / Permission | Description |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/api/v1/organizations/:tenantId/audit` | Bearer (`AUDITOR` / `read_audit`) | Queries audit logs (`?limit=150&projectId=&action=&actorType=&resourceType=&from=&to=`) with `hmacHash`, `metadata`, `actorEmail`, and `chainStatus` |
+| `GET` | `/api/v1/organizations/:tenantId/audit/verify` | Bearer (`AUDITOR` / `verify_audit`) | Recomputes canonical SHA-256 HMAC chain from genesis entry to validate zero tampering (`{ valid, totalChecked, brokenAtId?, verifiedAt }`) |
+| `GET` | `/api/v1/organizations/:tenantId/audit/export` | Bearer (`AUDITOR` / `verify_audit`) | Downloads filtered audit logs as `.csv` or `.json` (`?format=csv\|json`) |
+
+### Just-In-Time (JIT) Access Requests
+
+| Method | Path | Auth / Permission | Description |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/api/v1/organizations/:tenantId/access-requests` | Bearer (`VIEWER`) | Lists JIT elevation requests in the organization |
+| `POST` | `/api/v1/organizations/:tenantId/projects/:projectId/access-requests` | Bearer (`VIEWER`) | Requests temporary project role `{ requestedRole, durationHours, reason }` |
+| `POST` | `/api/v1/organizations/:tenantId/access-requests/:requestId/review` | Bearer (`ADMIN` / `invite_users`) | Approves or denies request `{ decision: 'APPROVED' \| 'DENIED' }` |
+
+### Security Webhooks
+
+| Method | Path | Auth / Permission | Description |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/api/v1/organizations/:tenantId/webhooks` | Bearer (`ADMIN` / `manage_webhooks`) | Lists configured HMAC-signed SIEM / Slack webhook endpoints |
+| `POST` | `/api/v1/organizations/:tenantId/webhooks` | Bearer (`ADMIN` / `manage_webhooks`) | Creates webhook `{ name, url, events[] }` with SSRF validation and returns one-time `signingSecret` |
+| `POST` | `/api/v1/organizations/:tenantId/webhooks/:webhookId/ping` | Bearer (`ADMIN` / `manage_webhooks`) | Sends signed test payload and reports HTTP response status |
+| `DELETE` | `/api/v1/organizations/:tenantId/webhooks/:webhookId` | Bearer (`ADMIN` / `manage_webhooks`) | Deletes webhook endpoint |
+
+---
+
+## 🤖 8. Machine Identities & Runtime Secret Injection
+
+### Machine Identity Passports (`/api/v1/identities`)
+
+| Method | Path | Auth / Rate Limit | Description |
+| :--- | :--- | :--- | :--- |
+| `POST` | `/api/v1/identities/:tenantId/passports` | Bearer (`ADMIN` / `manage_identities`, 5/60s) | Provisions `{ name, scopes[], expiresAt? }` and returns raw `bv_...` token **ONCE** |
+| `GET` | `/api/v1/identities/:tenantId/passports` | Bearer (`ADMIN` / `manage_identities`) | Lists active/revoked Machine Identities and scopes |
+| `GET` | `/api/v1/identities/:tenantId/passports/:identityId` | Bearer (`ADMIN` / `manage_identities`) | Fetches single Machine Identity metadata |
+| `DELETE` | `/api/v1/identities/:tenantId/passports/:identityId` | Bearer (`ADMIN` / `manage_identities`) | Instant kill-switch revoking passport |
+
+### Runtime Secret Endpoints (`/api/v1/projects` & `/api/v1/secrets`)
+
+Used by `scripts/iv-run.sh` (`X-Passport-Token`) and SDKs:
+
+| Method | Path | Auth / Scope | Description |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/api/v1/projects/:projectId/environments/:environment/secrets` | Bearer / Passport (`VIEWER`, 120/60s) | Lists secret names in target project & environment |
+| `GET` | `/api/v1/projects/:projectId/environments/:environment/secrets/:secretName/value` | Bearer / Passport (`read` scope, 60/60s) | Decrypts value directly into caller process RAM (`Cache-Control: no-store`) |
+| `POST` | `/api/v1/projects/:projectId/environments/:environment/secrets` | Bearer (`ADMIN`, 10/60s) | Creates secret via project route |
+| `PUT` | `/api/v1/projects/:projectId/environments/:environment/secrets/:secretName/rotate` | Bearer (`ADMIN`, 30/60s) | Rotates secret DEK or value and increments active version |
+| `DELETE` | `/api/v1/projects/:projectId/environments/:environment/secrets/:secretName` | Bearer (`ADMIN`, 30/60s) | Soft-deletes secret |
+| `GET` | `/api/v1/secrets/:tenantId/envs/:environment/secrets` | Bearer (`VIEWER`, 120/60s) | Legacy tenant-scoped list |
+| `GET` | `/api/v1/secrets/:tenantId/envs/:environment/secrets/:secretName/value` | Bearer / Passport (`read` scope, 60/60s) | Legacy tenant-scoped plaintext retrieval |
+
+---
+
+## ⚙️ 9. System Settings Engine & Telemetry (`/api/v1/system-settings`)
+
+All runtime flags below live in PostgreSQL (`system_setting` table) and **hot-reload immediately in RAM** with zero container restarts:
+
+| Method | Path | Auth / Permission | Description |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/api/v1/system-settings/public` | Public | Returns non-sensitive runtime flags (`ENABLE_SWAGGER`, `APP_NAME`, `ALLOW_PASSWORD_LOGIN`, `CLIPBOARD_CLEAR_SECONDS`) |
+| `GET` | `/api/v1/system-settings/info` | Bearer | Returns live API diagnostics (version, Node version, uptime, RSS/heap), PostgreSQL 18 engine & latency + table counts, Redis ping latency, and security posture |
+| `GET` | `/api/v1/system-settings` | Bearer (`ADMIN` / `manage_system_settings`) | Lists all 18 `system_setting` rows grouped by `general`, `swagger`, `smtp`, `security` (secrets masked) |
+| `PUT` | `/api/v1/system-settings` | Bearer (`ADMIN` / `manage_system_settings`, 30/60s) | Saves `{ settings: { KEY: value } }` to PostgreSQL (encrypting secrets like `SMTP_PASS` with AES-256-GCM) and hot-reloads RAM |
+| `POST` | `/api/v1/system-settings/:key/reveal` | Bearer (`ADMIN` / `manage_system_settings`, 20/60s) | Decrypts and reveals an encrypted system setting (audit logged `SYSTEM_SETTING_REVEAL`) |
+| `POST` | `/api/v1/system-settings/test-smtp` | Bearer (`ADMIN` / `manage_system_settings`) | Tests live Nodemailer SMTP settings and optionally dispatches a verification email `{ to? }` |
+
+### Managed `system_setting` Keys (18 Total)
+
+- **General (`general`):** `APP_NAME`, `APP_BASE_URL`, `CORS_ORIGINS`, `ENABLE_CONSOLE_LOG`, `LOG_LEVEL`
+- **Swagger (`swagger`):** `ENABLE_SWAGGER`
+- **SMTP (`smtp`):** `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS` *(encrypted)*, `SMTP_FROM`, `OTP_CONSOLE_FALLBACK`
+- **Security (`security`):** `ALLOW_PASSWORD_LOGIN`, `OTP_EXPIRY_MINUTES`, `CLIPBOARD_CLEAR_SECONDS`, `AUDIT_RETENTION_DAYS`, `MAX_EXTERNAL_SHARE_HOURS`

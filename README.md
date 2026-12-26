@@ -1,147 +1,188 @@
-# Infra Vault
+# 🛡️ Infra Vault
 
 <div align="center">
-  <strong>Self-Hosted Infrastructure &amp; DevOps Secrets Control Plane</strong>
+  <strong>Zero-Trust Infrastructure &amp; DevOps Secrets Control Plane</strong>
+  <br />
+  <a href="https://github.com/meibraransari/infra-vault">github.com/meibraransari/infra-vault</a>
   <br /><br />
   <img src="https://img.shields.io/badge/TypeScript-5.3-3178C6" alt="TypeScript" />
   <img src="https://img.shields.io/badge/Next.js-16-000000" alt="Next.js" />
   <img src="https://img.shields.io/badge/PostgreSQL-18-336791" alt="PostgreSQL 18" />
-  <img src="https://img.shields.io/badge/Redis-7-DC382D" alt="Redis 7" />
+  <img src="https://img.shields.io/badge/Redis-8.12-DC382D" alt="Redis 8.12" />
   <img src="https://img.shields.io/badge/Encryption-AES--256--GCM-10B981" alt="AES-256-GCM" />
 </div>
 
 ---
 
-## Overview
+## ✨ Overview
 
-**Infra Vault** ([`github.com/meibraransari/infra-vault`](https://github.com/meibraransari/infra-vault)) is a self-hosted, zero-trust infrastructure secrets management platform designed for DevOps, SRE, and multi-client engineering teams. Built with TypeScript, Express, Prisma ORM, PostgreSQL 18, Redis 7, and Next.js, it unifies hierarchical secret storage, micro-level time-bound sharing, custom RBAC roles, tamper-evident HMAC audit chains, and zero-restart runtime configuration in a single Docker Compose stack with out-of-the-box LAN IP support.
+**Infra Vault** is a self-hosted, enterprise-grade infrastructure secrets platform engineered for DevOps, SRE, Platform Engineering, and multi-client teams. Built with **TypeScript, Express, Prisma ORM, PostgreSQL 18, Redis 8, and Next.js 16**, it combines envelope-encrypted credential storage, nested server folders, true credential versioning, micro-level time-bound sharing, customizable RBAC roles, tamper-evident HMAC audit chains, and zero-restart runtime configuration in a clean Docker Compose deployment with automatic LAN IP support.
 
----
-
-## Complete Feature Set
-
-### 1. Multi-Organization, Project & Environment Hierarchy
-- **Hierarchy:** `Organization → Project → Environment (dev / preview / prod / custom) → Folder Path (e.g. server-9/db) → Typed Credentials`.
-- **Single-Line Switcher & Organization Directory (`/workspace`):** Single-line top dropdowns for Organization and Project switching paired with a full directory listing all organizations.
-- **Organization & Project Lifecycle (`/projects`):** View full project/org metadata (Owner Team, Stack, Region, Criticality, Repo URL, Secret/Share counts, Assigned Members), rename, edit, delete, and customize Organization icons or upload custom organization logos/images.
-
-### 2. Typed Infrastructure Credentials & Vault Tools (`/vault`)
-- **16 Typed Infrastructure Templates:** Environment Variables (multi-row key=value batch builder), SSH Keypairs, Passwords, API Keys, AWS IAM, GCP Service Accounts, Azure Service Principals, PostgreSQL, MySQL, MongoDB, Redis, Grafana, Kubernetes Tokens/Kubeconfig, Container Registries, TLS Certificates, OAuth Secrets, and Generic Blobs.
-- **AES-256-GCM Envelope Encryption:** Every credential gets a unique Data Encryption Key (DEK) wrapped by the master KEK; plaintext values exist only in RAM during requests.
-- **Ed25519 SSH Keypair Generator:** Generate ephemeral Ed25519 SSH keys server-side (`POST /api/v1/vault/tools/generate-ssh`).
-- **Strong Secret Generator & Visibility Controls:** Client-side CSPRNG generator (`crypto.getRandomValues`), inline Show/Hide eye toggles, 30-second clipboard auto-clear, and 1-click DB/CLI connection snippets (`psql`, `ssh`, `export`).
-- **Dynamic Variable Reference Resolution:** Resolve `${KEY}` placeholders cleanly (`?resolve=true`) within an environment.
-- **Environment Diff Matrix:** Side-by-side comparison grid across `dev`, `preview`, and `prod` showing missing keys and version drift.
-- **Credential Version History & Rollback:** Every create/update/rotate snapshots into `SecretVersion` with 1-click rollback to any prior version.
-- **Resizable 3-Line Description Field & Command Palette:** `Ctrl+K` / `Cmd+K` global quick switcher for routes, organizations, projects, and secrets.
-
-### 3. Micro-Level, Folder & Burn-After-Reading Sharing (`/shares`, `/share/[token]`)
-- **Micro-Level Credential Sharing:** Share a single credential (`Org A → Project C → prod → server-9/db → readonly-user`) with another user using exact `READ` or `WRITE` permission and an ISO expiry timestamp — recipients see **only** shared items without inheriting org or project membership.
-- **Folder-Level Micro-Sharing:** Grant time-bound access to an entire environment folder (e.g. `server-9/db`) with automatic shared badges.
-- **Burn-After-Reading External Share Links:** Generate public time-limited vendor links (`/share/[token]`) with atomic view counters (`maxViews`) and optional PIN protection (`bcrypt`).
-
-### 4. Access Control, Role Manager & Just-In-Time (JIT) Governance (`/access`)
-- **Built-In Hierarchy + Custom Role Manager (`custom_role` table):**
-  - Built-in roles: `OWNER`, `ADMIN`, `AUDITOR`, `USER`, plus per-project `ADMIN`, `EDITOR`, `VIEWER`.
-  - **Custom Roles:** Create, edit, and delete custom roles (e.g. *DevOps Lead*, *SRE On-Call*) with 15 granular permissions (`access_all_projects`, `manage_projects`, `read_secrets`, `manage_secrets`, `rotate_secrets`, `delete_secrets`, `share_secrets`, `read_audit`, `verify_audit`, `manage_identities`, `invite_users`, `manage_roles`, `manage_webhooks`, `manage_tenant`, `manage_system_settings`).
-  - **Live DB Session & Permission Enforcement:** Every JWT request validates user existence, org membership, and live role/custom permissions against PostgreSQL so role edits, removals, or DB resets take effect immediately (`401`/`403`) with zero stale ghost sessions.
-- **Admin Password Provisioning & Reset:** Enforce `mustChangePassword` on newly provisioned or admin-reset accounts, plus operator password rotation and 8 backup recovery codes.
-- **Just-In-Time (JIT) Access Requests:** Project members can request temporary elevated roles (`4h`, `8h`, etc.) with Admin/Owner approval/denial.
-- **Machine Identity Passports & Memory-Only CLI (`scripts/iv-run.sh`):** One-time `X-Passport-Token` machine auth with environment:action scopes (`prod:read`) and memory-only process injection without writing `.env` files to disk.
-
-### 5. Immutable Audit Chain, Webhooks & System Settings Engine (`/audit`, `/settings`, `/system-info`)
-- **Tamper-Evident HMAC Audit Chain:** Canonical JSONB-serialized HMAC-SHA256 hash chain across every read, create, update, rollback, share, reveal, role change, org/project action, and setting change — plus **Verify HMAC Chain** and **CSV/JSON Export**.
-- **HMAC-Signed Security Webhooks:** Dispatch security/audit events to Slack or SIEM endpoints with SSRF protection and test ping.
-- **Database-Backed System Settings Engine (`system_setting` table):** Card-wise settings interface with **Zero-Restart Hot Reload** for Swagger UI (`ENABLE_SWAGGER` toggle at `/api-docs` & `/docs`), Nodemailer SMTP relay + encrypted `SMTP_PASS`, `OTP_CONSOLE_FALLBACK`, HTTP console logging, `LOG_LEVEL`, CORS origins, and auth/retention policies.
-- **System Info & Telemetry (`/system-info`):** Dedicated sidebar panel displaying live cluster health, API memory/uptime, PostgreSQL 18 ping & record counts, Redis ping, Active Workspace info, and copyable `scripts/iv-run.sh` command.
+> 📘 **Looking for endpoint specs, schemas, and headers?** See the dedicated [**API Reference (`API_REFERENCE.md`)**](./API_REFERENCE.md).
 
 ---
 
-## Tool Comparison: Infra Vault vs. Popular Alternatives
+## 🚀 Complete Feature Highlights
 
-| Capability | Infra Vault | Infisical | Vaultwarden (Bitwarden) | HashiCorp Vault | Doppler |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **Deployment Model** | Self-hosted Docker Compose (PostgreSQL 18 + Redis) | Self-hosted Docker / SaaS | Self-hosted Rust binary / Docker | Self-hosted binary / Cluster / HCP | Cloud SaaS only |
-| **Billing / Licensing Required** | **None (100% open & unrestricted)** | Enterprise features gated by paid license | Free self-hosted | Enterprise namespaces/HSM gated | Per-seat SaaS pricing |
-| **Hierarchy** | `Org → Project → Env → Folder → Typed Secret` | `Org → Project → Env → Folder → Secret` | `Org → Collection → Vault Item` | Mounts + KV paths | `Workplace → Project → Config` |
-| **16 Typed Infra Forms (SSH, AWS, GCP, PG, K8s, etc.)** | Built-in rich templates + Ed25519 SSH keygen | Generic key/value (+ integrations) | Login/Card/Note/Identity/SSH | Generic KV (separate secret engines) | Key/Value + `.env` |
-| **Micro-Level Single Secret & Folder Share w/ Expiry** | **Yes** (`READ`/`WRITE` + exact ISO expiry, zero org bleed) | Limited (Project/Env scoped or link share) | Collection-based or Bitwarden Send | Policy + TTL tokens | Environment access only |
-| **Burn-After-Reading External Links w/ PIN** | **Yes** (`maxViews` + PIN + atomic burn) | Secret sharing links | Bitwarden Send | Cubbyhole wrapping tokens | Limited share links |
-| **Custom Granular RBAC Roles** | **Yes** (`custom_role` table, live hot enforcement) | Paid tier for custom roles | Fixed org roles | HCL Policies (CLI/config) | Paid tier for custom roles |
-| **PostgreSQL `system_setting` Zero-Restart UI** | **Yes** (live Swagger toggle, SMTP, logs, auth rules) | Restart needed for most env vars | Admin panel + env restart | Config HCL reload/restart | SaaS dashboard |
-| **HMAC-Chained Tamper-Evident Audit Verifier** | **Yes** + CSV/JSON Export + Signed Webhooks | Audit logs (UI/Enterprise) | Basic org event logs | File/Syslog audit devices | Paid tier audit logs |
-| **Memory-Only Process Injection CLI** | **Yes** (`scripts/iv-run.sh` + Machine Passports) | `infisical run` | Bitwarden CLI `bw` | `vault kv` / Vault Agent | `doppler run` |
-| **Built-in Live System Info & LAN Auto-Discovery** | **Yes** (`/system-info` + `start-lan.sh` auto-CORS) | Health endpoint only | Admin diagnostics | `vault status` | SaaS status page |
+### 🏢 1. Multi-Organization, Project, Environment & Nested Folder Hierarchy
+- **Clean 5-Layer Infrastructure Tree:**  
+  `Organization (e.g. Organization A) → Project (e.g. Project A) → Environment (Development, Quality, Staging, Production, or Custom) → Nested Server Folders (e.g. server-9/db/readonly) → Typed Credentials`
+- **🧭 Single-Line Workspace Bar & Directory (`/workspace`):** Single-line top-bar Organization & Project dropdown switchers plus a visual directory listing all accessible organizations and projects.
+- **🏢 Organization & Project Lifecycle (`/projects`):** View full organization & project metadata (`ownerTeam`, `stack`, `region`, `criticality`, `repoUrl`, member/credential/share counters), rename, edit, delete, and customize Organization emoji icons or upload custom image logos (`OrgAvatar`).
+- **🌿 Environment Manager (`/vault`):** Manage `Development`, `Quality`, `Staging`, `Production` defaults plus unlimited custom environments with custom **icons/emojis, color tags, protection locks**, region/cluster metadata, cascading slug renames, and deletion guards.
+- **📂 Linux/Windows-Style Nested Folders (`/vault`):** Create arbitrary folder depths (`server-9`, `server-9/db`, `server-9/db/replica`), inspect server metadata (`serverHost`, `serviceType`, `ownerTeam`, `notes`), rename/move paths across secrets & shares, and collapse/expand tree branches cleanly.
+
+### 🔐 2. 35 Typed Infrastructure Credentials & Vault Explorer (`/vault`)
+- **Top-to-Bottom Enterprise Layout:** Full-width **Infrastructure Tree** card on top (with collapsible toggle and horizontal environment grid) paired with an uncrowded full-width **Credentials** workspace below so badges (`ENV VAR`) and actions (`Reveal`, `Edit`, `History`, `Share`, `Delete`) remain crisp and accessible.
+- **🗂️ 35 Supported Credential Templates (with thick visible category picker & scrollbar):**
+  - **☁️ Cloud:** AWS IAM, Google Cloud (GCP), Microsoft Azure, Cloudflare DNS/Workers, DigitalOcean, HashiCorp Vault / KMS
+  - **🗄️ Database & Storage:** PostgreSQL, MySQL / MariaDB, MongoDB, Redis, SQL Server, Oracle DB, Elasticsearch / OpenSearch, Apache Kafka, RabbitMQ, MinIO / S3
+  - **⚙️ DevOps & Infra:** Grafana, Kubernetes Cluster/Kubeconfig, Container Registry, TLS/SSL Cert, GitHub PAT/App, GitLab Token/Runner, Terraform Cloud/State, Jenkins/CI, Generic Infra Secret
+  - **🔑 Access & Network:** SSH / Server Keypair, Login / Password, VPN / WireGuard Tunnel, Network Device / SNMPv3
+  - **🧩 Application:** Environment Variable (multi-row `KEY=VALUE` batch editor with inline **Import `.env`** & **Export `.env`**), API Key / Token, SMTP Mail Relay, Slack / Webhook, OAuth 2.0 / OIDC, Software License
+- **🛡️ AES-256-GCM Envelope Encryption:** Every credential is encrypted in RAM with a unique Data Encryption Key (DEK) wrapped by the server Master KEK (`ENCRYPTION_MASTER_KEY`). Plaintext never touches disk or logs.
+- **🔄 True Credential Versioning & Reactivation:**
+  - Every credential edit creates a new sequential version (`v1 → v2 → v3`) with an optional **Version Change Note** and activates it by default.
+  - Open **History** (or click the active `vN Active` badge) to **Inspect** any historical version's decrypted payload in RAM or **Reactivate** any older version with one click (`v1` becomes active without creating duplicate snapshots; subsequent edits safely advance to the next unused version).
+- **🔑 Built-In Security Productivity Tools:**
+  - Server-side **Ed25519 SSH Keypair Generator** (`POST /api/v1/vault/tools/generate-ssh`)
+  - Client-side CSPRNG strong password/secret generator (`🎲`) & Show/Hide (`👁️`) toggles
+  - **30-second clipboard auto-clear** + copyable `psql` / `ssh` / `export` runtime snippets
+  - **Dynamic `${KEY}` Reference Resolution** (`?resolve=true`) & **Environment Diff Matrix** (`Compare Envs`)
+  - **Resizable 3-line Description field** & global **`Ctrl+K` / `Cmd+K` Quick Jump Command Palette**
+
+### 🔗 3. Micro-Level User, Folder & Burn-After-Reading Sharing (`/shares`, `/share/[token]`)
+- **🎯 Micro-Level Credential Sharing:** Share a single credential (`Organization A → Project A → Production → server-9/db → readonly-user`) with another user with exact `READ` or `WRITE` permission and an ISO expiry timestamp — recipients see **only** shared items with clear shared indicators, with zero accidental org or project privilege escalation.
+- **📂 Folder-Level Micro-Sharing:** Grant time-bound `READ` or `WRITE` access to all credentials inside a specific environment folder path.
+- **🔥 Burn-After-Reading External Share Links (`/share/[token]`):** Generate public time-limited vendor drop links with atomic view counters (`maxViews`) and optional bcrypt-hashed **PIN protection**.
+
+### 🛡️ 4. Role Manager (Built-In + Custom), JIT Access & Machine Passports (`/access`)
+- **🏛️ Built-In Organization Roles (`OWNER`, `ADMIN`, `AUDITOR`, `USER`) — View, Edit & Reset:**
+  - Inspect full 15-permission matrices via **View**, customize role display name, color, description, and granted permissions per organization via **Edit** (`builtin_role_override` table), or **Reset to System Default** cleanly (with `OWNER` core governance protection against accidental lockout).
+- **🎭 Custom Role Manager (`custom_role` table):** Create, edit, and delete bespoke RBAC roles (e.g. *DevOps Lead*, *SRE On-Call*) across 15 granular permission keys.
+- **⚡ Live PostgreSQL Session & Permission Validation:** Every authenticated request verifies user existence, organization membership, `BuiltinRoleOverride`, and `CustomRole` directly against PostgreSQL so role updates, revocations, or DB resets take effect immediately with zero stale ghost sessions.
+- **🙋 Just-In-Time (JIT) Elevation Requests:** Request time-boxed elevated project roles (`ADMIN`, `EDITOR`, `VIEWER`) with ticket justification and Owner/Admin review.
+- **🔑 Machine Identity Passports & Zero-Disk CLI (`/runtime-cli`, `scripts/iv-run.sh`):** Provision one-time `bv_...` tokens scoped by `<env>:<action>` (e.g. `production:read`) and inject secrets directly into child process RAM without writing `.env` files to disk.
+- **👤 Admin User Provisioning & Recovery:** Pre-provision users with temporary passwords (`mustChangePassword` enforcement), reset member passwords, and download 8 emergency recovery codes as `.txt` (`infravault-recovery-codes.txt`) during first-run setup.
+
+### 📜 5. Expandable Audit Trail, System Settings Engine & Telemetry (`/audit`, `/settings`, `/system-info`)
+- **📜 Expandable Security Audit Trail (`/audit`):** Immutable HMAC-SHA256 chained log of every read, write, edit, version activation, share, login, JIT action, role change, and settings update. Click any row (`Inspect`) to expand an inline forensic drawer showing **Event ID**, **Local & UTC timestamps**, **Actor details**, **Resource & Project scope**, **HMAC-SHA256 signature**, **structured Metadata cards**, and raw JSON copy, alongside **Verify HMAC Chain** and **CSV/JSON Export**.
+- **🔔 HMAC-Signed Security Webhooks:** Dispatch security events to Slack/SIEM endpoints with SSRF validation and live test pings.
+- **⚙️ Database-Backed System Settings Engine (`/settings`, `system_setting` table):** Card-wise control plane with **Zero-Restart Hot Reload**:
+  - Toggle **Swagger OpenAPI UI** (`ENABLE_SWAGGER` at `/api-docs` & `/docs`) live
+  - Configure **Nodemailer SMTP** relay + encrypted `SMTP_PASS` + **OTP Console Log Fallback** (`OTP_CONSOLE_FALLBACK` & `.env` `PRINT_OTP_IN_LOG=true`) + live **Verify SMTP** button
+  - Configure `APP_BASE_URL`, `CORS_ORIGINS`, `ENABLE_CONSOLE_LOG`, `LOG_LEVEL`, `ALLOW_PASSWORD_LOGIN`, `OTP_EXPIRY_MINUTES`, `CLIPBOARD_CLEAR_SECONDS`, `AUDIT_RETENTION_DAYS`, `MAX_EXTERNAL_SHARE_HOURS`
+- **🖥️ Live System Info & Telemetry (`/system-info`):** Displays overall cluster status, API version/uptime/memory, PostgreSQL 18 version/ping & live table counts, Redis 8 latency, and encryption/auth subsystem health.
+- **🔗 Consistent Navigation & Branding:** Collapsible/expandable left rail, top-right **GitHub repository link** across both pre-login (`/`, `/login`, `/docs`, `/share/[token]`) and authenticated views, and first-run lock on public registration.
 
 ---
 
-## Architecture
+## 🆚 Comparison: Infra Vault vs. Popular Alternatives
+
+| Capability | 🛡️ Infra Vault | Infisical | Vaultwarden (Bitwarden) | HashiCorp Vault | Doppler |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **Self-Hosted Stack** | Docker Compose (PG 18 + Redis 8) | Docker / SaaS | Rust binary / Docker | Binary / Cluster / HCP | Cloud SaaS only |
+| **Paid Tier / License Gates** | **None (100% open & unrestricted)** | Paid tiers for custom roles/audit | Free self-hosted | Enterprise HSM/namespaces gated | Per-seat SaaS pricing |
+| **Hierarchy Model** | `Org → Project → Env → Nested Folder → Secret` | `Org → Project → Env → Folder → Secret` | `Org → Collection → Vault Item` | Mounts + KV paths | `Workplace → Project → Config` |
+| **35 Typed Infra Forms + Ed25519 SSH Keygen** | **Yes (35 templates + batch `.env`)** | Generic KV (+ integrations) | Login/Card/Note/Identity/SSH | Separate secret engines | Key/Value + `.env` |
+| **True Credential Versioning + Old Reactivation** | **Yes (inspect & reactivate any `vN`)** | Version snapshots | Password history | KV v2 versions | Config logs |
+| **Micro-Level Single Secret & Folder Share w/ Expiry** | **Yes (`READ`/`WRITE` + exact expiry)** | Limited | Collection / Send | Policy + TTL tokens | Env-wide only |
+| **Burn-After-Reading External Drop w/ PIN** | **Yes (`maxViews` + bcrypt PIN)** | Secret sharing links | Bitwarden Send | Cubbyhole wrapping | Limited |
+| **Customizable Built-In & Custom RBAC Roles** | **Yes (`custom_role` + `builtin_role_override`)** | Paid tier for custom roles | Fixed org roles | HCL Policies | Paid tier |
+| **PostgreSQL Zero-Restart Settings Engine** | **Yes (`system_setting` hot reload)** | Env restart needed for most | Admin panel + restart | HCL reload/restart | SaaS UI |
+| **Expandable HMAC Audit Chain + Verifier** | **Yes + CSV/JSON Export + Webhooks** | Paid audit retention | Basic org events | File/Syslog audit | Paid audit logs |
+| **Memory-Only Process Injection CLI** | **Yes (`scripts/iv-run.sh`)** | `infisical run` | Bitwarden CLI `bw` | `vault kv` / Agent | `doppler run` |
+
+---
+
+## 🏗️ Architecture & Repository Structure
 
 ```
-Browser (Next.js :8082) / CLI (`scripts/iv-run.sh`)
+Browser (Next.js :8082) / Runtime CLI (scripts/iv-run.sh)
         │
-        ▼ HTTP/JSON + CORS + Helmet
+        ▼ HTTP/JSON + CORS + Helmet + Rate Limiters
 Express API (:8081)
-  ├── Authenticate Middleware (Live DB User/Membership/CustomRole + Passport Token)
-  ├── RBAC + Project Access Guard (Org Role + Custom Role Permissions + Project Role)
-  ├── Redis 7 Rate Limiter & Metadata Cache
+  ├── Authenticate Middleware (Live DB User / BuiltinRoleOverride / CustomRole + Passport)
+  ├── RBAC + Project Access Guard
+  ├── Redis 8 Rate Limiter & Metadata Cache
   ├── AES-256-GCM Envelope Encryption (Unique DEK per credential wrapped by Master KEK)
-  ├── SystemSettingsService (Hot-reloaded from PostgreSQL `system_setting` table)
-  └── PostgreSQL 18 (Organizations, Projects, Secrets, SecretVersion, CustomRole,
-                     CredentialShare, FolderShare, ExternalShareLink, AuditLog, SystemSetting)
+  ├── SystemSettingsService (Hot-reloaded from PostgreSQL `system_setting`)
+  └── PostgreSQL 18 (Prisma Migrations in apps/api/prisma/migrations/)
+```
+
+```text
+├── docker-compose.yml            # Full 4-service stack (frontend, api, postgres 18, redis 8.12)
+├── .env.example                  # Bootstrap environment template (ports 8081 / 8082)
+├── README.md                     # Project overview, features & setup guide
+├── API_REFERENCE.md              # Full REST API & Runtime CLI specification
+├── apps/
+│   ├── api/
+│   │   ├── Dockerfile            # API multi-stage production container (port 8081)
+│   │   ├── entrypoint.sh         # Runs `prisma migrate deploy` (with db push fallback) on boot
+│   │   ├── prisma/
+│   │   │   ├── schema.prisma     # PostgreSQL 18 Prisma schema
+│   │   │   └── migrations/       # Tracked SQL migrations for clean from-scratch installs
+│   │   └── src/                  # Express routes, controllers, services, middlewares, schemas
+│   └── frontend/
+│       ├── Dockerfile            # Next.js 16 standalone container (port 8082)
+│       └── src/                  # App Router pages, Vault Explorer, Role Manager, Audit, Settings
+└── scripts/
+    ├── start-lan.sh              # Auto-detects LAN IP, generates secrets, configures CORS & starts stack
+    ├── setup-dev.sh              # Local dev setup helper
+    ├── generate-secrets.sh       # Generates cryptographically strong DB/Redis/JWT/KEK values
+    └── iv-run.sh                 # Zero-disk memory-only secret injector CLI
 ```
 
 ---
 
-## Quick Start
+## ⚡ Quick Start
 
-### Prerequisites
-
+### 📋 Prerequisites
 - Docker & Docker Compose
-- Node.js 18+ (only if running API/frontend outside Docker)
+- Node.js 18+ *(only if running API/frontend directly outside Docker)*
 
-### Option 1: Automated LAN + Local Launch (Recommended)
-
-Auto-detects your host LAN IPv4 address, generates cryptographic secrets if missing, configures `CORS_ORIGINS` and `API_URL`, builds the containers, and waits for health checks:
+### 🌐 Option 1: Automated LAN + Local Launch (Recommended)
+Auto-detects your host LAN IPv4 address, generates cryptographic secrets if missing, configures `CORS_ORIGINS` and `API_URL`, builds the containers, runs Prisma migrations, and waits for all health checks:
 
 ```bash
 bash scripts/start-lan.sh
 ```
 
-### Option 2: Standard Docker Compose
+### 🐳 Option 2: Standard Docker Compose
 
 ```bash
 cp .env.example .env
-# Generate strong random secrets with `bash scripts/generate-secrets.sh` and set them in .env
+# Generate strong random secrets with `bash scripts/generate-secrets.sh` and update .env
 docker compose up -d --build
 ```
 
-### Service Endpoints
+### 🌍 Default Service Endpoints
 
 | Service | Local URL | LAN URL (example `192.168.1.11`) |
 | :--- | :--- | :--- |
-| **Web Console (Next.js)** | `http://localhost:8082` | `http://<LAN_IP>:8082` |
-| **Control Plane API** | `http://localhost:8081` | `http://<LAN_IP>:8081` |
-| **Swagger OpenAPI UI** | `http://localhost:8081/api-docs/` (or `/docs`) | `http://<LAN_IP>:8081/api-docs/` |
-| **Health Endpoint** | `http://localhost:8081/health` | `http://<LAN_IP>:8081/health` |
+| **🖥️ Web Console (Next.js)** | `http://localhost:8082` | `http://<LAN_IP>:8082` |
+| **⚡ Control Plane API** | `http://localhost:8081` | `http://<LAN_IP>:8081` |
+| **📘 Swagger OpenAPI UI** | `http://localhost:8081/api-docs/` *(or `/docs`)* | `http://<LAN_IP>:8081/api-docs/` |
+| **❤️ Health Endpoint** | `http://localhost:8081/health` | `http://<LAN_IP>:8081/health` |
 
-> **First-Run Setup:** Open the Web Console (`http://<LAN_IP>:8082`) to register the initial **Owner** account (public self-registration automatically locks once the first user is created).
+> 🔐 **First-Run Setup:** Open the Web Console (`http://<LAN_IP>:8082`) to register the initial **Owner** account (`Organization A` & `Project A` with `Development`, `Quality`, `Staging`, `Production` environments are provisioned automatically, and public registration locks after setup).
 
 ---
 
-## Environment Variables (`.env.example`)
+## 🔧 Environment Variables (`.env.example`)
 
-Only bootstrap infrastructure and cryptographic keys live in `.env`. Runtime application settings (Swagger UI on/off, SMTP email delivery, OTP console fallback, password login toggle, log level, and retention windows) are stored and managed live in PostgreSQL (`system_setting` table) under **Settings**.
+Only bootstrap infrastructure and cryptographic keys live in `.env`. Runtime application behavior (Swagger UI on/off, SMTP email delivery, OTP console fallback, password login toggle, log level, clipboard timer, and retention windows) is stored and managed live in PostgreSQL (`system_setting` table) under **⚙️ Settings**.
 
 | Variable | Required | Description |
-| :--- | :--- | :--- |
+| :--- | :---: | :--- |
 | `NODE_ENV` | Yes | Runtime mode (`production` / `development`) |
 | `API_PORT` | No | Exposed host API port (default `8081`) |
 | `FRONTEND_PORT` | No | Exposed host Frontend port (default `8082`) |
 | `API_URL` | Yes | Public API URL (`http://localhost:8081` or `http://<LAN_IP>:8081`) |
-| `NEXT_PUBLIC_API_URL` | No | Set to `auto` to resolve API host dynamically in browser |
-| `NEXT_PUBLIC_API_PORT` | No | API port used with `NEXT_PUBLIC_API_URL=auto` (default `8081`) |
-| `CORS_ORIGINS` | Yes | Comma-separated allowed origins (localhost + LAN IP origins) |
+| `NEXT_PUBLIC_API_URL` | No | Set to `auto` to resolve API hostname dynamically in browser |
+| `NEXT_PUBLIC_API_PORT` | No | API port paired with `NEXT_PUBLIC_API_URL=auto` (default `8081`) |
+| `CORS_ORIGINS` | Yes | Comma-separated allowed browser origins (localhost + LAN IP origins) |
+| `PRINT_OTP_IN_LOG` | No | Set `true` in dev to always log generated OTP codes to `api` container stdout |
 | `POSTGRES_DB` | Yes | PostgreSQL database name (`infravault`) |
 | `POSTGRES_USER` | Yes | PostgreSQL username (`postgres`) |
 | `POSTGRES_PASSWORD` | Yes | Strong PostgreSQL password (URL-safe hex recommended) |
@@ -150,20 +191,28 @@ Only bootstrap infrastructure and cryptographic keys live in `.env`. Runtime app
 | `REDIS_URL` | Yes | Redis URI (used by local dev tools) |
 | `JWT_SECRET` | Yes | 48+ byte random secret for signing JWT access tokens |
 | `JWT_REFRESH_SECRET` | Yes | 48+ byte random secret for signing refresh tokens |
-| `ENCRYPTION_MASTER_KEY` | Yes | 64 hex character (256-bit) Master KEK for AES-256-GCM wrapping |
+| `ENCRYPTION_MASTER_KEY` | Yes | 64 hex character (256-bit) Master KEK for AES-256-GCM key wrapping |
 
 ---
 
-## Maintenance & Useful Commands
+## 🛠️ Maintenance & Useful Commands
 
 ```bash
-# Clean reset (deletes DB/Redis volumes and starts fresh)
+# 🧹 Clean reset (deletes DB/Redis volumes, runs Prisma migrations fresh, and rebuilds)
 docker compose down -v && docker compose up -d --build
 
-# Check service status & logs
+# 🩺 Inspect container health & API/DB logs
 docker compose ps
-docker compose logs -f api
+docker compose logs -f api postgres
 
-# Generate fresh cryptographic secrets
+# 🔑 Generate fresh cryptographic secrets
 bash scripts/generate-secrets.sh
+
+# 🚀 Memory-only secret injection into a child process (never writes .env to disk)
+bash scripts/iv-run.sh \
+  --url http://192.168.1.11:8081 \
+  --project <PROJECT_ID> \
+  --env production \
+  --token bv_xxxxxxxx \
+  -- node server.js
 ```

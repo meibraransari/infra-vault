@@ -180,13 +180,14 @@ Only bootstrap infrastructure and cryptographic keys live in `.env`. Runtime app
 | Variable | Required | Description |
 | :--- | :---: | :--- |
 | `NODE_ENV` | Yes | Runtime mode (`production` / `development`) |
+| `HOST` | No | Bind interface for the API server (`0.0.0.0` for LAN & Docker access) |
 | `API_PORT` | No | Exposed host API port (default `8081`) |
 | `FRONTEND_PORT` | No | Exposed host Frontend port (default `8082`) |
 | `API_URL` | Yes | Public API URL (`http://localhost:8081` or `http://<LAN_IP>:8081`) |
 | `NEXT_PUBLIC_API_URL` | No | Set to `auto` to resolve API hostname dynamically in browser |
 | `NEXT_PUBLIC_API_PORT` | No | API port paired with `NEXT_PUBLIC_API_URL=auto` (default `8081`) |
-| `CORS_ORIGINS` | Yes | Comma-separated allowed browser origins (localhost + LAN IP origins) |
-| `PRINT_OTP_IN_LOG` | No | Set `true` in dev to always log generated OTP codes to `api` container stdout |
+| `CORS_ORIGINS` | Yes | Comma-separated allowed browser origins (localhost + loopback + LAN IP origins) |
+| `PRINT_OTP_IN_LOG` | No | Default `true` in `.env.example` so OTP codes appear in `api` logs when SMTP isn't set (`false` for strict prod) |
 | `POSTGRES_DB` | Yes | PostgreSQL database name (`infravault`) |
 | `POSTGRES_USER` | Yes | PostgreSQL username (`postgres`) |
 | `POSTGRES_PASSWORD` | Yes | Strong PostgreSQL password (URL-safe hex recommended) |

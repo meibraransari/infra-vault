@@ -123,79 +123,236 @@ export default function WorkspacePickerPage() {
         </div>
       )}
 
-      {/* Single-Line Organization & Project Dropdown Selector */}
+      {/* Numbered 1-2-3 Step-by-Step Organization, Project & Vault Flow */}
       <div
         className="card"
         style={{
           marginBottom: 'var(--space-lg)',
-          display: 'flex',
-          alignItems: 'center',
-          gap: 'var(--space-md)',
-          flexWrap: 'wrap',
           padding: 'var(--space-md) var(--space-lg)',
           borderColor: 'rgba(45, 212, 191, 0.3)',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 'var(--space-md)',
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flex: '1 1 240px', minWidth: 210 }}>
-          <OrgAvatar
-            name={activeOrganization?.name}
-            icon={activeOrganization?.icon}
-            imageUrl={activeOrganization?.imageUrl}
-            size={34}
-          />
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <label className="form-label" htmlFor="top-org-select" style={{ marginBottom: 2 }}>
-              Organization
-            </label>
-            <SmoothSelect
-              id="top-org-select"
-              disabled={busyOrg || organizations.length === 0}
-              value={activeOrganization?.id || ''}
-              onChange={val => void handleDropdownOrgChange(val)}
-              options={organizations.map(org => ({
-                value: org.id,
-                label: `${org.icon || '🏢'} ${org.name} (${org.role})`,
-              }))}
-            />
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: '0.6rem',
+            paddingBottom: '0.55rem',
+            borderBottom: '1px solid var(--border-subtle)',
+            fontSize: '0.76rem',
+            color: 'var(--on-surface-variant)',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', flexWrap: 'wrap' }}>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', fontWeight: 600, color: '#5eead4' }}>
+              <span
+                style={{
+                  width: 20,
+                  height: 20,
+                  borderRadius: '50%',
+                  background: 'linear-gradient(135deg, #0d9488, #2dd4bf)',
+                  color: '#042f2e',
+                  fontWeight: 800,
+                  fontSize: '0.7rem',
+                  display: 'inline-grid',
+                  placeItems: 'center',
+                }}
+              >
+                1
+              </span>
+              Select Organization
+            </span>
+            <span style={{ color: 'var(--outline)' }}>→</span>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', fontWeight: 600, color: '#7dd3fc' }}>
+              <span
+                style={{
+                  width: 20,
+                  height: 20,
+                  borderRadius: '50%',
+                  background: 'linear-gradient(135deg, #2563eb, #38bdf8)',
+                  color: '#082f49',
+                  fontWeight: 800,
+                  fontSize: '0.7rem',
+                  display: 'inline-grid',
+                  placeItems: 'center',
+                }}
+              >
+                2
+              </span>
+              Select Project
+            </span>
+            <span style={{ color: 'var(--outline)' }}>→</span>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', fontWeight: 600, color: '#c4b5fd' }}>
+              <span
+                style={{
+                  width: 20,
+                  height: 20,
+                  borderRadius: '50%',
+                  background: 'linear-gradient(135deg, #7c3aed, #c084fc)',
+                  color: '#2e1065',
+                  fontWeight: 800,
+                  fontSize: '0.7rem',
+                  display: 'inline-grid',
+                  placeItems: 'center',
+                }}
+              >
+                3
+              </span>
+              Open Vault
+            </span>
           </div>
+          <span style={{ fontSize: '0.72rem', color: 'var(--outline)' }}>
+            Follow steps 1 → 2 → 3 to enter your credentials workspace
+          </span>
         </div>
 
-        <div style={{ color: 'var(--outline)', fontSize: '1.1rem', paddingTop: 16 }} aria-hidden>
-          ›
-        </div>
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'flex-end',
+            gap: 'var(--space-md)',
+            flexWrap: 'wrap',
+          }}
+        >
+          {/* Step 1: Select Organization */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flex: '1 1 250px', minWidth: 220 }}>
+            <span
+              aria-hidden
+              style={{
+                width: 28,
+                height: 28,
+                borderRadius: '50%',
+                background: 'linear-gradient(135deg, #0d9488, #2dd4bf)',
+                color: '#042f2e',
+                fontWeight: 800,
+                fontSize: '0.8rem',
+                display: 'inline-grid',
+                placeItems: 'center',
+                boxShadow: '0 0 12px rgba(45, 212, 191, 0.35)',
+                flexShrink: 0,
+                marginTop: 14,
+              }}
+            >
+              1
+            </span>
+            <OrgAvatar
+              name={activeOrganization?.name}
+              icon={activeOrganization?.icon}
+              imageUrl={activeOrganization?.imageUrl}
+              size={34}
+            />
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <label className="form-label" htmlFor="top-org-select" style={{ marginBottom: 4, color: '#5eead4' }}>
+                Select Organization
+              </label>
+              <SmoothSelect
+                id="top-org-select"
+                disabled={busyOrg || organizations.length === 0}
+                value={activeOrganization?.id || ''}
+                onChange={val => void handleDropdownOrgChange(val)}
+                options={organizations.map(org => ({
+                  value: org.id,
+                  label: `${org.icon || '🏢'} ${org.name} (${org.role})`,
+                }))}
+              />
+            </div>
+          </div>
 
-        <div style={{ flex: '1 1 240px', minWidth: 210 }}>
-          <label className="form-label" htmlFor="top-project-select" style={{ marginBottom: 2 }}>
-            Project
-          </label>
-          <SmoothSelect
-            id="top-project-select"
-            disabled={busyOrg || projects.length === 0}
-            value={activeProject?.id || ''}
-            onChange={handleDropdownProjectChange}
-            options={[
-              { value: '', label: 'Select Project…' },
-              ...projects.map(p => ({
-                value: p.id,
-                label: `📁 ${p.name}`,
-                description: `${p.secretCount ?? 0} secrets · ${p.role}`,
-              })),
-            ]}
-          />
-        </div>
+          <div style={{ color: 'var(--outline)', fontSize: '1.1rem', paddingBottom: 8 }} aria-hidden>
+            ›
+          </div>
 
-        <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', paddingTop: 16, flexWrap: 'wrap' }}>
-          <button
-            type="button"
-            className="btn btn-primary"
-            disabled={!activeProject}
-            onClick={() => router.push('/vault')}
-          >
-            🔐 Open Vault →
-          </button>
-          <Link href="/projects" className="btn btn-ghost">
-            🏢 Manage Orgs
-          </Link>
+          {/* Step 2: Select Project */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flex: '1 1 250px', minWidth: 220 }}>
+            <span
+              aria-hidden
+              style={{
+                width: 28,
+                height: 28,
+                borderRadius: '50%',
+                background: 'linear-gradient(135deg, #2563eb, #38bdf8)',
+                color: '#082f49',
+                fontWeight: 800,
+                fontSize: '0.8rem',
+                display: 'inline-grid',
+                placeItems: 'center',
+                boxShadow: '0 0 12px rgba(56, 189, 248, 0.35)',
+                flexShrink: 0,
+                marginTop: 14,
+              }}
+            >
+              2
+            </span>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <label className="form-label" htmlFor="top-project-select" style={{ marginBottom: 4, color: '#7dd3fc' }}>
+                Select Project
+              </label>
+              <SmoothSelect
+                id="top-project-select"
+                disabled={busyOrg || projects.length === 0}
+                value={activeProject?.id || ''}
+                onChange={handleDropdownProjectChange}
+                options={[
+                  { value: '', label: 'Select Project…' },
+                  ...projects.map(p => ({
+                    value: p.id,
+                    label: `📁 ${p.name}`,
+                    description: `${p.secretCount ?? 0} secrets · ${p.role}`,
+                  })),
+                ]}
+              />
+            </div>
+          </div>
+
+          <div style={{ color: 'var(--outline)', fontSize: '1.1rem', paddingBottom: 8 }} aria-hidden>
+            ›
+          </div>
+
+          {/* Step 3: Open Vault */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
+            <span
+              aria-hidden
+              style={{
+                width: 28,
+                height: 28,
+                borderRadius: '50%',
+                background: 'linear-gradient(135deg, #7c3aed, #c084fc)',
+                color: '#2e1065',
+                fontWeight: 800,
+                fontSize: '0.8rem',
+                display: 'inline-grid',
+                placeItems: 'center',
+                boxShadow: '0 0 12px rgba(168, 85, 247, 0.35)',
+                flexShrink: 0,
+                marginTop: 14,
+              }}
+            >
+              3
+            </span>
+            <div>
+              <div className="form-label" style={{ marginBottom: 4, color: '#c4b5fd' }}>
+                Open Vault
+              </div>
+              <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={!activeProject}
+                  onClick={() => router.push('/vault')}
+                >
+                  🔐 Open Vault →
+                </button>
+                <Link href="/projects" className="btn btn-ghost">
+                  🏢 Manage Orgs
+                </Link>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
 

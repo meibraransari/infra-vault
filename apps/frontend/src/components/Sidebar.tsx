@@ -73,7 +73,24 @@ export default function Sidebar({
             gap: '0.5rem',
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', minWidth: 0 }}>
+          <a
+            href="/dashboard"
+            onClick={e => {
+              e.preventDefault();
+              onCloseMobile();
+              window.location.assign('/dashboard');
+            }}
+            title="Refresh & Go to Dashboard"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '0.65rem',
+              minWidth: 0,
+              textDecoration: 'none',
+              color: 'inherit',
+              cursor: 'pointer',
+            }}
+          >
             <div
               aria-hidden
               style={{
@@ -96,7 +113,7 @@ export default function Sidebar({
                 <span>Control Plane</span>
               </div>
             )}
-          </div>
+          </a>
 
           {!collapsed && (
             <button

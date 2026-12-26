@@ -110,10 +110,18 @@ export default function AppTopBar({
           </button>
         )}
 
-        <Link href="/dashboard" style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', fontWeight: 600 }}>
+        <a
+          href="/dashboard"
+          onClick={e => {
+            e.preventDefault();
+            window.location.assign('/dashboard');
+          }}
+          title="Refresh & Go to Dashboard"
+          style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', fontWeight: 600, cursor: 'pointer' }}
+        >
           <IconShield size={15} style={{ color: 'var(--primary)' }} />
           <span>Infra Vault</span>
-        </Link>
+        </a>
         <IconChevronRight aria-hidden className="opacity-50" />
         <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem' }}>
           <IconBuilding size={13} style={{ color: 'var(--outline)' }} />

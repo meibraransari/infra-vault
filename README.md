@@ -27,7 +27,7 @@
 ### 🏢 1. Multi-Organization, Project, Environment & Nested Folder Hierarchy
 - **Clean 5-Layer Infrastructure Tree:**  
   `Organization (e.g. Organization A) → Project (e.g. Project A) → Environment (Development, Quality, Staging, Production, or Custom) → Nested Server Folders (e.g. server-9/db/readonly) → Typed Credentials`
-- **🧭 Single-Line Workspace Bar & Directory (`/workspace`):** Single-line top-bar Organization & Project dropdown switchers plus a visual directory listing all accessible organizations and projects.
+- **🧭 Guided 1-2-3 Workspace Flow & Directory (`/workspace`):** Numbered, color-coded round step indicators (**① Select Organization** → **② Select Project** → **③ Open Vault**) paired with single-line dropdown switchers and a visual directory listing all accessible organizations and projects.
 - **🏢 Organization & Project Lifecycle (`/projects`):** View full organization & project metadata (`ownerTeam`, `stack`, `region`, `criticality`, `repoUrl`, member/credential/share counters), rename, edit, delete, and customize Organization emoji icons or upload custom image logos (`OrgAvatar`).
 - **🌿 Environment Manager (`/vault`):** Manage `Development`, `Quality`, `Staging`, `Production` defaults plus unlimited custom environments with custom **icons/emojis, color tags, protection locks**, region/cluster metadata, cascading slug renames, and deletion guards.
 - **📂 Linux/Windows-Style Nested Folders (`/vault`):** Create arbitrary folder depths (`server-9`, `server-9/db`, `server-9/db/replica`), inspect server metadata (`serverHost`, `serviceType`, `ownerTeam`, `notes`), rename/move paths across secrets & shares, and collapse/expand tree branches cleanly.
@@ -79,7 +79,7 @@
   - **🎛️ Smooth Animated Dropdowns (`SmoothSelect` & `SmoothMultiSelect`):** Portal-mounted, dark-glass single and multi-select menus across every page and modal with animated chevron rotation, automatic search filtering, quick-select presets, removable scope pills, and grouped options (`Built-In Roles`, `Custom Roles`, `Global Wildcards`, and per-environment scopes).
   - **📅 Professional Date & Date-Time Calendar (`CalendarPicker`):** Custom dark-theme calendar and 24-hour time selector with quick expiry presets (`+1h`, `+24h`, `+7d`, `+30d`) for micro-shares and date-range filtering in Audit Logs.
   - **✖️ Unified Close & Action Buttons (`CloseButton`):** Consistent vector close buttons across every modal and tactile hover/focus/disabled button states across the console.
-  - Collapsible/expandable left rail, top-right **GitHub repository link** across both pre-login (`/`, `/login`, `/docs`, `/share/[token]`) and authenticated views, and first-run lock on public registration.
+  - **🛡️ Brand Home & Navigation:** Clicking the top-left **Infra Vault Control Plane** logo refreshes and navigates straight to `/dashboard`; collapsible/expandable left rail, top-right **GitHub repository link** across both pre-login (`/`, `/login`, `/docs`, `/share/[token]`) and authenticated views, and first-run lock on public registration.
 
 ---
 

@@ -158,7 +158,6 @@ export default function SharesPage() {
         kicker="Micro-Level Access"
         title="🔗 Shared Credentials & Folders"
         description="Granular, time-bound credential and folder sharing across organizations and projects. Recipients see only the specific shared item."
-        actions={<ViewModeToggle value={sharesViewMode} onChange={setSharesViewMode} />}
       />
 
       <PageModeTabs
@@ -167,6 +166,7 @@ export default function SharesPage() {
         observer={pageTabObserver}
         primaryLabel="Shared With Me"
         primaryIcon={<IconLink size={15} />}
+        rightSlot={pageMode === 'workspace' ? <ViewModeToggle value={sharesViewMode} onChange={setSharesViewMode} /> : undefined}
       />
 
       {pageMode === 'dashboard' ? (
@@ -264,43 +264,57 @@ export default function SharesPage() {
                   {received.map(item => {
                     const typeDef = getCredentialTypeDef(item.credential.credentialType);
                     return (
-                      <tr key={item.shareId}>
-                        <td>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <tr key={item.shareId} style={{ cursor: 'default' }}>
+                        <td style={{ minWidth: 250 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                             <span title="Shared credential">🔗</span>
-                            <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 600, color: '#fff' }}>
+                            <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 700, color: '#fff' }}>
                               {item.credential.name}
                             </span>
-                            <span className="badge" style={{ color: typeDef.color, background: 'var(--surface-container-high)' }}>
+                            <span
+                              className="badge"
+                              style={{
+                                color: typeDef.color,
+                                background: 'var(--surface-container-high)',
+                                border: '1px solid var(--border-strong)',
+                              }}
+                            >
                               {typeDef.emoji} {typeDef.shortLabel}
                             </span>
                           </div>
                           {item.note && (
-                            <div style={{ fontSize: '0.73rem', color: 'var(--outline)', marginTop: 3 }}>
+                            <div style={{ fontSize: '0.73rem', color: 'var(--outline)', marginTop: 4 }}>
                               {item.note}
                             </div>
                           )}
                         </td>
-                        <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.76rem', color: 'var(--primary)' }}>
-                          🏢 {item.organization.name} › 📁 {item.project?.name || 'Default'} › 🌿 {item.credential.environment}
-                          {item.credential.folderPath ? ` › 📂 ${item.credential.folderPath}` : ''}
+                        <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.76rem', color: 'var(--primary)', minWidth: 230 }}>
+                          <div>
+                            🏢 {item.organization.name} › 📁 {item.project?.name || 'Default'}
+                          </div>
+                          <div style={{ color: 'var(--on-surface-variant)', marginTop: 2 }}>
+                            🌿 {item.credential.environment}
+                            {item.credential.folderPath ? ` › 📂 ${item.credential.folderPath}` : ''}
+                          </div>
                         </td>
-                        <td>
+                        <td style={{ whiteSpace: 'nowrap' }}>
                           <span className="badge badge-primary">
                             {item.permission === 'READ' ? '👁️ READ ONLY' : '✏️ READ & WRITE'}
                           </span>
                         </td>
-                        <td>
+                        <td style={{ whiteSpace: 'nowrap' }}>
                           <div style={{ fontSize: '0.78rem', color: 'var(--tertiary)', fontWeight: 600 }}>
                             {formatTimeRemaining(item.expiresAt)}
                           </div>
-                          <div style={{ fontSize: '0.7rem', color: 'var(--outline)' }}>
+                          <div style={{ fontSize: '0.7rem', color: 'var(--outline)', fontFamily: 'var(--font-mono)', marginTop: 2 }}>
                             {new Date(item.expiresAt).toLocaleString()}
                           </div>
                         </td>
-                        <td style={{ fontSize: '0.78rem' }}>{item.sharedBy.email}</td>
-                        <td style={{ textAlign: 'right' }}>
-                          <button type="button" className="btn btn-primary" style={{ padding: '0.32rem 0.7rem', fontSize: '0.76rem' }} onClick={() => handleReveal(item.shareId)}>
+                        <td style={{ fontSize: '0.78rem', fontFamily: 'var(--font-mono)', whiteSpace: 'nowrap' }}>
+                          {item.sharedBy.email}
+                        </td>
+                        <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                          <button type="button" className="btn btn-primary" style={{ padding: '0.36rem 0.78rem', fontSize: '0.76rem' }} onClick={() => handleReveal(item.shareId)}>
                             👁️ Access
                           </button>
                         </td>
@@ -375,6 +389,40 @@ export default function SharesPage() {
               <div style={{ padding: 'var(--space-lg)', color: 'var(--outline)', fontSize: '0.84rem' }}>
                 No individual credential shares granted in {activeOrganization?.name || 'this organization'}.
               </div>
+            ) : sharesViewMode === 'card' ? (
+              <div className="entity-cards-grid" style={{ padding: 'var(--space-lg)' }}>
+                {granted.map(s => {
+                  const isRevoked = !!s.revokedAt;
+                  const isExpired = !isRevoked && new Date(s.expiresAt).getTime() <= Date.now();
+                  return (
+                    <div key={s.id} className="surface-item" style={{ padding: '0.9rem', display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                        <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 700, color: '#fff', fontSize: '0.84rem' }}>
+                          🔗 {s.secret?.name}
+                        </span>
+                        <span className="badge badge-primary">{s.permission}</span>
+                      </div>
+                      <div style={{ fontSize: '0.73rem', color: 'var(--on-surface-variant)' }}>
+                        To: <span style={{ fontFamily: 'var(--font-mono)' }}>{s.sharedWithUser.email}</span>
+                      </div>
+                      <div style={{ fontFamily: 'var(--font-mono)', fontSize: '0.72rem', color: 'var(--outline)' }}>
+                        📁 {s.project?.name || 'Default'} › 🌿 {s.secret?.environment}
+                        {s.secret?.folderPath ? ` › 📂 ${s.secret.folderPath}` : ''}
+                      </div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 'auto', paddingTop: 4 }}>
+                        <span style={{ fontSize: '0.74rem', color: isRevoked ? 'var(--error)' : isExpired ? 'var(--tertiary)' : 'var(--primary)' }}>
+                          {isRevoked ? 'Revoked' : isExpired ? 'Expired' : `Active · ${formatTimeRemaining(s.expiresAt)}`}
+                        </span>
+                        {!isRevoked && !isExpired && (
+                          <button type="button" className="vault-scope-btn danger" onClick={() => handleRevoke(s.id)}>
+                            Revoke
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             ) : (
               <div style={{ overflowX: 'auto' }}>
                 <table className="data-table">
@@ -392,7 +440,7 @@ export default function SharesPage() {
                       const isRevoked = !!s.revokedAt;
                       const isExpired = !isRevoked && new Date(s.expiresAt).getTime() <= Date.now();
                       return (
-                        <tr key={s.id}>
+                        <tr key={s.id} style={{ cursor: 'default' }}>
                           <td>
                             <div style={{ fontFamily: 'var(--font-mono)', fontWeight: 600 }}>🔗 {s.secret?.name}</div>
                             <div style={{ fontSize: '0.72rem', color: 'var(--outline)' }}>
@@ -400,9 +448,9 @@ export default function SharesPage() {
                               {s.secret?.folderPath ? ` › 📂 ${s.secret.folderPath}` : ''}
                             </div>
                           </td>
-                          <td>{s.sharedWithUser.email}</td>
-                          <td><span className="badge badge-primary">{s.permission}</span></td>
-                          <td>
+                          <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.76rem', whiteSpace: 'nowrap' }}>{s.sharedWithUser.email}</td>
+                          <td style={{ whiteSpace: 'nowrap' }}><span className="badge badge-primary">{s.permission}</span></td>
+                          <td style={{ whiteSpace: 'nowrap' }}>
                             {isRevoked ? (
                               <span style={{ color: 'var(--error)', fontSize: '0.78rem' }}>Revoked</span>
                             ) : isExpired ? (
@@ -413,7 +461,7 @@ export default function SharesPage() {
                               </span>
                             )}
                           </td>
-                          <td style={{ textAlign: 'right' }}>
+                          <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
                             {!isRevoked && !isExpired && (
                               <button type="button" className="vault-scope-btn danger" onClick={() => handleRevoke(s.id)}>
                                 Revoke

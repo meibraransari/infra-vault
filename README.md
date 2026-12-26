@@ -57,7 +57,7 @@
   - **Resizable 3-line Description field** & global **`Ctrl+K` / `Cmd+K` Quick Jump Command Palette**
 
 ### 🔗 3. Micro-Level User, Folder & Burn-After-Reading Sharing (`/shares`, `/share/[token]`)
-- **🎯 Micro-Level Credential Sharing:** Share a single credential (`Organization A → Project A → Production → server-9/db → readonly-user`) with another user with exact `READ` or `WRITE` permission and an ISO expiry timestamp — recipients see **only** shared items with clear shared indicators, with zero accidental org or project privilege escalation.
+- **🎯 Micro-Level Credential Sharing:** Share a single credential (`Organization A → Project A → Production → server-9/db → readonly-user`) with another user with exact `READ` or `WRITE` permission and an ISO expiry timestamp — recipients see **only** shared items with crisp single-line type/permission badges (`👁️ READ ONLY` / `✏️ READ & WRITE`) in both **Card View** and **Row View**, with zero accidental org or project privilege escalation.
 - **📂 Folder-Level Micro-Sharing:** Grant time-bound `READ` or `WRITE` access to all credentials inside a specific environment folder path.
 - **🔥 Burn-After-Reading External Share Links (`/share/[token]`):** Generate public time-limited vendor drop links with atomic view counters (`maxViews`) and optional bcrypt-hashed **PIN protection**.
 

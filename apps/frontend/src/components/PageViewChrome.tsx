@@ -134,7 +134,7 @@ export function PageModeTabs({
             onClick={() => onChange('dashboard')}
           >
             <IconDashboard size={15} />
-            <span>📊 {dashboardLabel}</span>
+            <span>{dashboardLabel}</span>
           </button>
           <button
             type="button"

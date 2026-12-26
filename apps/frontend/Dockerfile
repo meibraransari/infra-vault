@@ -4,7 +4,7 @@ WORKDIR /app
 # ─── Install Dependencies ─────────────────────────────────────────────────
 FROM base AS deps
 COPY package.json package-lock.json* ./
-RUN npm ci --no-fund --no-audit
+RUN if [ -f package-lock.json ]; then npm ci --no-fund --no-audit; else npm install --no-fund --no-audit; fi
 
 # ─── Build ─────────────────────────────────────────────────────────────────
 FROM base AS builder

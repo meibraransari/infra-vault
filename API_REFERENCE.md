@@ -135,6 +135,9 @@ Every API response includes strict zero-trust headers:
 | `POST` | `/api/v1/vault/tools/generate-ssh` | Bearer | Generates an ephemeral Ed25519 SSH keypair (`{ algorithm, publicKey, privateKey }`) in RAM |
 | `GET` | `/api/v1/vault/:projectId/summary` | Bearer (`VIEWER`) | Returns project environments, nested folders, and credential counts by environment and type |
 | `GET` | `/api/v1/vault/:projectId/diff` | Bearer (`VIEWER`) | Returns side-by-side credential & version drift matrix across environments (`?envs=development,quality,staging,production`) |
+| `GET` | `/api/v1/vault/:projectId/trash` | Bearer (`EDITOR`) | Lists soft-deleted credentials (`originalName`, `credentialType`, `environment`, `folderPath`, `version`, `deletedAt`) in Vault Trash bin |
+| `POST` | `/api/v1/vault/:projectId/secrets/:secretId/restore` | Bearer (`EDITOR`) | Restores a soft-deleted credential cleanly (auto-disambiguates collisions) and logs `SECRET_RESTORE` |
+| `DELETE` | `/api/v1/vault/:projectId/secrets/:secretId/purge` | Bearer (`ADMIN`) | Permanently purges a soft-deleted credential and cascades versions/shares, logging `SECRET_PURGE` |
 
 ### Environment Manager
 
@@ -281,19 +284,19 @@ All runtime flags below live in PostgreSQL (`system_setting` table) and **hot-re
 
 | Method | Path | Auth / Permission | Description |
 | :--- | :--- | :--- | :--- |
-| `GET` | `/api/v1/system-settings/public` | Public | Returns non-sensitive runtime flags (`ENABLE_SWAGGER`, `APP_NAME`, `ALLOW_PASSWORD_LOGIN`, `CLIPBOARD_CLEAR_SECONDS`, `globalIpRestrictionEnabled`, `clientIp`) |
+| `GET` | `/api/v1/system-settings/public` | Public | Returns non-sensitive runtime flags (`ENABLE_SWAGGER`, `APP_NAME`, `ALLOW_PASSWORD_LOGIN`, `CLIPBOARD_CLEAR_SECONDS`, `MAX_EXTERNAL_SHARE_HOURS`, `MIN_PASSWORD_LENGTH`, `SESSION_IDLE_TIMEOUT_MINUTES`, `globalIpRestrictionEnabled`, `clientIp`) |
 | `GET` | `/api/v1/system-settings/info` | Bearer | Returns live API diagnostics (version, Node version, uptime, RSS/heap), PostgreSQL 18 engine & latency + table counts, Redis ping latency, and security posture |
-| `GET` | `/api/v1/system-settings` | Bearer (`ADMIN` / `manage_system_settings`) | Lists all 20 `system_setting` rows grouped by `general`, `swagger`, `smtp`, `security`, `network` (secrets masked) |
+| `GET` | `/api/v1/system-settings` | Bearer (`ADMIN` / `manage_system_settings`) | Lists all 25 `system_setting` rows grouped by `general`, `swagger`, `smtp`, `security`, `network` (secrets masked) |
 | `PUT` | `/api/v1/system-settings` | Bearer (`ADMIN` / `manage_system_settings`, 30/60s) | Saves `{ settings: { KEY: value } }` to PostgreSQL (validating CIDR/IP rules & encrypting secrets with AES-256-GCM) and hot-reloads RAM |
 | `POST` | `/api/v1/system-settings/:key/reveal` | Bearer (`ADMIN` / `manage_system_settings`, 20/60s) | Decrypts and reveals an encrypted system setting (audit logged `SYSTEM_SETTING_REVEAL`) |
 | `POST` | `/api/v1/system-settings/test-smtp` | Bearer (`ADMIN` / `manage_system_settings`) | Tests live Nodemailer SMTP settings and optionally dispatches a verification email `{ to? }` |
 | `POST` | `/api/v1/system-settings/demo-data` | Bearer (`OWNER` Superadmin only, 5/60s) | Seeds large multi-organization demo dataset (**5 orgs, 15 projects, 210 AES-256-GCM encrypted credentials/keys**, nested folders, shares, JIT requests, passports, alerts) |
 | `POST` | `/api/v1/system-settings/danger/clean-all-data` | Bearer (`OWNER` Superadmin only, 5/60s) | Requires 2-step confirmation `{ confirmStepOne: true, confirmPhrase: "DELETE ALL DATA", resetToFactory?: boolean }` to permanently wipe all org/vault/audit data |
 
-### Managed `system_setting` Keys (20 Total)
+### Managed `system_setting` Keys (25 Total)
 
 - **General (`general`):** `APP_NAME`, `APP_BASE_URL`, `CORS_ORIGINS`, `ENABLE_CONSOLE_LOG`, `LOG_LEVEL`
 - **Swagger (`swagger`):** `ENABLE_SWAGGER`
 - **SMTP (`smtp`):** `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS` *(encrypted)*, `SMTP_FROM`, `OTP_CONSOLE_FALLBACK`
-- **Security (`security`):** `ALLOW_PASSWORD_LOGIN`, `OTP_EXPIRY_MINUTES`, `CLIPBOARD_CLEAR_SECONDS`, `AUDIT_RETENTION_DAYS`, `MAX_EXTERNAL_SHARE_HOURS`
-- **Network & IP Access (`network`):** `ENABLE_GLOBAL_IP_RESTRICTION`, `GLOBAL_ALLOWED_IPS` *(IPv4/IPv6 addresses & CIDR subnets)*
+- **Security (`security`):** `ALLOW_PASSWORD_LOGIN`, `OTP_EXPIRY_MINUTES`, `CLIPBOARD_CLEAR_SECONDS`, `AUDIT_RETENTION_DAYS`, `MAX_EXTERNAL_SHARE_HOURS`, `MIN_PASSWORD_LENGTH`, `MAX_FAILED_LOGIN_ATTEMPTS`, `LOCKOUT_MINUTES`, `SESSION_IDLE_TIMEOUT_MINUTES`
+- **Network & IP Access (`network`):** `ENABLE_GLOBAL_IP_RESTRICTION`, `GLOBAL_ALLOWED_IPS` *(IPv4/IPv6 addresses & CIDR subnets)*, `ALLOW_INTERNAL_WEBHOOK_URLS`

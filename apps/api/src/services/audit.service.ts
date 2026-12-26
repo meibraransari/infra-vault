@@ -43,11 +43,12 @@ function computeAuditHash(params: {
   metadata: unknown;
   prevHash: string;
 }): string {
-  if (!config.ENCRYPTION_MASTER_KEY) {
+  const signingKey = config.AUDIT_HMAC_SECRET || config.ENCRYPTION_MASTER_KEY;
+  if (!signingKey) {
     throw new Error('Audit signing key is not configured');
   }
   const hashInput = `${params.tenantId || 'global'}-${params.projectId || 'none'}-${params.actorId || 'system'}-${params.action}-${params.resourceType}-${params.resourceId}-${canonicalJson(params.metadata || {})}-${params.prevHash}`;
-  return hashPassword(hashInput, config.ENCRYPTION_MASTER_KEY);
+  return hashPassword(hashInput, signingKey);
 }
 
 /**

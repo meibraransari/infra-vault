@@ -317,6 +317,10 @@ export interface SystemInfoResponse {
       logLevel: string;
       globalIpRestrictionEnabled?: boolean;
       globalAllowedIpCount?: number;
+      minPasswordLength?: number;
+      maxFailedLoginAttempts?: number;
+      lockoutMinutes?: number;
+      sessionIdleTimeoutMinutes?: number;
     };
   };
 }
@@ -326,6 +330,7 @@ export interface ProjectMember {
   userId: string;
   email: string;
   role: 'ADMIN' | 'EDITOR' | 'VIEWER';
+  jitExpiresAt?: string | null;
   createdAt?: string;
 }
 
@@ -1106,6 +1111,37 @@ export async function updateVaultCredential(
   });
 }
 
+export interface TrashSecretItem {
+  id: string;
+  name: string;
+  originalName: string;
+  credentialType: string;
+  environment: string;
+  folderPath: string;
+  description?: string | null;
+  version: number;
+  deletedAt: string | null;
+  updatedAt: string;
+}
+
+export async function listVaultTrash(token: string, projectId: string) {
+  return apiFetch<{ data: TrashSecretItem[] }>(`/api/v1/vault/${projectId}/trash`, { token });
+}
+
+export async function restoreVaultCredential(token: string, projectId: string, secretId: string) {
+  return apiFetch<{ secret: SecretMeta & { originalName: string; renamedDueToConflict: boolean } }>(
+    `/api/v1/vault/${projectId}/secrets/${secretId}/restore`,
+    { method: 'POST', token },
+  );
+}
+
+export async function purgeVaultCredential(token: string, projectId: string, secretId: string) {
+  return apiFetch<{ success: boolean }>(`/api/v1/vault/${projectId}/secrets/${secretId}/purge`, {
+    method: 'DELETE',
+    token,
+  });
+}
+
 export async function deleteVaultCredential(token: string, projectId: string, secretId: string) {
   return apiFetch<{ success: boolean }>(`/api/v1/vault/${projectId}/secrets/${secretId}`, {
     method: 'DELETE',
@@ -1502,6 +1538,9 @@ export async function getPublicSystemSettings() {
     enableSwagger: boolean;
     allowPasswordLogin: boolean;
     clipboardClearSeconds: number;
+    maxExternalShareHours?: number;
+    minPasswordLength?: number;
+    sessionIdleTimeoutMinutes?: number;
     globalIpRestrictionEnabled?: boolean;
     clientIp?: string;
     environment?: string;

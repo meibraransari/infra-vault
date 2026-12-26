@@ -3,7 +3,7 @@
 import AppPageHeader from '@/components/AppPageHeader';
 import CloseButton from '@/components/CloseButton';
 import { AccessPageDashboard } from '@/components/dashboards/SecurityOpsDashboards';
-import { PageModeTabs, usePageModeTab } from '@/components/PageViewChrome';
+import { PageModeTabs, usePageModeTab, useViewMode, ViewModeToggle } from '@/components/PageViewChrome';
 import SmoothMultiSelect, { type SmoothMultiSelectOption } from '@/components/SmoothMultiSelect';
 import SmoothSelect from '@/components/SmoothSelect';
 import UserAvatar from '@/components/UserAvatar';
@@ -34,6 +34,7 @@ export default function AccessManagementPage() {
 
   const [tab, setTab] = useState<'org' | 'roles' | 'project' | 'jit' | 'passports'>('org');
   const { mode: pageMode, setMode: setPageMode, observer: pageTabObserver } = usePageModeTab('workspace');
+  const [accessViewMode, setAccessViewMode] = useViewMode('infravault_view_access_list', 'row');
 
   // Organization members
   const [orgMembers, setOrgMembers] = useState<api.OrgMember[]>([]);
@@ -548,6 +549,11 @@ export default function AccessManagementPage() {
         observer={pageTabObserver}
         primaryLabel="Access & Roles"
         primaryIcon={<IconShield size={15} />}
+        rightSlot={
+          pageMode === 'workspace' && (tab === 'org' || tab === 'passports') ? (
+            <ViewModeToggle value={accessViewMode} onChange={setAccessViewMode} />
+          ) : undefined
+        }
       />
 
       {pageMode === 'dashboard' ? (
@@ -806,6 +812,88 @@ export default function AccessManagementPage() {
           </div>
 
           <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
+            {accessViewMode === 'card' ? (
+              <div className="entity-cards-grid" style={{ padding: 'var(--space-lg)' }}>
+                {orgMembers.map(m => {
+                  const isSelf = m.userId === user?.id;
+                  const targetIsOwner = m.role === 'OWNER';
+                  const canEditRole = isOrgAdmin && !isSelf && (!targetIsOwner || isOwner);
+                  const canResetPass = isOrgAdmin && !isSelf && (!targetIsOwner || isOwner);
+                  const canRemove = isOrgAdmin && !isSelf && (!targetIsOwner || isOwner);
+
+                  return (
+                    <div key={m.membershipId} className="surface-item" style={{ padding: '0.9rem', display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
+                        <UserAvatar
+                          name={m.displayName}
+                          email={m.email}
+                          avatarIcon={m.avatarIcon}
+                          avatarUrl={m.avatarUrl}
+                          size={34}
+                        />
+                        <div style={{ minWidth: 0, flex: 1 }}>
+                          <div style={{ fontWeight: 700, fontSize: '0.86rem', color: '#fff', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {m.displayName || m.email}
+                          </div>
+                          <div style={{ fontSize: '0.72rem', fontFamily: 'var(--font-mono)', color: 'var(--outline)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {m.email}
+                          </div>
+                        </div>
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap' }}>
+                        {isSelf && <span className="badge">You</span>}
+                        <span className="badge badge-primary">{m.customRoleName || m.role}</span>
+                        <span style={{ fontSize: '0.71rem', color: 'var(--outline)', marginLeft: 'auto' }}>
+                          Joined {new Date(m.joinedAt).toLocaleDateString()}
+                        </span>
+                      </div>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem', marginTop: 'auto' }}>
+                        <SmoothSelect
+                          compact
+                          value={m.customRoleId ? `custom:${m.customRoleId}` : `builtin:${m.role}`}
+                          disabled={!canEditRole}
+                          onChange={val => void handleOrgRoleChange(m.userId, val)}
+                          options={[
+                            ...((targetIsOwner || isOwner) ? [{ value: 'builtin:OWNER', label: 'OWNER', group: 'Built-In Roles' }] : []),
+                            { value: 'builtin:ADMIN', label: 'ADMIN', group: 'Built-In Roles' },
+                            { value: 'builtin:AUDITOR', label: 'AUDITOR', group: 'Built-In Roles' },
+                            { value: 'builtin:USER', label: 'USER', group: 'Built-In Roles' },
+                            ...customRoles.map(cr => ({
+                              value: `custom:${cr.id}`,
+                              label: `🎭 ${cr.name}`,
+                              group: 'Custom Roles',
+                            })),
+                          ]}
+                        />
+                        {(canResetPass || canRemove) && (
+                          <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
+                            {canResetPass && (
+                              <button
+                                type="button"
+                                className="vault-scope-btn"
+                                style={{ flex: 1 }}
+                                onClick={() => {
+                                  setResetTarget(m);
+                                  setResetTempPass('');
+                                }}
+                              >
+                                <IconKey size={13} />
+                                <span>Reset Password</span>
+                              </button>
+                            )}
+                            {canRemove && (
+                              <button type="button" className="vault-scope-btn danger" onClick={() => handleRemoveOrgMember(m.userId, m.email)}>
+                                Remove
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
             <table className="data-table">
               <thead>
                 <tr>
@@ -911,6 +999,7 @@ export default function AccessManagementPage() {
                 })}
               </tbody>
             </table>
+            )}
           </div>
         </div>
       )}
@@ -960,7 +1049,14 @@ export default function AccessManagementPage() {
                   <tbody>
                     {projMembers.map(pm => (
                       <tr key={pm.id}>
-                        <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.82rem' }}>{pm.email}</td>
+                        <td>
+                          <div style={{ fontFamily: 'var(--font-mono)', fontSize: '0.82rem' }}>{pm.email}</div>
+                          {pm.jitExpiresAt && (
+                            <div style={{ fontSize: '0.7rem', color: 'var(--tertiary)', marginTop: 2 }}>
+                              ⏳ Temporary JIT elevation · Expires {new Date(pm.jitExpiresAt).toLocaleString()}
+                            </div>
+                          )}
+                        </td>
                         <td>
                           <SmoothSelect
                             compact
@@ -1335,6 +1431,45 @@ export default function AccessManagementPage() {
           </div>
 
           <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
+            {accessViewMode === 'card' ? (
+              <div className="entity-cards-grid" style={{ padding: 'var(--space-lg)' }}>
+                {passports.map(p => (
+                  <div key={p.id} className="surface-item" style={{ padding: '0.9rem', display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                      <span style={{ fontWeight: 700, color: '#fff' }}>🤖 {p.name}</span>
+                      <span className={`status-led ${p.isActive ? 'active' : 'revoked'}`}>{p.isActive ? 'Active' : 'Revoked'}</span>
+                    </div>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.28rem' }}>
+                      {p.scopes.map(scope => (
+                        <span key={scope} className="badge badge-primary" style={{ fontFamily: 'var(--font-mono)', fontSize: '0.68rem' }}>{scope}</span>
+                      ))}
+                    </div>
+                    <div style={{ fontSize: '0.72rem', color: 'var(--outline)' }}>
+                      {p.allowedIps?.length ? `🔒 ${p.allowedIps.join(', ')}` : '🌐 Any allowed IP'}
+                    </div>
+                    {p.isActive && (
+                      <div style={{ display: 'flex', gap: '0.35rem', marginTop: 'auto', paddingTop: 4 }}>
+                        <button
+                          type="button"
+                          className="vault-scope-btn"
+                          style={{ flex: 1 }}
+                          onClick={() => {
+                            setEditingPassportIps(p);
+                            setEditPassportIpDraft((p.allowedIps || []).join(', '));
+                          }}
+                        >
+                          <IconPencil size={12} />
+                          <span>Edit IPs</span>
+                        </button>
+                        <button type="button" className="vault-scope-btn danger" onClick={() => handleRevokePassport(p.id)}>
+                          Revoke
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            ) : (
             <table className="data-table">
               <thead>
                 <tr>
@@ -1402,6 +1537,7 @@ export default function AccessManagementPage() {
                 ))}
               </tbody>
             </table>
+            )}
           </div>
         </div>
       )}

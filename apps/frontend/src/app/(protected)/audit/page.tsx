@@ -3,7 +3,7 @@
 import AppPageHeader from '@/components/AppPageHeader';
 import CalendarPicker from '@/components/CalendarPicker';
 import { AuditPageDashboard } from '@/components/dashboards/SecurityOpsDashboards';
-import { PageModeTabs, usePageModeTab } from '@/components/PageViewChrome';
+import { PageModeTabs, usePageModeTab, useViewMode, ViewModeToggle } from '@/components/PageViewChrome';
 import SmoothSelect from '@/components/SmoothSelect';
 import {
   IconChevronRight,
@@ -21,6 +21,7 @@ const ACTION_OPTIONS = [
   'REGISTER',
   'LOGIN',
   'LOGIN_FAILED',
+  'LOGIN_LOCKED',
   'OTP_SEND',
   'PASSWORD_CHANGE',
   'RECOVERY_CODES_REGENERATE',
@@ -57,6 +58,7 @@ const ACTION_OPTIONS = [
   'JIT_REQUEST_CREATE',
   'JIT_APPROVE',
   'JIT_DENY',
+  'JIT_EXPIRE',
   'CREATE',
   'LIST',
   'ACCESS_VALUE',
@@ -65,6 +67,8 @@ const ACTION_OPTIONS = [
   'VERSION_ACTIVATE',
   'ROLLBACK',
   'DELETE',
+  'SECRET_RESTORE',
+  'SECRET_PURGE',
   'BULK_IMPORT',
   'SHARE_CREATE',
   'SHARE_ACCESS',
@@ -84,6 +88,9 @@ export default function AuditPage() {
   const { accessToken, activeOrganization, projects } = useAuth();
   const { addToast } = useToast();
   const { mode: pageMode, setMode: setPageMode, observer: pageTabObserver } = usePageModeTab('workspace');
+  const [auditViewMode, setAuditViewMode] = useViewMode('infravault_view_audit_list', 'row');
+  const [auditPage, setAuditPage] = useState(1);
+  const [auditPageSize, setAuditPageSize] = useState(25);
   const [logs, setLogs] = useState<api.AuditEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [chainStatus, setChainStatus] = useState<'present' | 'empty'>('empty');
@@ -125,6 +132,7 @@ export default function AuditPage() {
       .then(res => {
         setLogs(res.data || []);
         setChainStatus(res.chainStatus || 'empty');
+        setAuditPage(1);
       })
       .catch(() => {
         setLogs([]);
@@ -204,6 +212,7 @@ export default function AuditPage() {
         observer={pageTabObserver}
         primaryLabel="Audit Logs"
         primaryIcon={<IconScroll size={15} />}
+        rightSlot={pageMode === 'workspace' ? <ViewModeToggle value={auditViewMode} onChange={setAuditViewMode} /> : undefined}
       />
 
       {pageMode === 'dashboard' ? (
@@ -346,6 +355,37 @@ export default function AuditPage() {
               No audit events match the selected filters.
             </p>
           </div>
+        ) : auditViewMode === 'card' ? (
+          <div className="entity-cards-grid" style={{ padding: 'var(--space-lg)' }}>
+            {logs.slice((auditPage - 1) * auditPageSize, auditPage * auditPageSize).map(entry => {
+              const isExpanded = !!expandedIds[entry.id];
+              return (
+                <div key={entry.id} className="surface-item" style={{ padding: '0.9rem', display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                    <span className="badge badge-primary">{entry.action}</span>
+                    <span style={{ fontSize: '0.7rem', fontFamily: 'var(--font-mono)', color: 'var(--outline)' }}>{entry.actorType}</span>
+                  </div>
+                  <div style={{ fontWeight: 600, color: '#fff', fontSize: '0.82rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {entry.actorEmail || entry.actorType}
+                  </div>
+                  <div style={{ fontSize: '0.74rem', fontFamily: 'var(--font-mono)', color: 'var(--on-surface-variant)' }}>
+                    {entry.resourceType}: {entry.resourceId}
+                  </div>
+                  <div style={{ fontSize: '0.72rem', color: 'var(--outline)' }}>
+                    {entry.project?.name || 'Org-wide'} · {new Date(entry.createdAt).toLocaleString()}
+                  </div>
+                  <button type="button" className="vault-scope-btn" onClick={() => toggleExpand(entry.id)}>
+                    {isExpanded ? 'Hide Metadata' : 'Inspect Details'}
+                  </button>
+                  {isExpanded && (
+                    <pre style={{ margin: 0, padding: '0.5rem', borderRadius: 6, background: '#060c14', fontSize: '0.68rem', color: 'var(--primary-fixed)', overflowX: 'auto' }}>
+                      {JSON.stringify(entry.metadata || {}, null, 2)}
+                    </pre>
+                  )}
+                </div>
+              );
+            })}
+          </div>
         ) : (
           <div style={{ overflowX: 'auto' }}>
             <table className="data-table">
@@ -362,7 +402,7 @@ export default function AuditPage() {
                 </tr>
               </thead>
               <tbody>
-                {logs.map(entry => {
+                {logs.slice((auditPage - 1) * auditPageSize, auditPage * auditPageSize).map(entry => {
                   const isExpanded = !!expandedIds[entry.id];
                   const metadataEntries = entry.metadata ? Object.entries(entry.metadata) : [];
 
@@ -614,6 +654,62 @@ export default function AuditPage() {
                 })}
               </tbody>
             </table>
+          </div>
+        )}
+
+        {logs.length > 0 && (
+          <div
+            style={{
+              padding: '0.75rem 1.15rem',
+              borderTop: '1px solid var(--border-subtle)',
+              background: 'rgba(13, 18, 27, 0.45)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: '0.65rem',
+              fontSize: '0.76rem',
+              color: 'var(--on-surface-variant)',
+            }}
+          >
+            <div>
+              Showing <strong style={{ color: '#fff' }}>{(auditPage - 1) * auditPageSize + 1}–{Math.min(auditPage * auditPageSize, logs.length)}</strong> of <strong style={{ color: '#fff' }}>{logs.length}</strong> events
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+              <SmoothSelect
+                compact
+                value={String(auditPageSize)}
+                onChange={v => {
+                  setAuditPageSize(Number(v) || 25);
+                  setAuditPage(1);
+                }}
+                options={[
+                  { value: '25', label: '25 / page' },
+                  { value: '50', label: '50 / page' },
+                  { value: '100', label: '100 / page' },
+                ]}
+                style={{ width: 'auto', minWidth: 112 }}
+              />
+              <button
+                type="button"
+                className="vault-scope-btn"
+                disabled={auditPage <= 1}
+                onClick={() => setAuditPage(p => Math.max(1, p - 1))}
+              >
+                ‹ Prev
+              </button>
+              <span style={{ fontFamily: 'var(--font-mono)', fontSize: '0.74rem' }}>
+                {auditPage} / {Math.max(1, Math.ceil(logs.length / auditPageSize))}
+              </span>
+              <button
+                type="button"
+                className="vault-scope-btn"
+                disabled={auditPage >= Math.max(1, Math.ceil(logs.length / auditPageSize))}
+                onClick={() => setAuditPage(p => Math.min(Math.max(1, Math.ceil(logs.length / auditPageSize)), p + 1))}
+              >
+                Next ›
+              </button>
+            </div>
           </div>
         )}
       </div>

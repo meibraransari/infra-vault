@@ -112,7 +112,7 @@ export async function getSystemInfo(_req: Request, res: Response): Promise<void>
       security: {
         encryptionAlgorithm: 'AES-256-GCM (Envelope DEK/KEK)',
         kekConfigured: encryptionService.validateConfig(),
-        hmacAuditChain: Boolean(config.ENCRYPTION_MASTER_KEY),
+        hmacAuditChain: Boolean(config.AUDIT_HMAC_SECRET || config.ENCRYPTION_MASTER_KEY),
         swaggerEnabled: systemSettingsService.getBoolean('ENABLE_SWAGGER', true),
         allowPasswordLogin: systemSettingsService.getBoolean('ALLOW_PASSWORD_LOGIN', true),
         smtpConfigured: Boolean(systemSettingsService.get('SMTP_HOST', '').trim()),
@@ -120,6 +120,10 @@ export async function getSystemInfo(_req: Request, res: Response): Promise<void>
         logLevel: systemSettingsService.get('LOG_LEVEL', 'INFO'),
         globalIpRestrictionEnabled: systemSettingsService.getBoolean('ENABLE_GLOBAL_IP_RESTRICTION', false),
         globalAllowedIpCount: parseAllowlistEntries(systemSettingsService.get('GLOBAL_ALLOWED_IPS', '')).length,
+        minPasswordLength: systemSettingsService.getNumber('MIN_PASSWORD_LENGTH', 8),
+        maxFailedLoginAttempts: systemSettingsService.getNumber('MAX_FAILED_LOGIN_ATTEMPTS', 5),
+        lockoutMinutes: systemSettingsService.getNumber('LOCKOUT_MINUTES', 15),
+        sessionIdleTimeoutMinutes: systemSettingsService.getNumber('SESSION_IDLE_TIMEOUT_MINUTES', 60),
       },
     },
   });

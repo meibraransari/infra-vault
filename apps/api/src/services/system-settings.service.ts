@@ -201,6 +201,42 @@ export const SYSTEM_SETTING_DEFINITIONS: SystemSettingDefinition[] = [
     sortOrder: 340,
     defaultValue: () => '168',
   },
+  {
+    key: 'MIN_PASSWORD_LENGTH',
+    category: 'security',
+    label: 'Minimum Password Length',
+    description: 'Minimum character length enforced on account registration, member provisioning, and password changes.',
+    valueType: 'number',
+    sortOrder: 342,
+    defaultValue: () => '8',
+  },
+  {
+    key: 'MAX_FAILED_LOGIN_ATTEMPTS',
+    category: 'security',
+    label: 'Max Failed Login Attempts',
+    description: 'Temporary brute-force lockout threshold before suspending login attempts (0 disables lockout).',
+    valueType: 'number',
+    sortOrder: 344,
+    defaultValue: () => '5',
+  },
+  {
+    key: 'LOCKOUT_MINUTES',
+    category: 'security',
+    label: 'Brute-Force Lockout Window (Minutes)',
+    description: 'Duration in minutes an account stays locked after exceeding max failed login attempts.',
+    valueType: 'number',
+    sortOrder: 346,
+    defaultValue: () => '15',
+  },
+  {
+    key: 'SESSION_IDLE_TIMEOUT_MINUTES',
+    category: 'security',
+    label: 'Idle Session Auto-Logout (Minutes)',
+    description: 'Automatically sign out inactive web operators after N minutes of no interaction (0 disables).',
+    valueType: 'number',
+    sortOrder: 348,
+    defaultValue: () => '60',
+  },
 
   // ─── Network & Global IP / Subnet Access Control ────────────────────────
   {
@@ -220,6 +256,15 @@ export const SYSTEM_SETTING_DEFINITIONS: SystemSettingDefinition[] = [
     valueType: 'string',
     sortOrder: 370,
     defaultValue: () => '',
+  },
+  {
+    key: 'ALLOW_INTERNAL_WEBHOOK_URLS',
+    category: 'network',
+    label: 'Allow Internal / LAN Webhook Targets',
+    description: 'When disabled (recommended), RFC1918 private IPs are blocked to prevent SSRF. Enable only for self-hosted internal SIEM relays.',
+    valueType: 'boolean',
+    sortOrder: 380,
+    defaultValue: () => 'false',
   },
 ];
 
@@ -495,6 +540,9 @@ class SystemSettingsService {
       enableSwagger: this.getBoolean('ENABLE_SWAGGER', true),
       allowPasswordLogin: this.getBoolean('ALLOW_PASSWORD_LOGIN', true),
       clipboardClearSeconds: this.getNumber('CLIPBOARD_CLEAR_SECONDS', 30),
+      maxExternalShareHours: this.getNumber('MAX_EXTERNAL_SHARE_HOURS', 168),
+      minPasswordLength: this.getNumber('MIN_PASSWORD_LENGTH', 8),
+      sessionIdleTimeoutMinutes: this.getNumber('SESSION_IDLE_TIMEOUT_MINUTES', 60),
       globalIpRestrictionEnabled: this.getBoolean('ENABLE_GLOBAL_IP_RESTRICTION', false),
       environment: config.NODE_ENV,
       isProduction: config.IS_PRODUCTION,

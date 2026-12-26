@@ -1,22 +1,43 @@
 import crypto from 'crypto';
 import prisma from '../lib/prisma';
 import { logger } from '../utils/logger';
+import { isIpAllowed } from '../utils/ip-allowlist';
+import { systemSettingsService } from './system-settings.service';
 
 export type WebhookChannelType = 'SLACK' | 'GOOGLE_CHAT' | 'CUSTOM';
+
+const PRIVATE_CIDR_TARGETS = [
+  '127.0.0.0/8',
+  '10.0.0.0/8',
+  '172.16.0.0/12',
+  '192.168.0.0/16',
+  '169.254.0.0/16',
+  '100.64.0.0/10',
+  '::1/128',
+  'fc00::/7',
+  'fe80::/10',
+];
 
 function isAllowedWebhookUrl(rawUrl: string): boolean {
   try {
     const parsed = new URL(rawUrl);
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
-    const host = parsed.hostname.toLowerCase();
-    // Block cloud metadata IP and localhost loopback SSRF targets
+    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    // Always block cloud metadata IP and localhost loopback SSRF targets
     if (
       host === '169.254.169.254' ||
       host === 'metadata.google.internal' ||
       host === 'localhost' ||
       host === '127.0.0.1' ||
-      host === '::1'
+      host === '0.0.0.0' ||
+      host === '::1' ||
+      host.endsWith('.internal')
     ) {
+      return false;
+    }
+
+    const allowInternal = systemSettingsService.getBoolean('ALLOW_INTERNAL_WEBHOOK_URLS', false);
+    if (!allowInternal && isIpAllowed(host, PRIVATE_CIDR_TARGETS)) {
       return false;
     }
     return true;

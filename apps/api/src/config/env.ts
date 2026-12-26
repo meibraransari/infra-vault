@@ -60,6 +60,9 @@ export const config = {
     (((process.env.NODE_ENV || 'development') === 'production')
       ? ''
       : '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'),
+
+  // Optional dedicated HMAC signing secret for immutable audit log chain (falls back to ENCRYPTION_MASTER_KEY)
+  AUDIT_HMAC_SECRET: process.env.AUDIT_HMAC_SECRET || '',
   
   // Org/Tenant Context
   DEFAULT_ORG_SLUG: process.env.DEFAULT_ORG_SLUG || 'default',

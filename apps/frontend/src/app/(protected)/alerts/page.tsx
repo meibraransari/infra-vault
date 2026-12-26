@@ -58,6 +58,8 @@ const ALERT_EVENT_OPTIONS: SmoothMultiSelectOption[] = [
   { value: 'ROTATE', label: 'ROTATE', description: 'Credential value or DEK rotated', group: 'Vault Credentials' },
   { value: 'ACTIVATE_VERSION', label: 'ACTIVATE_VERSION', description: 'Historical credential version reactivated', group: 'Vault Credentials' },
   { value: 'DELETE', label: 'DELETE', description: 'Credential soft-deleted from vault', group: 'Vault Credentials' },
+  { value: 'SECRET_RESTORE', label: 'SECRET_RESTORE', description: 'Soft-deleted credential restored from Vault Trash', group: 'Vault Credentials' },
+  { value: 'SECRET_PURGE', label: 'SECRET_PURGE', description: 'Soft-deleted credential permanently purged from Trash', group: 'Vault Credentials' },
   { value: 'ACCESS_VALUE', label: 'ACCESS_VALUE', description: 'Decrypted plaintext credential viewed/fetched', group: 'Vault Credentials' },
   { value: 'BULK_IMPORT', label: 'BULK_IMPORT', description: '.env batch import executed', group: 'Vault Credentials' },
 
@@ -80,11 +82,13 @@ const ALERT_EVENT_OPTIONS: SmoothMultiSelectOption[] = [
 
   { value: 'LOGIN', label: 'LOGIN', description: 'Operator signed in successfully', group: 'Auth, JIT & Passports' },
   { value: 'LOGIN_FAILED', label: 'LOGIN_FAILED', description: 'Failed login or OTP attempt', group: 'Auth, JIT & Passports' },
+  { value: 'LOGIN_LOCKED', label: 'LOGIN_LOCKED', description: 'Account temporarily locked after repeated failed attempts', group: 'Auth, JIT & Passports' },
   { value: 'PASSPORT_LOGIN', label: 'PASSPORT_LOGIN', description: 'Machine Passport API login exchanged', group: 'Auth, JIT & Passports' },
   { value: 'PASSPORT_IP_DENIED', label: 'PASSPORT_IP_DENIED', description: 'Blocked Machine Passport call from unauthorized IP', group: 'Auth, JIT & Passports' },
   { value: 'JIT_REQUEST_CREATE', label: 'JIT_REQUEST_CREATE', description: 'JIT project elevation requested', group: 'Auth, JIT & Passports' },
   { value: 'JIT_APPROVE', label: 'JIT_APPROVE', description: 'JIT project elevation approved', group: 'Auth, JIT & Passports' },
   { value: 'JIT_DENY', label: 'JIT_DENY', description: 'JIT project elevation denied', group: 'Auth, JIT & Passports' },
+  { value: 'JIT_EXPIRE', label: 'JIT_EXPIRE', description: 'Temporary JIT project elevation expired automatically', group: 'Auth, JIT & Passports' },
 
   { value: 'MEMBER_INVITE', label: 'MEMBER_INVITE', description: 'Organization member provisioned/invited', group: 'RBAC, Orgs & Settings' },
   { value: 'MEMBER_ROLE_UPDATE', label: 'MEMBER_ROLE_UPDATE', description: 'Member organization role updated', group: 'RBAC, Orgs & Settings' },

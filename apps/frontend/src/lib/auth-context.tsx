@@ -241,6 +241,44 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return () => window.removeEventListener('infravault:unauthorized', onUnauthorized);
   }, [logout]);
 
+  // Idle session auto-logout enforced from System Settings (SESSION_IDLE_TIMEOUT_MINUTES)
+  useEffect(() => {
+    if (!state.isAuthenticated) return;
+    let cancelled = false;
+    let idleTimer: ReturnType<typeof setTimeout> | null = null;
+    let timeoutMs = 60 * 60 * 1000;
+
+    const armTimer = () => {
+      if (idleTimer) clearTimeout(idleTimer);
+      if (timeoutMs <= 0) return;
+      idleTimer = setTimeout(() => {
+        logout();
+      }, timeoutMs);
+    };
+
+    const onActivity = () => armTimer();
+    const events = ['mousemove', 'mousedown', 'keydown', 'scroll', 'touchstart'];
+    events.forEach(ev => window.addEventListener(ev, onActivity, { passive: true }));
+
+    api
+      .getPublicSystemSettings()
+      .then(pub => {
+        if (cancelled) return;
+        const mins = typeof pub.sessionIdleTimeoutMinutes === 'number' ? pub.sessionIdleTimeoutMinutes : 60;
+        timeoutMs = mins > 0 ? mins * 60 * 1000 : 0;
+        armTimer();
+      })
+      .catch(() => {
+        if (!cancelled) armTimer();
+      });
+
+    return () => {
+      cancelled = true;
+      if (idleTimer) clearTimeout(idleTimer);
+      events.forEach(ev => window.removeEventListener(ev, onActivity));
+    };
+  }, [state.isAuthenticated, logout]);
+
   useEffect(() => {
     if (!state.isLoading) {
       if (state.accessToken) {

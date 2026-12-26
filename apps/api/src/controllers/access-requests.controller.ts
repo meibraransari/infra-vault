@@ -166,15 +166,32 @@ export async function reviewAccessRequest(req: Request, res: Response): Promise<
         create: { userId: existing.requesterUserId, tenantId: orgCheck.data, role: 'USER' },
         update: {},
       });
-      await prisma.projectMember.upsert({
+      const existingPm = await prisma.projectMember.findUnique({
         where: { userId_projectId: { userId: existing.requesterUserId, projectId: existing.projectId } },
-        create: {
-          userId: existing.requesterUserId,
-          projectId: existing.projectId,
-          role: existing.requestedRole,
-        },
-        update: { role: existing.requestedRole },
+        select: { role: true, jitExpiresAt: true },
       });
+      const isPermanentHigher =
+        existingPm &&
+        !existingPm.jitExpiresAt &&
+        (existingPm.role === 'ADMIN' ||
+          existingPm.role === existing.requestedRole ||
+          (existingPm.role === 'EDITOR' && existing.requestedRole === 'VIEWER'));
+
+      if (!isPermanentHigher) {
+        await prisma.projectMember.upsert({
+          where: { userId_projectId: { userId: existing.requesterUserId, projectId: existing.projectId } },
+          create: {
+            userId: existing.requesterUserId,
+            projectId: existing.projectId,
+            role: existing.requestedRole,
+            jitExpiresAt: expiresAt,
+          },
+          update: {
+            role: existing.requestedRole,
+            jitExpiresAt: expiresAt,
+          },
+        });
+      }
     }
 
     await safeLogAuditEvent({

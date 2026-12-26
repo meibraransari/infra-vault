@@ -48,6 +48,7 @@ services:
       - JWT_SECRET=${JWT_SECRET:?JWT_SECRET is required}
       - JWT_REFRESH_SECRET=${JWT_REFRESH_SECRET:?JWT_REFRESH_SECRET is required}
       - ENCRYPTION_MASTER_KEY=${ENCRYPTION_MASTER_KEY:?ENCRYPTION_MASTER_KEY is required}
+      - AUDIT_HMAC_SECRET=${AUDIT_HMAC_SECRET:-}
       - API_URL=${API_URL:-http://localhost:8081}
       - CORS_ORIGINS=${CORS_ORIGINS:-http://localhost:8081,http://localhost:8082,http://frontend:8082}
       - PRINT_OTP_IN_LOG=${PRINT_OTP_IN_LOG:-false}
@@ -75,7 +76,7 @@ services:
       - POSTGRES_USER=${POSTGRES_USER:-postgres}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
     ports:
-      - '5432:5432'
+      - '127.0.0.1:5432:5432'
     volumes:
       - postgres_data:/var/lib/postgresql
     networks:

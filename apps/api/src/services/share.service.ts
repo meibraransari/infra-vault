@@ -14,6 +14,7 @@ import prisma from '../lib/prisma';
 import { encryptionService } from './encryption';
 import { decodeSecretPayload, encodeSecretPayload } from './secret-service';
 import { safeLogAuditEvent } from './audit.service';
+import { systemSettingsService } from './system-settings.service';
 
 export class ShareService {
   async createOrUpdateShare(params: {
@@ -695,6 +696,14 @@ export class ShareService {
       select: { id: true, name: true, environment: true, folderPath: true, tenantId: true, projectId: true },
     });
     if (!secret) throw new Error('Credential not found');
+
+    const maxHours = systemSettingsService.getNumber('MAX_EXTERNAL_SHARE_HOURS', 168);
+    if (maxHours > 0) {
+      const maxExpiresAt = Date.now() + maxHours * 3600 * 1000 + 60_000;
+      if (params.expiresAt.getTime() > maxExpiresAt) {
+        throw new Error(`External share expiry exceeds the System Settings limit of ${maxHours} hour(s).`);
+      }
+    }
 
     const rawToken = `ext_${crypto.randomBytes(24).toString('hex')}`;
     const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');

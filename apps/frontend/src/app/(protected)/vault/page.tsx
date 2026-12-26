@@ -254,12 +254,17 @@ export default function VaultExplorerPage() {
   const [credentials, setCredentials] = useState<api.SecretMeta[]>([]);
   const [loading, setLoading] = useState(false);
 
-  // View Modes: List | Compare Envs Diff | Envs & Folders Manager
-  const [viewMode, setViewMode] = useState<'list' | 'diff' | 'manage'>('list');
+  // View Modes: List | Compare Envs Diff | Envs & Folders Manager | Trash & Restore
+  const [viewMode, setViewMode] = useState<'list' | 'diff' | 'manage' | 'trash'>('list');
   const { mode: pageMode, setMode: setPageMode, observer: pageTabObserver } = usePageModeTab('workspace');
   const [credViewMode, setCredViewMode] = useViewMode('infravault_view_vault_creds', 'row');
   const [diffMatrix, setDiffMatrix] = useState<api.DiffMatrixResponse | null>(null);
   const [loadingDiff, setLoadingDiff] = useState(false);
+  const [trashItems, setTrashItems] = useState<api.TrashSecretItem[]>([]);
+  const [loadingTrash, setLoadingTrash] = useState(false);
+  const [clipboardClearSeconds, setClipboardClearSeconds] = useState(30);
+  const [vaultPage, setVaultPage] = useState(1);
+  const [vaultPageSize, setVaultPageSize] = useState(25);
 
   // Environment Manager Modals (View / Edit-Rename / Delete)
   const [viewEnvModal, setViewEnvModal] = useState<api.VaultEnvironmentItem | null>(null);
@@ -418,6 +423,17 @@ export default function VaultExplorerPage() {
       setFolderDetails([]);
     }
   }
+
+  useEffect(() => {
+    api
+      .getPublicSystemSettings()
+      .then(pub => {
+        if (typeof pub.clipboardClearSeconds === 'number') {
+          setClipboardClearSeconds(pub.clipboardClearSeconds);
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     if (!accessToken || !activeProject?.id) {
@@ -815,6 +831,17 @@ export default function VaultExplorerPage() {
     });
   }, [credentials, activeFolder, typeFilter, searchQuery]);
 
+  const totalVaultPages = Math.max(1, Math.ceil(filteredCredentials.length / vaultPageSize));
+  const safeVaultPage = Math.min(vaultPage, totalVaultPages);
+  const paginatedCredentials = useMemo(() => {
+    const start = (safeVaultPage - 1) * vaultPageSize;
+    return filteredCredentials.slice(start, start + vaultPageSize);
+  }, [filteredCredentials, safeVaultPage, vaultPageSize]);
+
+  useEffect(() => {
+    setVaultPage(1);
+  }, [activeEnv, activeFolder, typeFilter, searchQuery, vaultPageSize]);
+
   useEffect(() => {
     if (editorMode === 'closed' || !accessToken || !activeProject?.id || !formEnv) return;
     let cancelled = false;
@@ -919,6 +946,68 @@ export default function VaultExplorerPage() {
     setEnvPairs([{ key: '', value: '' }]);
     setShowInlineEnvImport(false);
     setImportText('');
+  }
+
+  function openCreateModalForTarget(targetEnv: string, targetName: string, targetType: string, targetFolder: string) {
+    setEditorMode('create');
+    setEditingSecret(null);
+    setFormTypeCategory('ALL');
+    setFormType(targetType || 'ENV_VAR');
+    setFormEnv(targetEnv);
+    setFormName(targetName);
+    applyFolderSelectionState(targetFolder || '');
+    setFormDescription('');
+    setFormVersionNote('');
+    setFormFields({});
+    setMaskedInputs({});
+    setEnvPairs([{ key: targetName, value: '' }]);
+    setShowInlineEnvImport(false);
+    setImportText('');
+  }
+
+  async function loadTrashItems() {
+    if (!accessToken || !activeProject?.id) return;
+    setLoadingTrash(true);
+    try {
+      const res = await api.listVaultTrash(accessToken, activeProject.id);
+      setTrashItems(res.data || []);
+    } catch (err: unknown) {
+      addToast((err as Error).message, 'error');
+      setTrashItems([]);
+    } finally {
+      setLoadingTrash(false);
+    }
+  }
+
+  async function handleRestoreTrash(item: api.TrashSecretItem) {
+    if (!accessToken || !activeProject?.id) return;
+    try {
+      const res = await api.restoreVaultCredential(accessToken, activeProject.id, item.id);
+      addToast(
+        res.secret.renamedDueToConflict
+          ? `Restored as "${res.secret.name}" (name collision avoided)`
+          : `Restored "${res.secret.name}" to ${res.secret.environment}`,
+      );
+      await loadTrashItems();
+      await refreshStructure();
+      await loadCredentials();
+    } catch (err: unknown) {
+      addToast((err as Error).message, 'error');
+    }
+  }
+
+  async function handlePurgeTrash(item: api.TrashSecretItem) {
+    if (!accessToken || !activeProject?.id) return;
+    if (!confirm(`Permanently purge "${item.originalName}" and all its encrypted versions? This cannot be undone.`)) {
+      return;
+    }
+    try {
+      await api.purgeVaultCredential(accessToken, activeProject.id, item.id);
+      addToast(`Permanently purged "${item.originalName}"`);
+      await loadTrashItems();
+    } catch (err: unknown) {
+      addToast((err as Error).message, 'error');
+    }
   }
 
   async function openEditModal(item: api.SecretMeta) {
@@ -1363,9 +1452,15 @@ export default function VaultExplorerPage() {
 
   function copyWithAutoClear(text: string, label: string) {
     navigator.clipboard.writeText(text);
-    addToast(`${label} copied (auto-clears in 30s)`);
+    const secs = clipboardClearSeconds;
     if (timerRef.current) clearInterval(timerRef.current);
-    setClipboardTimer(30);
+    if (secs <= 0) {
+      addToast(`${label} copied`);
+      setClipboardTimer(0);
+      return;
+    }
+    addToast(`${label} copied (auto-clears in ${secs}s)`);
+    setClipboardTimer(secs);
     timerRef.current = setInterval(() => {
       setClipboardTimer(prev => {
         if (prev <= 1) {
@@ -1693,6 +1788,20 @@ export default function VaultExplorerPage() {
             >
               ⚖️ {viewMode === 'diff' ? 'Back to List' : 'Compare Envs'}
             </button>
+            <button
+              type="button"
+              className={`btn ${viewMode === 'trash' ? 'btn-primary' : 'btn-ghost'}`}
+              onClick={() => {
+                if (viewMode === 'trash') {
+                  setViewMode('list');
+                } else {
+                  setViewMode('trash');
+                  void loadTrashItems();
+                }
+              }}
+            >
+              🗑️ {viewMode === 'trash' ? 'Back to List' : 'Trash'}
+            </button>
             <button type="button" className="btn btn-primary" onClick={openCreateModal}>
               + Add Credential
             </button>
@@ -1861,11 +1970,100 @@ export default function VaultExplorerPage() {
                               {cell ? (
                                 <span className="badge badge-success">✓ v{cell.version}</span>
                               ) : (
-                                <span className="badge badge-error">Missing</span>
+                                <button
+                                  type="button"
+                                  className="vault-scope-btn"
+                                  title={`Add ${row.name} to ${e}`}
+                                  onClick={() => openCreateModalForTarget(e, row.name, row.credentialType, row.folderPath)}
+                                >
+                                  + Add to {e}
+                                </button>
                               )}
                             </td>
                           );
                         })}
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      ) : viewMode === 'trash' ? (
+        <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
+          <div style={{ padding: 'var(--space-md) var(--space-lg)', borderBottom: '1px solid var(--border-subtle)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
+            <div>
+              <h3 style={{ fontSize: '1rem', margin: 0 }}>🗑️ Deleted Credentials Trash ({trashItems.length})</h3>
+              <p style={{ fontSize: '0.78rem', color: 'var(--outline)', margin: 0, marginTop: 2 }}>
+                Restore soft-deleted credentials (audit logged) or permanently purge them along with all versions and shares.
+              </p>
+            </div>
+            <button type="button" className="btn btn-ghost" style={{ padding: '0.3rem 0.7rem', fontSize: '0.75rem' }} onClick={() => void loadTrashItems()}>
+              ↻ Refresh
+            </button>
+          </div>
+          {loadingTrash ? (
+            <div style={{ padding: 'var(--space-xl)', textAlign: 'center', color: 'var(--outline)' }}>Loading trash bin…</div>
+          ) : trashItems.length === 0 ? (
+            <div style={{ padding: 'var(--space-xl)', textAlign: 'center', color: 'var(--outline)' }}>
+              Trash is empty. Deleted credentials in {activeProject.name} appear here cleanly before permanent purge.
+            </div>
+          ) : credViewMode === 'card' ? (
+            <div className="entity-cards-grid" style={{ padding: 'var(--space-lg)' }}>
+              {trashItems.map(item => {
+                const def = getCredentialTypeDef(item.credentialType);
+                return (
+                  <div key={item.id} className="surface-item" style={{ padding: '0.9rem', display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                      <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 700, color: '#fff' }}>{item.originalName}</span>
+                      <span className="badge" style={{ color: def.color, background: 'var(--surface-container-high)' }}>{def.emoji} {def.shortLabel}</span>
+                    </div>
+                    <div style={{ fontSize: '0.73rem', color: 'var(--on-surface-variant)' }}>
+                      🌿 {item.environment} {item.folderPath ? `› 📂 ${item.folderPath}` : ''} · v{item.version}
+                    </div>
+                    <div style={{ fontSize: '0.71rem', color: 'var(--outline)' }}>
+                      Deleted {item.deletedAt ? new Date(item.deletedAt).toLocaleString() : '—'}
+                    </div>
+                    <div style={{ display: 'flex', gap: '0.4rem', marginTop: 'auto', paddingTop: 4 }}>
+                      <button type="button" className="btn btn-primary" style={{ flex: 1, padding: '0.3rem 0.55rem', fontSize: '0.74rem' }} onClick={() => void handleRestoreTrash(item)}>
+                        ♻️ Restore
+                      </button>
+                      <button type="button" className="vault-scope-btn danger" onClick={() => void handlePurgeTrash(item)}>
+                        Purge
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div style={{ overflowX: 'auto' }}>
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Original Name</th>
+                    <th>Type</th>
+                    <th>Scope</th>
+                    <th>Deleted At</th>
+                    <th style={{ textAlign: 'right' }}>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {trashItems.map(item => {
+                    const def = getCredentialTypeDef(item.credentialType);
+                    return (
+                      <tr key={item.id} style={{ cursor: 'default' }}>
+                        <td className="secret-name">{item.originalName}</td>
+                        <td><span className="badge" style={{ color: def.color, background: 'var(--surface-container-high)' }}>{def.emoji} {def.shortLabel}</span></td>
+                        <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.76rem' }}>🌿 {item.environment}{item.folderPath ? ` › 📂 ${item.folderPath}` : ''}</td>
+                        <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.74rem', color: 'var(--outline)' }}>{item.deletedAt ? new Date(item.deletedAt).toLocaleString() : '—'}</td>
+                        <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                          <div style={{ display: 'inline-flex', gap: '0.35rem' }}>
+                            <button type="button" className="vault-scope-btn accent" onClick={() => void handleRestoreTrash(item)}>♻️ Restore</button>
+                            <button type="button" className="vault-scope-btn danger" onClick={() => void handlePurgeTrash(item)}>Purge</button>
+                          </div>
+                        </td>
                       </tr>
                     );
                   })}
@@ -2490,7 +2688,7 @@ export default function VaultExplorerPage() {
                 </div>
               ) : credViewMode === 'card' ? (
                 <div className="entity-cards-grid" style={{ padding: '1rem' }}>
-                  {filteredCredentials.map(item => {
+                  {paginatedCredentials.map(item => {
                     const typeDef = getCredentialTypeDef(item.credentialType);
                     const age = formatAgeLabel(item.updatedAt);
                     return (
@@ -2570,7 +2768,7 @@ export default function VaultExplorerPage() {
                       </tr>
                     </thead>
                     <tbody>
-                      {filteredCredentials.map(item => {
+                      {paginatedCredentials.map(item => {
                         const typeDef = getCredentialTypeDef(item.credentialType);
                         const age = formatAgeLabel(item.updatedAt);
                         return (
@@ -2674,6 +2872,64 @@ export default function VaultExplorerPage() {
                       })}
                     </tbody>
                   </table>
+                </div>
+              )}
+
+              {filteredCredentials.length > 0 && (
+                <div
+                  style={{
+                    marginTop: 'auto',
+                    padding: '0.75rem 1.15rem',
+                    borderTop: '1px solid var(--border-subtle)',
+                    background: 'rgba(13, 18, 27, 0.45)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    flexWrap: 'wrap',
+                    gap: '0.65rem',
+                    fontSize: '0.76rem',
+                    color: 'var(--on-surface-variant)',
+                  }}
+                >
+                  <div>
+                    Showing{' '}
+                    <strong style={{ color: '#fff' }}>
+                      {(safeVaultPage - 1) * vaultPageSize + 1}–{Math.min(safeVaultPage * vaultPageSize, filteredCredentials.length)}
+                    </strong>{' '}
+                    of <strong style={{ color: '#fff' }}>{filteredCredentials.length}</strong> credentials
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+                    <SmoothSelect
+                      compact
+                      value={String(vaultPageSize)}
+                      onChange={v => setVaultPageSize(Number(v) || 25)}
+                      options={[
+                        { value: '25', label: '25 / page' },
+                        { value: '50', label: '50 / page' },
+                        { value: '100', label: '100 / page' },
+                      ]}
+                      style={{ width: 'auto', minWidth: 112 }}
+                    />
+                    <button
+                      type="button"
+                      className="vault-scope-btn"
+                      disabled={safeVaultPage <= 1}
+                      onClick={() => setVaultPage(p => Math.max(1, p - 1))}
+                    >
+                      ‹ Prev
+                    </button>
+                    <span style={{ fontFamily: 'var(--font-mono)', fontSize: '0.74rem', padding: '0 4px' }}>
+                      {safeVaultPage} / {totalVaultPages}
+                    </span>
+                    <button
+                      type="button"
+                      className="vault-scope-btn"
+                      disabled={safeVaultPage >= totalVaultPages}
+                      onClick={() => setVaultPage(p => Math.min(totalVaultPages, p + 1))}
+                    >
+                      Next ›
+                    </button>
+                  </div>
                 </div>
               )}
             </div>

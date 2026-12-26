@@ -986,3 +986,128 @@ export async function deleteSecret(req: Request, res: Response): Promise<void> {
     res.status(500).json({ error: 'Internal Server Error' });
   }
 }
+
+// ─── Vault Trash & Restore Bin (/api/v1/vault/:projectId/trash) ─────────────
+
+/** GET /api/v1/vault/:projectId/trash */
+export async function listVaultTrash(req: Request, res: Response): Promise<void> {
+  const authCtx = getAuthContext(req);
+  const projCheck = uuidSchema.safeParse(req.params.projectId);
+  if (!projCheck.success) {
+    res.status(400).json({ error: 'Invalid projectId' });
+    return;
+  }
+
+  const access = await assertProjectAccess(authCtx, projCheck.data, 'EDITOR');
+  if (!access.allowed) {
+    res.status(access.status).json({ error: access.error });
+    return;
+  }
+
+  try {
+    const data = await secretService.listDeletedSecrets(access.tenantId, access.projectId);
+    res.json({ data });
+  } catch {
+    res.status(500).json({ error: 'Failed to list deleted credentials' });
+  }
+}
+
+/** POST /api/v1/vault/:projectId/secrets/:secretId/restore */
+export async function restoreVaultCredential(req: Request, res: Response): Promise<void> {
+  const authCtx = getAuthContext(req);
+  const projCheck = uuidSchema.safeParse(req.params.projectId);
+  const secCheck = uuidSchema.safeParse(req.params.secretId);
+  if (!projCheck.success || !secCheck.success) {
+    res.status(400).json({ error: 'Invalid projectId or secretId' });
+    return;
+  }
+
+  const access = await assertProjectAccess(authCtx, projCheck.data, 'EDITOR');
+  if (!access.allowed) {
+    res.status(access.status).json({ error: access.error });
+    return;
+  }
+
+  try {
+    const restored = await secretService.restoreDeletedSecret(
+      access.tenantId,
+      secCheck.data,
+      access.projectId,
+    );
+
+    await secretService.logAudit(
+      access.tenantId,
+      authCtx.actorId,
+      'SECRET_RESTORE',
+      restored.name,
+      {
+        secretId: restored.id,
+        environment: restored.environment,
+        folderPath: restored.folderPath,
+        renamedDueToConflict: restored.renamedDueToConflict,
+      },
+      authCtx.actorType,
+      'SECRET',
+      access.projectId,
+    );
+
+    await cacheService.deleteByPrefix(`secrets:${access.tenantId}:`);
+    await cacheService.deleteByPrefix(`tenant-secrets:${access.tenantId}:`);
+
+    res.json({ secret: restored });
+  } catch (err: any) {
+    if (err.message === 'Deleted credential not found') {
+      res.status(404).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to restore credential' });
+  }
+}
+
+/** DELETE /api/v1/vault/:projectId/secrets/:secretId/purge */
+export async function purgeVaultCredential(req: Request, res: Response): Promise<void> {
+  const authCtx = getAuthContext(req);
+  const projCheck = uuidSchema.safeParse(req.params.projectId);
+  const secCheck = uuidSchema.safeParse(req.params.secretId);
+  if (!projCheck.success || !secCheck.success) {
+    res.status(400).json({ error: 'Invalid projectId or secretId' });
+    return;
+  }
+
+  const access = await assertProjectAccess(authCtx, projCheck.data, 'ADMIN');
+  if (!access.allowed) {
+    res.status(access.status).json({ error: access.error });
+    return;
+  }
+
+  try {
+    const purged = await secretService.purgeDeletedSecret(
+      access.tenantId,
+      secCheck.data,
+      access.projectId,
+    );
+
+    await secretService.logAudit(
+      access.tenantId,
+      authCtx.actorId,
+      'SECRET_PURGE',
+      purged.originalName,
+      {
+        secretId: purged.id,
+        environment: purged.environment,
+        folderPath: purged.folderPath,
+      },
+      authCtx.actorType,
+      'SECRET',
+      access.projectId,
+    );
+
+    res.json({ success: true, purged });
+  } catch (err: any) {
+    if (err.message === 'Deleted credential not found') {
+      res.status(404).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to permanently delete credential' });
+  }
+}

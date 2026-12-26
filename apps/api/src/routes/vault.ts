@@ -14,6 +14,9 @@ import {
   getVaultSummary,
   listVaultCredentials,
   listVaultSecretVersions,
+  listVaultTrash,
+  purgeVaultCredential,
+  restoreVaultCredential,
   rollbackVaultSecretVersion,
   updateVaultCredential,
 } from '../controllers/secrets.controller';
@@ -84,6 +87,9 @@ router.get('/:projectId/summary', authenticate, getVaultSummary as any);
  *       200: { description: Environment diff matrix }
  */
 router.get('/:projectId/diff', authenticate, getVaultDiffMatrix as any);
+router.get('/:projectId/trash', authenticate, listVaultTrash as any);
+router.post('/:projectId/secrets/:secretId/restore', authenticate, restoreVaultCredential as any);
+router.delete('/:projectId/secrets/:secretId/purge', authenticate, purgeVaultCredential as any);
 
 // ─── Environment Manager ───────────────────────────────────────────────────
 

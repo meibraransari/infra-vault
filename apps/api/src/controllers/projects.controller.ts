@@ -379,6 +379,14 @@ export async function listProjectMembers(req: Request, res: Response): Promise<v
       return;
     }
 
+    // Prune any expired JIT temporary elevations before listing
+    await prisma.projectMember.deleteMany({
+      where: {
+        projectId: projCheck.data,
+        jitExpiresAt: { lte: new Date() },
+      },
+    });
+
     const members = await prisma.projectMember.findMany({
       where: { projectId: projCheck.data },
       include: { user: { select: { id: true, email: true } } },
@@ -391,6 +399,7 @@ export async function listProjectMembers(req: Request, res: Response): Promise<v
         userId: m.user.id,
         email: m.user.email,
         role: m.role,
+        jitExpiresAt: m.jitExpiresAt,
         createdAt: m.createdAt,
       })),
     });
@@ -449,8 +458,8 @@ export async function upsertProjectMember(req: Request, res: Response): Promise<
 
     const member = await prisma.projectMember.upsert({
       where: { userId_projectId: { userId: targetUser.id, projectId: project.id } },
-      create: { userId: targetUser.id, projectId: project.id, role: parsed.data.role },
-      update: { role: parsed.data.role },
+      create: { userId: targetUser.id, projectId: project.id, role: parsed.data.role, jitExpiresAt: null },
+      update: { role: parsed.data.role, jitExpiresAt: null },
     });
 
     await safeLogAuditEvent({

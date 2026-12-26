@@ -1069,6 +1069,98 @@ export class SecretService {
     });
   }
 
+  async listDeletedSecrets(tenantId: string, projectId: string) {
+    const rows = await prisma.secret.findMany({
+      where: {
+        tenantId,
+        projectId,
+        isDeleted: true,
+      },
+      orderBy: [{ deletedAt: 'desc' }, { updatedAt: 'desc' }],
+      select: {
+        id: true,
+        name: true,
+        credentialType: true,
+        environment: true,
+        folderPath: true,
+        description: true,
+        version: true,
+        deletedAt: true,
+        updatedAt: true,
+      },
+    });
+
+    return rows.map(r => ({
+      ...r,
+      originalName: r.name.replace(/__deleted_\d+$/, ''),
+    }));
+  }
+
+  async restoreDeletedSecret(tenantId: string, secretId: string, projectId: string) {
+    const deleted = await prisma.secret.findFirst({
+      where: { id: secretId, tenantId, projectId, isDeleted: true },
+    });
+    if (!deleted) {
+      throw new Error('Deleted credential not found');
+    }
+
+    const baseName = deleted.name.replace(/__deleted_\d+$/, '');
+    const conflict = await prisma.secret.findFirst({
+      where: {
+        tenantId,
+        projectId,
+        environment: deleted.environment,
+        folderPath: deleted.folderPath,
+        name: baseName,
+        isDeleted: false,
+      },
+      select: { id: true },
+    });
+
+    const restoredName = conflict ? `${baseName}_restored_${Date.now().toString(36)}` : baseName;
+
+    const restored = await prisma.secret.update({
+      where: { id: deleted.id },
+      data: {
+        name: restoredName,
+        isDeleted: false,
+        deletedAt: null,
+      },
+      select: {
+        id: true,
+        name: true,
+        credentialType: true,
+        environment: true,
+        folderPath: true,
+        version: true,
+      },
+    });
+
+    return {
+      ...restored,
+      originalName: baseName,
+      renamedDueToConflict: Boolean(conflict),
+    };
+  }
+
+  async purgeDeletedSecret(tenantId: string, secretId: string, projectId: string) {
+    const deleted = await prisma.secret.findFirst({
+      where: { id: secretId, tenantId, projectId, isDeleted: true },
+      select: { id: true, name: true, environment: true, folderPath: true },
+    });
+    if (!deleted) {
+      throw new Error('Deleted credential not found');
+    }
+
+    await prisma.secret.delete({ where: { id: deleted.id } });
+    return {
+      id: deleted.id,
+      originalName: deleted.name.replace(/__deleted_\d+$/, ''),
+      environment: deleted.environment,
+      folderPath: deleted.folderPath,
+    };
+  }
+
   // ─── Audit Logging ────────────────────────────────────────────────────────
 
   async logAudit(

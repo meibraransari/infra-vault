@@ -1,5 +1,6 @@
 import prisma from '../lib/prisma';
 import { AuthContext } from '../middlewares/auth';
+import { safeLogAuditEvent } from '../services/audit.service';
 
 export type ProjectAccessLevel = 'VIEWER' | 'EDITOR' | 'ADMIN';
 
@@ -81,8 +82,23 @@ export async function assertProjectAccess(
 
     const projectMember = await prisma.projectMember.findUnique({
       where: { userId_projectId: { userId: authCtx.actorId, projectId: project.id } },
-      select: { role: true },
+      select: { id: true, role: true, jitExpiresAt: true },
     });
+
+    if (projectMember?.jitExpiresAt && projectMember.jitExpiresAt.getTime() <= Date.now()) {
+      await prisma.projectMember.deleteMany({ where: { id: projectMember.id } });
+      await safeLogAuditEvent({
+        tenantId: project.tenantId,
+        projectId: project.id,
+        actorId: authCtx.actorId,
+        actorType: 'SYSTEM',
+        action: 'JIT_EXPIRE',
+        resourceType: 'PROJECT_MEMBER',
+        resourceId: projectMember.id,
+        metadata: { expiredRole: projectMember.role, expiredAt: projectMember.jitExpiresAt.toISOString() },
+      });
+      return { allowed: false, status: 403, error: 'Forbidden: Temporary JIT project access has expired' };
+    }
 
     if (!projectMember) {
       return { allowed: false, status: 403, error: 'Forbidden: You do not have access to this project' };
@@ -113,8 +129,23 @@ export async function assertProjectAccess(
 
   const projectMember = await prisma.projectMember.findUnique({
     where: { userId_projectId: { userId: authCtx.actorId, projectId: project.id } },
-    select: { role: true },
+    select: { id: true, role: true, jitExpiresAt: true },
   });
+
+  if (projectMember?.jitExpiresAt && projectMember.jitExpiresAt.getTime() <= Date.now()) {
+    await prisma.projectMember.deleteMany({ where: { id: projectMember.id } });
+    await safeLogAuditEvent({
+      tenantId: project.tenantId,
+      projectId: project.id,
+      actorId: authCtx.actorId,
+      actorType: 'SYSTEM',
+      action: 'JIT_EXPIRE',
+      resourceType: 'PROJECT_MEMBER',
+      resourceId: projectMember.id,
+      metadata: { expiredRole: projectMember.role, expiredAt: projectMember.jitExpiresAt.toISOString() },
+    });
+    return { allowed: false, status: 403, error: 'Forbidden: Temporary JIT project access has expired' };
+  }
 
   if (!projectMember) {
     return { allowed: false, status: 403, error: 'Forbidden: You do not have access to this project' };

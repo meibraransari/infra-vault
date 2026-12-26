@@ -15,6 +15,7 @@ import nodemailer from 'nodemailer';
 import { randomInt, randomBytes } from 'crypto';
 import prisma from '../lib/prisma';
 import { config } from '../config/env';
+import { getRedisClient } from '../config/redis';
 import { BUILTIN_ROLE_PERMISSIONS } from '../config/permissions';
 import { logger } from '../utils/logger';
 import { safeLogAuditEvent } from './audit.service';
@@ -146,6 +147,78 @@ export class AuthService {
   private emailService: EmailService;
   private otpStore: Map<string, { otp: string; expires: Date }> = new Map();
   private signupOtpStore: Map<string, { otp: string; expires: Date }> = new Map();
+  private failedLoginStore: Map<string, { count: number; lockedUntil?: number }> = new Map();
+
+  private async getLockoutRemainingSeconds(emailLower: string): Promise<number> {
+    const maxAttempts = systemSettingsService.getNumber('MAX_FAILED_LOGIN_ATTEMPTS', 5);
+    if (maxAttempts <= 0) return 0;
+
+    try {
+      const client = await getRedisClient();
+      if (client) {
+        const lockKey = `auth:lock:${emailLower}`;
+        const ttl = await client.ttl(lockKey);
+        if (ttl > 0) return ttl;
+        return 0;
+      }
+    } catch {
+      // Fallback to in-memory store
+    }
+
+    const mem = this.failedLoginStore.get(emailLower);
+    if (mem?.lockedUntil && mem.lockedUntil > Date.now()) {
+      return Math.ceil((mem.lockedUntil - Date.now()) / 1000);
+    }
+    return 0;
+  }
+
+  private async recordFailedLogin(emailLower: string): Promise<{ lockedNow: boolean; lockMinutes: number }> {
+    const maxAttempts = systemSettingsService.getNumber('MAX_FAILED_LOGIN_ATTEMPTS', 5);
+    const lockMinutes = Math.max(1, systemSettingsService.getNumber('LOCKOUT_MINUTES', 15));
+    if (maxAttempts <= 0) return { lockedNow: false, lockMinutes };
+
+    try {
+      const client = await getRedisClient();
+      if (client) {
+        const failKey = `auth:fail:${emailLower}`;
+        const count = await client.incr(failKey);
+        await client.expire(failKey, lockMinutes * 60);
+        if (count >= maxAttempts) {
+          await client.set(`auth:lock:${emailLower}`, '1', { EX: lockMinutes * 60 });
+          await client.del(failKey);
+          return { lockedNow: true, lockMinutes };
+        }
+        return { lockedNow: false, lockMinutes };
+      }
+    } catch {
+      // Fallback to in-memory store
+    }
+
+    const current = this.failedLoginStore.get(emailLower) || { count: 0 };
+    current.count += 1;
+    if (current.count >= maxAttempts) {
+      this.failedLoginStore.set(emailLower, {
+        count: 0,
+        lockedUntil: Date.now() + lockMinutes * 60 * 1000,
+      });
+      return { lockedNow: true, lockMinutes };
+    }
+    this.failedLoginStore.set(emailLower, current);
+    return { lockedNow: false, lockMinutes };
+  }
+
+  private async clearFailedLogins(emailLower: string): Promise<void> {
+    this.failedLoginStore.delete(emailLower);
+    try {
+      const client = await getRedisClient();
+      if (client) {
+        await client.del(`auth:fail:${emailLower}`);
+        await client.del(`auth:lock:${emailLower}`);
+      }
+    } catch {
+      // ignore
+    }
+  }
 
   constructor() {
     this.jwtSecret = config.JWT_SECRET;
@@ -191,6 +264,14 @@ export class AuthService {
     }
 
     const email = user.email.toLowerCase().trim();
+    const minPwdLen = Math.max(6, systemSettingsService.getNumber('MIN_PASSWORD_LENGTH', 8));
+    if (!user.password || user.password.length < minPwdLen) {
+      return {
+        success: false,
+        message: `Password must be at least ${minPwdLen} characters (configured by System Settings).`,
+        userId: '',
+      };
+    }
 
     // If a signup OTP was generated for this email or supplied by the user, verify it
     const pendingSignupOtp = this.signupOtpStore.get(email);
@@ -337,7 +418,10 @@ export class AuthService {
                   },
                 },
                 memberships: {
-                  where: { userId },
+                  where: {
+                    userId,
+                    OR: [{ jitExpiresAt: null }, { jitExpiresAt: { gt: new Date() } }],
+                  },
                   select: { role: true },
                 },
               },
@@ -442,6 +526,15 @@ export class AuthService {
     const emailLower = email.toLowerCase().trim();
     const creds = typeof otpOrCredentials === 'string' ? { otp: otpOrCredentials } : otpOrCredentials;
 
+    const lockoutSecs = await this.getLockoutRemainingSeconds(emailLower);
+    if (lockoutSecs > 0) {
+      const minsLeft = Math.max(1, Math.ceil(lockoutSecs / 60));
+      return {
+        success: false,
+        message: `Account temporarily locked due to repeated failed attempts. Try again in ${minsLeft} minute(s).`,
+      };
+    }
+
     const user = await prisma.user.findUnique({
       where: { email: emailLower },
       select: {
@@ -487,16 +580,26 @@ export class AuthService {
     }
 
     if (!verified) {
+      const lockState = await this.recordFailedLogin(emailLower);
       const primaryTenantId = user.memberships[0]?.tenantId || null;
       await safeLogAuditEvent({
         tenantId: primaryTenantId,
         actorId: user.id,
         actorType: 'USER',
-        action: 'LOGIN_FAILED',
+        action: lockState.lockedNow ? 'LOGIN_LOCKED' : 'LOGIN_FAILED',
         resourceType: 'AUTH',
         resourceId: emailLower,
-        metadata: { method: authMethod },
+        metadata: {
+          method: authMethod,
+          ...(lockState.lockedNow ? { lockoutMinutes: lockState.lockMinutes } : {}),
+        },
       });
+      if (lockState.lockedNow) {
+        return {
+          success: false,
+          message: `Too many failed attempts. Account locked for ${lockState.lockMinutes} minute(s).`,
+        };
+      }
       return {
         success: false,
         message: authMethod === 'PASSWORD'
@@ -504,6 +607,8 @@ export class AuthService {
           : 'Invalid or expired OTP. Request a new one or use a recovery code.',
       };
     }
+
+    await this.clearFailedLogins(emailLower);
 
     // Ensure user has at least one organization (or allow micro-share-only users)
     let orgs = await this.getUserOrganizations(user.id);
@@ -741,6 +846,13 @@ export class AuthService {
         return {
           success: false,
           message: `No registered user found with email ${emailLower}. Provide a temporary password to create the account or ask them to register first.`,
+        };
+      }
+      const minPwdLen = Math.max(6, systemSettingsService.getNumber('MIN_PASSWORD_LENGTH', 8));
+      if (password.length < minPwdLen) {
+        return {
+          success: false,
+          message: `Password must be at least ${minPwdLen} characters.`,
         };
       }
       const hashedPassword = await bcrypt.hash(password, 12);
@@ -1077,6 +1189,11 @@ export class AuthService {
 
     const valid = await bcrypt.compare(currentPassword, user.password);
     if (!valid) return { success: false, message: 'Current password is incorrect' };
+
+    const minPwdLen = Math.max(6, systemSettingsService.getNumber('MIN_PASSWORD_LENGTH', 8));
+    if (!newPassword || newPassword.length < minPwdLen) {
+      return { success: false, message: `New password must be at least ${minPwdLen} characters.` };
+    }
 
     const hashedPassword = await bcrypt.hash(newPassword, 12);
     await prisma.user.update({

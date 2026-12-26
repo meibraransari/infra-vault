@@ -248,19 +248,21 @@ model BuiltinRoleOverride {
 // PROJECT MEMBERSHIPS (Per-Project Roles)
 // ==========================================
 model ProjectMember {
-  id        String      @id @default(uuid())
-  userId    String      @map("user_id")
-  projectId String      @map("project_id")
-  role      ProjectRole @default(VIEWER)
-  createdAt DateTime    @default(now())
-  updatedAt DateTime    @updatedAt
+  id           String      @id @default(uuid())
+  userId       String      @map("user_id")
+  projectId    String      @map("project_id")
+  role         ProjectRole @default(VIEWER)
+  jitExpiresAt DateTime?   @map("jit_expires_at")
+  createdAt    DateTime    @default(now())
+  updatedAt    DateTime    @updatedAt
 
-  user      User        @relation(fields: [userId], references: [id], onDelete: Cascade)
-  project   Project     @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  user         User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  project      Project     @relation(fields: [projectId], references: [id], onDelete: Cascade)
 
   @@unique([userId, projectId])
   @@index([projectId])
   @@index([userId])
+  @@index([jitExpiresAt])
 }
 
 // ==========================================

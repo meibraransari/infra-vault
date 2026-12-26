@@ -215,7 +215,7 @@ export class AuthService {
         name: 'Core Infrastructure',
         slug: 'core-infrastructure',
         description: 'Default infrastructure project',
-        environmentDefaults: ['dev', 'preview', 'prod'],
+        environmentDefaults: ['development', 'quality', 'staging', 'production'],
         tenantId: tenant.id,
       },
     });
@@ -527,7 +527,7 @@ export class AuthService {
         name: projName,
         slug: `${slugifyName(projName, 'project')}-${randomBytes(2).toString('hex')}`,
         description: 'Default project',
-        environmentDefaults: ['dev', 'preview', 'prod'],
+        environmentDefaults: ['development', 'quality', 'staging', 'production'],
         tenantId: org.id,
       },
     });

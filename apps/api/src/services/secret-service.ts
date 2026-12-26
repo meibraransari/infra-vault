@@ -101,7 +101,7 @@ export class SecretService {
         name: 'Core Infrastructure',
         slug: 'core-infrastructure',
         description: 'Default project',
-        environmentDefaults: ['dev', 'preview', 'prod'],
+        environmentDefaults: ['development', 'quality', 'staging', 'production'],
         tenantId,
       },
       select: { id: true },
@@ -797,7 +797,7 @@ export class SecretService {
     const envSet = new Set<string>(
       requestedEnvs && requestedEnvs.length > 0
         ? requestedEnvs
-        : project?.environmentDefaults || ['dev', 'preview', 'prod'],
+        : project?.environmentDefaults || ['development', 'quality', 'staging', 'production'],
     );
     for (const s of secrets) envSet.add(s.environment);
     const environments = Array.from(envSet);

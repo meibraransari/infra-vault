@@ -12,7 +12,7 @@ export default function RuntimeCliPage() {
   const { addToast } = useToast();
 
   const [selectedProjId, setSelectedProjId] = useState('');
-  const [selectedEnv, setSelectedEnv] = useState('prod');
+  const [selectedEnv, setSelectedEnv] = useState('production');
   const [passportInput, setPassportInput] = useState('bv_xxxxxxxx');
   const [runCommand, setRunCommand] = useState('node server.js');
 
@@ -28,7 +28,7 @@ export default function RuntimeCliPage() {
   const effectiveProject = projects.find(p => p.id === effectiveProjectId) || activeProject;
   const availableEnvs = effectiveProject?.environmentDefaults?.length
     ? effectiveProject.environmentDefaults
-    : ['dev', 'preview', 'prod'];
+    : ['development', 'quality', 'staging', 'production'];
 
   const apiUrl =
     typeof window !== 'undefined'
@@ -38,7 +38,7 @@ export default function RuntimeCliPage() {
   const cliSnippet = `bash scripts/iv-run.sh \\
   --url ${apiUrl} \\
   --project ${effectiveProjectId} \\
-  --env ${selectedEnv || 'prod'} \\
+  --env ${selectedEnv || 'production'} \\
   --token ${passportInput.trim() || 'bv_xxxxxxxx'} \\
   -- ${runCommand.trim() || 'node server.js'}`;
 

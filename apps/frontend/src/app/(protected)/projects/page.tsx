@@ -52,7 +52,7 @@ export default function OrgsAndProjectsPage() {
   const [editProjTarget, setEditProjTarget] = useState<api.ProjectSummary | null>(null);
   const [editProjName, setEditProjName] = useState('');
   const [editProjDesc, setEditProjDesc] = useState('');
-  const [editProjEnvs, setEditProjEnvs] = useState('dev, preview, prod');
+  const [editProjEnvs, setEditProjEnvs] = useState('development, quality, staging, production');
   const [editProjOwnerTeam, setEditProjOwnerTeam] = useState('');
   const [editProjStack, setEditProjStack] = useState('');
   const [editProjRegion, setEditProjRegion] = useState('');
@@ -212,7 +212,7 @@ export default function OrgsAndProjectsPage() {
     setEditProjTarget(proj);
     setEditProjName(proj.name);
     setEditProjDesc(proj.description || '');
-    setEditProjEnvs((proj.environmentDefaults || ['dev', 'preview', 'prod']).join(', '));
+    setEditProjEnvs((proj.environmentDefaults || ['development', 'quality', 'staging', 'production']).join(', '));
     setEditProjOwnerTeam(proj.metadata?.ownerTeam || '');
     setEditProjStack(proj.metadata?.stack || '');
     setEditProjRegion(proj.metadata?.region || '');
@@ -232,7 +232,7 @@ export default function OrgsAndProjectsPage() {
       await api.updateOrgProject(accessToken, activeOrganization.id, editProjTarget.id, {
         name: editProjName.trim(),
         description: editProjDesc.trim() || null,
-        environmentDefaults: envs.length > 0 ? envs : ['dev', 'preview', 'prod'],
+        environmentDefaults: envs.length > 0 ? envs : ['development', 'quality', 'staging', 'production'],
         metadata: {
           ownerTeam: editProjOwnerTeam.trim() || undefined,
           stack: editProjStack.trim() || undefined,

@@ -143,7 +143,7 @@ export default function VaultExplorerPage() {
   const [summary, setSummary] = useState<api.VaultSummary | null>(null);
   const [envDetails, setEnvDetails] = useState<api.VaultEnvironmentItem[]>([]);
   const [folderDetails, setFolderDetails] = useState<api.VaultFolderItem[]>([]);
-  const [activeEnv, setActiveEnv] = useState('dev');
+  const [activeEnv, setActiveEnv] = useState('development');
   const [customEnvInput, setCustomEnvInput] = useState('');
   const [activeFolder, setActiveFolder] = useState<string>('__ALL__');
   const [typeFilter, setTypeFilter] = useState<string>('__ALL__');
@@ -397,7 +397,7 @@ export default function VaultExplorerPage() {
 
   const environments = useMemo(() => {
     if (envDetails.length > 0) return envDetails.map(e => e.slug);
-    return summary?.environments || ['dev', 'preview', 'prod'];
+    return summary?.environments || ['development', 'quality', 'staging', 'production'];
   }, [envDetails, summary?.environments]);
 
   const foldersInEnv = useMemo(() => {
@@ -449,16 +449,16 @@ export default function VaultExplorerPage() {
   // ─── Environment Manager Handlers ────────────────────────────────────────
 
   async function handleCreateEnvironmentQuick() {
-    const cleaned = customEnvInput.trim().toLowerCase().replace(/[^a-z0-9-_]/g, '');
-    if (!cleaned || !accessToken || !activeProject?.id) return;
+    const label = customEnvInput.trim();
+    if (!label || !/[a-z0-9]/i.test(label) || !accessToken || !activeProject?.id) return;
     try {
-      await api.createVaultEnvironment(accessToken, activeProject.id, { name: cleaned });
+      const res = await api.createVaultEnvironment(accessToken, activeProject.id, { name: label });
       setCustomEnvInput('');
       await refreshStructure();
       await refreshOrganizations();
-      setActiveEnv(cleaned);
+      setActiveEnv(res.environment.slug);
       setActiveFolder('__ALL__');
-      addToast(`Environment "${cleaned}" created`);
+      addToast(`Environment "${res.environment.name}" created`);
     } catch (err: unknown) {
       addToast((err as Error).message, 'error');
     }
@@ -500,7 +500,7 @@ export default function VaultExplorerPage() {
         slug,
         description: null,
         color: '#2dd4bf',
-        isProtected: slug === 'prod',
+        isProtected: slug === 'production' || slug === 'prod',
         metadata: null,
         sortOrder: 0,
         secretCount: summary?.envCounts?.[slug] ?? 0,
@@ -1745,7 +1745,7 @@ export default function VaultExplorerPage() {
                                   }}
                                 >
                                   <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                    🌿 {env} {envMeta?.isProtected ? '🔒' : ''}
+                                    🌿 {envMeta?.name || env} {envMeta?.isProtected ? '🔒' : ''}
                                   </span>
                                   <span style={{ opacity: 0.75 }}>{count}</span>
                                 </button>
@@ -1940,7 +1940,7 @@ export default function VaultExplorerPage() {
                       onClick={() => setActiveFolder('__ALL__')}
                       style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', color: activeFolder === '__ALL__' ? '#fff' : 'var(--on-surface-variant)', fontWeight: 600, fontSize: '0.9rem' }}
                     >
-                      🌿 {activeEnv}
+                      🌿 {envDetails.find(e => e.slug === activeEnv)?.name || activeEnv}
                     </button>
                     {activeFolder !== '__ALL__' &&
                       activeFolder.split('/').map((seg, idx, arr) => {

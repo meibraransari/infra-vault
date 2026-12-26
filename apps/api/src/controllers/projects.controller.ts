@@ -128,7 +128,7 @@ export async function createOrgProject(req: Request, res: Response): Promise<voi
         name: parsed.data.name,
         slug: `${slugifyName(parsed.data.name)}-${randomBytes(2).toString('hex')}`,
         description: parsed.data.description,
-        environmentDefaults: parsed.data.environmentDefaults || ['dev', 'preview', 'prod'],
+        environmentDefaults: parsed.data.environmentDefaults || ['development', 'quality', 'staging', 'production'],
         metadata: parsed.data.metadata ? (parsed.data.metadata as any) : undefined,
         tenantId: orgCheck.data,
       },

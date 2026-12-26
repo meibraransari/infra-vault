@@ -8,10 +8,23 @@ import prisma from '../lib/prisma';
 import { cacheService } from './cache.service';
 import { safeLogAuditEvent } from './audit.service';
 
+const DEFAULT_ENV_SLUGS = ['development', 'quality', 'staging', 'production'];
+
+const DEFAULT_ENV_DISPLAY_NAMES: Record<string, string> = {
+  development: 'Development',
+  quality: 'Quality',
+  staging: 'Staging',
+  production: 'Production',
+};
+
 const DEFAULT_ENV_COLORS: Record<string, string> = {
+  development: '#38bdf8',
   dev: '#38bdf8',
+  quality: '#a78bfa',
+  qa: '#a78bfa',
+  staging: '#f59e0b',
   preview: '#f59e0b',
-  staging: '#a78bfa',
+  production: '#10b981',
   prod: '#10b981',
 };
 
@@ -64,7 +77,7 @@ export class VaultStructureService {
     };
 
     if (existingEnvs.length === 0) {
-      for (const def of project.environmentDefaults || ['dev', 'preview', 'prod']) {
+      for (const def of project.environmentDefaults || DEFAULT_ENV_SLUGS) {
         addUnique(def);
       }
     }
@@ -87,10 +100,10 @@ export class VaultStructureService {
         missingEnvRows.push({
           tenantId,
           projectId,
-          name: slug,
+          name: DEFAULT_ENV_DISPLAY_NAMES[slug] || slug,
           slug,
           color: DEFAULT_ENV_COLORS[slug] || '#2dd4bf',
-          isProtected: slug === 'prod',
+          isProtected: slug === 'production' || slug === 'prod',
           sortOrder: orderIdx,
         });
         orderIdx += 10;
@@ -547,10 +560,10 @@ export class VaultStructureService {
         data: {
           tenantId,
           projectId,
-          name: slug,
+          name: DEFAULT_ENV_DISPLAY_NAMES[slug] || slug,
           slug,
           color: DEFAULT_ENV_COLORS[slug] || '#2dd4bf',
-          isProtected: slug === 'prod',
+          isProtected: slug === 'production' || slug === 'prod',
           sortOrder: 90,
         },
       });

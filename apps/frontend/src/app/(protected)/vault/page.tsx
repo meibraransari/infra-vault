@@ -204,15 +204,43 @@ function buildConnectionSnippet(
 export default function VaultExplorerPage() {
   const {
     accessToken,
+    organizations,
     activeOrganization,
     projects,
     activeProject,
+    switchOrganization,
     selectProject,
     refreshOrganizations,
   } = useAuth();
   const { addToast } = useToast();
 
+  const [jitNoticeId, setJitNoticeId] = useState<string | null>(null);
+  const [urlHandled, setUrlHandled] = useState(false);
+
   const [summary, setSummary] = useState<api.VaultSummary | null>(null);
+
+  useEffect(() => {
+    if (urlHandled || typeof window === 'undefined' || organizations.length === 0) return;
+    const params = new URLSearchParams(window.location.search);
+    const orgId = params.get('orgId');
+    const projectId = params.get('projectId');
+    const jitRequestId = params.get('jitRequestId');
+    if (jitRequestId) setJitNoticeId(jitRequestId);
+
+    setUrlHandled(true);
+
+    if (orgId && orgId !== activeOrganization?.id && organizations.some(o => o.id === orgId)) {
+      void switchOrganization(orgId, projectId || null);
+      return;
+    }
+    if (projectId && projectId !== activeProject?.id) {
+      if (projects.some(p => p.id === projectId)) {
+        selectProject(projectId);
+      } else {
+        void refreshOrganizations().then(() => selectProject(projectId));
+      }
+    }
+  }, [urlHandled, organizations, activeOrganization?.id, projects, activeProject?.id, switchOrganization, selectProject, refreshOrganizations]);
   const [envDetails, setEnvDetails] = useState<api.VaultEnvironmentItem[]>([]);
   const [folderDetails, setFolderDetails] = useState<api.VaultFolderItem[]>([]);
   const [activeEnv, setActiveEnv] = useState('development');
@@ -1592,6 +1620,28 @@ export default function VaultExplorerPage() {
 
   return (
     <>
+      {jitNoticeId && (
+        <div
+          className="card"
+          style={{
+            marginBottom: 'var(--space-md)',
+            padding: '0.7rem 0.95rem',
+            borderColor: 'rgba(45, 212, 191, 0.38)',
+            background: 'rgba(45, 212, 191, 0.08)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '0.75rem',
+          }}
+        >
+          <div style={{ fontSize: '0.8rem', color: 'var(--on-surface)' }}>
+            ⏳ <strong>JIT Access Session Opened</strong> — You entered <strong>{activeProject.name}</strong> via JIT Request{' '}
+            <code style={{ fontFamily: 'var(--font-mono)', fontSize: '0.74rem' }}>{jitNoticeId}</code>.
+          </div>
+          <CloseButton onClick={() => setJitNoticeId(null)} label="Dismiss JIT session banner" />
+        </div>
+      )}
+
       <AppPageHeader
         kicker={`${activeOrganization?.name || 'Organization'} › ${activeProject.name}`}
         title="🔐 Vault Explorer"

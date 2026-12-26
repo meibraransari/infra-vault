@@ -7,9 +7,11 @@ import SmoothSelect from '@/components/SmoothSelect';
 import {
   IconBuilding,
   IconClock,
+  IconCopy,
   IconEye,
   IconFolder,
   IconKey,
+  IconLink,
   IconPencil,
   IconPlus,
   IconRefresh,
@@ -20,6 +22,7 @@ import {
 import { useAuth } from '@/lib/auth-context';
 import { useToast } from '@/lib/toast-context';
 import * as api from '@/lib/api';
+import Link from 'next/link';
 import { useEffect, useMemo, useState } from 'react';
 
 export default function AccessManagementPage() {
@@ -63,6 +66,8 @@ export default function AccessManagementPage() {
   const [jitHours, setJitHours] = useState(4);
   const [jitReason, setJitReason] = useState('');
   const [submittingJit, setSubmittingJit] = useState(false);
+  const [lastCreatedJit, setLastCreatedJit] = useState<api.AccessRequestItem | null>(null);
+  const [highlightedJitId, setHighlightedJitId] = useState<string | null>(null);
 
   // Admin temporary password reset modal
   const [resetTarget, setResetTarget] = useState<api.OrgMember | null>(null);
@@ -166,6 +171,21 @@ export default function AccessManagementPage() {
       ...(knownReadScopes.length > 0 ? [{ label: 'All Env :read', values: knownReadScopes }] : []),
     ];
   }, [passportScopeOptions]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const reqTab = params.get('tab');
+    const reqId = params.get('requestId');
+    if (reqTab === 'org' || reqTab === 'roles' || reqTab === 'project' || reqTab === 'jit' || reqTab === 'passports') {
+      setTab(reqTab);
+    } else if (reqId) {
+      setTab('jit');
+    }
+    if (reqId) {
+      setHighlightedJitId(reqId);
+    }
+  }, []);
 
   useEffect(() => {
     if (activeProject?.id && !jitProjectId) setJitProjectId(activeProject.id);
@@ -382,18 +402,40 @@ export default function AccessManagementPage() {
     }
   }
 
+  function buildJitReviewUrl(requestId: string, full = true): string {
+    const path = `/access?tab=jit&requestId=${encodeURIComponent(requestId)}`;
+    if (!full || typeof window === 'undefined') return path;
+    return `${window.location.origin}${path}`;
+  }
+
+  function buildJitVaultPath(req: api.AccessRequestItem): string {
+    const params = new URLSearchParams();
+    if (activeOrganization?.id) params.set('orgId', activeOrganization.id);
+    params.set('projectId', req.project.id);
+    params.set('jitRequestId', req.id);
+    return `/vault?${params.toString()}`;
+  }
+
+  function buildJitVaultUrl(req: api.AccessRequestItem): string {
+    const path = buildJitVaultPath(req);
+    if (typeof window === 'undefined') return path;
+    return `${window.location.origin}${path}`;
+  }
+
   async function handleCreateJitRequest(e: React.FormEvent) {
     e.preventDefault();
     const targetProj = jitProjectId || activeProject?.id || projects[0]?.id;
     if (!accessToken || !activeOrganization?.id || !targetProj || !jitReason.trim()) return;
     setSubmittingJit(true);
     try {
-      await api.createAccessRequest(accessToken, activeOrganization.id, targetProj, {
+      const res = await api.createAccessRequest(accessToken, activeOrganization.id, targetProj, {
         requestedRole: jitRole,
         durationHours: jitHours,
         reason: jitReason.trim(),
       });
-      addToast('JIT access request submitted');
+      setLastCreatedJit(res.request);
+      setHighlightedJitId(res.request.id);
+      addToast('JIT access request submitted — copy the review URL for admin approval');
       setJitReason('');
       await loadAll();
     } catch (err: unknown) {
@@ -866,6 +908,62 @@ export default function AccessManagementPage() {
 
       {tab === 'jit' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-lg)' }}>
+          {/* How to Use JIT Access Description Card */}
+          <div
+            className="card"
+            style={{
+              background: 'linear-gradient(135deg, rgba(45, 212, 191, 0.08), rgba(15, 23, 42, 0.72))',
+              borderColor: 'rgba(45, 212, 191, 0.28)',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'flex-start', gap: '0.75rem', flexWrap: 'wrap' }}>
+              <span className="section-icon" style={{ marginTop: 2 }}>
+                <IconClock size={16} />
+              </span>
+              <div style={{ flex: 1, minWidth: 260 }}>
+                <h3 style={{ fontSize: '1rem', margin: 0, marginBottom: '0.3rem' }}>
+                  ⏳ How to Use Just-In-Time (JIT) Access
+                </h3>
+                <p style={{ fontSize: '0.82rem', color: 'var(--on-surface-variant)', margin: 0, lineHeight: 1.55 }}>
+                  JIT Access grants temporary, time-boxed project permissions (<code>VIEWER</code>, <code>EDITOR</code>, or <code>ADMIN</code> for 1–168 hours) instead of standing access.
+                </p>
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+                    gap: '0.6rem',
+                    marginTop: '0.75rem',
+                  }}
+                >
+                  <div className="surface-item" style={{ padding: '0.6rem 0.75rem' }}>
+                    <div style={{ fontSize: '0.76rem', fontWeight: 700, color: 'var(--primary)', marginBottom: 3 }}>
+                      1. Submit &amp; Share Review URL
+                    </div>
+                    <div style={{ fontSize: '0.74rem', color: 'var(--on-surface-variant)', lineHeight: 1.45 }}>
+                      Submit a request below and copy its <strong>Review URL</strong> (<code>/access?tab=jit&amp;requestId=...</code>) to share with an Organization Owner or Admin.
+                    </div>
+                  </div>
+                  <div className="surface-item" style={{ padding: '0.6rem 0.75rem' }}>
+                    <div style={{ fontSize: '0.76rem', fontWeight: 700, color: 'var(--primary)', marginBottom: 3 }}>
+                      2. Owner / Admin Approval
+                    </div>
+                    <div style={{ fontSize: '0.74rem', color: 'var(--on-surface-variant)', lineHeight: 1.45 }}>
+                      Reviewers open the Review URL and click <strong>Approve</strong>, which grants the temporary project role and starts the expiry timer.
+                    </div>
+                  </div>
+                  <div className="surface-item" style={{ padding: '0.6rem 0.75rem' }}>
+                    <div style={{ fontSize: '0.76rem', fontWeight: 700, color: 'var(--primary)', marginBottom: 3 }}>
+                      3. Open JIT Access URL
+                    </div>
+                    <div style={{ fontSize: '0.74rem', color: 'var(--on-surface-variant)', lineHeight: 1.45 }}>
+                      Once <code>APPROVED</code>, click <strong>Open Vault →</strong> or copy the <strong>JIT Access URL</strong> (<code>/vault?orgId=...&amp;projectId=...</code>) from the table below.
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
           <div className="card">
             <h3 style={{ fontSize: '1rem', marginBottom: 'var(--space-md)' }}>Request Temporary Project Access (JIT)</h3>
             <form onSubmit={handleCreateJitRequest} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 'var(--space-sm)', alignItems: 'end' }}>
@@ -883,9 +981,9 @@ export default function AccessManagementPage() {
                   value={jitRole}
                   onChange={val => setJitRole(val as 'VIEWER' | 'EDITOR' | 'ADMIN')}
                   options={[
-                    { value: 'VIEWER', label: 'VIEWER' },
-                    { value: 'EDITOR', label: 'EDITOR' },
-                    { value: 'ADMIN', label: 'ADMIN' },
+                    { value: 'VIEWER', label: 'VIEWER (Read Only)' },
+                    { value: 'EDITOR', label: 'EDITOR (Read / Write)' },
+                    { value: 'ADMIN', label: 'ADMIN (Full Project)' },
                   ]}
                 />
               </div>
@@ -893,8 +991,8 @@ export default function AccessManagementPage() {
                 <label className="form-label">Duration (hours)</label>
                 <input className="form-input" type="number" min={1} max={168} value={jitHours} onChange={e => setJitHours(Number(e.target.value) || 4)} />
               </div>
-              <div style={{ gridColumn: '1 / -1', display: 'flex', gap: 'var(--space-sm)', alignItems: 'flex-end' }}>
-                <div style={{ flex: 1 }}>
+              <div style={{ gridColumn: '1 / -1', display: 'flex', gap: 'var(--space-sm)', alignItems: 'flex-end', flexWrap: 'wrap' }}>
+                <div style={{ flex: '1 1 260px' }}>
                   <label className="form-label">Reason / Incident Ticket *</label>
                   <input className="form-input" placeholder="Need prod DB access for INC-402 hotfix" value={jitReason} onChange={e => setJitReason(e.target.value)} required />
                 </div>
@@ -903,6 +1001,55 @@ export default function AccessManagementPage() {
                 </button>
               </div>
             </form>
+
+            {lastCreatedJit && (
+              <div
+                style={{
+                  marginTop: 'var(--space-md)',
+                  padding: '0.75rem 0.9rem',
+                  borderRadius: 'var(--radius-md)',
+                  border: '1px solid rgba(45, 212, 191, 0.35)',
+                  background: 'rgba(45, 212, 191, 0.08)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '0.75rem',
+                  flexWrap: 'wrap',
+                }}
+              >
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div style={{ fontSize: '0.78rem', fontWeight: 700, color: 'var(--primary)' }}>
+                    🔗 JIT Approval URL Created (Share with Owner/Admin)
+                  </div>
+                  <div
+                    style={{
+                      fontFamily: 'var(--font-mono)',
+                      fontSize: '0.74rem',
+                      color: 'var(--on-surface)',
+                      marginTop: 3,
+                      overflowWrap: 'anywhere',
+                    }}
+                  >
+                    {buildJitReviewUrl(lastCreatedJit.id)}
+                  </div>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    style={{ padding: '0.32rem 0.72rem', fontSize: '0.75rem', display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}
+                    onClick={() => {
+                      navigator.clipboard.writeText(buildJitReviewUrl(lastCreatedJit.id));
+                      addToast('JIT Approval URL copied');
+                    }}
+                  >
+                    <IconCopy size={13} />
+                    <span>Copy Review URL</span>
+                  </button>
+                  <CloseButton onClick={() => setLastCreatedJit(null)} label="Dismiss review URL banner" />
+                </div>
+              </div>
+            )}
           </div>
 
           <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
@@ -912,8 +1059,8 @@ export default function AccessManagementPage() {
                   <th>Requester</th>
                   <th>Project / Role</th>
                   <th>Reason</th>
-                  <th>Status</th>
-                  <th style={{ textAlign: 'right' }}>Review</th>
+                  <th>Status &amp; Expiry</th>
+                  <th style={{ textAlign: 'right' }}>JIT Access URL &amp; Actions</th>
                 </tr>
               </thead>
               <tbody>
@@ -922,33 +1069,117 @@ export default function AccessManagementPage() {
                     <td colSpan={5} style={{ textAlign: 'center', color: 'var(--outline)' }}>No JIT requests yet.</td>
                   </tr>
                 ) : (
-                  accessRequests.map(req => (
-                    <tr key={req.id}>
-                      <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.78rem' }}>{req.requesterUser.email}</td>
-                      <td>
-                        <div style={{ fontWeight: 600 }}>📁 {req.project.name}</div>
-                        <div style={{ fontSize: '0.72rem', color: 'var(--outline)' }}>{req.requestedRole} · {req.durationHours}h</div>
-                      </td>
-                      <td style={{ fontSize: '0.8rem' }}>{req.reason}</td>
-                      <td>
-                        <span className={`badge ${req.status === 'APPROVED' ? 'badge-success' : req.status === 'DENIED' ? 'badge-error' : 'badge-warning'}`}>
-                          {req.status}
-                        </span>
-                      </td>
-                      <td style={{ textAlign: 'right' }}>
-                        {req.status === 'PENDING' && isOrgAdmin && (
-                          <div style={{ display: 'inline-flex', gap: '0.35rem' }}>
-                            <button type="button" className="btn btn-primary" style={{ padding: '0.25rem 0.6rem', fontSize: '0.72rem' }} onClick={() => handleReviewJit(req.id, 'APPROVED')}>
-                              Approve
-                            </button>
-                            <button type="button" className="vault-scope-btn danger" onClick={() => handleReviewJit(req.id, 'DENIED')}>
-                              Deny
-                            </button>
-                          </div>
-                        )}
-                      </td>
-                    </tr>
-                  ))
+                  accessRequests.map(req => {
+                    const isExpired = req.status === 'APPROVED' && !!req.expiresAt && new Date(req.expiresAt).getTime() <= Date.now();
+                    const reviewUrl = buildJitReviewUrl(req.id);
+                    const vaultPath = buildJitVaultPath(req);
+                    const vaultUrl = buildJitVaultUrl(req);
+                    const isHighlighted = highlightedJitId === req.id;
+                    return (
+                      <tr
+                        key={req.id}
+                        style={isHighlighted ? { background: 'rgba(45, 212, 191, 0.08)' } : undefined}
+                      >
+                        <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.78rem' }}>{req.requesterUser.email}</td>
+                        <td>
+                          <div style={{ fontWeight: 600 }}>📁 {req.project.name}</div>
+                          <div style={{ fontSize: '0.72rem', color: 'var(--outline)' }}>{req.requestedRole} · {req.durationHours}h</div>
+                        </td>
+                        <td style={{ fontSize: '0.8rem' }}>{req.reason}</td>
+                        <td>
+                          <span
+                            className={`badge ${
+                              req.status === 'APPROVED'
+                                ? isExpired
+                                  ? 'badge-error'
+                                  : 'badge-success'
+                                : req.status === 'DENIED'
+                                  ? 'badge-error'
+                                  : 'badge-warning'
+                            }`}
+                          >
+                            {isExpired ? 'EXPIRED' : req.status}
+                          </span>
+                          {req.expiresAt && (
+                            <div style={{ fontSize: '0.7rem', color: 'var(--outline)', marginTop: 4, fontFamily: 'var(--font-mono)' }}>
+                              {isExpired ? 'Ended' : 'Expires'}: {new Date(req.expiresAt).toLocaleString()}
+                            </div>
+                          )}
+                        </td>
+                        <td style={{ textAlign: 'right' }}>
+                          {req.status === 'PENDING' && (
+                            <div style={{ display: 'inline-flex', flexWrap: 'wrap', gap: '0.35rem', justifyContent: 'flex-end', alignItems: 'center' }}>
+                              <button
+                                type="button"
+                                className="vault-scope-btn"
+                                title={reviewUrl}
+                                onClick={() => {
+                                  navigator.clipboard.writeText(reviewUrl);
+                                  addToast('JIT Review URL copied');
+                                }}
+                              >
+                                <IconCopy size={12} />
+                                <span>Copy Review URL</span>
+                              </button>
+                              {isOrgAdmin && (
+                                <>
+                                  <button type="button" className="btn btn-primary" style={{ padding: '0.25rem 0.65rem', fontSize: '0.74rem' }} onClick={() => handleReviewJit(req.id, 'APPROVED')}>
+                                    Approve
+                                  </button>
+                                  <button type="button" className="vault-scope-btn danger" onClick={() => handleReviewJit(req.id, 'DENIED')}>
+                                    Deny
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          )}
+                          {req.status === 'APPROVED' && (
+                            <div style={{ display: 'inline-flex', flexDirection: 'column', alignItems: 'flex-end', gap: '0.3rem' }}>
+                              <div style={{ display: 'inline-flex', gap: '0.35rem', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                                <Link
+                                  href={vaultPath}
+                                  className="btn btn-primary"
+                                  style={{ padding: '0.25rem 0.68rem', fontSize: '0.74rem', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: '0.3rem' }}
+                                >
+                                  <IconLink size={12} />
+                                  <span>{isExpired ? 'Open Project Vault' : 'Open JIT Vault →'}</span>
+                                </Link>
+                                <button
+                                  type="button"
+                                  className="vault-scope-btn"
+                                  title={vaultUrl}
+                                  onClick={() => {
+                                    navigator.clipboard.writeText(vaultUrl);
+                                    addToast('JIT Vault Access URL copied');
+                                  }}
+                                >
+                                  <IconCopy size={12} />
+                                  <span>Copy Access URL</span>
+                                </button>
+                              </div>
+                              <div
+                                style={{
+                                  fontFamily: 'var(--font-mono)',
+                                  fontSize: '0.67rem',
+                                  color: 'var(--outline)',
+                                  maxWidth: 310,
+                                  overflow: 'hidden',
+                                  textOverflow: 'ellipsis',
+                                  whiteSpace: 'nowrap',
+                                }}
+                                title={vaultUrl}
+                              >
+                                {vaultPath}
+                              </div>
+                            </div>
+                          )}
+                          {req.status === 'DENIED' && (
+                            <span style={{ fontSize: '0.72rem', color: 'var(--outline)' }}>Request denied</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>

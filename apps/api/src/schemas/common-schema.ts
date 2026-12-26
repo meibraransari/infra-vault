@@ -139,6 +139,49 @@ export const resetMemberPasswordSchema = z.object({
   password: z.string().min(8, 'Temporary password must be at least 8 characters').max(128),
 });
 
+export const environmentMetadataSchema = z.object({
+  region: z.string().trim().max(64).optional(),
+  cluster: z.string().trim().max(80).optional(),
+  deploymentUrl: z.string().trim().max(240).optional(),
+  ownerTeam: z.string().trim().max(80).optional(),
+});
+
+export const createVaultEnvironmentSchema = z.object({
+  name: z.string().trim().min(1, 'Environment name is required').max(64).refine(v => /[a-z0-9]/i.test(v), 'Environment name must contain at least one letter or digit'),
+  description: z.string().trim().max(300).optional(),
+  color: z.string().trim().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+  isProtected: z.boolean().optional(),
+  metadata: environmentMetadataSchema.optional(),
+});
+
+export const updateVaultEnvironmentSchema = z.object({
+  name: z.string().trim().min(1, 'Environment name is required').max(64).refine(v => /[a-z0-9]/i.test(v), 'Environment name must contain at least one letter or digit').optional(),
+  description: z.string().trim().max(300).nullable().optional(),
+  color: z.string().trim().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+  isProtected: z.boolean().optional(),
+  metadata: environmentMetadataSchema.optional(),
+});
+
+export const folderMetadataSchema = z.object({
+  serverHost: z.string().trim().max(120).optional(),
+  serviceType: z.string().trim().max(80).optional(),
+  ownerTeam: z.string().trim().max(80).optional(),
+  notes: z.string().trim().max(300).optional(),
+});
+
+export const createVaultFolderSchema = z.object({
+  path: folderPathSchema.refine(v => v.length > 0, 'Folder path is required'),
+  description: z.string().trim().max(300).optional(),
+  metadata: folderMetadataSchema.optional(),
+});
+
+export const updateVaultFolderSchema = z.object({
+  path: folderPathSchema.refine(v => v.length > 0, 'Current folder path is required'),
+  newPath: folderPathSchema.refine(v => v.length > 0, 'New folder path cannot be empty').optional(),
+  description: z.string().trim().max(300).nullable().optional(),
+  metadata: folderMetadataSchema.optional(),
+});
+
 export const projectMemberSchema = z.object({
   email: emailSchema,
   role: z.enum(['ADMIN', 'EDITOR', 'VIEWER']).default('VIEWER'),

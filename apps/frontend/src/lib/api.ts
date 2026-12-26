@@ -117,9 +117,48 @@ export interface SecretMeta {
   updatedAt: string;
 }
 
+export interface VaultEnvironmentItem {
+  id: string;
+  name: string;
+  slug: string;
+  description?: string | null;
+  color: string;
+  isProtected: boolean;
+  metadata?: {
+    region?: string;
+    cluster?: string;
+    deploymentUrl?: string;
+    ownerTeam?: string;
+  } | null;
+  sortOrder?: number;
+  secretCount: number;
+  folderCount: number;
+  shareCount?: number;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface VaultFolderItem {
+  id: string;
+  envSlug: string;
+  path: string;
+  description?: string | null;
+  metadata?: {
+    serverHost?: string;
+    serviceType?: string;
+    ownerTeam?: string;
+    notes?: string;
+  } | null;
+  secretCount: number;
+  shareCount: number;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
 export interface VaultSummary {
   project: ProjectSummary;
   environments: string[];
+  environmentDetails?: VaultEnvironmentItem[];
   folders: string[];
   envCounts: Record<string, number>;
   typeCounts: Record<string, number>;
@@ -709,6 +748,114 @@ export async function removeProjectMember(token: string, orgId: string, projectI
 
 export async function getVaultSummary(token: string, projectId: string) {
   return apiFetch<VaultSummary>(`/api/v1/vault/${projectId}/summary`, { token });
+}
+
+// ─── Environment & Folder Manager ──────────────────────────────────────────
+
+export async function listVaultEnvironments(token: string, projectId: string) {
+  return apiFetch<{ data: VaultEnvironmentItem[] }>(`/api/v1/vault/${projectId}/environments`, { token });
+}
+
+export async function getVaultEnvironmentDetails(token: string, projectId: string, environment: string) {
+  return apiFetch<{ environment: VaultEnvironmentItem }>(
+    `/api/v1/vault/${projectId}/environments/${encodeURIComponent(environment)}/details`,
+    { token },
+  );
+}
+
+export async function createVaultEnvironment(
+  token: string,
+  projectId: string,
+  input: {
+    name: string;
+    description?: string;
+    color?: string;
+    isProtected?: boolean;
+    metadata?: VaultEnvironmentItem['metadata'];
+  },
+) {
+  return apiFetch<{ environment: VaultEnvironmentItem }>(`/api/v1/vault/${projectId}/environments`, {
+    method: 'POST',
+    body: input,
+    token,
+  });
+}
+
+export async function updateVaultEnvironment(
+  token: string,
+  projectId: string,
+  environment: string,
+  input: {
+    name?: string;
+    description?: string | null;
+    color?: string;
+    isProtected?: boolean;
+    metadata?: VaultEnvironmentItem['metadata'];
+  },
+) {
+  return apiFetch<{ environment: VaultEnvironmentItem }>(
+    `/api/v1/vault/${projectId}/environments/${encodeURIComponent(environment)}`,
+    { method: 'PATCH', body: input, token },
+  );
+}
+
+export async function deleteVaultEnvironment(token: string, projectId: string, environment: string, force = false) {
+  const qs = force ? '?force=true' : '';
+  return apiFetch<{ success: boolean; deletedSecretsCount: number }>(
+    `/api/v1/vault/${projectId}/environments/${encodeURIComponent(environment)}${qs}`,
+    { method: 'DELETE', token },
+  );
+}
+
+export async function listVaultFolders(token: string, projectId: string, environment: string) {
+  return apiFetch<{ data: VaultFolderItem[] }>(
+    `/api/v1/vault/${projectId}/environments/${encodeURIComponent(environment)}/folders`,
+    { token },
+  );
+}
+
+export async function getVaultFolderDetails(token: string, projectId: string, environment: string, path: string) {
+  return apiFetch<{ folder: VaultFolderItem }>(
+    `/api/v1/vault/${projectId}/environments/${encodeURIComponent(environment)}/folders/details?path=${encodeURIComponent(path)}`,
+    { token },
+  );
+}
+
+export async function createVaultFolder(
+  token: string,
+  projectId: string,
+  environment: string,
+  input: { path: string; description?: string; metadata?: VaultFolderItem['metadata'] },
+) {
+  return apiFetch<{ folder: VaultFolderItem }>(
+    `/api/v1/vault/${projectId}/environments/${encodeURIComponent(environment)}/folders`,
+    { method: 'POST', body: input, token },
+  );
+}
+
+export async function updateVaultFolder(
+  token: string,
+  projectId: string,
+  environment: string,
+  input: { path: string; newPath?: string; description?: string | null; metadata?: VaultFolderItem['metadata'] },
+) {
+  return apiFetch<{ folder: VaultFolderItem }>(
+    `/api/v1/vault/${projectId}/environments/${encodeURIComponent(environment)}/folders`,
+    { method: 'PATCH', body: input, token },
+  );
+}
+
+export async function deleteVaultFolder(
+  token: string,
+  projectId: string,
+  environment: string,
+  path: string,
+  mode: 'unlink' | 'purge' = 'unlink',
+) {
+  return apiFetch<{ success: boolean }>(
+    `/api/v1/vault/${projectId}/environments/${encodeURIComponent(environment)}/folders?path=${encodeURIComponent(path)}&mode=${mode}`,
+    { method: 'DELETE', token },
+  );
 }
 
 export async function listVaultCredentials(

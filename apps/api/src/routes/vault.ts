@@ -22,6 +22,18 @@ import {
   listCredentialShares,
   listExternalLinks,
 } from '../controllers/shares.controller';
+import {
+  createVaultEnvironment,
+  createVaultFolder,
+  deleteVaultEnvironment,
+  deleteVaultFolder,
+  getVaultEnvironmentDetails,
+  getVaultFolderDetails,
+  listVaultEnvironments,
+  listVaultFolders,
+  updateVaultEnvironment,
+  updateVaultFolder,
+} from '../controllers/vault-structure.controller';
 
 const router = Router();
 
@@ -70,6 +82,45 @@ router.get('/:projectId/summary', authenticate, getVaultSummary as any);
  *       200: { description: Environment diff matrix }
  */
 router.get('/:projectId/diff', authenticate, getVaultDiffMatrix as any);
+
+// ─── Environment Manager ───────────────────────────────────────────────────
+
+/**
+ * @openapi
+ * /api/v1/vault/{projectId}/environments:
+ *   get:
+ *     tags: [Vault]
+ *     summary: List environments with metadata and counts
+ *     parameters:
+ *       - in: path
+ *         name: projectId
+ *         required: true
+ *         schema: { type: string, format: uuid }
+ *     responses:
+ *       200: { description: Environment list }
+ *   post:
+ *     tags: [Vault]
+ *     summary: Create a new environment with optional protection and metadata
+ *     parameters:
+ *       - in: path
+ *         name: projectId
+ *         required: true
+ *         schema: { type: string, format: uuid }
+ *     responses:
+ *       201: { description: Created environment }
+ */
+router.get('/:projectId/environments', authenticate, listVaultEnvironments as any);
+router.post('/:projectId/environments', authenticate, createVaultEnvironment as any);
+router.get('/:projectId/environments/:environment/details', authenticate, getVaultEnvironmentDetails as any);
+router.patch('/:projectId/environments/:environment', authenticate, updateVaultEnvironment as any);
+router.delete('/:projectId/environments/:environment', authenticate, deleteVaultEnvironment as any);
+
+// ─── Folder Manager ────────────────────────────────────────────────────────
+router.get('/:projectId/environments/:environment/folders', authenticate, listVaultFolders as any);
+router.get('/:projectId/environments/:environment/folders/details', authenticate, getVaultFolderDetails as any);
+router.post('/:projectId/environments/:environment/folders', authenticate, createVaultFolder as any);
+router.patch('/:projectId/environments/:environment/folders', authenticate, updateVaultFolder as any);
+router.delete('/:projectId/environments/:environment/folders', authenticate, deleteVaultFolder as any);
 
 /**
  * @openapi

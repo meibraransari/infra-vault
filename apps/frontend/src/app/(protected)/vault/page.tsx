@@ -66,23 +66,55 @@ export default function VaultExplorerPage() {
     projects,
     activeProject,
     selectProject,
+    refreshOrganizations,
   } = useAuth();
   const { addToast } = useToast();
 
   const [summary, setSummary] = useState<api.VaultSummary | null>(null);
+  const [envDetails, setEnvDetails] = useState<api.VaultEnvironmentItem[]>([]);
+  const [folderDetails, setFolderDetails] = useState<api.VaultFolderItem[]>([]);
   const [activeEnv, setActiveEnv] = useState('dev');
   const [customEnvInput, setCustomEnvInput] = useState('');
-  const [extraEnvs, setExtraEnvs] = useState<string[]>([]);
   const [activeFolder, setActiveFolder] = useState<string>('__ALL__');
   const [typeFilter, setTypeFilter] = useState<string>('__ALL__');
   const [searchQuery, setSearchQuery] = useState('');
   const [credentials, setCredentials] = useState<api.SecretMeta[]>([]);
   const [loading, setLoading] = useState(false);
 
-  // Environment Diff Matrix
-  const [viewMode, setViewMode] = useState<'list' | 'diff'>('list');
+  // View Modes: List | Compare Envs Diff | Envs & Folders Manager
+  const [viewMode, setViewMode] = useState<'list' | 'diff' | 'manage'>('list');
   const [diffMatrix, setDiffMatrix] = useState<api.DiffMatrixResponse | null>(null);
   const [loadingDiff, setLoadingDiff] = useState(false);
+
+  // Environment Manager Modals (View / Edit-Rename / Delete)
+  const [viewEnvModal, setViewEnvModal] = useState<api.VaultEnvironmentItem | null>(null);
+  const [editEnvModal, setEditEnvModal] = useState<api.VaultEnvironmentItem | null>(null);
+  const [deleteEnvTarget, setDeleteEnvTarget] = useState<api.VaultEnvironmentItem | null>(null);
+  const [deleteEnvUnlock, setDeleteEnvUnlock] = useState(false);
+  const [deletingEnv, setDeletingEnv] = useState(false);
+  const [envFormName, setEnvFormName] = useState('');
+  const [envFormDesc, setEnvFormDesc] = useState('');
+  const [envFormColor, setEnvFormColor] = useState('#2dd4bf');
+  const [envFormProtected, setEnvFormProtected] = useState(false);
+  const [envFormRegion, setEnvFormRegion] = useState('');
+  const [envFormCluster, setEnvFormCluster] = useState('');
+  const [envFormUrl, setEnvFormUrl] = useState('');
+  const [envFormOwner, setEnvFormOwner] = useState('');
+  const [savingEnv, setSavingEnv] = useState(false);
+
+  // Folder Manager Modals (View / Create / Edit-Rename / Delete)
+  const [viewFolderModal, setViewFolderModal] = useState<api.VaultFolderItem | null>(null);
+  const [folderModalMode, setFolderModalMode] = useState<'closed' | 'create' | 'edit'>('closed');
+  const [editingFolder, setEditingFolder] = useState<api.VaultFolderItem | null>(null);
+  const [folderFormPath, setFolderFormPath] = useState('');
+  const [folderFormDesc, setFolderFormDesc] = useState('');
+  const [folderFormHost, setFolderFormHost] = useState('');
+  const [folderFormService, setFolderFormService] = useState('');
+  const [folderFormOwner, setFolderFormOwner] = useState('');
+  const [folderFormNotes, setFolderFormNotes] = useState('');
+  const [savingFolder, setSavingFolder] = useState(false);
+  const [deleteFolderTarget, setDeleteFolderTarget] = useState<api.VaultFolderItem | null>(null);
+  const [deleteFolderMode, setDeleteFolderMode] = useState<'unlink' | 'purge'>('unlink');
 
   // Create / Edit Modal
   const [editorMode, setEditorMode] = useState<'closed' | 'create' | 'edit'>('closed');
@@ -161,21 +193,50 @@ export default function VaultExplorerPage() {
     };
   }, []);
 
+  async function refreshStructure() {
+    if (!accessToken || !activeProject?.id) {
+      setSummary(null);
+      setEnvDetails([]);
+      return;
+    }
+    try {
+      const [sum, envsRes] = await Promise.all([
+        api.getVaultSummary(accessToken, activeProject.id),
+        api.listVaultEnvironments(accessToken, activeProject.id),
+      ]);
+      setSummary(sum);
+      setEnvDetails(envsRes.data || []);
+      const validSlugs = (envsRes.data || []).map(e => e.slug);
+      if (validSlugs.length > 0 && !validSlugs.includes(activeEnv)) {
+        setActiveEnv(validSlugs[0]);
+      }
+    } catch {
+      setSummary(null);
+    }
+  }
+
+  async function refreshFolders() {
+    if (!accessToken || !activeProject?.id || !activeEnv) {
+      setFolderDetails([]);
+      return;
+    }
+    try {
+      const res = await api.listVaultFolders(accessToken, activeProject.id, activeEnv);
+      setFolderDetails(res.data || []);
+    } catch {
+      setFolderDetails([]);
+    }
+  }
+
   useEffect(() => {
     if (!accessToken || !activeProject?.id) {
       setSummary(null);
+      setEnvDetails([]);
+      setFolderDetails([]);
       setCredentials([]);
       return;
     }
-    api
-      .getVaultSummary(accessToken, activeProject.id)
-      .then(res => {
-        setSummary(res);
-        if (res.environments.length > 0 && !res.environments.includes(activeEnv)) {
-          setActiveEnv(res.environments[0]);
-        }
-      })
-      .catch(() => setSummary(null));
+    void refreshStructure();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [accessToken, activeProject?.id]);
 
@@ -183,7 +244,10 @@ export default function VaultExplorerPage() {
     if (!accessToken || !activeProject?.id) return;
     setLoading(true);
     try {
-      const res = await api.listVaultCredentials(accessToken, activeProject.id, activeEnv);
+      const [res] = await Promise.all([
+        api.listVaultCredentials(accessToken, activeProject.id, activeEnv),
+        refreshFolders(),
+      ]);
       setCredentials(res.data || []);
     } catch (err: unknown) {
       setCredentials([]);
@@ -212,18 +276,288 @@ export default function VaultExplorerPage() {
   }
 
   const environments = useMemo(() => {
-    const set = new Set<string>(summary?.environments || ['dev', 'preview', 'prod']);
-    for (const e of extraEnvs) set.add(e);
-    return Array.from(set);
-  }, [summary?.environments, extraEnvs]);
+    if (envDetails.length > 0) return envDetails.map(e => e.slug);
+    return summary?.environments || ['dev', 'preview', 'prod'];
+  }, [envDetails, summary?.environments]);
 
   const foldersInEnv = useMemo(() => {
-    const set = new Set<string>();
+    const set = new Set<string>(folderDetails.map(f => f.path));
     for (const c of credentials) {
       if (c.folderPath) set.add(c.folderPath);
     }
     return Array.from(set).sort();
-  }, [credentials]);
+  }, [folderDetails, credentials]);
+
+  // ─── Environment Manager Handlers ────────────────────────────────────────
+
+  async function handleCreateEnvironmentQuick() {
+    const cleaned = customEnvInput.trim().toLowerCase().replace(/[^a-z0-9-_]/g, '');
+    if (!cleaned || !accessToken || !activeProject?.id) return;
+    try {
+      await api.createVaultEnvironment(accessToken, activeProject.id, { name: cleaned });
+      setCustomEnvInput('');
+      await refreshStructure();
+      await refreshOrganizations();
+      setActiveEnv(cleaned);
+      setActiveFolder('__ALL__');
+      addToast(`Environment "${cleaned}" created`);
+    } catch (err: unknown) {
+      addToast((err as Error).message, 'error');
+    }
+  }
+
+  async function handleViewEnvironment(slug: string) {
+    if (!accessToken || !activeProject?.id) return;
+    try {
+      const res = await api.getVaultEnvironmentDetails(accessToken, activeProject.id, slug);
+      setViewEnvModal(res.environment);
+    } catch (err: unknown) {
+      addToast((err as Error).message, 'error');
+    }
+  }
+
+  function openEditEnvironment(env: api.VaultEnvironmentItem) {
+    setEditEnvModal(env);
+    setEnvFormName(env.name);
+    setEnvFormDesc(env.description || '');
+    setEnvFormColor(env.color || '#2dd4bf');
+    setEnvFormProtected(Boolean(env.isProtected));
+    setEnvFormRegion(env.metadata?.region || '');
+    setEnvFormCluster(env.metadata?.cluster || '');
+    setEnvFormUrl(env.metadata?.deploymentUrl || '');
+    setEnvFormOwner(env.metadata?.ownerTeam || '');
+  }
+
+  async function resolveEnvItem(slug: string): Promise<api.VaultEnvironmentItem | null> {
+    const existing = envDetails.find(e => e.slug === slug);
+    if (existing) return existing;
+    if (!accessToken || !activeProject?.id) return null;
+    try {
+      const res = await api.getVaultEnvironmentDetails(accessToken, activeProject.id, slug);
+      return res.environment;
+    } catch {
+      return {
+        id: slug,
+        name: slug,
+        slug,
+        description: null,
+        color: '#2dd4bf',
+        isProtected: slug === 'prod',
+        metadata: null,
+        sortOrder: 0,
+        secretCount: summary?.envCounts?.[slug] ?? 0,
+        folderCount: 0,
+      };
+    }
+  }
+
+  async function openEditEnvironmentBySlug(slug: string) {
+    const env = await resolveEnvItem(slug);
+    if (env) openEditEnvironment(env);
+  }
+
+  function openDeleteEnvironment(env: api.VaultEnvironmentItem) {
+    setDeleteEnvTarget(env);
+    setDeleteEnvUnlock(false);
+  }
+
+  async function openDeleteEnvironmentBySlug(slug: string) {
+    const env = await resolveEnvItem(slug);
+    if (env) openDeleteEnvironment(env);
+  }
+
+  async function handleSaveEnvironment(e: React.FormEvent) {
+    e.preventDefault();
+    if (!accessToken || !activeProject?.id || !editEnvModal || !envFormName.trim()) return;
+    setSavingEnv(true);
+    try {
+      const res = await api.updateVaultEnvironment(accessToken, activeProject.id, editEnvModal.slug, {
+        name: envFormName.trim(),
+        description: envFormDesc.trim() || null,
+        color: envFormColor,
+        isProtected: envFormProtected,
+        metadata: {
+          region: envFormRegion.trim() || undefined,
+          cluster: envFormCluster.trim() || undefined,
+          deploymentUrl: envFormUrl.trim() || undefined,
+          ownerTeam: envFormOwner.trim() || undefined,
+        },
+      });
+      if (activeEnv === editEnvModal.slug && res.environment.slug !== editEnvModal.slug) {
+        setActiveEnv(res.environment.slug);
+      }
+      setEditEnvModal(null);
+      await refreshStructure();
+      await refreshOrganizations();
+      await loadCredentials();
+      addToast('Environment updated');
+    } catch (err: unknown) {
+      addToast((err as Error).message, 'error');
+    } finally {
+      setSavingEnv(false);
+    }
+  }
+
+  async function handleConfirmDeleteEnvironment() {
+    if (!accessToken || !activeProject?.id || !deleteEnvTarget) return;
+    if (deleteEnvTarget.isProtected && !deleteEnvUnlock) {
+      addToast(`Confirm protection override before deleting "${deleteEnvTarget.slug}"`, 'error');
+      return;
+    }
+    setDeletingEnv(true);
+    try {
+      await api.deleteVaultEnvironment(
+        accessToken,
+        activeProject.id,
+        deleteEnvTarget.slug,
+        Boolean(deleteEnvTarget.isProtected && deleteEnvUnlock),
+      );
+      addToast(`Deleted environment "${deleteEnvTarget.slug}"`);
+      const next = envDetails.find(e => e.slug !== deleteEnvTarget.slug);
+      if (activeEnv === deleteEnvTarget.slug && next) {
+        setActiveEnv(next.slug);
+      }
+      setDeleteEnvTarget(null);
+      setDeleteEnvUnlock(false);
+      await refreshStructure();
+      await refreshOrganizations();
+    } catch (err: unknown) {
+      addToast((err as Error).message, 'error');
+    } finally {
+      setDeletingEnv(false);
+    }
+  }
+
+  // ─── Folder Manager Handlers ─────────────────────────────────────────────
+
+  function openCreateFolderModal() {
+    setFolderModalMode('create');
+    setEditingFolder(null);
+    setFolderFormPath('');
+    setFolderFormDesc('');
+    setFolderFormHost('');
+    setFolderFormService('');
+    setFolderFormOwner('');
+    setFolderFormNotes('');
+  }
+
+  async function handleViewFolder(path: string) {
+    if (!accessToken || !activeProject?.id) return;
+    try {
+      const res = await api.getVaultFolderDetails(accessToken, activeProject.id, activeEnv, path);
+      setViewFolderModal(res.folder);
+    } catch (err: unknown) {
+      addToast((err as Error).message, 'error');
+    }
+  }
+
+  async function resolveFolderItem(path: string): Promise<api.VaultFolderItem | null> {
+    const existing = folderDetails.find(f => f.path === path);
+    if (existing) return existing;
+    if (!accessToken || !activeProject?.id) return null;
+    try {
+      const res = await api.getVaultFolderDetails(accessToken, activeProject.id, activeEnv, path);
+      return res.folder;
+    } catch {
+      return {
+        id: path,
+        envSlug: activeEnv,
+        path,
+        description: null,
+        metadata: null,
+        secretCount: credentials.filter(c => (c.folderPath || '') === path).length,
+        shareCount: 0,
+      };
+    }
+  }
+
+  function openEditFolderModal(folder: api.VaultFolderItem) {
+    setFolderModalMode('edit');
+    setEditingFolder(folder);
+    setFolderFormPath(folder.path);
+    setFolderFormDesc(folder.description || '');
+    setFolderFormHost(folder.metadata?.serverHost || '');
+    setFolderFormService(folder.metadata?.serviceType || '');
+    setFolderFormOwner(folder.metadata?.ownerTeam || '');
+    setFolderFormNotes(folder.metadata?.notes || '');
+  }
+
+  async function openEditFolderByPath(path: string) {
+    const folder = await resolveFolderItem(path);
+    if (folder) openEditFolderModal(folder);
+  }
+
+  async function openDeleteFolderByPath(path: string) {
+    const folder = await resolveFolderItem(path);
+    if (folder) {
+      setDeleteFolderTarget(folder);
+      setDeleteFolderMode('unlink');
+    }
+  }
+
+  async function handleSaveFolder(e: React.FormEvent) {
+    e.preventDefault();
+    if (!accessToken || !activeProject?.id || !folderFormPath.trim()) return;
+    setSavingFolder(true);
+    const metadata: api.VaultFolderItem['metadata'] = {
+      serverHost: folderFormHost.trim() || undefined,
+      serviceType: folderFormService.trim() || undefined,
+      ownerTeam: folderFormOwner.trim() || undefined,
+      notes: folderFormNotes.trim() || undefined,
+    };
+    try {
+      if (folderModalMode === 'create') {
+        await api.createVaultFolder(accessToken, activeProject.id, activeEnv, {
+          path: folderFormPath.trim(),
+          description: folderFormDesc.trim() || undefined,
+          metadata,
+        });
+        addToast(`Created folder "${folderFormPath.trim()}" in ${activeEnv}`);
+        setActiveFolder(folderFormPath.trim());
+      } else if (folderModalMode === 'edit' && editingFolder) {
+        const nextPath = folderFormPath.trim();
+        await api.updateVaultFolder(accessToken, activeProject.id, activeEnv, {
+          path: editingFolder.path,
+          ...(nextPath !== editingFolder.path ? { newPath: nextPath } : {}),
+          description: folderFormDesc.trim() || null,
+          metadata,
+        });
+        if (activeFolder === editingFolder.path) {
+          setActiveFolder(nextPath);
+        }
+        addToast('Folder updated');
+      }
+      setFolderModalMode('closed');
+      await refreshStructure();
+      await loadCredentials();
+    } catch (err: unknown) {
+      addToast((err as Error).message, 'error');
+    } finally {
+      setSavingFolder(false);
+    }
+  }
+
+  async function handleConfirmDeleteFolder() {
+    if (!accessToken || !activeProject?.id || !deleteFolderTarget) return;
+    try {
+      await api.deleteVaultFolder(
+        accessToken,
+        activeProject.id,
+        activeEnv,
+        deleteFolderTarget.path,
+        deleteFolderMode,
+      );
+      if (activeFolder === deleteFolderTarget.path) {
+        setActiveFolder('__ALL__');
+      }
+      setDeleteFolderTarget(null);
+      addToast(`Deleted folder "${deleteFolderTarget.path}"`);
+      await refreshStructure();
+      await loadCredentials();
+    } catch (err: unknown) {
+      addToast((err as Error).message, 'error');
+    }
+  }
 
   const filteredCredentials = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -696,6 +1030,13 @@ export default function VaultExplorerPage() {
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             <button
               type="button"
+              className={`btn ${viewMode === 'manage' ? 'btn-primary' : 'btn-ghost'}`}
+              onClick={() => setViewMode(viewMode === 'manage' ? 'list' : 'manage')}
+            >
+              🗂️ {viewMode === 'manage' ? 'Back to Credentials' : 'Manage Envs & Folders'}
+            </button>
+            <button
+              type="button"
               className={`btn ${viewMode === 'diff' ? 'btn-primary' : 'btn-ghost'}`}
               onClick={() => {
                 if (viewMode === 'diff') {
@@ -782,11 +1123,174 @@ export default function VaultExplorerPage() {
             </div>
           )}
         </div>
+      ) : viewMode === 'manage' ? (
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 420px), 1fr))', gap: 'var(--space-lg)' }}>
+          {/* Environments Manager Card */}
+          <div className="card">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 'var(--space-md)', gap: '0.5rem', flexWrap: 'wrap' }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: '1rem' }}>🌿 Environments Manager ({envDetails.length})</h3>
+                <p style={{ margin: '0.15rem 0 0', fontSize: '0.76rem', color: 'var(--outline)' }}>
+                  View metadata, rename slugs (cascades across secrets/folders), toggle protection, or delete.
+                </p>
+              </div>
+              <div style={{ display: 'flex', gap: '0.35rem' }}>
+                <input
+                  className="form-input"
+                  placeholder="New env (e.g. qa)"
+                  value={customEnvInput}
+                  onChange={e => setCustomEnvInput(e.target.value)}
+                  style={{ width: 135, padding: '0.28rem 0.5rem', fontSize: '0.78rem' }}
+                />
+                <button type="button" className="btn btn-primary" style={{ padding: '0.28rem 0.7rem', fontSize: '0.76rem' }} onClick={() => void handleCreateEnvironmentQuick()}>
+                  + Add Env
+                </button>
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
+              {envDetails.map(env => (
+                <div
+                  key={env.id}
+                  style={{
+                    padding: '0.75rem',
+                    borderRadius: 'var(--radius-md)',
+                    border: env.slug === activeEnv ? `1px solid ${env.color}` : '1px solid var(--border-subtle)',
+                    background: 'var(--surface-container-low)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '0.45rem',
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                      <span style={{ width: 10, height: 10, borderRadius: '50%', background: env.color, display: 'inline-block' }} />
+                      <strong style={{ fontFamily: 'var(--font-mono)', fontSize: '0.88rem' }}>{env.name}</strong>
+                      {env.isProtected && <span className="badge badge-primary" style={{ fontSize: '0.66rem' }}>🔒 Protected</span>}
+                      <span style={{ fontSize: '0.74rem', color: 'var(--outline)' }}>
+                        {env.secretCount} secret(s) · {env.folderCount} folder(s)
+                      </span>
+                    </div>
+                    <div style={{ display: 'flex', gap: '0.3rem', flexWrap: 'wrap' }}>
+                      <button type="button" className="btn btn-ghost" style={{ padding: '0.2rem 0.5rem', fontSize: '0.72rem' }} onClick={() => void handleViewEnvironment(env.slug)}>
+                        👁 View
+                      </button>
+                      <button type="button" className="btn btn-ghost" style={{ padding: '0.2rem 0.5rem', fontSize: '0.72rem' }} onClick={() => openEditEnvironment(env)}>
+                        ✏️ Rename / Edit
+                      </button>
+                      <button type="button" className="btn btn-ghost" style={{ padding: '0.2rem 0.5rem', fontSize: '0.72rem', color: 'var(--error)' }} onClick={() => openDeleteEnvironment(env)}>
+                        🗑️ Delete
+                      </button>
+                    </div>
+                  </div>
+                  {env.description && <div style={{ fontSize: '0.76rem', color: 'var(--on-surface-variant)' }}>{env.description}</div>}
+                  {(env.metadata?.region || env.metadata?.cluster || env.metadata?.ownerTeam || env.metadata?.deploymentUrl) && (
+                    <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
+                      {env.metadata?.region && <span className="badge" style={{ fontSize: '0.66rem' }}>🌍 {env.metadata.region}</span>}
+                      {env.metadata?.cluster && <span className="badge" style={{ fontSize: '0.66rem' }}>☸️ {env.metadata.cluster}</span>}
+                      {env.metadata?.ownerTeam && <span className="badge" style={{ fontSize: '0.66rem' }}>👥 {env.metadata.ownerTeam}</span>}
+                      {env.metadata?.deploymentUrl && <span className="badge" style={{ fontSize: '0.66rem', fontFamily: 'var(--font-mono)' }}>{env.metadata.deploymentUrl}</span>}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Folders Manager Card */}
+          <div className="card">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 'var(--space-md)', gap: '0.5rem', flexWrap: 'wrap' }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: '1rem' }}>📂 Folders in 🌿 {activeEnv} ({folderDetails.length})</h3>
+                <p style={{ margin: '0.15rem 0 0', fontSize: '0.76rem', color: 'var(--outline)' }}>
+                  Create folders, inspect server metadata, rename paths across credentials/shares, or remove.
+                </p>
+              </div>
+              <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
+                <select
+                  className="form-input"
+                  value={activeEnv}
+                  onChange={e => {
+                    setActiveEnv(e.target.value);
+                    setActiveFolder('__ALL__');
+                  }}
+                  style={{ width: 'auto', padding: '0.28rem 0.5rem', fontSize: '0.78rem' }}
+                >
+                  {environments.map(e => (
+                    <option key={e} value={e}>🌿 {e}</option>
+                  ))}
+                </select>
+                <button type="button" className="btn btn-primary" style={{ padding: '0.28rem 0.7rem', fontSize: '0.76rem' }} onClick={openCreateFolderModal}>
+                  + New Folder
+                </button>
+              </div>
+            </div>
+
+            {folderDetails.length === 0 ? (
+              <p style={{ fontSize: '0.82rem', color: 'var(--outline)' }}>
+                No folders in <code>{activeEnv}</code> yet. Click <strong>+ New Folder</strong> (e.g. <code>server-9/db</code>).
+              </p>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
+                {folderDetails.map(folder => (
+                  <div
+                    key={folder.id}
+                    style={{
+                      padding: '0.75rem',
+                      borderRadius: 'var(--radius-md)',
+                      border: folder.path === activeFolder ? '1px solid var(--primary)' : '1px solid var(--border-subtle)',
+                      background: 'var(--surface-container-low)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '0.4rem',
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                      <div>
+                        <strong style={{ fontFamily: 'var(--font-mono)', fontSize: '0.84rem' }}>📂 {folder.path}</strong>
+                        <div style={{ fontSize: '0.73rem', color: 'var(--outline)' }}>
+                          {folder.secretCount} secret(s) · {folder.shareCount} active share(s)
+                        </div>
+                      </div>
+                      <div style={{ display: 'flex', gap: '0.3rem', flexWrap: 'wrap' }}>
+                        <button type="button" className="btn btn-ghost" style={{ padding: '0.2rem 0.5rem', fontSize: '0.72rem' }} onClick={() => void handleViewFolder(folder.path)}>
+                          👁 View
+                        </button>
+                        <button type="button" className="btn btn-ghost" style={{ padding: '0.2rem 0.5rem', fontSize: '0.72rem' }} onClick={() => openEditFolderModal(folder)}>
+                          ✏️ Rename / Edit
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-ghost"
+                          style={{ padding: '0.2rem 0.5rem', fontSize: '0.72rem', color: 'var(--error)' }}
+                          onClick={() => {
+                            setDeleteFolderTarget(folder);
+                            setDeleteFolderMode('unlink');
+                          }}
+                        >
+                          🗑️ Delete
+                        </button>
+                      </div>
+                    </div>
+                    {folder.description && <div style={{ fontSize: '0.76rem', color: 'var(--on-surface-variant)' }}>{folder.description}</div>}
+                    {(folder.metadata?.serverHost || folder.metadata?.serviceType || folder.metadata?.ownerTeam) && (
+                      <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
+                        {folder.metadata?.serverHost && <span className="badge" style={{ fontSize: '0.66rem', fontFamily: 'var(--font-mono)' }}>🖥️ {folder.metadata.serverHost}</span>}
+                        {folder.metadata?.serviceType && <span className="badge" style={{ fontSize: '0.66rem' }}>⚙️ {folder.metadata.serviceType}</span>}
+                        {folder.metadata?.ownerTeam && <span className="badge" style={{ fontSize: '0.66rem' }}>👥 {folder.metadata.ownerTeam}</span>}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
       ) : (
         <div
           style={{
             display: 'grid',
-            gridTemplateColumns: 'minmax(240px, 285px) minmax(0, 1fr)',
+            gridTemplateColumns: 'minmax(290px, 345px) minmax(0, 1fr)',
             gap: 'var(--space-lg)',
             alignItems: 'start',
           }}
@@ -830,35 +1334,65 @@ export default function VaultExplorerPage() {
                       <div style={{ paddingLeft: '0.85rem', marginTop: '0.35rem', borderLeft: '1px dashed var(--border-subtle)', display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
                         {environments.map(env => {
                           const isEnv = env === activeEnv;
-                          const count = summary?.envCounts?.[env] ?? (isEnv ? credentials.length : 0);
+                          const envMeta = envDetails.find(e => e.slug === env);
+                          const count = envMeta?.secretCount ?? summary?.envCounts?.[env] ?? (isEnv ? credentials.length : 0);
                           return (
                             <div key={env}>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setActiveEnv(env);
-                                  setActiveFolder('__ALL__');
-                                }}
-                                style={{
-                                  width: '100%',
-                                  display: 'flex',
-                                  justifyContent: 'space-between',
-                                  alignItems: 'center',
-                                  padding: '0.3rem 0.5rem',
-                                  borderRadius: 'var(--radius-sm)',
-                                  border: 'none',
-                                  background: isEnv ? 'var(--surface-container-high)' : 'transparent',
-                                  color: isEnv ? 'var(--primary)' : 'var(--on-surface-variant)',
-                                  fontFamily: 'var(--font-mono)',
-                                  fontSize: '0.76rem',
-                                  cursor: 'pointer',
-                                }}
-                              >
-                                <span>🌿 {env}</span>
-                                <span style={{ opacity: 0.75 }}>{count}</span>
-                              </button>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '0.2rem' }}>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setActiveEnv(env);
+                                    setActiveFolder('__ALL__');
+                                  }}
+                                  style={{
+                                    flex: 1,
+                                    display: 'flex',
+                                    justifyContent: 'space-between',
+                                    alignItems: 'center',
+                                    padding: '0.3rem 0.5rem',
+                                    borderRadius: 'var(--radius-sm)',
+                                    border: 'none',
+                                    background: isEnv ? 'var(--surface-container-high)' : 'transparent',
+                                    color: isEnv ? 'var(--primary)' : 'var(--on-surface-variant)',
+                                    fontFamily: 'var(--font-mono)',
+                                    fontSize: '0.76rem',
+                                    cursor: 'pointer',
+                                    minWidth: 0,
+                                  }}
+                                >
+                                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                    🌿 {env} {envMeta?.isProtected ? '🔒' : ''}
+                                  </span>
+                                  <span style={{ opacity: 0.75 }}>{count}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  title={`View ${env} metadata & details`}
+                                  onClick={() => void handleViewEnvironment(env)}
+                                  style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border-subtle)', borderRadius: 4, cursor: 'pointer', fontSize: '0.68rem', color: 'var(--on-surface-variant)', padding: '2px 4px', lineHeight: 1 }}
+                                >
+                                  👁
+                                </button>
+                                <button
+                                  type="button"
+                                  title={`Rename / Edit ${env}`}
+                                  onClick={() => void openEditEnvironmentBySlug(env)}
+                                  style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border-subtle)', borderRadius: 4, cursor: 'pointer', fontSize: '0.68rem', color: 'var(--on-surface-variant)', padding: '2px 4px', lineHeight: 1 }}
+                                >
+                                  ✏️
+                                </button>
+                                <button
+                                  type="button"
+                                  title={`Delete ${env}`}
+                                  onClick={() => void openDeleteEnvironmentBySlug(env)}
+                                  style={{ background: 'var(--surface-container-low)', border: '1px solid rgba(244, 63, 94, 0.35)', borderRadius: 4, cursor: 'pointer', fontSize: '0.68rem', color: 'var(--error)', padding: '2px 4px', lineHeight: 1 }}
+                                >
+                                  🗑️
+                                </button>
+                              </div>
 
-                              {isEnv && foldersInEnv.length > 0 && (
+                              {isEnv && (
                                 <div style={{ paddingLeft: '0.75rem', marginTop: '0.2rem', display: 'flex', flexDirection: 'column', gap: '0.15rem' }}>
                                   <button
                                     type="button"
@@ -877,32 +1411,78 @@ export default function VaultExplorerPage() {
                                     📂 All folders
                                   </button>
                                   {foldersInEnv.map(folder => (
-                                    <button
-                                      key={folder}
-                                      type="button"
-                                      onClick={() => setActiveFolder(folder)}
-                                      style={{
-                                        textAlign: 'left',
-                                        padding: '0.2rem 0.45rem',
-                                        borderRadius: 'var(--radius-sm)',
-                                        border: 'none',
-                                        background: activeFolder === folder ? 'rgba(45, 212, 191, 0.14)' : 'transparent',
-                                        color: activeFolder === folder ? '#fff' : 'var(--outline)',
-                                        fontSize: '0.73rem',
-                                        fontFamily: 'var(--font-mono)',
-                                        cursor: 'pointer',
-                                      }}
-                                    >
-                                      └ 📂 {folder}
-                                    </button>
+                                    <div key={folder} style={{ display: 'flex', alignItems: 'center', gap: '0.18rem' }}>
+                                      <button
+                                        type="button"
+                                        onClick={() => setActiveFolder(folder)}
+                                        style={{
+                                          flex: 1,
+                                          textAlign: 'left',
+                                          padding: '0.2rem 0.45rem',
+                                          borderRadius: 'var(--radius-sm)',
+                                          border: 'none',
+                                          background: activeFolder === folder ? 'rgba(45, 212, 191, 0.14)' : 'transparent',
+                                          color: activeFolder === folder ? '#fff' : 'var(--outline)',
+                                          fontSize: '0.73rem',
+                                          fontFamily: 'var(--font-mono)',
+                                          cursor: 'pointer',
+                                          overflow: 'hidden',
+                                          textOverflow: 'ellipsis',
+                                          whiteSpace: 'nowrap',
+                                        }}
+                                      >
+                                        └ 📂 {folder}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        title={`View folder ${folder}`}
+                                        onClick={() => void handleViewFolder(folder)}
+                                        style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border-subtle)', borderRadius: 4, cursor: 'pointer', fontSize: '0.64rem', color: 'var(--on-surface-variant)', padding: '2px 4px', lineHeight: 1 }}
+                                      >
+                                        👁
+                                      </button>
+                                      <button
+                                        type="button"
+                                        title={`Rename / Edit folder ${folder}`}
+                                        onClick={() => void openEditFolderByPath(folder)}
+                                        style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border-subtle)', borderRadius: 4, cursor: 'pointer', fontSize: '0.64rem', color: 'var(--on-surface-variant)', padding: '2px 4px', lineHeight: 1 }}
+                                      >
+                                        ✏️
+                                      </button>
+                                      <button
+                                        type="button"
+                                        title={`Delete folder ${folder}`}
+                                        onClick={() => void openDeleteFolderByPath(folder)}
+                                        style={{ background: 'var(--surface-container-low)', border: '1px solid rgba(244, 63, 94, 0.35)', borderRadius: 4, cursor: 'pointer', fontSize: '0.64rem', color: 'var(--error)', padding: '2px 4px', lineHeight: 1 }}
+                                      >
+                                        🗑️
+                                      </button>
+                                    </div>
                                   ))}
+                                  <button
+                                    type="button"
+                                    onClick={openCreateFolderModal}
+                                    style={{
+                                      textAlign: 'left',
+                                      padding: '0.2rem 0.45rem',
+                                      borderRadius: 'var(--radius-sm)',
+                                      border: '1px dashed var(--border-subtle)',
+                                      background: 'transparent',
+                                      color: 'var(--primary)',
+                                      fontSize: '0.7rem',
+                                      cursor: 'pointer',
+                                      marginTop: 2,
+                                    }}
+                                  >
+                                    + New Folder
+                                  </button>
                                 </div>
                               )}
                             </div>
                           );
                         })}
 
-                        {/* Add custom environment */}
+                        {/* Add custom environment (persisted to PostgreSQL) */}
                         <div style={{ display: 'flex', gap: '0.25rem', marginTop: '0.35rem' }}>
                           <input
                             className="form-input"
@@ -915,13 +1495,7 @@ export default function VaultExplorerPage() {
                             type="button"
                             className="btn btn-ghost"
                             style={{ padding: '0.2rem 0.5rem', fontSize: '0.72rem' }}
-                            onClick={() => {
-                              const cleaned = customEnvInput.trim().toLowerCase().replace(/[^a-z0-9-_]/g, '');
-                              if (!cleaned) return;
-                              if (!environments.includes(cleaned)) setExtraEnvs(prev => [...prev, cleaned]);
-                              setActiveEnv(cleaned);
-                              setCustomEnvInput('');
-                            }}
+                            onClick={() => void handleCreateEnvironmentQuick()}
                           >
                             Add
                           </button>
@@ -962,9 +1536,9 @@ export default function VaultExplorerPage() {
 
             {/* Credentials List */}
             <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
-              <div style={{ padding: 'var(--space-md) var(--space-lg)', borderBottom: '1px solid var(--border-subtle)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
-                  <div style={{ fontSize: '0.88rem', fontWeight: 600 }}>
+              <div style={{ padding: 'var(--space-md) var(--space-lg)', borderBottom: '1px solid var(--border-subtle)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.65rem' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', flexWrap: 'wrap' }}>
+                  <div style={{ fontSize: '0.9rem', fontWeight: 600 }}>
                     🌿 {activeEnv}
                     {activeFolder !== '__ALL__' && (
                       <span style={{ color: 'var(--primary)', fontFamily: 'var(--font-mono)', marginLeft: 8 }}>
@@ -972,16 +1546,36 @@ export default function VaultExplorerPage() {
                       </span>
                     )}
                   </div>
-                  {activeFolder !== '__ALL__' && (
-                    <button
-                      type="button"
-                      className="btn btn-ghost"
-                      style={{ padding: '0.2rem 0.55rem', fontSize: '0.72rem', color: 'var(--primary)' }}
-                      onClick={() => setFolderShareOpen(true)}
-                    >
-                      🔗 Share Folder
-                    </button>
-                  )}
+                  <div style={{ display: 'inline-flex', gap: '0.28rem', flexWrap: 'wrap' }}>
+                    {activeFolder === '__ALL__' ? (
+                      <>
+                        <button type="button" className="btn btn-ghost" style={{ padding: '0.2rem 0.5rem', fontSize: '0.72rem' }} onClick={() => void handleViewEnvironment(activeEnv)}>
+                          👁 View Env
+                        </button>
+                        <button type="button" className="btn btn-ghost" style={{ padding: '0.2rem 0.5rem', fontSize: '0.72rem' }} onClick={() => void openEditEnvironmentBySlug(activeEnv)}>
+                          ✏️ Rename / Edit
+                        </button>
+                        <button type="button" className="btn btn-ghost" style={{ padding: '0.2rem 0.5rem', fontSize: '0.72rem', color: 'var(--error)' }} onClick={() => void openDeleteEnvironmentBySlug(activeEnv)}>
+                          🗑️ Delete
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <button type="button" className="btn btn-ghost" style={{ padding: '0.2rem 0.5rem', fontSize: '0.72rem' }} onClick={() => void handleViewFolder(activeFolder)}>
+                          👁 View Folder
+                        </button>
+                        <button type="button" className="btn btn-ghost" style={{ padding: '0.2rem 0.5rem', fontSize: '0.72rem' }} onClick={() => void openEditFolderByPath(activeFolder)}>
+                          ✏️ Rename / Edit
+                        </button>
+                        <button type="button" className="btn btn-ghost" style={{ padding: '0.2rem 0.5rem', fontSize: '0.72rem', color: 'var(--error)' }} onClick={() => void openDeleteFolderByPath(activeFolder)}>
+                          🗑️ Delete
+                        </button>
+                        <button type="button" className="btn btn-ghost" style={{ padding: '0.2rem 0.5rem', fontSize: '0.72rem', color: 'var(--primary)' }} onClick={() => setFolderShareOpen(true)}>
+                          🔗 Share Folder
+                        </button>
+                      </>
+                    )}
+                  </div>
                 </div>
                 <span className="badge badge-primary">{filteredCredentials.length} items</span>
               </div>
@@ -1748,6 +2342,260 @@ export default function VaultExplorerPage() {
                 <button type="submit" className="btn btn-primary" disabled={importing}>{importing ? 'Importing…' : 'Encrypt & Import'}</button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* View Environment Metadata Modal */}
+      {viewEnvModal && (
+        <div className="modal-overlay" onClick={() => setViewEnvModal(null)}>
+          <div className="modal" style={{ maxWidth: 520 }} onClick={e => e.stopPropagation()}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', marginBottom: 4 }}>
+              <span style={{ width: 14, height: 14, borderRadius: '50%', background: viewEnvModal.color, display: 'inline-block' }} />
+              <h3 style={{ margin: 0 }}>🌿 Environment: {viewEnvModal.name}</h3>
+              {viewEnvModal.isProtected && <span className="badge badge-primary">🔒 Protected</span>}
+            </div>
+            <div style={{ fontFamily: 'var(--font-mono)', fontSize: '0.72rem', color: 'var(--outline)', marginBottom: 'var(--space-md)' }}>
+              ID: {viewEnvModal.id} · Slug: {viewEnvModal.slug}
+            </div>
+            {viewEnvModal.description && <p style={{ fontSize: '0.84rem', marginBottom: 'var(--space-md)' }}>{viewEnvModal.description}</p>}
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.65rem', fontSize: '0.82rem', marginBottom: 'var(--space-md)' }}>
+              <div><div className="form-label">Credentials</div>{viewEnvModal.secretCount}</div>
+              <div><div className="form-label">Folders</div>{viewEnvModal.folderCount}</div>
+              <div><div className="form-label">Active Folder Shares</div>{viewEnvModal.shareCount ?? 0}</div>
+              <div><div className="form-label">Owner Team</div>{viewEnvModal.metadata?.ownerTeam || '—'}</div>
+              <div><div className="form-label">Region</div>{viewEnvModal.metadata?.region || '—'}</div>
+              <div><div className="form-label">Cluster</div>{viewEnvModal.metadata?.cluster || '—'}</div>
+              <div><div className="form-label">Created</div>{viewEnvModal.createdAt ? new Date(viewEnvModal.createdAt).toLocaleString() : '—'}</div>
+              <div><div className="form-label">Updated</div>{viewEnvModal.updatedAt ? new Date(viewEnvModal.updatedAt).toLocaleString() : '—'}</div>
+            </div>
+            {viewEnvModal.metadata?.deploymentUrl && (
+              <div style={{ fontSize: '0.8rem', marginBottom: 'var(--space-md)' }}>
+                <div className="form-label">Deployment URL</div>
+                <code>{viewEnvModal.metadata.deploymentUrl}</code>
+              </div>
+            )}
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={() => {
+                  const target = viewEnvModal;
+                  setViewEnvModal(null);
+                  openEditEnvironment(target);
+                }}
+              >
+                ✏️ Edit / Rename
+              </button>
+              <button type="button" className="btn btn-primary" onClick={() => setViewEnvModal(null)}>Close</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Edit / Rename Environment Modal */}
+      {editEnvModal && (
+        <div className="modal-overlay" onClick={() => setEditEnvModal(null)}>
+          <div className="modal" style={{ maxWidth: 540 }} onClick={e => e.stopPropagation()}>
+            <h3 style={{ marginBottom: 4 }}>✏️ Edit / Rename Environment</h3>
+            <p style={{ fontSize: '0.78rem', color: 'var(--outline)', marginBottom: 'var(--space-md)' }}>
+              Renaming <code>{editEnvModal.slug}</code> automatically cascades across all secrets, folders, and shares in this project.
+            </p>
+            <form onSubmit={handleSaveEnvironment} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-sm)' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 125px', gap: '0.75rem', alignItems: 'end' }}>
+                <div>
+                  <label className="form-label" style={{ whiteSpace: 'nowrap' }}>Environment Name / Slug *</label>
+                  <input className="form-input" value={envFormName} onChange={e => setEnvFormName(e.target.value)} style={{ height: 40 }} required />
+                </div>
+                <div>
+                  <label className="form-label" style={{ whiteSpace: 'nowrap' }}>Badge Color</label>
+                  <input className="form-input" type="color" value={envFormColor} onChange={e => setEnvFormColor(e.target.value)} style={{ width: '100%', height: 40, padding: '4px 6px', cursor: 'pointer' }} />
+                </div>
+              </div>
+              <div>
+                <label className="form-label">Description</label>
+                <textarea className="form-input" rows={2} value={envFormDesc} onChange={e => setEnvFormDesc(e.target.value)} placeholder="Purpose or deployment tier notes" />
+              </div>
+              <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.82rem', cursor: 'pointer' }}>
+                <input type="checkbox" checked={envFormProtected} onChange={e => setEnvFormProtected(e.target.checked)} />
+                🔒 Protect environment from accidental deletion
+              </label>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.5rem' }}>
+                <div>
+                  <label className="form-label">Region</label>
+                  <input className="form-input" value={envFormRegion} onChange={e => setEnvFormRegion(e.target.value)} placeholder="us-east-1" />
+                </div>
+                <div>
+                  <label className="form-label">Cluster / Host</label>
+                  <input className="form-input" value={envFormCluster} onChange={e => setEnvFormCluster(e.target.value)} placeholder="eks-prod-01" />
+                </div>
+                <div>
+                  <label className="form-label">Owner Team</label>
+                  <input className="form-input" value={envFormOwner} onChange={e => setEnvFormOwner(e.target.value)} placeholder="SRE / DevOps" />
+                </div>
+                <div>
+                  <label className="form-label">Deployment URL</label>
+                  <input className="form-input" value={envFormUrl} onChange={e => setEnvFormUrl(e.target.value)} placeholder="https://api.example.com" />
+                </div>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', marginTop: 'var(--space-md)' }}>
+                <button type="button" className="btn btn-ghost" onClick={() => setEditEnvModal(null)}>Cancel</button>
+                <button type="submit" className="btn btn-primary" disabled={savingEnv}>
+                  {savingEnv ? 'Saving…' : 'Save Environment'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* View Folder Metadata Modal */}
+      {viewFolderModal && (
+        <div className="modal-overlay" onClick={() => setViewFolderModal(null)}>
+          <div className="modal" style={{ maxWidth: 520 }} onClick={e => e.stopPropagation()}>
+            <h3 style={{ marginBottom: 4 }}>📂 Folder: {viewFolderModal.path}</h3>
+            <div style={{ fontFamily: 'var(--font-mono)', fontSize: '0.72rem', color: 'var(--outline)', marginBottom: 'var(--space-md)' }}>
+              Environment: {viewFolderModal.envSlug} · ID: {viewFolderModal.id}
+            </div>
+            {viewFolderModal.description && <p style={{ fontSize: '0.84rem', marginBottom: 'var(--space-md)' }}>{viewFolderModal.description}</p>}
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.65rem', fontSize: '0.82rem', marginBottom: 'var(--space-md)' }}>
+              <div><div className="form-label">Credentials</div>{viewFolderModal.secretCount}</div>
+              <div><div className="form-label">Active Shares</div>{viewFolderModal.shareCount}</div>
+              <div><div className="form-label">Server / Host</div>{viewFolderModal.metadata?.serverHost || '—'}</div>
+              <div><div className="form-label">Service Type</div>{viewFolderModal.metadata?.serviceType || '—'}</div>
+              <div><div className="form-label">Owner Team</div>{viewFolderModal.metadata?.ownerTeam || '—'}</div>
+              <div><div className="form-label">Updated</div>{viewFolderModal.updatedAt ? new Date(viewFolderModal.updatedAt).toLocaleString() : '—'}</div>
+            </div>
+            {viewFolderModal.metadata?.notes && (
+              <div style={{ marginBottom: 'var(--space-md)', fontSize: '0.82rem' }}>
+                <div className="form-label">Notes</div>
+                <p style={{ margin: 0 }}>{viewFolderModal.metadata.notes}</p>
+              </div>
+            )}
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={() => {
+                  const target = viewFolderModal;
+                  setViewFolderModal(null);
+                  openEditFolderModal(target);
+                }}
+              >
+                ✏️ Edit / Rename
+              </button>
+              <button type="button" className="btn btn-primary" onClick={() => setViewFolderModal(null)}>Close</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Create / Edit / Rename Folder Modal */}
+      {folderModalMode !== 'closed' && (
+        <div className="modal-overlay" onClick={() => setFolderModalMode('closed')}>
+          <div className="modal" style={{ maxWidth: 540 }} onClick={e => e.stopPropagation()}>
+            <h3 style={{ marginBottom: 4 }}>
+              {folderModalMode === 'create' ? `📂 Create Folder in ${activeEnv}` : `✏️ Rename / Edit Folder`}
+            </h3>
+            <p style={{ fontSize: '0.78rem', color: 'var(--outline)', marginBottom: 'var(--space-md)' }}>
+              Organize server or service credentials cleanly (e.g. <code>server-9/db</code> or <code>aws/eks</code>).
+            </p>
+            <form onSubmit={handleSaveFolder} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-sm)' }}>
+              <div>
+                <label className="form-label">Folder Path *</label>
+                <input className="form-input" value={folderFormPath} onChange={e => setFolderFormPath(e.target.value)} placeholder="e.g. server-9/db" required />
+              </div>
+              <div>
+                <label className="form-label">Description</label>
+                <input className="form-input" value={folderFormDesc} onChange={e => setFolderFormDesc(e.target.value)} placeholder="Database replica cluster credentials" />
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.5rem' }}>
+                <div>
+                  <label className="form-label">Server / Host IP</label>
+                  <input className="form-input" value={folderFormHost} onChange={e => setFolderFormHost(e.target.value)} placeholder="192.168.1.90" />
+                </div>
+                <div>
+                  <label className="form-label">Service Type</label>
+                  <input className="form-input" value={folderFormService} onChange={e => setFolderFormService(e.target.value)} placeholder="PostgreSQL 18 / Redis" />
+                </div>
+              </div>
+              <div>
+                <label className="form-label">Owner Team</label>
+                <input className="form-input" value={folderFormOwner} onChange={e => setFolderFormOwner(e.target.value)} placeholder="Backend Infra" />
+              </div>
+              <div>
+                <label className="form-label">Operational Notes</label>
+                <textarea className="form-input" rows={2} value={folderFormNotes} onChange={e => setFolderFormNotes(e.target.value)} placeholder="Maintenance window or access instructions" />
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', marginTop: 'var(--space-md)' }}>
+                <button type="button" className="btn btn-ghost" onClick={() => setFolderModalMode('closed')}>Cancel</button>
+                <button type="submit" className="btn btn-primary" disabled={savingFolder}>
+                  {savingFolder ? 'Saving…' : folderModalMode === 'create' ? 'Create Folder' : 'Save Folder'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Folder Confirmation Modal */}
+      {deleteFolderTarget && (
+        <div className="modal-overlay" onClick={() => setDeleteFolderTarget(null)}>
+          <div className="modal" style={{ maxWidth: 480 }} onClick={e => e.stopPropagation()}>
+            <h3 style={{ marginBottom: 6 }}>🗑️ Delete Folder: {deleteFolderTarget.path}</h3>
+            <p style={{ fontSize: '0.82rem', color: 'var(--on-surface-variant)', marginBottom: 'var(--space-md)' }}>
+              This folder currently contains <strong>{deleteFolderTarget.secretCount}</strong> credential(s). Choose how to handle them:
+            </p>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', marginBottom: 'var(--space-lg)' }}>
+              <label style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', fontSize: '0.82rem', cursor: 'pointer' }}>
+                <input type="radio" name="delFolderMode" checked={deleteFolderMode === 'unlink'} onChange={() => setDeleteFolderMode('unlink')} />
+                Move credentials to environment root (safe — keeps all secrets)
+              </label>
+              <label style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', fontSize: '0.82rem', color: 'var(--error)', cursor: 'pointer' }}>
+                <input type="radio" name="delFolderMode" checked={deleteFolderMode === 'purge'} onChange={() => setDeleteFolderMode('purge')} />
+                Soft-delete all credentials inside this folder
+              </label>
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
+              <button type="button" className="btn btn-ghost" onClick={() => setDeleteFolderTarget(null)}>Cancel</button>
+              <button type="button" className="btn btn-primary" style={{ background: 'var(--error)', color: '#fff' }} onClick={() => void handleConfirmDeleteFolder()}>
+                Delete Folder
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Environment Confirmation Modal */}
+      {deleteEnvTarget && (
+        <div className="modal-overlay" onClick={() => setDeleteEnvTarget(null)}>
+          <div className="modal" style={{ maxWidth: 480 }} onClick={e => e.stopPropagation()}>
+            <h3 style={{ marginBottom: 6 }}>🗑️ Delete Environment: {deleteEnvTarget.slug}</h3>
+            <p style={{ fontSize: '0.82rem', color: 'var(--on-surface-variant)', marginBottom: 'var(--space-md)' }}>
+              This environment currently contains <strong>{deleteEnvTarget.secretCount}</strong> credential(s) and <strong>{deleteEnvTarget.folderCount}</strong> folder(s). Deleting it removes those folders and soft-deletes its credentials.
+            </p>
+            {environments.length <= 1 ? (
+              <div style={{ padding: '0.65rem 0.75rem', borderRadius: 'var(--radius-md)', background: 'rgba(244, 63, 94, 0.12)', border: '1px solid rgba(244, 63, 94, 0.35)', fontSize: '0.8rem', color: 'var(--error)', marginBottom: 'var(--space-md)' }}>
+                A project must keep at least one environment. Create another environment before deleting this one.
+              </div>
+            ) : deleteEnvTarget.isProtected && (
+              <label style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', padding: '0.65rem 0.75rem', borderRadius: 'var(--radius-md)', background: 'rgba(245, 158, 11, 0.12)', border: '1px solid rgba(245, 158, 11, 0.35)', fontSize: '0.8rem', color: '#fbbf24', cursor: 'pointer', marginBottom: 'var(--space-md)' }}>
+                <input type="checkbox" checked={deleteEnvUnlock} onChange={e => setDeleteEnvUnlock(e.target.checked)} />
+                🔒 Disable protection lock &amp; confirm deleting <strong>{deleteEnvTarget.slug}</strong>
+              </label>
+            )}
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
+              <button type="button" className="btn btn-ghost" onClick={() => setDeleteEnvTarget(null)}>Cancel</button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                style={{ background: 'var(--error)', color: '#fff' }}
+                disabled={deletingEnv || environments.length <= 1 || (deleteEnvTarget.isProtected && !deleteEnvUnlock)}
+                onClick={() => void handleConfirmDeleteEnvironment()}
+              >
+                {deletingEnv ? 'Deleting…' : 'Delete Environment'}
+              </button>
+            </div>
           </div>
         </div>
       )}

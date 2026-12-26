@@ -12,6 +12,7 @@
 import { Request, Response } from 'express';
 import { generateKeyPairSync } from 'crypto';
 import { SecretService } from '../services/secret-service';
+import { vaultStructureService } from '../services/vault-structure.service';
 import { cacheService } from '../services/cache.service';
 import { ZodSchema } from '../schemas/secret-schema';
 import { environmentSchema, secretNameSchema, tenantIdSchema, uuidSchema } from '../schemas/common-schema';
@@ -45,13 +46,20 @@ export async function getVaultSummary(req: Request, res: Response): Promise<void
       select: { id: true, name: true, slug: true, description: true, environmentDefaults: true },
     });
 
+    const envDetails = await vaultStructureService.listEnvironments(access.tenantId, access.projectId);
+    const dbFolders = await prisma.vaultFolder.findMany({
+      where: { tenantId: access.tenantId, projectId: access.projectId },
+      select: { path: true, envSlug: true },
+      orderBy: { path: 'asc' },
+    });
+
     const secrets = await prisma.secret.findMany({
       where: { tenantId: access.tenantId, projectId: access.projectId, isDeleted: false },
       select: { environment: true, folderPath: true, credentialType: true },
     });
 
-    const envSet = new Set<string>(project?.environmentDefaults || ['dev', 'preview', 'prod']);
-    const folderSet = new Set<string>();
+    const envSet = new Set<string>(envDetails.map(e => e.slug));
+    const folderSet = new Set<string>(dbFolders.map(f => f.path));
     const envCounts: Record<string, number> = {};
     const typeCounts: Record<string, number> = {};
 
@@ -65,6 +73,7 @@ export async function getVaultSummary(req: Request, res: Response): Promise<void
     res.json({
       project,
       environments: Array.from(envSet),
+      environmentDetails: envDetails,
       folders: Array.from(folderSet).sort(),
       envCounts,
       typeCounts,

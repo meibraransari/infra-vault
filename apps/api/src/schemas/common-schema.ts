@@ -20,11 +20,22 @@ export const secretNameSchema = z
 export const folderPathSchema = z
   .string()
   .trim()
-  .max(160, 'folderPath is too long')
-  .transform(val => val.replace(/^\/+|\/+$/g, '').replace(/\/+/g, '/'))
+  .max(240, 'folderPath is too long')
+  .transform(val =>
+    val
+      .replace(/\\/g, '/')
+      .split('/')
+      .map(s => s.trim())
+      .filter(Boolean)
+      .join('/'),
+  )
   .refine(
-    val => val === '' || /^[a-zA-Z0-9._-]+(\/[a-zA-Z0-9._-]+)*$/.test(val),
-    'folderPath must be slash-separated segments like "server-9/db"',
+    val =>
+      val === '' ||
+      val
+        .split('/')
+        .every(seg => seg !== '.' && seg !== '..' && /^[a-zA-Z0-9._ -]+$/.test(seg)),
+    'folderPath must be slash-separated folder names like "server-9/db" without "." or ".."',
   );
 
 export const identityIdSchema = z.string().uuid('identityId must be a valid UUID');

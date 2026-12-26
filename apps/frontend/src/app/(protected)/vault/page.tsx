@@ -8,6 +8,76 @@ import * as api from '@/lib/api';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 
+interface FolderTreeNode {
+  name: string;
+  path: string;
+  meta: api.VaultFolderItem | null;
+  directSecrets: number;
+  totalSecrets: number;
+  children: FolderTreeNode[];
+}
+
+function buildFolderTree(
+  paths: string[],
+  folderDetails: api.VaultFolderItem[],
+  credentials: api.SecretMeta[],
+): FolderTreeNode[] {
+  const metaMap = new Map(folderDetails.map(f => [f.path, f]));
+  const credCountMap = new Map<string, number>();
+  for (const c of credentials) {
+    if (c.folderPath) {
+      credCountMap.set(c.folderPath, (credCountMap.get(c.folderPath) || 0) + 1);
+    }
+  }
+
+  const nodeMap = new Map<string, FolderTreeNode>();
+  const ensureNode = (fullPath: string): FolderTreeNode => {
+    const existing = nodeMap.get(fullPath);
+    if (existing) return existing;
+    const parts = fullPath.split('/');
+    const name = parts[parts.length - 1];
+    const meta = metaMap.get(fullPath) || null;
+    const direct = meta?.secretCount ?? credCountMap.get(fullPath) ?? 0;
+    const node: FolderTreeNode = {
+      name,
+      path: fullPath,
+      meta,
+      directSecrets: direct,
+      totalSecrets: direct,
+      children: [],
+    };
+    nodeMap.set(fullPath, node);
+    if (parts.length > 1) {
+      const parentPath = parts.slice(0, -1).join('/');
+      const parent = ensureNode(parentPath);
+      if (!parent.children.some(ch => ch.path === fullPath)) {
+        parent.children.push(node);
+      }
+    }
+    return node;
+  };
+
+  for (const p of paths) {
+    if (p.trim()) ensureNode(p.trim());
+  }
+
+  const finalize = (node: FolderTreeNode): number => {
+    node.children.sort((a, b) => a.name.localeCompare(b.name));
+    let sum = node.directSecrets;
+    for (const child of node.children) {
+      sum += finalize(child);
+    }
+    node.totalSecrets = node.meta?.totalSecretCount ?? sum;
+    return sum;
+  };
+
+  const roots = Array.from(nodeMap.values())
+    .filter(n => !n.path.includes('/'))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  for (const root of roots) finalize(root);
+  return roots;
+}
+
 function toLocalDateTimeInput(date: Date): string {
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
@@ -102,11 +172,13 @@ export default function VaultExplorerPage() {
   const [envFormOwner, setEnvFormOwner] = useState('');
   const [savingEnv, setSavingEnv] = useState(false);
 
-  // Folder Manager Modals (View / Create / Edit-Rename / Delete)
+  // Folder Manager Modals (View / Create / Edit-Rename-Move / Delete)
+  const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
   const [viewFolderModal, setViewFolderModal] = useState<api.VaultFolderItem | null>(null);
   const [folderModalMode, setFolderModalMode] = useState<'closed' | 'create' | 'edit'>('closed');
   const [editingFolder, setEditingFolder] = useState<api.VaultFolderItem | null>(null);
-  const [folderFormPath, setFolderFormPath] = useState('');
+  const [folderFormParent, setFolderFormParent] = useState('');
+  const [folderFormName, setFolderFormName] = useState('');
   const [folderFormDesc, setFolderFormDesc] = useState('');
   const [folderFormHost, setFolderFormHost] = useState('');
   const [folderFormService, setFolderFormService] = useState('');
@@ -288,6 +360,44 @@ export default function VaultExplorerPage() {
     return Array.from(set).sort();
   }, [folderDetails, credentials]);
 
+  const folderTree = useMemo(
+    () => buildFolderTree(foldersInEnv, folderDetails, credentials),
+    [foldersInEnv, folderDetails, credentials],
+  );
+
+  function isFolderExpanded(path: string): boolean {
+    return expandedFolders[path] !== false;
+  }
+
+  function toggleFolderExpanded(path: string) {
+    setExpandedFolders(prev => ({
+      ...prev,
+      [path]: prev[path] === false ? true : false,
+    }));
+  }
+
+  const normalizedFolderName = folderFormName
+    .trim()
+    .replace(/\\/g, '/')
+    .split('/')
+    .map(s => s.trim())
+    .filter(Boolean)
+    .join('/');
+
+  const computedFolderPath = folderFormParent
+    ? normalizedFolderName
+      ? `${folderFormParent}/${normalizedFolderName}`
+      : folderFormParent
+    : normalizedFolderName;
+
+  const immediateSubfoldersInActive = useMemo(() => {
+    if (activeFolder === '__ALL__') return [];
+    const prefix = `${activeFolder}/`;
+    return foldersInEnv.filter(
+      p => p.startsWith(prefix) && !p.slice(prefix.length).includes('/'),
+    );
+  }, [activeFolder, foldersInEnv]);
+
   // ─── Environment Manager Handlers ────────────────────────────────────────
 
   async function handleCreateEnvironmentQuick() {
@@ -430,10 +540,11 @@ export default function VaultExplorerPage() {
 
   // ─── Folder Manager Handlers ─────────────────────────────────────────────
 
-  function openCreateFolderModal() {
+  function openCreateFolderModal(parentPath = '') {
     setFolderModalMode('create');
     setEditingFolder(null);
-    setFolderFormPath('');
+    setFolderFormParent(parentPath);
+    setFolderFormName('');
     setFolderFormDesc('');
     setFolderFormHost('');
     setFolderFormService('');
@@ -459,6 +570,7 @@ export default function VaultExplorerPage() {
       const res = await api.getVaultFolderDetails(accessToken, activeProject.id, activeEnv, path);
       return res.folder;
     } catch {
+      const prefix = `${path}/`;
       return {
         id: path,
         envSlug: activeEnv,
@@ -466,15 +578,18 @@ export default function VaultExplorerPage() {
         description: null,
         metadata: null,
         secretCount: credentials.filter(c => (c.folderPath || '') === path).length,
+        subfolderCount: foldersInEnv.filter(p => p.startsWith(prefix)).length,
         shareCount: 0,
       };
     }
   }
 
   function openEditFolderModal(folder: api.VaultFolderItem) {
+    const idx = folder.path.lastIndexOf('/');
     setFolderModalMode('edit');
     setEditingFolder(folder);
-    setFolderFormPath(folder.path);
+    setFolderFormParent(idx > 0 ? folder.path.slice(0, idx) : '');
+    setFolderFormName(idx > 0 ? folder.path.slice(idx + 1) : folder.path);
     setFolderFormDesc(folder.description || '');
     setFolderFormHost(folder.metadata?.serverHost || '');
     setFolderFormService(folder.metadata?.serviceType || '');
@@ -497,7 +612,10 @@ export default function VaultExplorerPage() {
 
   async function handleSaveFolder(e: React.FormEvent) {
     e.preventDefault();
-    if (!accessToken || !activeProject?.id || !folderFormPath.trim()) return;
+    if (!accessToken || !activeProject?.id || !normalizedFolderName) return;
+    const nextPath = computedFolderPath;
+    if (!nextPath) return;
+
     setSavingFolder(true);
     const metadata: api.VaultFolderItem['metadata'] = {
       serverHost: folderFormHost.trim() || undefined,
@@ -508,14 +626,16 @@ export default function VaultExplorerPage() {
     try {
       if (folderModalMode === 'create') {
         await api.createVaultFolder(accessToken, activeProject.id, activeEnv, {
-          path: folderFormPath.trim(),
+          path: nextPath,
           description: folderFormDesc.trim() || undefined,
           metadata,
         });
-        addToast(`Created folder "${folderFormPath.trim()}" in ${activeEnv}`);
-        setActiveFolder(folderFormPath.trim());
+        if (folderFormParent) {
+          setExpandedFolders(prev => ({ ...prev, [folderFormParent]: true }));
+        }
+        addToast(`Created folder "${nextPath}" in ${activeEnv}`);
+        setActiveFolder(nextPath);
       } else if (folderModalMode === 'edit' && editingFolder) {
-        const nextPath = folderFormPath.trim();
         await api.updateVaultFolder(accessToken, activeProject.id, activeEnv, {
           path: editingFolder.path,
           ...(nextPath !== editingFolder.path ? { newPath: nextPath } : {}),
@@ -524,6 +644,8 @@ export default function VaultExplorerPage() {
         });
         if (activeFolder === editingFolder.path) {
           setActiveFolder(nextPath);
+        } else if (activeFolder.startsWith(`${editingFolder.path}/`)) {
+          setActiveFolder(`${nextPath}${activeFolder.slice(editingFolder.path.length)}`);
         }
         addToast('Folder updated');
       }
@@ -1020,6 +1142,225 @@ export default function VaultExplorerPage() {
 
   const connectionSnippet = revealed ? buildConnectionSnippet(revealed.credentialType, revealed.payload) : null;
 
+  function renderTreeFolderNodes(nodes: FolderTreeNode[], depth = 0): React.ReactNode {
+    return nodes.map(node => {
+      const hasChildren = node.children.length > 0;
+      const expanded = isFolderExpanded(node.path);
+      const isSelected = activeFolder === node.path;
+      return (
+        <div key={node.path} style={{ display: 'flex', flexDirection: 'column', gap: '0.12rem' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.16rem', paddingLeft: depth * 12 }}>
+            {hasChildren ? (
+              <button
+                type="button"
+                title={expanded ? 'Collapse subfolder' : 'Expand subfolder'}
+                onClick={() => toggleFolderExpanded(node.path)}
+                style={{
+                  background: 'none',
+                  border: 'none',
+                  cursor: 'pointer',
+                  color: 'var(--outline)',
+                  fontSize: '0.68rem',
+                  padding: '0 2px',
+                  width: 14,
+                  flexShrink: 0,
+                }}
+              >
+                {expanded ? '▾' : '▸'}
+              </button>
+            ) : (
+              <span style={{ width: 14, flexShrink: 0, fontSize: '0.62rem', color: 'var(--border-strong)', textAlign: 'center' }}>└</span>
+            )}
+            <button
+              type="button"
+              onClick={() => setActiveFolder(node.path)}
+              style={{
+                flex: 1,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '0.25rem',
+                textAlign: 'left',
+                padding: '0.22rem 0.42rem',
+                borderRadius: 'var(--radius-sm)',
+                border: 'none',
+                background: isSelected ? 'rgba(45, 212, 191, 0.14)' : 'transparent',
+                color: isSelected ? '#fff' : 'var(--on-surface-variant)',
+                fontSize: '0.73rem',
+                fontFamily: 'var(--font-mono)',
+                cursor: 'pointer',
+                minWidth: 0,
+              }}
+            >
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {hasChildren && expanded ? '📂' : '📁'} {node.name}
+              </span>
+              {node.totalSecrets > 0 && (
+                <span style={{ fontSize: '0.66rem', opacity: 0.7 }}>{node.totalSecrets}</span>
+              )}
+            </button>
+            <button
+              type="button"
+              title={`Create subfolder inside ${node.path}`}
+              onClick={() => openCreateFolderModal(node.path)}
+              style={{ background: 'var(--surface-container-low)', border: '1px solid rgba(45, 212, 191, 0.35)', borderRadius: 4, cursor: 'pointer', fontSize: '0.64rem', color: 'var(--primary)', padding: '2px 4px', lineHeight: 1 }}
+            >
+              ➕
+            </button>
+            <button
+              type="button"
+              title={`View folder ${node.path}`}
+              onClick={() => void handleViewFolder(node.path)}
+              style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border-subtle)', borderRadius: 4, cursor: 'pointer', fontSize: '0.64rem', color: 'var(--on-surface-variant)', padding: '2px 4px', lineHeight: 1 }}
+            >
+              👁
+            </button>
+            <button
+              type="button"
+              title={`Rename / Move / Edit folder ${node.path}`}
+              onClick={() => void openEditFolderByPath(node.path)}
+              style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border-subtle)', borderRadius: 4, cursor: 'pointer', fontSize: '0.64rem', color: 'var(--on-surface-variant)', padding: '2px 4px', lineHeight: 1 }}
+            >
+              ✏️
+            </button>
+            <button
+              type="button"
+              title={`Delete folder ${node.path}`}
+              onClick={() => void openDeleteFolderByPath(node.path)}
+              style={{ background: 'var(--surface-container-low)', border: '1px solid rgba(244, 63, 94, 0.35)', borderRadius: 4, cursor: 'pointer', fontSize: '0.64rem', color: 'var(--error)', padding: '2px 4px', lineHeight: 1 }}
+            >
+              🗑️
+            </button>
+          </div>
+          {hasChildren && expanded && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.12rem' }}>
+              {renderTreeFolderNodes(node.children, depth + 1)}
+            </div>
+          )}
+        </div>
+      );
+    });
+  }
+
+  function renderManagerFolderNodes(nodes: FolderTreeNode[], depth = 0): React.ReactNode {
+    return nodes.map(node => {
+      const hasChildren = node.children.length > 0;
+      const expanded = isFolderExpanded(node.path);
+      const folderItem: api.VaultFolderItem = node.meta || {
+        id: node.path,
+        envSlug: activeEnv,
+        path: node.path,
+        description: null,
+        metadata: null,
+        secretCount: node.directSecrets,
+        totalSecretCount: node.totalSecrets,
+        subfolderCount: node.children.length,
+        shareCount: 0,
+      };
+      return (
+        <div key={node.path} style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
+          <div
+            style={{
+              padding: '0.7rem 0.75rem',
+              borderRadius: 'var(--radius-md)',
+              border: node.path === activeFolder ? '1px solid var(--primary)' : '1px solid var(--border-subtle)',
+              background: depth === 0 ? 'var(--surface-container-low)' : 'rgba(15, 23, 42, 0.55)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '0.38rem',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', minWidth: 0 }}>
+                {hasChildren ? (
+                  <button
+                    type="button"
+                    onClick={() => toggleFolderExpanded(node.path)}
+                    title={expanded ? 'Collapse subfolders' : 'Expand subfolders'}
+                    style={{
+                      background: 'var(--surface-container-high)',
+                      border: '1px solid var(--border-subtle)',
+                      borderRadius: 4,
+                      cursor: 'pointer',
+                      color: 'var(--on-surface)',
+                      fontSize: '0.72rem',
+                      padding: '2px 6px',
+                    }}
+                  >
+                    {expanded ? '▾' : '▸'}
+                  </button>
+                ) : (
+                  <span style={{ fontSize: '0.8rem', color: 'var(--outline)', paddingLeft: 4 }}>📁</span>
+                )}
+                <div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
+                    <strong style={{ fontFamily: 'var(--font-mono)', fontSize: '0.85rem' }}>
+                      {hasChildren ? (expanded ? '📂 ' : '📁 ') : ''}
+                      {node.name}
+                    </strong>
+                    {depth > 0 && (
+                      <span style={{ fontFamily: 'var(--font-mono)', fontSize: '0.7rem', color: 'var(--outline)' }}>
+                        ({node.path})
+                      </span>
+                    )}
+                    {hasChildren && (
+                      <span className="badge badge-primary" style={{ fontSize: '0.64rem' }}>
+                        {node.children.length} subfolder{node.children.length === 1 ? '' : 's'}
+                      </span>
+                    )}
+                  </div>
+                  <div style={{ fontSize: '0.72rem', color: 'var(--outline)' }}>
+                    {folderItem.secretCount} direct secret(s) · {folderItem.shareCount} active share(s)
+                  </div>
+                </div>
+              </div>
+              <div style={{ display: 'flex', gap: '0.3rem', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  style={{ padding: '0.2rem 0.5rem', fontSize: '0.72rem', color: 'var(--primary)' }}
+                  onClick={() => openCreateFolderModal(node.path)}
+                >
+                  ➕ Subfolder
+                </button>
+                <button type="button" className="btn btn-ghost" style={{ padding: '0.2rem 0.5rem', fontSize: '0.72rem' }} onClick={() => void handleViewFolder(node.path)}>
+                  👁 View
+                </button>
+                <button type="button" className="btn btn-ghost" style={{ padding: '0.2rem 0.5rem', fontSize: '0.72rem' }} onClick={() => openEditFolderModal(folderItem)}>
+                  ✏️ Rename / Move
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  style={{ padding: '0.2rem 0.5rem', fontSize: '0.72rem', color: 'var(--error)' }}
+                  onClick={() => {
+                    setDeleteFolderTarget(folderItem);
+                    setDeleteFolderMode('unlink');
+                  }}
+                >
+                  🗑️ Delete
+                </button>
+              </div>
+            </div>
+            {folderItem.description && <div style={{ fontSize: '0.76rem', color: 'var(--on-surface-variant)', paddingLeft: 26 }}>{folderItem.description}</div>}
+            {(folderItem.metadata?.serverHost || folderItem.metadata?.serviceType || folderItem.metadata?.ownerTeam) && (
+              <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap', paddingLeft: 26 }}>
+                {folderItem.metadata?.serverHost && <span className="badge" style={{ fontSize: '0.66rem', fontFamily: 'var(--font-mono)' }}>🖥️ {folderItem.metadata.serverHost}</span>}
+                {folderItem.metadata?.serviceType && <span className="badge" style={{ fontSize: '0.66rem' }}>⚙️ {folderItem.metadata.serviceType}</span>}
+                {folderItem.metadata?.ownerTeam && <span className="badge" style={{ fontSize: '0.66rem' }}>👥 {folderItem.metadata.ownerTeam}</span>}
+              </div>
+            )}
+          </div>
+          {hasChildren && expanded && (
+            <div style={{ paddingLeft: '1.25rem', borderLeft: '2px dashed var(--border-strong)', marginLeft: '0.65rem', display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
+              {renderManagerFolderNodes(node.children, depth + 1)}
+            </div>
+          )}
+        </div>
+      );
+    });
+  }
+
   return (
     <>
       <AppPageHeader
@@ -1220,68 +1561,19 @@ export default function VaultExplorerPage() {
                     <option key={e} value={e}>🌿 {e}</option>
                   ))}
                 </select>
-                <button type="button" className="btn btn-primary" style={{ padding: '0.28rem 0.7rem', fontSize: '0.76rem' }} onClick={openCreateFolderModal}>
+                <button type="button" className="btn btn-primary" style={{ padding: '0.28rem 0.7rem', fontSize: '0.76rem' }} onClick={() => openCreateFolderModal('')}>
                   + New Folder
                 </button>
               </div>
             </div>
 
-            {folderDetails.length === 0 ? (
+            {folderTree.length === 0 ? (
               <p style={{ fontSize: '0.82rem', color: 'var(--outline)' }}>
                 No folders in <code>{activeEnv}</code> yet. Click <strong>+ New Folder</strong> (e.g. <code>server-9/db</code>).
               </p>
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
-                {folderDetails.map(folder => (
-                  <div
-                    key={folder.id}
-                    style={{
-                      padding: '0.75rem',
-                      borderRadius: 'var(--radius-md)',
-                      border: folder.path === activeFolder ? '1px solid var(--primary)' : '1px solid var(--border-subtle)',
-                      background: 'var(--surface-container-low)',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: '0.4rem',
-                    }}
-                  >
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-                      <div>
-                        <strong style={{ fontFamily: 'var(--font-mono)', fontSize: '0.84rem' }}>📂 {folder.path}</strong>
-                        <div style={{ fontSize: '0.73rem', color: 'var(--outline)' }}>
-                          {folder.secretCount} secret(s) · {folder.shareCount} active share(s)
-                        </div>
-                      </div>
-                      <div style={{ display: 'flex', gap: '0.3rem', flexWrap: 'wrap' }}>
-                        <button type="button" className="btn btn-ghost" style={{ padding: '0.2rem 0.5rem', fontSize: '0.72rem' }} onClick={() => void handleViewFolder(folder.path)}>
-                          👁 View
-                        </button>
-                        <button type="button" className="btn btn-ghost" style={{ padding: '0.2rem 0.5rem', fontSize: '0.72rem' }} onClick={() => openEditFolderModal(folder)}>
-                          ✏️ Rename / Edit
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-ghost"
-                          style={{ padding: '0.2rem 0.5rem', fontSize: '0.72rem', color: 'var(--error)' }}
-                          onClick={() => {
-                            setDeleteFolderTarget(folder);
-                            setDeleteFolderMode('unlink');
-                          }}
-                        >
-                          🗑️ Delete
-                        </button>
-                      </div>
-                    </div>
-                    {folder.description && <div style={{ fontSize: '0.76rem', color: 'var(--on-surface-variant)' }}>{folder.description}</div>}
-                    {(folder.metadata?.serverHost || folder.metadata?.serviceType || folder.metadata?.ownerTeam) && (
-                      <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
-                        {folder.metadata?.serverHost && <span className="badge" style={{ fontSize: '0.66rem', fontFamily: 'var(--font-mono)' }}>🖥️ {folder.metadata.serverHost}</span>}
-                        {folder.metadata?.serviceType && <span className="badge" style={{ fontSize: '0.66rem' }}>⚙️ {folder.metadata.serviceType}</span>}
-                        {folder.metadata?.ownerTeam && <span className="badge" style={{ fontSize: '0.66rem' }}>👥 {folder.metadata.ownerTeam}</span>}
-                      </div>
-                    )}
-                  </div>
-                ))}
+                {renderManagerFolderNodes(folderTree, 0)}
               </div>
             )}
           </div>
@@ -1410,58 +1702,10 @@ export default function VaultExplorerPage() {
                                   >
                                     📂 All folders
                                   </button>
-                                  {foldersInEnv.map(folder => (
-                                    <div key={folder} style={{ display: 'flex', alignItems: 'center', gap: '0.18rem' }}>
-                                      <button
-                                        type="button"
-                                        onClick={() => setActiveFolder(folder)}
-                                        style={{
-                                          flex: 1,
-                                          textAlign: 'left',
-                                          padding: '0.2rem 0.45rem',
-                                          borderRadius: 'var(--radius-sm)',
-                                          border: 'none',
-                                          background: activeFolder === folder ? 'rgba(45, 212, 191, 0.14)' : 'transparent',
-                                          color: activeFolder === folder ? '#fff' : 'var(--outline)',
-                                          fontSize: '0.73rem',
-                                          fontFamily: 'var(--font-mono)',
-                                          cursor: 'pointer',
-                                          overflow: 'hidden',
-                                          textOverflow: 'ellipsis',
-                                          whiteSpace: 'nowrap',
-                                        }}
-                                      >
-                                        └ 📂 {folder}
-                                      </button>
-                                      <button
-                                        type="button"
-                                        title={`View folder ${folder}`}
-                                        onClick={() => void handleViewFolder(folder)}
-                                        style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border-subtle)', borderRadius: 4, cursor: 'pointer', fontSize: '0.64rem', color: 'var(--on-surface-variant)', padding: '2px 4px', lineHeight: 1 }}
-                                      >
-                                        👁
-                                      </button>
-                                      <button
-                                        type="button"
-                                        title={`Rename / Edit folder ${folder}`}
-                                        onClick={() => void openEditFolderByPath(folder)}
-                                        style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border-subtle)', borderRadius: 4, cursor: 'pointer', fontSize: '0.64rem', color: 'var(--on-surface-variant)', padding: '2px 4px', lineHeight: 1 }}
-                                      >
-                                        ✏️
-                                      </button>
-                                      <button
-                                        type="button"
-                                        title={`Delete folder ${folder}`}
-                                        onClick={() => void openDeleteFolderByPath(folder)}
-                                        style={{ background: 'var(--surface-container-low)', border: '1px solid rgba(244, 63, 94, 0.35)', borderRadius: 4, cursor: 'pointer', fontSize: '0.64rem', color: 'var(--error)', padding: '2px 4px', lineHeight: 1 }}
-                                      >
-                                        🗑️
-                                      </button>
-                                    </div>
-                                  ))}
+                                  {renderTreeFolderNodes(folderTree, 0)}
                                   <button
                                     type="button"
-                                    onClick={openCreateFolderModal}
+                                    onClick={() => openCreateFolderModal(activeFolder !== '__ALL__' ? activeFolder : '')}
                                     style={{
                                       textAlign: 'left',
                                       padding: '0.2rem 0.45rem',
@@ -1474,7 +1718,7 @@ export default function VaultExplorerPage() {
                                       marginTop: 2,
                                     }}
                                   >
-                                    + New Folder
+                                    {activeFolder !== '__ALL__' ? `+ New Subfolder in ${activeFolder.split('/').pop()}` : '+ New Folder'}
                                   </button>
                                 </div>
                               )}
@@ -1538,17 +1782,47 @@ export default function VaultExplorerPage() {
             <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
               <div style={{ padding: 'var(--space-md) var(--space-lg)', borderBottom: '1px solid var(--border-subtle)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.65rem' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', flexWrap: 'wrap' }}>
-                  <div style={{ fontSize: '0.9rem', fontWeight: 600 }}>
-                    🌿 {activeEnv}
-                    {activeFolder !== '__ALL__' && (
-                      <span style={{ color: 'var(--primary)', fontFamily: 'var(--font-mono)', marginLeft: 8 }}>
-                        / {activeFolder}
-                      </span>
-                    )}
+                  <div style={{ fontSize: '0.9rem', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '0.3rem', flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      onClick={() => setActiveFolder('__ALL__')}
+                      style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', color: activeFolder === '__ALL__' ? '#fff' : 'var(--on-surface-variant)', fontWeight: 600, fontSize: '0.9rem' }}
+                    >
+                      🌿 {activeEnv}
+                    </button>
+                    {activeFolder !== '__ALL__' &&
+                      activeFolder.split('/').map((seg, idx, arr) => {
+                        const segPath = arr.slice(0, idx + 1).join('/');
+                        const isLast = idx === arr.length - 1;
+                        return (
+                          <span key={segPath} style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem' }}>
+                            <span style={{ color: 'var(--outline)' }}>/</span>
+                            <button
+                              type="button"
+                              onClick={() => setActiveFolder(segPath)}
+                              style={{
+                                background: 'none',
+                                border: 'none',
+                                padding: 0,
+                                cursor: 'pointer',
+                                fontFamily: 'var(--font-mono)',
+                                fontSize: '0.86rem',
+                                fontWeight: isLast ? 700 : 500,
+                                color: isLast ? 'var(--primary)' : 'var(--on-surface-variant)',
+                              }}
+                            >
+                              {seg}
+                            </button>
+                          </span>
+                        );
+                      })}
                   </div>
                   <div style={{ display: 'inline-flex', gap: '0.28rem', flexWrap: 'wrap' }}>
                     {activeFolder === '__ALL__' ? (
                       <>
+                        <button type="button" className="btn btn-ghost" style={{ padding: '0.2rem 0.5rem', fontSize: '0.72rem', color: 'var(--primary)' }} onClick={() => openCreateFolderModal('')}>
+                          ➕ Folder
+                        </button>
                         <button type="button" className="btn btn-ghost" style={{ padding: '0.2rem 0.5rem', fontSize: '0.72rem' }} onClick={() => void handleViewEnvironment(activeEnv)}>
                           👁 View Env
                         </button>
@@ -1561,11 +1835,14 @@ export default function VaultExplorerPage() {
                       </>
                     ) : (
                       <>
+                        <button type="button" className="btn btn-ghost" style={{ padding: '0.2rem 0.5rem', fontSize: '0.72rem', color: 'var(--primary)' }} onClick={() => openCreateFolderModal(activeFolder)}>
+                          ➕ Subfolder
+                        </button>
                         <button type="button" className="btn btn-ghost" style={{ padding: '0.2rem 0.5rem', fontSize: '0.72rem' }} onClick={() => void handleViewFolder(activeFolder)}>
                           👁 View Folder
                         </button>
                         <button type="button" className="btn btn-ghost" style={{ padding: '0.2rem 0.5rem', fontSize: '0.72rem' }} onClick={() => void openEditFolderByPath(activeFolder)}>
-                          ✏️ Rename / Edit
+                          ✏️ Rename / Move
                         </button>
                         <button type="button" className="btn btn-ghost" style={{ padding: '0.2rem 0.5rem', fontSize: '0.72rem', color: 'var(--error)' }} onClick={() => void openDeleteFolderByPath(activeFolder)}>
                           🗑️ Delete
@@ -1579,6 +1856,26 @@ export default function VaultExplorerPage() {
                 </div>
                 <span className="badge badge-primary">{filteredCredentials.length} items</span>
               </div>
+
+              {immediateSubfoldersInActive.length > 0 && (
+                <div style={{ padding: '0.55rem var(--space-lg)', borderBottom: '1px solid var(--border-subtle)', background: 'var(--surface-container-low)', display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+                  <span style={{ fontSize: '0.72rem', color: 'var(--outline)', fontFamily: 'var(--font-mono)' }}>Subfolders:</span>
+                  {immediateSubfoldersInActive.map(sub => {
+                    const seg = sub.slice(activeFolder.length + 1);
+                    return (
+                      <button
+                        key={sub}
+                        type="button"
+                        className="btn btn-ghost"
+                        style={{ padding: '0.2rem 0.55rem', fontSize: '0.74rem', fontFamily: 'var(--font-mono)' }}
+                        onClick={() => setActiveFolder(sub)}
+                      >
+                        📁 {seg}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
 
               {loading ? (
                 <div style={{ padding: 'var(--space-xl)', textAlign: 'center', color: 'var(--outline)' }}>
@@ -2459,7 +2756,9 @@ export default function VaultExplorerPage() {
             </div>
             {viewFolderModal.description && <p style={{ fontSize: '0.84rem', marginBottom: 'var(--space-md)' }}>{viewFolderModal.description}</p>}
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.65rem', fontSize: '0.82rem', marginBottom: 'var(--space-md)' }}>
-              <div><div className="form-label">Credentials</div>{viewFolderModal.secretCount}</div>
+              <div><div className="form-label">Direct Credentials</div>{viewFolderModal.secretCount}</div>
+              <div><div className="form-label">Total (with Subfolders)</div>{viewFolderModal.totalSecretCount ?? viewFolderModal.secretCount}</div>
+              <div><div className="form-label">Nested Subfolders</div>{viewFolderModal.subfolderCount ?? 0}</div>
               <div><div className="form-label">Active Shares</div>{viewFolderModal.shareCount}</div>
               <div><div className="form-label">Server / Host</div>{viewFolderModal.metadata?.serverHost || '—'}</div>
               <div><div className="form-label">Service Type</div>{viewFolderModal.metadata?.serviceType || '—'}</div>
@@ -2490,20 +2789,52 @@ export default function VaultExplorerPage() {
         </div>
       )}
 
-      {/* Create / Edit / Rename Folder Modal */}
+      {/* Create / Edit / Rename / Move Folder Modal */}
       {folderModalMode !== 'closed' && (
         <div className="modal-overlay" onClick={() => setFolderModalMode('closed')}>
           <div className="modal" style={{ maxWidth: 540 }} onClick={e => e.stopPropagation()}>
             <h3 style={{ marginBottom: 4 }}>
-              {folderModalMode === 'create' ? `📂 Create Folder in ${activeEnv}` : `✏️ Rename / Edit Folder`}
+              {folderModalMode === 'create'
+                ? folderFormParent
+                  ? `📂 Create Subfolder inside "${folderFormParent}"`
+                  : `📂 Create Folder in ${activeEnv}`
+                : `✏️ Rename / Move / Edit Folder`}
             </h3>
             <p style={{ fontSize: '0.78rem', color: 'var(--outline)', marginBottom: 'var(--space-md)' }}>
-              Organize server or service credentials cleanly (e.g. <code>server-9/db</code> or <code>aws/eks</code>).
+              Create nested directories at any depth just like Linux/Windows (or move folders cleanly with automatic cascade).
             </p>
             <form onSubmit={handleSaveFolder} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-sm)' }}>
               <div>
-                <label className="form-label">Folder Path *</label>
-                <input className="form-input" value={folderFormPath} onChange={e => setFolderFormPath(e.target.value)} placeholder="e.g. server-9/db" required />
+                <label className="form-label">Parent Folder</label>
+                <select
+                  className="form-input"
+                  value={folderFormParent}
+                  onChange={e => setFolderFormParent(e.target.value)}
+                >
+                  <option value="">/ (Top Level in {activeEnv})</option>
+                  {foldersInEnv
+                    .filter(p => !editingFolder || (p !== editingFolder.path && !p.startsWith(`${editingFolder.path}/`)))
+                    .map(p => (
+                      <option key={p} value={p}>
+                        📁 {p}
+                      </option>
+                    ))}
+                </select>
+              </div>
+              <div>
+                <label className="form-label">Folder Name *</label>
+                <input
+                  className="form-input"
+                  value={folderFormName}
+                  onChange={e => setFolderFormName(e.target.value)}
+                  placeholder="e.g. db or postgres/primary"
+                  required
+                />
+                {computedFolderPath && (
+                  <div style={{ fontSize: '0.72rem', fontFamily: 'var(--font-mono)', color: 'var(--primary)', marginTop: 4 }}>
+                    Full path: 📂 {computedFolderPath}
+                  </div>
+                )}
               </div>
               <div>
                 <label className="form-label">Description</label>
@@ -2544,16 +2875,20 @@ export default function VaultExplorerPage() {
           <div className="modal" style={{ maxWidth: 480 }} onClick={e => e.stopPropagation()}>
             <h3 style={{ marginBottom: 6 }}>🗑️ Delete Folder: {deleteFolderTarget.path}</h3>
             <p style={{ fontSize: '0.82rem', color: 'var(--on-surface-variant)', marginBottom: 'var(--space-md)' }}>
-              This folder currently contains <strong>{deleteFolderTarget.secretCount}</strong> credential(s). Choose how to handle them:
+              This folder contains <strong>{deleteFolderTarget.totalSecretCount ?? deleteFolderTarget.secretCount}</strong> credential(s)
+              {(deleteFolderTarget.subfolderCount ?? 0) > 0 && (
+                <> and <strong>{deleteFolderTarget.subfolderCount}</strong> nested subfolder(s)</>
+              )}
+              . Choose how to handle stored credentials:
             </p>
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', marginBottom: 'var(--space-lg)' }}>
               <label style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', fontSize: '0.82rem', cursor: 'pointer' }}>
                 <input type="radio" name="delFolderMode" checked={deleteFolderMode === 'unlink'} onChange={() => setDeleteFolderMode('unlink')} />
-                Move credentials to environment root (safe — keeps all secrets)
+                Move credentials up to parent folder / root (safe — keeps all secrets)
               </label>
               <label style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', fontSize: '0.82rem', color: 'var(--error)', cursor: 'pointer' }}>
                 <input type="radio" name="delFolderMode" checked={deleteFolderMode === 'purge'} onChange={() => setDeleteFolderMode('purge')} />
-                Soft-delete all credentials inside this folder
+                Soft-delete all credentials inside this folder and its subfolders
               </label>
             </div>
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>

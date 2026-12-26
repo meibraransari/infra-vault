@@ -326,6 +326,10 @@ export async function updateVaultFolder(req: Request, res: Response): Promise<vo
       res.status(409).json({ error: err.message });
       return;
     }
+    if (err.message.includes('inside itself')) {
+      res.status(400).json({ error: err.message });
+      return;
+    }
     res.status(500).json({ error: 'Failed to update folder' });
   }
 }

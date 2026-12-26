@@ -150,6 +150,8 @@ export interface VaultFolderItem {
     notes?: string;
   } | null;
   secretCount: number;
+  totalSecretCount?: number;
+  subfolderCount?: number;
   shareCount: number;
   createdAt?: string;
   updatedAt?: string;

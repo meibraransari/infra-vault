@@ -22,6 +22,15 @@ const toEnvSlug = (raw: string): string =>
     .replace(/[^a-z0-9-_]+/g, '-')
     .replace(/^-+|-+$/g, '');
 
+const getAncestorFolderPaths = (folderPath: string): string[] => {
+  const parts = folderPath.split('/').filter(Boolean);
+  const ancestors: string[] = [];
+  for (let i = 1; i < parts.length; i++) {
+    ancestors.push(parts.slice(0, i).join('/'));
+  }
+  return ancestors;
+};
+
 export class VaultStructureService {
   /**
    * Ensure project.environmentDefaults and any implicit environments/folders
@@ -102,7 +111,7 @@ export class VaultStructureService {
       }
     }
 
-    // Sync any implicit folders from Secret rows
+    // Sync any implicit folders (plus their ancestor folders) from Secret rows
     const folderRows: Array<{
       tenantId: string;
       projectId: string;
@@ -115,16 +124,18 @@ export class VaultStructureService {
       const p = (s.folderPath || '').trim();
       if (!p) continue;
       const env = s.environment.trim().toLowerCase();
-      const key = `${env}::${p}`;
-      if (folderSeen.has(key)) continue;
-      folderSeen.add(key);
-      folderRows.push({
-        tenantId,
-        projectId,
-        envSlug: env,
-        vaultEnvId: envBySlug.get(env) || null,
-        path: p,
-      });
+      for (const candidate of [...getAncestorFolderPaths(p), p]) {
+        const key = `${env}::${candidate}`;
+        if (folderSeen.has(key)) continue;
+        folderSeen.add(key);
+        folderRows.push({
+          tenantId,
+          projectId,
+          envSlug: env,
+          vaultEnvId: envBySlug.get(env) || null,
+          path: candidate,
+        });
+      }
     }
     if (folderRows.length > 0) {
       await prisma.vaultFolder.createMany({
@@ -453,17 +464,27 @@ export class VaultStructureService {
     const secretMap = new Map(secretGroups.map(s => [s.folderPath, s._count.folderPath]));
     const shareMap = new Map(shareGroups.map(s => [s.folderPath, s._count.folderPath]));
 
-    return folders.map(f => ({
-      id: f.id,
-      envSlug: f.envSlug,
-      path: f.path,
-      description: f.description,
-      metadata: f.metadata as Record<string, unknown> | null,
-      secretCount: secretMap.get(f.path) || 0,
-      shareCount: shareMap.get(f.path) || 0,
-      createdAt: f.createdAt,
-      updatedAt: f.updatedAt,
-    }));
+    return folders.map(f => {
+      const prefix = `${f.path}/`;
+      const subfolderCount = folders.filter(other => other.path.startsWith(prefix)).length;
+      let totalSecretCount = secretMap.get(f.path) || 0;
+      for (const [sp, cnt] of secretMap.entries()) {
+        if (sp.startsWith(prefix)) totalSecretCount += cnt;
+      }
+      return {
+        id: f.id,
+        envSlug: f.envSlug,
+        path: f.path,
+        description: f.description,
+        metadata: f.metadata as Record<string, unknown> | null,
+        secretCount: secretMap.get(f.path) || 0,
+        totalSecretCount,
+        subfolderCount,
+        shareCount: shareMap.get(f.path) || 0,
+        createdAt: f.createdAt,
+        updatedAt: f.updatedAt,
+      };
+    });
   }
 
   async getFolderDetails(tenantId: string, projectId: string, envSlug: string, path: string) {
@@ -477,14 +498,29 @@ export class VaultStructureService {
       throw new Error('Folder not found');
     }
 
-    const [secretCount, shareCount] = await Promise.all([
+    const prefix = `${path}/`;
+    const [secretCount, totalSecretCount, subfolderCount, shareCount] = await Promise.all([
       prisma.secret.count({ where: { tenantId, projectId, environment: slug, folderPath: path, isDeleted: false } }),
+      prisma.secret.count({
+        where: {
+          tenantId,
+          projectId,
+          environment: slug,
+          isDeleted: false,
+          OR: [{ folderPath: path }, { folderPath: { startsWith: prefix } }],
+        },
+      }),
+      prisma.vaultFolder.count({
+        where: { tenantId, projectId, envSlug: slug, path: { startsWith: prefix } },
+      }),
       prisma.folderShare.count({ where: { tenantId, projectId, environment: slug, folderPath: path, revokedAt: null } }),
     ]);
 
     return {
       ...folder,
       secretCount,
+      totalSecretCount,
+      subfolderCount,
       shareCount,
     };
   }
@@ -528,6 +564,21 @@ export class VaultStructureService {
       throw new Error(`Folder "${input.path}" already exists in ${slug}`);
     }
 
+    // Ensure any intermediate parent folders exist (mkdir -p behavior)
+    const ancestors = getAncestorFolderPaths(input.path);
+    if (ancestors.length > 0) {
+      await prisma.vaultFolder.createMany({
+        data: ancestors.map(ancPath => ({
+          tenantId,
+          projectId,
+          envSlug: slug,
+          vaultEnvId: envRow!.id,
+          path: ancPath,
+        })),
+        skipDuplicates: true,
+      });
+    }
+
     const created = await prisma.vaultFolder.create({
       data: {
         tenantId,
@@ -548,10 +599,10 @@ export class VaultStructureService {
       action: 'FOLDER_CREATE',
       resourceType: 'VAULT_FOLDER',
       resourceId: created.id,
-      metadata: { envSlug: slug, path: created.path },
+      metadata: { envSlug: slug, path: created.path, ancestorsCreated: ancestors.length },
     });
 
-    return { ...created, secretCount: 0, shareCount: 0 };
+    return { ...created, secretCount: 0, totalSecretCount: 0, subfolderCount: 0, shareCount: 0 };
   }
 
   async updateFolder(
@@ -577,16 +628,52 @@ export class VaultStructureService {
     }
 
     const targetPath = input.newPath || input.path;
-    if (targetPath !== input.path) {
-      const collision = await prisma.vaultFolder.findUnique({
-        where: { projectId_envSlug_path: { projectId, envSlug: slug, path: targetPath } },
+    const isRename = targetPath !== input.path;
+    if (isRename && targetPath.startsWith(`${input.path}/`)) {
+      throw new Error('Cannot move a folder inside itself');
+    }
+
+    const oldPrefix = `${input.path}/`;
+    const descendants = isRename
+      ? await prisma.vaultFolder.findMany({
+          where: { tenantId, projectId, envSlug: slug, path: { startsWith: oldPrefix } },
+          orderBy: { path: 'asc' },
+        })
+      : [];
+
+    if (isRename) {
+      const candidatePaths = [
+        targetPath,
+        ...descendants.map(d => `${targetPath}${d.path.slice(input.path.length)}`),
+      ];
+      const movingIds = new Set([existing.id, ...descendants.map(d => d.id)]);
+      const collisions = await prisma.vaultFolder.findMany({
+        where: { projectId, envSlug: slug, path: { in: candidatePaths } },
+        select: { id: true, path: true },
       });
-      if (collision) {
-        throw new Error(`Folder "${targetPath}" already exists in ${slug}`);
+      const realCollision = collisions.find(c => !movingIds.has(c.id));
+      if (realCollision) {
+        throw new Error(`Folder "${realCollision.path}" already exists in ${slug}`);
       }
     }
 
     const updated = await prisma.$transaction(async tx => {
+      if (isRename) {
+        const ancestors = getAncestorFolderPaths(targetPath);
+        if (ancestors.length > 0) {
+          await tx.vaultFolder.createMany({
+            data: ancestors.map(ancPath => ({
+              tenantId,
+              projectId,
+              envSlug: slug,
+              vaultEnvId: existing.vaultEnvId,
+              path: ancPath,
+            })),
+            skipDuplicates: true,
+          });
+        }
+      }
+
       const row = await tx.vaultFolder.update({
         where: { id: existing.id },
         data: {
@@ -596,15 +683,54 @@ export class VaultStructureService {
         },
       });
 
-      if (targetPath !== input.path) {
-        await tx.secret.updateMany({
-          where: { tenantId, projectId, environment: slug, folderPath: input.path, isDeleted: false },
-          data: { folderPath: targetPath },
+      if (isRename) {
+        for (const desc of descendants) {
+          await tx.vaultFolder.update({
+            where: { id: desc.id },
+            data: { path: `${targetPath}${desc.path.slice(input.path.length)}` },
+          });
+        }
+
+        const affectedSecrets = await tx.secret.findMany({
+          where: {
+            tenantId,
+            projectId,
+            environment: slug,
+            isDeleted: false,
+            OR: [{ folderPath: input.path }, { folderPath: { startsWith: oldPrefix } }],
+          },
+          select: { id: true, folderPath: true },
         });
-        await tx.folderShare.updateMany({
-          where: { tenantId, projectId, environment: slug, folderPath: input.path },
-          data: { folderPath: targetPath },
+        for (const sec of affectedSecrets) {
+          const nextSecPath =
+            sec.folderPath === input.path
+              ? targetPath
+              : `${targetPath}${sec.folderPath.slice(input.path.length)}`;
+          await tx.secret.update({
+            where: { id: sec.id },
+            data: { folderPath: nextSecPath },
+          });
+        }
+
+        const affectedShares = await tx.folderShare.findMany({
+          where: {
+            tenantId,
+            projectId,
+            environment: slug,
+            OR: [{ folderPath: input.path }, { folderPath: { startsWith: oldPrefix } }],
+          },
+          select: { id: true, folderPath: true },
         });
+        for (const sh of affectedShares) {
+          const nextSharePath =
+            sh.folderPath === input.path
+              ? targetPath
+              : `${targetPath}${sh.folderPath.slice(input.path.length)}`;
+          await tx.folderShare.update({
+            where: { id: sh.id },
+            data: { folderPath: nextSharePath },
+          });
+        }
       }
 
       return row;
@@ -618,13 +744,14 @@ export class VaultStructureService {
       projectId,
       actorId,
       actorType: 'USER',
-      action: targetPath !== input.path ? 'FOLDER_RENAME' : 'FOLDER_UPDATE',
+      action: isRename ? 'FOLDER_RENAME' : 'FOLDER_UPDATE',
       resourceType: 'VAULT_FOLDER',
       resourceId: updated.id,
       metadata: {
         envSlug: slug,
         previousPath: input.path,
         path: updated.path,
+        subfoldersRenamed: descendants.length,
       },
     });
 
@@ -649,13 +776,28 @@ export class VaultStructureService {
       throw new Error('Folder not found');
     }
 
-    await prisma.$transaction(async tx => {
+    const prefix = `${path}/`;
+    const parentPath = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
+
+    const summary = await prisma.$transaction(async tx => {
+      const descendants = await tx.vaultFolder.findMany({
+        where: { tenantId, projectId, envSlug: slug, path: { startsWith: prefix } },
+        select: { id: true, path: true },
+      });
+
+      const affectedSecrets = await tx.secret.findMany({
+        where: {
+          tenantId,
+          projectId,
+          environment: slug,
+          isDeleted: false,
+          OR: [{ folderPath: path }, { folderPath: { startsWith: prefix } }],
+        },
+        select: { id: true, name: true },
+      });
+
       if (mode === 'purge') {
-        const secretsToDelete = await tx.secret.findMany({
-          where: { tenantId, projectId, environment: slug, folderPath: path, isDeleted: false },
-          select: { id: true, name: true },
-        });
-        for (const s of secretsToDelete) {
+        for (const s of affectedSecrets) {
           await tx.secret.update({
             where: { id: s.id },
             data: {
@@ -665,14 +807,32 @@ export class VaultStructureService {
           });
         }
       } else {
-        await tx.secret.updateMany({
-          where: { tenantId, projectId, environment: slug, folderPath: path, isDeleted: false },
-          data: { folderPath: '' },
-        });
+        if (affectedSecrets.length > 0) {
+          await tx.secret.updateMany({
+            where: { id: { in: affectedSecrets.map(s => s.id) } },
+            data: { folderPath: parentPath },
+          });
+        }
       }
 
-      await tx.folderShare.deleteMany({ where: { tenantId, projectId, environment: slug, folderPath: path } });
-      await tx.vaultFolder.delete({ where: { id: existing.id } });
+      await tx.folderShare.deleteMany({
+        where: {
+          tenantId,
+          projectId,
+          environment: slug,
+          OR: [{ folderPath: path }, { folderPath: { startsWith: prefix } }],
+        },
+      });
+
+      const folderIdsToDelete = [existing.id, ...descendants.map(d => d.id)];
+      await tx.vaultFolder.deleteMany({
+        where: { id: { in: folderIdsToDelete } },
+      });
+
+      return {
+        subfoldersDeleted: descendants.length,
+        secretsAffected: affectedSecrets.length,
+      };
     });
 
     await cacheService.deleteByPrefix(`secrets:${tenantId}:`);
@@ -686,10 +846,16 @@ export class VaultStructureService {
       action: 'FOLDER_DELETE',
       resourceType: 'VAULT_FOLDER',
       resourceId: existing.id,
-      metadata: { envSlug: slug, path, mode },
+      metadata: {
+        envSlug: slug,
+        path,
+        mode,
+        parentFallback: mode === 'unlink' ? parentPath : undefined,
+        ...summary,
+      },
     });
 
-    return { success: true };
+    return { success: true, ...summary };
   }
 }
 

@@ -8,6 +8,7 @@ import { useAuth } from '@/lib/auth-context';
 import { useToast } from '@/lib/toast-context';
 import * as api from '@/lib/api';
 import { useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
 
 type CardCategoryId =
   | 'all'
@@ -883,7 +884,12 @@ export default function SettingsPage() {
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: 'var(--space-lg)' }}>
         {showCard('account') && (
           <div className="card">
-            <h3 style={{ marginBottom: 'var(--space-md)', fontSize: '1rem' }}>🔐 Operator Password &amp; Recovery</h3>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', marginBottom: 'var(--space-md)' }}>
+              <h3 style={{ margin: 0, fontSize: '1rem' }}>🔐 Operator Password &amp; Recovery</h3>
+              <Link href="/profile" className="vault-scope-btn accent" style={{ textDecoration: 'none', fontSize: '0.75rem' }}>
+                👤 Edit Avatar &amp; Profile →
+              </Link>
+            </div>
             <form onSubmit={handleChangePassword} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-sm)' }}>
               <div>
                 <label className="form-label">Current Password</label>

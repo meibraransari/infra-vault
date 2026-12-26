@@ -218,10 +218,31 @@ export interface ReceivedShareItem {
   };
 }
 
+export interface UserProfile {
+  id: string;
+  email: string;
+  displayName?: string | null;
+  jobTitle?: string | null;
+  department?: string | null;
+  phone?: string | null;
+  timezone?: string | null;
+  bio?: string | null;
+  avatarIcon?: string | null;
+  avatarUrl?: string | null;
+  mustChangePassword?: boolean;
+  recoveryCodesRemaining?: number;
+  createdAt?: string | null;
+  updatedAt?: string | null;
+}
+
 export interface OrgMember {
   membershipId: string;
   userId: string;
   email: string;
+  displayName?: string | null;
+  jobTitle?: string | null;
+  avatarIcon?: string | null;
+  avatarUrl?: string | null;
   role: string;
   customRoleId?: string | null;
   customRoleName?: string | null;
@@ -523,6 +544,17 @@ export async function getMe(token: string) {
   return apiFetch<{
     id: string;
     email: string;
+    displayName?: string | null;
+    jobTitle?: string | null;
+    department?: string | null;
+    phone?: string | null;
+    timezone?: string | null;
+    bio?: string | null;
+    avatarIcon?: string | null;
+    avatarUrl?: string | null;
+    recoveryCodesRemaining?: number;
+    createdAt?: string | null;
+    updatedAt?: string | null;
     role: string;
     orgRole?: string;
     customRoleId?: string | null;
@@ -532,6 +564,30 @@ export async function getMe(token: string) {
     mustChangePassword?: boolean;
     organizations?: OrganizationSummary[];
   }>('/api/v1/auth/me', { token });
+}
+
+export async function getUserProfile(token: string) {
+  return apiFetch<{ profile: UserProfile }>('/api/v1/auth/profile', { token });
+}
+
+export async function updateUserProfile(
+  token: string,
+  input: {
+    displayName?: string | null;
+    jobTitle?: string | null;
+    department?: string | null;
+    phone?: string | null;
+    timezone?: string | null;
+    bio?: string | null;
+    avatarIcon?: string | null;
+    avatarUrl?: string | null;
+  },
+) {
+  return apiFetch<{ profile: UserProfile }>('/api/v1/auth/profile', {
+    method: 'PATCH',
+    body: input,
+    token,
+  });
 }
 
 export async function changePassword(token: string, currentPassword: string, newPassword: string) {

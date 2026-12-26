@@ -4,6 +4,7 @@ import AppPageHeader from '@/components/AppPageHeader';
 import CloseButton from '@/components/CloseButton';
 import SmoothMultiSelect, { type SmoothMultiSelectOption } from '@/components/SmoothMultiSelect';
 import SmoothSelect from '@/components/SmoothSelect';
+import UserAvatar from '@/components/UserAvatar';
 import {
   IconBuilding,
   IconClock,
@@ -801,22 +802,43 @@ export default function AccessManagementPage() {
 
                   return (
                     <tr key={m.membershipId}>
-                      <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.82rem' }}>
-                        {m.email}
-                        {isSelf && <span className="badge" style={{ marginLeft: 6, fontSize: '0.66rem' }}>You</span>}
-                        {m.customRoleName && (
-                          <span
-                            className="badge"
-                            style={{
-                              marginLeft: 6,
-                              fontSize: '0.66rem',
-                              borderColor: `${m.customRoleColor || '#2dd4bf'}66`,
-                              color: m.customRoleColor || 'var(--primary)',
-                            }}
-                          >
-                            🎭 {m.customRoleName}
-                          </span>
-                        )}
+                      <td>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+                          <UserAvatar
+                            name={m.displayName}
+                            email={m.email}
+                            avatarIcon={m.avatarIcon}
+                            avatarUrl={m.avatarUrl}
+                            size={28}
+                          />
+                          <div>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                              <span style={{ fontWeight: m.displayName ? 600 : 400, fontSize: '0.84rem' }}>
+                                {m.displayName || m.email}
+                              </span>
+                              {isSelf && <span className="badge" style={{ fontSize: '0.66rem' }}>You</span>}
+                              {m.customRoleName && (
+                                <span
+                                  className="badge"
+                                  style={{
+                                    fontSize: '0.66rem',
+                                    borderColor: `${m.customRoleColor || '#2dd4bf'}66`,
+                                    color: m.customRoleColor || 'var(--primary)',
+                                  }}
+                                >
+                                  🎭 {m.customRoleName}
+                                </span>
+                              )}
+                            </div>
+                            {(m.displayName || m.jobTitle) && (
+                              <div style={{ fontFamily: 'var(--font-mono)', fontSize: '0.72rem', color: 'var(--outline)' }}>
+                                {m.displayName ? m.email : ''}
+                                {m.displayName && m.jobTitle ? ' · ' : ''}
+                                {m.jobTitle || ''}
+                              </div>
+                            )}
+                          </div>
+                        </div>
                       </td>
                       <td>
                         <SmoothSelect

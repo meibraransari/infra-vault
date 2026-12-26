@@ -17,6 +17,8 @@ import {
   passportLogin,
   refreshToken,
   getMe,
+  getProfile,
+  updateProfile,
   regenerateRecoveryCodes,
   switchTenant,
   inviteUser,
@@ -161,6 +163,23 @@ router.post('/refresh', rateLimitMiddleware(20, '300s') as any, refreshToken as 
  *         description: Unauthorized
  */
 router.get('/me', authenticate, getMe as any);
+
+/**
+ * @openapi
+ * /api/v1/auth/profile:
+ *   get:
+ *     tags: [Authentication]
+ *     summary: Get authenticated user's profile and avatar settings
+ *     responses:
+ *       200: { description: User profile details }
+ *   patch:
+ *     tags: [Authentication]
+ *     summary: Update user display name, job title, department, timezone, bio, and avatar
+ *     responses:
+ *       200: { description: Updated profile }
+ */
+router.get('/profile', authenticate, getProfile as any);
+router.patch('/profile', authenticate, rateLimitMiddleware(20, '60s') as any, updateProfile as any);
 router.post('/change-password', authenticate, rateLimitMiddleware(10, '300s') as any, changePassword as any);
 router.post('/recovery-codes/regenerate', authenticate, rateLimitMiddleware(5, '300s') as any, regenerateRecoveryCodes as any);
 

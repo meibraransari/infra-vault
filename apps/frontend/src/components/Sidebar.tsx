@@ -6,6 +6,7 @@ import { useEffect, useState } from 'react';
 import { useAuth } from '@/lib/auth-context';
 import * as api from '@/lib/api';
 import OrgAvatar from '@/components/OrgAvatar';
+import UserAvatar from '@/components/UserAvatar';
 import {
   IconBuilding,
   IconChevronsLeft,
@@ -47,8 +48,6 @@ export default function Sidebar({
       .then(res => setSharedCount((res.data || []).length))
       .catch(() => setSharedCount(0));
   }, [accessToken, pathname]);
-
-  const initials = user?.email ? user.email.substring(0, 2).toUpperCase() : 'IV';
 
   const navItems = [
     { href: '/dashboard', label: 'Dashboard', Icon: IconDashboard },
@@ -229,15 +228,35 @@ export default function Sidebar({
       </nav>
 
       <div className="sidebar-user">
-        <div className="sidebar-user-avatar" title={user?.email || 'Operator'}>
-          {initials}
-        </div>
-        {!collapsed && (
-          <div className="sidebar-user-info">
-            <div className="name">{user?.email?.split('@')[0] || 'Operator'}</div>
-            <div className="role">{user?.customRoleName || user?.role?.toLowerCase() || 'member'}</div>
-          </div>
-        )}
+        <Link
+          href="/profile"
+          onClick={onCloseMobile}
+          title="My Profile & Avatar"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: '0.65rem',
+            flex: 1,
+            minWidth: 0,
+            textDecoration: 'none',
+            color: 'inherit',
+          }}
+        >
+          <UserAvatar
+            name={user?.displayName}
+            email={user?.email}
+            avatarIcon={user?.avatarIcon}
+            avatarUrl={user?.avatarUrl}
+            size={34}
+            title="Open My Profile & Avatar"
+          />
+          {!collapsed && (
+            <div className="sidebar-user-info">
+              <div className="name">{user?.displayName || user?.email?.split('@')[0] || 'Operator'}</div>
+              <div className="role">{user?.customRoleName || user?.role?.toLowerCase() || 'member'}</div>
+            </div>
+          )}
+        </Link>
         <button
           type="button"
           onClick={logout}

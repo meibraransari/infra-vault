@@ -155,6 +155,14 @@ model User {
   id                 String   @id @default(uuid())
   email              String   @unique
   password           String
+  displayName        String?  @map("display_name")
+  jobTitle           String?  @map("job_title")
+  department         String?  @map("department")
+  phone              String?
+  timezone           String?  @default("UTC")
+  bio                String?
+  avatarIcon         String?  @map("avatar_icon")
+  avatarUrl          String?  @map("avatar_url")
   mustChangePassword Boolean  @default(false) @map("must_change_password")
   recoveryCodes      String[]
   createdAt          DateTime @default(now())

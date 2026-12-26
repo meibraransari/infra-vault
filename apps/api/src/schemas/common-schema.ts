@@ -252,6 +252,30 @@ export const changePasswordSchema = z.object({
   newPassword: z.string().min(8, 'newPassword must be at least 8 characters').max(128),
 });
 
+export const updateProfileSchema = z.object({
+  displayName: z.string().trim().max(80).nullable().optional(),
+  jobTitle: z.string().trim().max(80).nullable().optional(),
+  department: z.string().trim().max(80).nullable().optional(),
+  phone: z.string().trim().max(40).nullable().optional(),
+  timezone: z.string().trim().max(64).nullable().optional(),
+  bio: z.string().trim().max(400).nullable().optional(),
+  avatarIcon: z.string().trim().max(16).nullable().optional(),
+  avatarUrl: z
+    .string()
+    .trim()
+    .max(400_000, 'Avatar image is too large (max ~300KB)')
+    .refine(
+      val =>
+        val === '' ||
+        val.startsWith('https://') ||
+        val.startsWith('http://') ||
+        /^data:image\/(png|jpeg|jpg|webp|svg\+xml);base64,/i.test(val),
+      'Avatar URL must be an http(s) URL or a valid base64 image (PNG/JPEG/WebP/SVG)',
+    )
+    .nullable()
+    .optional(),
+});
+
 export const createAccessRequestSchema = z.object({
   requestedRole: z.enum(['VIEWER', 'EDITOR', 'ADMIN']).default('EDITOR'),
   durationHours: z.number().int().min(1).max(168).default(4),

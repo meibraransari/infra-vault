@@ -26,6 +26,7 @@ import {
   refreshRequestSchema,
   registerRequestSchema,
   switchTenantRequestSchema,
+  updateProfileSchema,
 } from '../schemas/common-schema';
 import prisma from '../lib/prisma';
 
@@ -205,12 +206,39 @@ export async function getMe(req: Request, res: Response): Promise<void> {
   const user = (req as any).user;
   const organizations = user?.sub ? await authService.getUserOrganizations(user.sub) : [];
   const dbUser = user?.sub
-    ? await prisma.user.findUnique({ where: { id: user.sub }, select: { mustChangePassword: true } })
+    ? await prisma.user.findUnique({
+        where: { id: user.sub },
+        select: {
+          mustChangePassword: true,
+          displayName: true,
+          jobTitle: true,
+          department: true,
+          phone: true,
+          timezone: true,
+          bio: true,
+          avatarIcon: true,
+          avatarUrl: true,
+          recoveryCodes: true,
+          createdAt: true,
+          updatedAt: true,
+        },
+      })
     : null;
   res.json({
     id: user.sub,
     user,
     email: user.email,
+    displayName: dbUser?.displayName || null,
+    jobTitle: dbUser?.jobTitle || null,
+    department: dbUser?.department || null,
+    phone: dbUser?.phone || null,
+    timezone: dbUser?.timezone || 'UTC',
+    bio: dbUser?.bio || null,
+    avatarIcon: dbUser?.avatarIcon || null,
+    avatarUrl: dbUser?.avatarUrl || null,
+    recoveryCodesRemaining: dbUser?.recoveryCodes?.length ?? 0,
+    createdAt: dbUser?.createdAt || null,
+    updatedAt: dbUser?.updatedAt || null,
     role: user.role,
     orgRole: user.orgRole,
     customRoleId: user.customRoleId || null,
@@ -220,6 +248,124 @@ export async function getMe(req: Request, res: Response): Promise<void> {
     mustChangePassword: dbUser?.mustChangePassword || false,
     organizations,
   });
+}
+
+/** GET /profile */
+export async function getProfile(req: Request, res: Response): Promise<void> {
+  const user = (req as any).user;
+  if (!user?.sub) {
+    res.status(401).json({ error: 'Unauthorized' });
+    return;
+  }
+  try {
+    const dbUser = await prisma.user.findUnique({
+      where: { id: user.sub },
+      select: {
+        id: true,
+        email: true,
+        displayName: true,
+        jobTitle: true,
+        department: true,
+        phone: true,
+        timezone: true,
+        bio: true,
+        avatarIcon: true,
+        avatarUrl: true,
+        mustChangePassword: true,
+        recoveryCodes: true,
+        createdAt: true,
+        updatedAt: true,
+      },
+    });
+    if (!dbUser) {
+      res.status(404).json({ error: 'User not found' });
+      return;
+    }
+    const { recoveryCodes, ...rest } = dbUser;
+    res.json({
+      profile: {
+        ...rest,
+        recoveryCodesRemaining: recoveryCodes.length,
+      },
+    });
+  } catch {
+    res.status(500).json({ error: 'Failed to load profile' });
+  }
+}
+
+/** PATCH /profile */
+export async function updateProfile(req: Request, res: Response): Promise<void> {
+  const user = (req as any).user;
+  if (!user?.sub) {
+    res.status(401).json({ error: 'Unauthorized' });
+    return;
+  }
+
+  const parsed = updateProfileSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid profile payload', details: parsed.error.flatten() });
+    return;
+  }
+
+  const d = parsed.data;
+  const cleanOpt = (v: string | null | undefined) => (v === undefined ? undefined : v === null || v === '' ? null : v);
+
+  try {
+    const updated = await prisma.user.update({
+      where: { id: user.sub },
+      data: {
+        ...(d.displayName !== undefined ? { displayName: cleanOpt(d.displayName) } : {}),
+        ...(d.jobTitle !== undefined ? { jobTitle: cleanOpt(d.jobTitle) } : {}),
+        ...(d.department !== undefined ? { department: cleanOpt(d.department) } : {}),
+        ...(d.phone !== undefined ? { phone: cleanOpt(d.phone) } : {}),
+        ...(d.timezone !== undefined ? { timezone: cleanOpt(d.timezone) || 'UTC' } : {}),
+        ...(d.bio !== undefined ? { bio: cleanOpt(d.bio) } : {}),
+        ...(d.avatarIcon !== undefined ? { avatarIcon: cleanOpt(d.avatarIcon) } : {}),
+        ...(d.avatarUrl !== undefined ? { avatarUrl: cleanOpt(d.avatarUrl) } : {}),
+      },
+      select: {
+        id: true,
+        email: true,
+        displayName: true,
+        jobTitle: true,
+        department: true,
+        phone: true,
+        timezone: true,
+        bio: true,
+        avatarIcon: true,
+        avatarUrl: true,
+        mustChangePassword: true,
+        recoveryCodes: true,
+        createdAt: true,
+        updatedAt: true,
+      },
+    });
+
+    await safeLogAuditEvent({
+      tenantId: user.tenantId || null,
+      actorId: user.sub,
+      actorType: 'USER',
+      action: 'USER_PROFILE_UPDATE',
+      resourceType: 'USER',
+      resourceId: user.sub,
+      metadata: {
+        displayName: updated.displayName,
+        jobTitle: updated.jobTitle,
+        department: updated.department,
+        avatarUpdated: d.avatarIcon !== undefined || d.avatarUrl !== undefined,
+      },
+    });
+
+    const { recoveryCodes, ...rest } = updated;
+    res.json({
+      profile: {
+        ...rest,
+        recoveryCodesRemaining: recoveryCodes.length,
+      },
+    });
+  } catch {
+    res.status(500).json({ error: 'Failed to update profile' });
+  }
 }
 
 /** POST /change-password */

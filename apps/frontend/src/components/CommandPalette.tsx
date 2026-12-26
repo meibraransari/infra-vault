@@ -23,6 +23,7 @@ const NAV_COMMANDS = [
   { id: 'nav-cli', label: 'Runtime CLI & Active Workspace', hint: '/runtime-cli', emoji: '🔑', href: '/runtime-cli' },
   { id: 'nav-sysinfo', label: 'System Info & Service Health', hint: '/system-info', emoji: '🖥️', href: '/system-info' },
   { id: 'nav-settings', label: 'Settings, Security & Webhooks', hint: '/settings', emoji: '⚙️', href: '/settings' },
+  { id: 'nav-profile', label: 'My Profile & Avatar', hint: '/profile', emoji: '👤', href: '/profile' },
 ];
 
 export default function CommandPalette({ open, onClose }: CommandPaletteProps) {

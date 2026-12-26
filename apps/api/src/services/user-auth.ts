@@ -375,6 +375,14 @@ export class AuthService {
     user?: {
       id: string;
       email: string;
+      displayName?: string | null;
+      jobTitle?: string | null;
+      department?: string | null;
+      phone?: string | null;
+      timezone?: string | null;
+      bio?: string | null;
+      avatarIcon?: string | null;
+      avatarUrl?: string | null;
       role: string;
       customRoleId?: string | null;
       customRoleName?: string | null;
@@ -393,6 +401,14 @@ export class AuthService {
         id: true,
         email: true,
         password: true,
+        displayName: true,
+        jobTitle: true,
+        department: true,
+        phone: true,
+        timezone: true,
+        bio: true,
+        avatarIcon: true,
+        avatarUrl: true,
         mustChangePassword: true,
         memberships: {
           select: {
@@ -495,6 +511,14 @@ export class AuthService {
       user: {
         id: user.id,
         email: user.email,
+        displayName: user.displayName || null,
+        jobTitle: user.jobTitle || null,
+        department: user.department || null,
+        phone: user.phone || null,
+        timezone: user.timezone || 'UTC',
+        bio: user.bio || null,
+        avatarIcon: user.avatarIcon || null,
+        avatarUrl: user.avatarUrl || null,
         role: orgRole.toLowerCase(),
         customRoleId: primaryOrg.customRoleId || null,
         customRoleName: primaryOrg.customRoleName || null,

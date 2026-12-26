@@ -60,7 +60,9 @@ Every API response includes strict zero-trust headers:
 | `POST` | `/api/v1/auth/login` | Public | 10 / 300s | Sign in via `{ email, password }` or `{ email, otp }` (accepts 6-digit OTP or recovery code); returns `accessToken`, `refreshToken`, `organizations`, `mustChangePassword` |
 | `POST` | `/api/v1/auth/passport-login` | Public *(via Passport token)* | 20 / 60s | Exchanges Machine Identity Passport (`body.token` or `X-Passport-Token`) for a short-lived `Bearer` JWT (`expiresIn`: `15m`–`24h`) scoped to the machine's org & environments |
 | `POST` | `/api/v1/auth/refresh` | Public | 20 / 300s | Exchanges `{ refreshToken }` for a fresh `accessToken` + `refreshToken` using live DB permissions |
-| `GET` | `/api/v1/auth/me` | Bearer | — | Returns authenticated user profile, organizations, visible projects, and live effective permissions |
+| `GET` | `/api/v1/auth/me` | Bearer | — | Returns authenticated user profile (`displayName`, `jobTitle`, `department`, `phone`, `timezone`, `bio`, `avatarIcon`, `avatarUrl`), organizations, visible projects, and live effective permissions |
+| `GET` | `/api/v1/auth/profile` | Bearer | — | Fetches full operator profile & avatar details plus remaining recovery codes count |
+| `PATCH` | `/api/v1/auth/profile` | Bearer | 20 / 60s | Updates `displayName`, `jobTitle`, `department`, `phone`, `timezone`, `bio`, `avatarIcon` (emoji), or `avatarUrl` (HTTPS or base64 image up to ~300KB); audit logged `USER_PROFILE_UPDATE` |
 | `POST` | `/api/v1/auth/change-password` | Bearer | 10 / 300s | Updates `{ currentPassword, newPassword }` and clears `mustChangePassword` flag |
 | `POST` | `/api/v1/auth/recovery-codes/regenerate` | Bearer | 5 / 300s | Generates 8 new backup recovery codes (invalidates unused previous codes) |
 | `POST` | `/api/v1/auth/switch-tenant` | Bearer | 30 / 300s | Switches active organization context `{ tenantId }` and issues freshly scoped JWTs |

@@ -6,6 +6,14 @@ import * as api from '@/lib/api';
 interface User {
   id: string;
   email: string;
+  displayName?: string | null;
+  jobTitle?: string | null;
+  department?: string | null;
+  phone?: string | null;
+  timezone?: string | null;
+  bio?: string | null;
+  avatarIcon?: string | null;
+  avatarUrl?: string | null;
   role: string;
   customRoleId?: string | null;
   customRoleName?: string | null;
@@ -42,6 +50,7 @@ interface AuthContextValue extends AuthState {
   selectProject: (projectId: string | null) => void;
   refreshOrganizations: () => Promise<api.OrganizationSummary[]>;
   clearMustChangePassword: () => void;
+  updateLocalProfile: (profile: Partial<User>) => void;
   hasPermission: (permission: string) => boolean;
 }
 
@@ -140,6 +149,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             user: {
               id: me.id,
               email: me.email,
+              displayName: me.displayName ?? null,
+              jobTitle: me.jobTitle ?? null,
+              department: me.department ?? null,
+              phone: me.phone ?? null,
+              timezone: me.timezone ?? 'UTC',
+              bio: me.bio ?? null,
+              avatarIcon: me.avatarIcon ?? null,
+              avatarUrl: me.avatarUrl ?? null,
               role: me.role,
               customRoleId: me.customRoleId ?? null,
               customRoleName: me.customRoleName ?? null,
@@ -168,6 +185,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                   user: {
                     id: me.id,
                     email: me.email,
+                    displayName: me.displayName ?? null,
+                    jobTitle: me.jobTitle ?? null,
+                    department: me.department ?? null,
+                    phone: me.phone ?? null,
+                    timezone: me.timezone ?? 'UTC',
+                    bio: me.bio ?? null,
+                    avatarIcon: me.avatarIcon ?? null,
+                    avatarUrl: me.avatarUrl ?? null,
                     role: me.role,
                     customRoleId: me.customRoleId ?? null,
                     customRoleName: me.customRoleName ?? null,
@@ -319,6 +344,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }));
   }, []);
 
+  const updateLocalProfile = useCallback((profile: Partial<User>) => {
+    setState(prev => ({
+      ...prev,
+      user: prev.user ? { ...prev.user, ...profile } : null,
+    }));
+  }, []);
+
   const activeOrganization =
     state.organizations.find(o => o.id === state.user?.tenantId) || state.organizations[0] || null;
   const projects = activeOrganization?.projects || [];
@@ -346,6 +378,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         selectProject,
         refreshOrganizations,
         clearMustChangePassword,
+        updateLocalProfile,
         hasPermission,
       }}
     >

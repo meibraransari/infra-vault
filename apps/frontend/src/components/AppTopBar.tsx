@@ -5,6 +5,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import { useAuth } from '@/lib/auth-context';
 import { useToast } from '@/lib/toast-context';
 import SmoothSelect from '@/components/SmoothSelect';
+import UserAvatar from '@/components/UserAvatar';
 import {
   IconBuilding,
   IconChevronRight,
@@ -31,6 +32,7 @@ const ROUTE_LABELS: Record<string, string> = {
   'runtime-cli': 'Runtime CLI',
   'system-info': 'System Info',
   settings: 'Settings',
+  profile: 'My Profile & Avatar',
 };
 
 interface AppTopBarProps {
@@ -178,7 +180,33 @@ export default function AppTopBar({
           <IconLink size={12} />
           <span>Shared Vault</span>
         </Link>
-        <span>{user?.email}</span>
+        <Link
+          href="/profile"
+          title="Open My Profile & Avatar"
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '0.45rem',
+            padding: '0.18rem 0.52rem 0.18rem 0.22rem',
+            borderRadius: 999,
+            border: '1px solid var(--border-subtle)',
+            background: 'rgba(148, 163, 184, 0.06)',
+            color: 'var(--on-surface)',
+            textDecoration: 'none',
+            maxWidth: 210,
+          }}
+        >
+          <UserAvatar
+            name={user?.displayName}
+            email={user?.email}
+            avatarIcon={user?.avatarIcon}
+            avatarUrl={user?.avatarUrl}
+            size={22}
+          />
+          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            {user?.displayName || user?.email}
+          </span>
+        </Link>
         <a
           href="https://github.com/meibraransari/infra-vault"
           target="_blank"

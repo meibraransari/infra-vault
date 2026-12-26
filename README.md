@@ -24,6 +24,11 @@
 
 ## 🚀 Complete Feature Highlights
 
+### 📊 0. Redesigned Enterprise Operations Dashboard, Page-Level Dashboards & Card/Row Views (`/dashboard`, `Sidebar`, `?tab=dashboard`)
+- **📈 Executive Security & Operations Dashboard (`/dashboard`):** Redesigned control-plane command center covering your entire infrastructure footprint — multi-organization & project KPIs with live sparklines, **14-day Multi-Series Activity Trend Chart** (writes, decrypted reads, shares granted, security alerts), **Interactive Pie & Donut Charts** (credential categories, alert channels, audit actor origins), **Bar Charts** (lifecycle environments, top audited actions), and live status summaries linking every page.
+- **🗂️ Left Sidebar Dual-Page Selection & In-Page Dashboard Tabs:** Selecting any feature page on the left sidebar (**Org & Project**, **Vault Explorer**, **Shared With Me**, **Manage Orgs**, **Access & Roles**, **Audit Logs**, **Alerts**, **Runtime CLI**, plus **Profile**) displays **two nested views** right underneath it (**📊 Dashboard** via `?tab=dashboard` and the **Page Workspace** itself as-is), synchronized seamlessly with an interactive **Dashboard / Workspace tab bar** at the top of each page *(intentionally excluded on **System Info** and **Settings**)*.
+- **⊞ Card View & ☰ Row View Everywhere (`ViewModeToggle`):** Switch cleanly between responsive multi-column **Card View** grids and dense **Row View** tables across Dashboards, Org & Project directory, Vault Explorer credentials, Shared With Me, and Alert Channels (preferences persisted per section).
+
 ### 🏢 1. Multi-Organization, Project, Environment & Nested Folder Hierarchy
 - **Clean 5-Layer Infrastructure Tree:**  
   `Organization (e.g. Organization A) → Project (e.g. Project A) → Environment (Development, Quality, Staging, Production, or Custom) → Nested Server Folders (e.g. server-9/db/readonly) → Typed Credentials`

@@ -1,7 +1,10 @@
 'use client';
 
 import AppPageHeader from '@/components/AppPageHeader';
+import { WorkspacePageDashboard } from '@/components/dashboards/VaultOrgDashboards';
+import { IconCompass } from '@/components/kv-icons';
 import OrgAvatar from '@/components/OrgAvatar';
+import { PageModeTabs, usePageModeTab, useViewMode, ViewModeToggle } from '@/components/PageViewChrome';
 import SmoothSelect from '@/components/SmoothSelect';
 import { useAuth } from '@/lib/auth-context';
 import { useToast } from '@/lib/toast-context';
@@ -27,6 +30,8 @@ export default function WorkspacePickerPage() {
   const [busyOrg, setBusyOrg] = useState(false);
   const [receivedShares, setReceivedShares] = useState<api.ReceivedShareItem[]>([]);
   const [searchTerm, setSearchTerm] = useState('');
+  const { mode: pageMode, setMode: setPageMode, observer: pageTabObserver } = usePageModeTab('workspace');
+  const [dirViewMode, setDirViewMode] = useViewMode('infravault_view_workspace_orgs', 'card');
 
   useEffect(() => {
     if (!accessToken) return;
@@ -94,6 +99,29 @@ export default function WorkspacePickerPage() {
         title="🧭 Org & Project Workspace"
         description="Select your active Organization and Project using the single-line dropdowns below, or browse all organizations."
       />
+
+      <PageModeTabs
+        mode={pageMode}
+        onChange={setPageMode}
+        observer={pageTabObserver}
+        primaryLabel="Org & Project"
+        primaryIcon={<IconCompass size={15} />}
+      />
+
+      {pageMode === 'dashboard' ? (
+        <WorkspacePageDashboard
+          accessToken={accessToken}
+          organizations={organizations}
+          activeOrganization={activeOrganization}
+          activeProject={activeProject}
+          onSelectProject={id => {
+            selectProject(id);
+            if (id) addToast('Project selected');
+          }}
+          onOpenVault={(orgId, projId) => void handleOpenOrgProject(orgId, projId)}
+        />
+      ) : (
+        <>
 
       {receivedShares.length > 0 && (
         <div
@@ -377,10 +405,11 @@ export default function WorkspacePickerPage() {
             </div>
           </div>
 
-          <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+          <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
+            <ViewModeToggle value={dirViewMode} onChange={setDirViewMode} />
             <input
               className="form-input"
-              style={{ width: 240 }}
+              style={{ width: 220 }}
               placeholder="🔍 Filter organizations or projects…"
               value={searchTerm}
               onChange={e => setSearchTerm(e.target.value)}
@@ -393,6 +422,65 @@ export default function WorkspacePickerPage() {
 
         {filteredOrgs.length === 0 ? (
           <p style={{ color: 'var(--outline)', fontSize: '0.86rem' }}>No matching organizations found.</p>
+        ) : dirViewMode === 'row' ? (
+          <div style={{ overflowX: 'auto' }}>
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Organization</th>
+                  <th>Role</th>
+                  <th>Projects (click to open)</th>
+                  <th style={{ textAlign: 'right' }}>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredOrgs.map(org => {
+                  const isSelected = org.id === activeOrganization?.id;
+                  const orgProjects = org.projects || [];
+                  return (
+                    <tr key={org.id} style={{ cursor: 'default' }}>
+                      <td>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem' }}>
+                          <OrgAvatar name={org.name} icon={org.icon} imageUrl={org.imageUrl} size={28} />
+                          <div>
+                            <div style={{ fontWeight: 600, color: '#fff' }}>{org.name}</div>
+                            <div style={{ fontSize: '0.7rem', color: 'var(--outline)', fontFamily: 'var(--font-mono)' }}>{org.slug || org.id.slice(0, 8)}</div>
+                          </div>
+                        </div>
+                      </td>
+                      <td><span className="badge badge-primary">{org.role}</span></td>
+                      <td>
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.3rem' }}>
+                          {orgProjects.map(proj => (
+                            <button
+                              key={proj.id}
+                              type="button"
+                              onClick={() => void handleOpenOrgProject(org.id, proj.id)}
+                              className={`vault-scope-btn ${isSelected && proj.id === activeProject?.id ? 'accent' : ''}`}
+                              style={{ padding: '0.2rem 0.5rem', fontSize: '0.72rem' }}
+                            >
+                              {proj.name} ({proj.secretCount ?? 0})
+                            </button>
+                          ))}
+                        </div>
+                      </td>
+                      <td style={{ textAlign: 'right' }}>
+                        <button
+                          type="button"
+                          className={isSelected ? 'vault-scope-btn accent' : 'btn btn-primary'}
+                          style={{ padding: '0.25rem 0.65rem', fontSize: '0.74rem' }}
+                          disabled={busyOrg}
+                          onClick={() => void handleDropdownOrgChange(org.id)}
+                        >
+                          {isSelected ? 'Active' : 'Select'}
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         ) : (
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(330px, 1fr))', gap: 'var(--space-md)' }}>
             {filteredOrgs.map(org => {
@@ -480,6 +568,8 @@ export default function WorkspacePickerPage() {
           </div>
         )}
       </div>
+        </>
+      )}
     </>
   );
 }

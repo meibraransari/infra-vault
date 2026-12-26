@@ -80,6 +80,7 @@ Every API response includes strict zero-trust headers:
 | `GET` | `/api/v1/organizations` | Bearer | Lists all organizations the caller belongs to with role, icon/image, and project summaries |
 | `POST` | `/api/v1/organizations` | Bearer (20 / 300s) | Creates a new organization `{ name, description?, icon?, imageUrl? }` and provisions initial project |
 | `GET` | `/api/v1/organizations/:tenantId` | Bearer (`VIEWER`) | Returns organization details & entity counts (`projects`, `memberships`, `secrets`, shares) |
+| `GET` | `/api/v1/organizations/:tenantId/analytics` | Bearer (`VIEWER`) | Aggregates cross-org portfolio counts, project/env/credential-type distributions, version counts, active/expiring micro-shares, RBAC/JIT/Passport stats, alert webhook health, and 14-day daily activity trends (`?projectId=<uuid>` optional scope filter) for the redesigned Dashboard & page-level Dashboard tabs |
 | `PATCH` | `/api/v1/organizations/:tenantId` | Bearer (`ADMIN` / `manage_tenant`) | Renames or updates `{ name, description, icon, imageUrl }` (supports emoji or base64/HTTP logo URL) |
 | `DELETE` | `/api/v1/organizations/:tenantId` | Bearer (`OWNER`) | Permanently deletes organization and cascades projects/secrets (blocked if only remaining org) |
 | `GET` | `/api/v1/organizations/:tenantId/settings` | Bearer (`VIEWER`) | Fetches organization guardrails & security settings |

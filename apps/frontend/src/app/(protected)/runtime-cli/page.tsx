@@ -1,7 +1,9 @@
 'use client';
 
 import AppPageHeader from '@/components/AppPageHeader';
+import { RuntimeCliPageDashboard } from '@/components/dashboards/SecurityOpsDashboards';
 import OrgAvatar from '@/components/OrgAvatar';
+import { PageModeTabs, usePageModeTab } from '@/components/PageViewChrome';
 import SmoothSelect from '@/components/SmoothSelect';
 import {
   IconActivity,
@@ -22,6 +24,7 @@ export default function RuntimeCliPage() {
   const { addToast } = useToast();
 
   const [mode, setMode] = useState<'cli' | 'api'>('cli');
+  const { mode: pageMode, setMode: setPageMode, observer: pageTabObserver } = usePageModeTab('workspace');
   const [selectedProjId, setSelectedProjId] = useState('');
   const [vaultEnvs, setVaultEnvs] = useState<api.VaultEnvironmentItem[]>([]);
   const [selectedEnv, setSelectedEnv] = useState('production');
@@ -183,7 +186,23 @@ curl -sS "${apiUrl}/api/v1/projects/${effectiveProjectId}/environments/${encodeU
         description="Inject credentials directly into process memory with scripts/iv-run.sh or authenticate apps via Machine Passport API Login (POST /api/v1/auth/passport-login)."
       />
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: 'var(--space-lg)' }}>
+      <PageModeTabs
+        mode={pageMode}
+        onChange={setPageMode}
+        observer={pageTabObserver}
+        primaryLabel="Runtime CLI"
+        primaryIcon={<IconTerminal size={15} />}
+      />
+
+      {pageMode === 'dashboard' ? (
+        <RuntimeCliPageDashboard
+          accessToken={accessToken}
+          activeOrganization={activeOrganization}
+          activeProject={effectiveProject || null}
+          projects={projects}
+        />
+      ) : (
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: 'var(--space-lg)' }}>
         {/* Active Workspace Card */}
         <div className="card">
           <div className="section-header">
@@ -482,6 +501,7 @@ curl -sS "${apiUrl}/api/v1/projects/${effectiveProjectId}/environments/${encodeU
           )}
         </div>
       </div>
+      )}
     </>
   );
 }

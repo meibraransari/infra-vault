@@ -1,6 +1,8 @@
 'use client';
 
 import AppPageHeader from '@/components/AppPageHeader';
+import { ProfilePageDashboard } from '@/components/dashboards/SecurityOpsDashboards';
+import { PageModeTabs, usePageModeTab } from '@/components/PageViewChrome';
 import SmoothSelect from '@/components/SmoothSelect';
 import UserAvatar from '@/components/UserAvatar';
 import { IconCheck, IconClock, IconKey, IconRefresh, IconShield } from '@/components/kv-icons';
@@ -31,6 +33,7 @@ export default function ProfilePage() {
   const {
     accessToken,
     user,
+    organizations,
     activeOrganization,
     clearMustChangePassword,
     updateLocalProfile,
@@ -38,6 +41,7 @@ export default function ProfilePage() {
   const { addToast } = useToast();
 
   const [profileMeta, setProfileMeta] = useState<api.UserProfile | null>(null);
+  const { mode: pageMode, setMode: setPageMode, observer: pageTabObserver } = usePageModeTab('workspace');
   const [displayName, setDisplayName] = useState('');
   const [jobTitle, setJobTitle] = useState('');
   const [department, setDepartment] = useState('');
@@ -183,7 +187,22 @@ export default function ProfilePage() {
         description="Customize your operator avatar, display name, role title, timezone, bio, password, and emergency recovery codes."
       />
 
-      {loading ? (
+      <PageModeTabs
+        mode={pageMode}
+        onChange={setPageMode}
+        observer={pageTabObserver}
+        primaryLabel="Profile & Avatar"
+        primaryIcon={<IconShield size={15} />}
+      />
+
+      {pageMode === 'dashboard' ? (
+        <ProfilePageDashboard
+          accessToken={accessToken}
+          organizations={organizations}
+          activeOrganization={activeOrganization}
+          profileMeta={profileMeta}
+        />
+      ) : loading ? (
         <div className="card">
           <p style={{ margin: 0, fontSize: '0.85rem', color: 'var(--outline)' }}>Loading your operator profile…</p>
         </div>

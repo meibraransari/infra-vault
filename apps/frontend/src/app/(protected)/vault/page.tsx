@@ -3,6 +3,9 @@
 import AppPageHeader from '@/components/AppPageHeader';
 import CalendarPicker from '@/components/CalendarPicker';
 import CloseButton from '@/components/CloseButton';
+import { VaultPageDashboard } from '@/components/dashboards/VaultOrgDashboards';
+import { IconLock } from '@/components/kv-icons';
+import { PageModeTabs, usePageModeTab, useViewMode, ViewModeToggle } from '@/components/PageViewChrome';
 import SmoothSelect from '@/components/SmoothSelect';
 import { useAuth } from '@/lib/auth-context';
 import { useToast } from '@/lib/toast-context';
@@ -253,6 +256,8 @@ export default function VaultExplorerPage() {
 
   // View Modes: List | Compare Envs Diff | Envs & Folders Manager
   const [viewMode, setViewMode] = useState<'list' | 'diff' | 'manage'>('list');
+  const { mode: pageMode, setMode: setPageMode, observer: pageTabObserver } = usePageModeTab('workspace');
+  const [credViewMode, setCredViewMode] = useViewMode('infravault_view_vault_creds', 'row');
   const [diffMatrix, setDiffMatrix] = useState<api.DiffMatrixResponse | null>(null);
   const [loadingDiff, setLoadingDiff] = useState(false);
 
@@ -1377,21 +1382,40 @@ export default function VaultExplorerPage() {
     return (
       <>
         <AppPageHeader
-          kicker="Vault Explorer"
-          title="No Project Selected"
+          kicker={activeOrganization?.name || 'Vault Explorer'}
+          title={pageMode === 'dashboard' ? '📊 Vault Analytics Dashboard' : '🔐 Vault Explorer'}
           description="Select an Organization and Project before browsing or storing credentials."
         />
-        <div className="card" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem' }}>
-          <div>
-            <div style={{ fontWeight: 600 }}>Choose a project workspace</div>
-            <p style={{ fontSize: '0.85rem', color: 'var(--on-surface-variant)', marginTop: 4 }}>
-              Active Organization: <strong>{activeOrganization?.name || 'None'}</strong>
-            </p>
+        <PageModeTabs
+          mode={pageMode}
+          onChange={setPageMode}
+          observer={pageTabObserver}
+          primaryLabel="Vault Explorer"
+          primaryIcon={<IconLock size={15} />}
+        />
+        {pageMode === 'dashboard' ? (
+          <VaultPageDashboard
+            accessToken={accessToken}
+            activeOrganization={activeOrganization}
+            activeProject={null}
+            credentials={credentials}
+            environments={envDetails}
+            folders={folderDetails}
+            onSelectEnvironment={() => setPageMode('workspace')}
+          />
+        ) : (
+          <div className="card" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem' }}>
+            <div>
+              <div style={{ fontWeight: 600 }}>Choose a project workspace</div>
+              <p style={{ fontSize: '0.85rem', color: 'var(--on-surface-variant)', marginTop: 4 }}>
+                Active Organization: <strong>{activeOrganization?.name || 'None'}</strong>
+              </p>
+            </div>
+            <Link href="/workspace" className="btn btn-primary">
+              Select Organization &amp; Project →
+            </Link>
           </div>
-          <Link href="/workspace" className="btn btn-primary">
-            Select Organization &amp; Project →
-          </Link>
-        </div>
+        )}
       </>
     );
   }
@@ -1675,6 +1699,32 @@ export default function VaultExplorerPage() {
           </div>
         }
       />
+
+      <PageModeTabs
+        mode={pageMode}
+        onChange={setPageMode}
+        observer={pageTabObserver}
+        primaryLabel="Vault Explorer"
+        primaryIcon={<IconLock size={15} />}
+        rightSlot={pageMode === 'workspace' && viewMode === 'list' ? <ViewModeToggle value={credViewMode} onChange={setCredViewMode} /> : undefined}
+      />
+
+      {pageMode === 'dashboard' ? (
+        <VaultPageDashboard
+          accessToken={accessToken}
+          activeOrganization={activeOrganization}
+          activeProject={activeProject}
+          credentials={credentials}
+          environments={envDetails}
+          folders={folderDetails}
+          onSelectEnvironment={slug => {
+            setActiveEnv(slug);
+            setViewMode('list');
+            setPageMode('workspace');
+          }}
+        />
+      ) : (
+        <>
 
       {viewMode === 'list' && (
         <div
@@ -2437,6 +2487,74 @@ export default function VaultExplorerPage() {
                       <IconFolderPlus size={14} /> {activeFolder !== '__ALL__' ? 'Create Subfolder' : 'Create Folder'}
                     </button>
                   </div>
+                </div>
+              ) : credViewMode === 'card' ? (
+                <div className="entity-cards-grid" style={{ padding: '1rem' }}>
+                  {filteredCredentials.map(item => {
+                    const typeDef = getCredentialTypeDef(item.credentialType);
+                    const age = formatAgeLabel(item.updatedAt);
+                    return (
+                      <div key={item.id} className="surface-item" style={{ padding: '0.9rem', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.45rem' }}>
+                          <div style={{ minWidth: 0 }}>
+                            <div style={{ fontWeight: 700, fontFamily: 'var(--font-mono)', fontSize: '0.86rem', color: '#fff', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {item.name}
+                            </div>
+                            <div style={{ fontSize: '0.72rem', color: 'var(--outline)', marginTop: 2 }}>
+                              {item.folderPath ? `📂 ${item.folderPath}` : `🌿 ${item.environment}`}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => openHistoryModal(item)}
+                            className="badge badge-primary"
+                            style={{ cursor: 'pointer', flexShrink: 0 }}
+                            title="View versions"
+                          >
+                            v{item.version}
+                          </button>
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.4rem', flexWrap: 'wrap' }}>
+                          <span
+                            className="badge"
+                            style={{
+                              background: 'var(--surface-container-high)',
+                              border: '1px solid var(--border-strong)',
+                              color: typeDef.color,
+                              fontSize: '0.71rem',
+                            }}
+                          >
+                            {typeDef.emoji} {typeDef.shortLabel}
+                          </span>
+                          <span style={{ fontSize: '0.71rem', color: item.isShared ? 'var(--primary)' : age.stale ? 'var(--tertiary)' : 'var(--outline)' }}>
+                            {item.isShared ? `🔗 Shared (${item.sharedCount})` : age.label}
+                          </span>
+                        </div>
+                        {item.description && (
+                          <div style={{ fontSize: '0.74rem', color: 'var(--on-surface-variant)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {item.description}
+                          </div>
+                        )}
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.32rem', marginTop: 'auto', paddingTop: '0.45rem', borderTop: '1px solid var(--border-subtle)' }}>
+                          <button type="button" className="vault-scope-btn" onClick={() => handleReveal(item)}>
+                            <IconEye size={13} /> Reveal
+                          </button>
+                          <button type="button" className="vault-scope-btn" onClick={() => openEditModal(item)}>
+                            <IconPencil size={13} /> Edit
+                          </button>
+                          <button type="button" className="vault-scope-btn" onClick={() => openHistoryModal(item)}>
+                            History
+                          </button>
+                          <button type="button" className="vault-scope-btn accent" onClick={() => openShareModal(item)}>
+                            <IconShare size={13} /> Share
+                          </button>
+                          <button type="button" className="vault-scope-btn danger" onClick={() => handleDelete(item)} title={`Delete ${item.name}`}>
+                            <IconTrash size={13} />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               ) : (
                 <div style={{ overflowX: 'auto' }}>
@@ -3816,6 +3934,8 @@ export default function VaultExplorerPage() {
             </div>
           </div>
         </div>
+      )}
+        </>
       )}
     </>
   );

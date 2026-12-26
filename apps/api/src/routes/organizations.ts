@@ -6,6 +6,7 @@ import {
   addOrgMember,
   createOrganization,
   deleteOrganization,
+  getOrganizationAnalytics,
   getOrganizationDetails,
   getTenantSettings,
   listOrgMembers,
@@ -70,6 +71,7 @@ const router = Router();
 router.get('/organizations', authenticate, listOrganizations as any);
 router.post('/organizations', authenticate, rateLimitMiddleware(20, '300s') as any, createOrganization as any);
 router.get('/organizations/:tenantId', authenticate, rbacMiddleware('viewer') as any, getOrganizationDetails as any);
+router.get('/organizations/:tenantId/analytics', authenticate, rbacMiddleware('viewer') as any, getOrganizationAnalytics as any);
 router.patch('/organizations/:tenantId', authenticate, rbacMiddleware('admin', 'manage_tenant') as any, updateOrganization as any);
 router.delete('/organizations/:tenantId', authenticate, rbacMiddleware('owner') as any, deleteOrganization as any);
 

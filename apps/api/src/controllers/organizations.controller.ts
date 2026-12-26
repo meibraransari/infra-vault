@@ -660,6 +660,420 @@ export async function updateTenantSettings(req: Request, res: Response): Promise
   }
 }
 
+/** GET /api/v1/organizations/:tenantId/analytics */
+export async function getOrganizationAnalytics(req: Request, res: Response): Promise<void> {
+  const { tenantId } = req.params;
+  const authCtx = getAuthContext(req);
+  const tenantCheck = tenantIdSchema.safeParse(tenantId);
+
+  if (!tenantCheck.success) {
+    res.status(400).json({ error: 'Invalid organization ID' });
+    return;
+  }
+  if (authCtx.tenantId && authCtx.tenantId !== tenantCheck.data) {
+    res.status(403).json({ error: 'Cross-organization access blocked' });
+    return;
+  }
+
+  const rawProjectId = typeof req.query.projectId === 'string' && req.query.projectId.trim() ? req.query.projectId.trim() : undefined;
+  let scopedProjectId: string | undefined;
+  if (rawProjectId) {
+    const pCheck = uuidSchema.safeParse(rawProjectId);
+    if (!pCheck.success) {
+      res.status(400).json({ error: 'Invalid projectId filter' });
+      return;
+    }
+    scopedProjectId = pCheck.data;
+  }
+
+  try {
+    const tid = tenantCheck.data;
+    const now = new Date();
+    const soon48h = new Date(now.getTime() + 48 * 3600 * 1000);
+    const ago24h = new Date(now.getTime() - 24 * 3600 * 1000);
+    const start14d = new Date(now);
+    start14d.setUTCHours(0, 0, 0, 0);
+    start14d.setUTCDate(start14d.getUTCDate() - 13);
+
+    const projectFilter = scopedProjectId ? { projectId: scopedProjectId } : {};
+
+    const [
+      callerOrgs,
+      projects,
+      secrets,
+      totalSecretVersions,
+      environments,
+      folders,
+      grantedCredShares,
+      grantedFolderShares,
+      externalLinks,
+      receivedCredCount,
+      receivedFolderCount,
+      memberships,
+      customRolesCount,
+      projectMembersCount,
+      accessRequests,
+      passports,
+      webhooks,
+      recentAudits,
+      totalAuditCount,
+    ] = await Promise.all([
+      authCtx.actorType === 'USER' && authCtx.actorId
+        ? prisma.userTenant.findMany({
+            where: { userId: authCtx.actorId },
+            include: {
+              tenant: {
+                include: {
+                  _count: {
+                    select: {
+                      projects: true,
+                      memberships: true,
+                      secrets: { where: { isDeleted: false } },
+                      credentialShares: { where: { revokedAt: null } },
+                    },
+                  },
+                },
+              },
+              customRole: { select: { name: true } },
+            },
+            orderBy: { createdAt: 'asc' },
+          })
+        : Promise.resolve([]),
+      prisma.project.findMany({
+        where: { tenantId: tid },
+        include: {
+          _count: {
+            select: {
+              secrets: { where: { isDeleted: false } },
+              vaultEnvironments: true,
+              vaultFolders: true,
+              memberships: true,
+              credentialShares: { where: { revokedAt: null } },
+              folderShares: { where: { revokedAt: null } },
+            },
+          },
+        },
+        orderBy: { createdAt: 'asc' },
+      }),
+      prisma.secret.findMany({
+        where: { tenantId: tid, isDeleted: false, ...projectFilter },
+        select: {
+          id: true,
+          environment: true,
+          credentialType: true,
+          folderPath: true,
+          version: true,
+          projectId: true,
+          createdAt: true,
+          updatedAt: true,
+        },
+      }),
+      prisma.secretVersion.count({
+        where: {
+          secret: { tenantId: tid, isDeleted: false, ...projectFilter },
+        },
+      }),
+      prisma.vaultEnvironment.findMany({
+        where: { tenantId: tid, ...projectFilter },
+        select: { id: true, slug: true, name: true, icon: true, color: true, isProtected: true },
+      }),
+      prisma.vaultFolder.findMany({
+        where: { tenantId: tid, ...projectFilter },
+        select: { id: true, envSlug: true, path: true, createdAt: true },
+      }),
+      prisma.credentialShare.findMany({
+        where: { tenantId: tid, ...projectFilter },
+        select: { id: true, permission: true, expiresAt: true, revokedAt: true, lastAccessedAt: true, createdAt: true },
+      }),
+      prisma.folderShare.findMany({
+        where: { tenantId: tid, ...projectFilter },
+        select: { id: true, permission: true, expiresAt: true, revokedAt: true, createdAt: true },
+      }),
+      prisma.externalShareLink.findMany({
+        where: { tenantId: tid, ...projectFilter },
+        select: { id: true, maxViews: true, viewCount: true, expiresAt: true, revokedAt: true, createdAt: true },
+      }),
+      authCtx.actorType === 'USER' && authCtx.actorId
+        ? prisma.credentialShare.count({
+            where: { sharedWithUserId: authCtx.actorId, revokedAt: null, expiresAt: { gt: now } },
+          })
+        : Promise.resolve(0),
+      authCtx.actorType === 'USER' && authCtx.actorId
+        ? prisma.folderShare.count({
+            where: { sharedWithUserId: authCtx.actorId, revokedAt: null, expiresAt: { gt: now } },
+          })
+        : Promise.resolve(0),
+      prisma.userTenant.findMany({
+        where: { tenantId: tid },
+        select: {
+          role: true,
+          customRoleId: true,
+          customRole: { select: { name: true } },
+          createdAt: true,
+        },
+      }),
+      prisma.customRole.count({ where: { tenantId: tid } }),
+      prisma.projectMember.count({
+        where: scopedProjectId ? { projectId: scopedProjectId } : { project: { tenantId: tid } },
+      }),
+      prisma.accessRequest.findMany({
+        where: { tenantId: tid, ...projectFilter },
+        select: { id: true, status: true, requestedRole: true, durationHours: true, createdAt: true },
+      }),
+      prisma.machineIdentity.findMany({
+        where: { tenantId: tid, ...(scopedProjectId ? { OR: [{ projectId: scopedProjectId }, { projectId: null }] } : {}) },
+        select: { id: true, name: true, isActive: true, allowedIps: true, scopes: true, lastUsedAt: true, createdAt: true },
+      }),
+      prisma.webhookEndpoint.findMany({
+        where: { tenantId: tid },
+        select: { id: true, name: true, channelType: true, isActive: true, lastStatus: true, lastError: true, lastTriggeredAt: true, events: true },
+      }),
+      prisma.auditLog.findMany({
+        where: {
+          tenantId: tid,
+          ...(scopedProjectId ? { projectId: scopedProjectId } : {}),
+          createdAt: { gte: start14d },
+        },
+        select: { action: true, actorType: true, resourceType: true, createdAt: true },
+        orderBy: { createdAt: 'asc' },
+      }),
+      prisma.auditLog.count({
+        where: { tenantId: tid, ...(scopedProjectId ? { projectId: scopedProjectId } : {}) },
+      }),
+    ]);
+
+    // ─── Secret distributions ───────────────────────────────────────────────
+    const envCountMap = new Map<string, number>();
+    const typeCountMap = new Map<string, number>();
+    const protectedEnvSlugs = new Set(environments.filter(e => e.isProtected).map(e => e.slug));
+    let protectedEnvSecrets = 0;
+    let multiVersionSecrets = 0;
+
+    for (const s of secrets) {
+      envCountMap.set(s.environment, (envCountMap.get(s.environment) || 0) + 1);
+      typeCountMap.set(s.credentialType, (typeCountMap.get(s.credentialType) || 0) + 1);
+      if (protectedEnvSlugs.has(s.environment) || s.environment === 'production' || s.environment === 'prod') {
+        protectedEnvSecrets += 1;
+      }
+      if (s.version > 1) multiVersionSecrets += 1;
+    }
+
+    const folderPerEnvMap = new Map<string, number>();
+    for (const f of folders) {
+      folderPerEnvMap.set(f.envSlug, (folderPerEnvMap.get(f.envSlug) || 0) + 1);
+    }
+
+    // ─── Shares breakdown ───────────────────────────────────────────────────
+    let activeCredShares = 0;
+    let expiringSoonShares = 0;
+    let revokedShares = 0;
+    let expiredShares = 0;
+    let readShares = 0;
+    let writeShares = 0;
+    for (const sh of grantedCredShares) {
+      if (sh.permission === 'WRITE') writeShares += 1;
+      else readShares += 1;
+      if (sh.revokedAt) {
+        revokedShares += 1;
+      } else if (sh.expiresAt <= now) {
+        expiredShares += 1;
+      } else {
+        activeCredShares += 1;
+        if (sh.expiresAt <= soon48h) expiringSoonShares += 1;
+      }
+    }
+
+    const activeFolderShares = grantedFolderShares.filter(s => !s.revokedAt && s.expiresAt > now).length;
+    const activeExternalLinks = externalLinks.filter(l => !l.revokedAt && l.expiresAt > now && l.viewCount < l.maxViews).length;
+    const externalLinksTotalViews = externalLinks.reduce((acc, l) => acc + l.viewCount, 0);
+
+    // ─── RBAC & Access ──────────────────────────────────────────────────────
+    const roleCounts: Record<string, number> = {};
+    for (const m of memberships) {
+      const key = m.customRole?.name || m.role;
+      roleCounts[key] = (roleCounts[key] || 0) + 1;
+    }
+
+    const jitPending = accessRequests.filter(r => r.status === 'PENDING').length;
+    const jitApproved = accessRequests.filter(r => r.status === 'APPROVED').length;
+    const jitDenied = accessRequests.filter(r => r.status === 'DENIED').length;
+
+    const activePassports = passports.filter(p => p.isActive).length;
+    const ipBoundPassports = passports.filter(p => p.isActive && Array.isArray(p.allowedIps) && p.allowedIps.length > 0).length;
+
+    // ─── Webhooks & Alerts ──────────────────────────────────────────────────
+    const activeWebhooks = webhooks.filter(w => w.isActive).length;
+    const healthyWebhooks = webhooks.filter(w => w.isActive && w.lastStatus !== null && w.lastStatus >= 200 && w.lastStatus < 300).length;
+    const failingWebhooks = webhooks.filter(w => w.isActive && ((w.lastStatus !== null && w.lastStatus >= 400) || Boolean(w.lastError))).length;
+    const webhookChannelCounts: Record<string, number> = { SLACK: 0, GOOGLE_CHAT: 0, CUSTOM: 0 };
+    for (const w of webhooks) {
+      const ch = w.channelType || 'CUSTOM';
+      webhookChannelCounts[ch] = (webhookChannelCounts[ch] || 0) + 1;
+    }
+
+    // ─── 14-day Audit & Activity Trends ─────────────────────────────────────
+    const dayBuckets = new Map<
+      string,
+      { date: string; label: string; auditTotal: number; writes: number; reads: number; shares: number; securityAlerts: number }
+    >();
+    const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    for (let i = 0; i < 14; i++) {
+      const d = new Date(start14d);
+      d.setUTCDate(start14d.getUTCDate() + i);
+      const iso = d.toISOString().slice(0, 10);
+      dayBuckets.set(iso, {
+        date: iso,
+        label: `${MONTH_NAMES[d.getUTCMonth()]} ${d.getUTCDate()}`,
+        auditTotal: 0,
+        writes: 0,
+        reads: 0,
+        shares: 0,
+        securityAlerts: 0,
+      });
+    }
+
+    const actionCounts = new Map<string, number>();
+    const actorTypeCounts: Record<string, number> = { USER: 0, MACHINE: 0, SYSTEM: 0 };
+    let audit24h = 0;
+    let securityAlerts24h = 0;
+    let machineAuth24h = 0;
+
+    const WRITE_ACTIONS = new Set(['CREATE', 'UPDATE', 'ROTATE', 'ROLLBACK', 'VERSION_ACTIVATE', 'BULK_IMPORT']);
+    const SHARE_ACTIONS = new Set(['SHARE_CREATE', 'SHARE_UPDATE', 'FOLDER_SHARE_CREATE', 'EXTERNAL_LINK_CREATE']);
+    const ALERT_ACTIONS = new Set(['LOGIN_FAILED', 'PASSPORT_IP_DENIED', 'DELETE', 'SYSTEM_SETTINGS_UPDATE', 'MEMBER_REMOVE']);
+
+    for (const ev of recentAudits) {
+      actionCounts.set(ev.action, (actionCounts.get(ev.action) || 0) + 1);
+      actorTypeCounts[ev.actorType] = (actorTypeCounts[ev.actorType] || 0) + 1;
+
+      const dayKey = ev.createdAt.toISOString().slice(0, 10);
+      const bucket = dayBuckets.get(dayKey);
+      if (bucket) {
+        bucket.auditTotal += 1;
+        if (WRITE_ACTIONS.has(ev.action)) bucket.writes += 1;
+        if (ev.action === 'ACCESS_VALUE' || ev.action === 'SHARE_ACCESS' || ev.action === 'EXTERNAL_LINK_ACCESS') bucket.reads += 1;
+        if (SHARE_ACTIONS.has(ev.action)) bucket.shares += 1;
+        if (ALERT_ACTIONS.has(ev.action)) bucket.securityAlerts += 1;
+      }
+
+      if (ev.createdAt >= ago24h) {
+        audit24h += 1;
+        if (ALERT_ACTIONS.has(ev.action)) securityAlerts24h += 1;
+        if (ev.actorType === 'MACHINE' || ev.action === 'PASSPORT_LOGIN') machineAuth24h += 1;
+      }
+    }
+
+    const portfolioOrgs = callerOrgs.map(m => ({
+      id: m.tenant.id,
+      name: m.tenant.name,
+      slug: m.tenant.slug,
+      icon: m.tenant.icon,
+      role: m.customRole?.name || m.role,
+      projectsCount: m.tenant._count.projects,
+      secretsCount: m.tenant._count.secrets,
+      membersCount: m.tenant._count.memberships,
+      sharesCount: m.tenant._count.credentialShares,
+    }));
+
+    res.json({
+      generatedAt: now.toISOString(),
+      scope: { tenantId: tid, projectId: scopedProjectId || null },
+      portfolio: {
+        totalOrganizations: portfolioOrgs.length,
+        totalProjects: portfolioOrgs.reduce((s, o) => s + o.projectsCount, 0),
+        totalSecrets: portfolioOrgs.reduce((s, o) => s + o.secretsCount, 0),
+        totalMemberships: portfolioOrgs.reduce((s, o) => s + o.membersCount, 0),
+        organizations: portfolioOrgs,
+      },
+      vault: {
+        projectsCount: projects.length,
+        secretsCount: secrets.length,
+        versionsCount: totalSecretVersions,
+        multiVersionSecretsCount: multiVersionSecrets,
+        environmentsCount: environments.length,
+        foldersCount: folders.length,
+        protectedEnvSecretsCount: protectedEnvSecrets,
+        byEnvironment: Array.from(envCountMap.entries())
+          .map(([slug, count]) => ({
+            slug,
+            count,
+            folders: folderPerEnvMap.get(slug) || 0,
+            isProtected: protectedEnvSlugs.has(slug) || slug === 'production' || slug === 'prod',
+          }))
+          .sort((a, b) => b.count - a.count),
+        byCredentialType: Array.from(typeCountMap.entries())
+          .map(([type, count]) => ({ type, count }))
+          .sort((a, b) => b.count - a.count),
+        byProject: projects.map(p => ({
+          id: p.id,
+          name: p.name,
+          slug: p.slug,
+          secretCount: p._count.secrets,
+          envCount: p._count.vaultEnvironments,
+          folderCount: p._count.vaultFolders,
+          memberCount: p._count.memberships,
+          shareCount: p._count.credentialShares + p._count.folderShares,
+          metadata: (p.metadata as Record<string, unknown> | null) || null,
+          updatedAt: p.updatedAt,
+        })),
+      },
+      shares: {
+        receivedCredCount,
+        receivedFolderCount,
+        grantedTotal: grantedCredShares.length,
+        grantedActive: activeCredShares,
+        expiringSoon48h: expiringSoonShares,
+        revoked: revokedShares,
+        expired: expiredShares,
+        folderSharesActive: activeFolderShares,
+        externalLinksActive: activeExternalLinks,
+        externalLinksTotal: externalLinks.length,
+        externalLinksTotalViews,
+        readVsWrite: { read: readShares, write: writeShares },
+      },
+      access: {
+        membersCount: memberships.length,
+        customRolesCount,
+        builtinRolesCount: 4,
+        projectMembersCount,
+        rolesBreakdown: Object.entries(roleCounts).map(([role, count]) => ({ role, count })),
+        jitPending,
+        jitApproved,
+        jitDenied,
+        jitTotal: accessRequests.length,
+        passportsTotal: passports.length,
+        passportsActive: activePassports,
+        passportsRevoked: passports.length - activePassports,
+        passportsIpBound: ipBoundPassports,
+      },
+      alerts: {
+        webhooksTotal: webhooks.length,
+        webhooksActive: activeWebhooks,
+        webhooksHealthy: healthyWebhooks,
+        webhooksFailing: failingWebhooks,
+        byChannel: Object.entries(webhookChannelCounts).map(([channel, count]) => ({ channel, count })),
+      },
+      audit: {
+        totalCount: totalAuditCount,
+        recent14dCount: recentAudits.length,
+        recent24hCount: audit24h,
+        securityAlerts24h,
+        machineAuth24h,
+        chainStatus: totalAuditCount > 0 ? 'present' : 'empty',
+        byAction: Array.from(actionCounts.entries())
+          .map(([action, count]) => ({ action, count }))
+          .sort((a, b) => b.count - a.count)
+          .slice(0, 12),
+        byActorType: Object.entries(actorTypeCounts).map(([actorType, count]) => ({ actorType, count })),
+        dailyTrends: Array.from(dayBuckets.values()),
+      },
+    });
+  } catch (err) {
+    logger.error('[Organizations:Analytics] Failed', { tenantId: tenantCheck.data, error: (err as Error).message });
+    res.status(500).json({ error: 'Failed to load organization analytics' });
+  }
+}
+
 /** GET /api/v1/tenants/:tenantId/secrets */
 export async function listTenantSecrets(req: Request, res: Response): Promise<void> {
   const { tenantId } = req.params;

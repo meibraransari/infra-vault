@@ -2,6 +2,8 @@
 
 import AppPageHeader from '@/components/AppPageHeader';
 import CloseButton from '@/components/CloseButton';
+import { AccessPageDashboard } from '@/components/dashboards/SecurityOpsDashboards';
+import { PageModeTabs, usePageModeTab } from '@/components/PageViewChrome';
 import SmoothMultiSelect, { type SmoothMultiSelectOption } from '@/components/SmoothMultiSelect';
 import SmoothSelect from '@/components/SmoothSelect';
 import UserAvatar from '@/components/UserAvatar';
@@ -31,6 +33,7 @@ export default function AccessManagementPage() {
   const { addToast } = useToast();
 
   const [tab, setTab] = useState<'org' | 'roles' | 'project' | 'jit' | 'passports'>('org');
+  const { mode: pageMode, setMode: setPageMode, observer: pageTabObserver } = usePageModeTab('workspace');
 
   // Organization members
   const [orgMembers, setOrgMembers] = useState<api.OrgMember[]>([]);
@@ -538,6 +541,26 @@ export default function AccessManagementPage() {
         icon={<IconShield size={20} />}
         description="Manage organization members, per-project roles, Just-In-Time access approvals, and machine identity passports."
       />
+
+      <PageModeTabs
+        mode={pageMode}
+        onChange={setPageMode}
+        observer={pageTabObserver}
+        primaryLabel="Access & Roles"
+        primaryIcon={<IconShield size={15} />}
+      />
+
+      {pageMode === 'dashboard' ? (
+        <AccessPageDashboard
+          accessToken={accessToken}
+          activeOrganization={activeOrganization}
+          orgMembers={orgMembers}
+          customRoles={customRoles}
+          accessRequests={accessRequests}
+          passports={passports}
+        />
+      ) : (
+        <>
 
       <div className="tab-strip" role="tablist" aria-label="Access sections">
         <button type="button" role="tab" aria-selected={tab === 'org'} className={`tab-pill ${tab === 'org' ? 'active' : ''}`} onClick={() => setTab('org')}>
@@ -1739,6 +1762,8 @@ export default function AccessManagementPage() {
             </form>
           </div>
         </div>
+      )}
+        </>
       )}
     </>
   );

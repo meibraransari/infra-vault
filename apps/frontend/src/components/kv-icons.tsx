@@ -355,6 +355,39 @@ export function IconBell({ size = 18, ...p }: IconProps) {
   );
 }
 
+export function IconGrid({ size = 15, ...p }: IconProps) {
+  return (
+    <svg {...baseProps(size)} {...p}>
+      <rect x="3" y="3" width="7" height="7" rx="1.5" />
+      <rect x="14" y="3" width="7" height="7" rx="1.5" />
+      <rect x="3" y="14" width="7" height="7" rx="1.5" />
+      <rect x="14" y="14" width="7" height="7" rx="1.5" />
+    </svg>
+  );
+}
+
+export function IconList({ size = 15, ...p }: IconProps) {
+  return (
+    <svg {...baseProps(size)} {...p}>
+      <line x1="8" x2="21" y1="6" y2="6" />
+      <line x1="8" x2="21" y1="12" y2="12" />
+      <line x1="8" x2="21" y1="18" y2="18" />
+      <line x1="3" x2="3.01" y1="6" y2="6" />
+      <line x1="3" x2="3.01" y1="12" y2="12" />
+      <line x1="3" x2="3.01" y1="18" y2="18" />
+    </svg>
+  );
+}
+
+export function IconUser({ size = 18, ...p }: IconProps) {
+  return (
+    <svg {...baseProps(size)} {...p}>
+      <path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2" />
+      <circle cx="12" cy="7" r="4" />
+    </svg>
+  );
+}
+
 export function IconGitHub({ size = 17, ...p }: IconProps) {
   return (
     <svg

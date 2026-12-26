@@ -2,7 +2,10 @@
 
 import AppPageHeader from '@/components/AppPageHeader';
 import CloseButton from '@/components/CloseButton';
+import { ManageOrgsPageDashboard } from '@/components/dashboards/VaultOrgDashboards';
+import { IconBuilding } from '@/components/kv-icons';
 import OrgAvatar from '@/components/OrgAvatar';
+import { PageModeTabs, usePageModeTab } from '@/components/PageViewChrome';
 import SmoothSelect from '@/components/SmoothSelect';
 import { useAuth } from '@/lib/auth-context';
 import { useToast } from '@/lib/toast-context';
@@ -25,6 +28,7 @@ export default function OrgsAndProjectsPage() {
   } = useAuth();
   const { addToast } = useToast();
   const router = useRouter();
+  const { mode: pageMode, setMode: setPageMode, observer: pageTabObserver } = usePageModeTab('workspace');
 
   // Create Organization state
   const [newOrgName, setNewOrgName] = useState('');
@@ -283,7 +287,26 @@ export default function OrgsAndProjectsPage() {
         description="View, rename, edit metadata, customize organization icons/images, and manage multi-project boundaries."
       />
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))', gap: 'var(--space-lg)' }}>
+      <PageModeTabs
+        mode={pageMode}
+        onChange={setPageMode}
+        observer={pageTabObserver}
+        primaryLabel="Manage Orgs"
+        primaryIcon={<IconBuilding size={15} />}
+      />
+
+      {pageMode === 'dashboard' ? (
+        <ManageOrgsPageDashboard
+          accessToken={accessToken}
+          organizations={organizations}
+          activeOrganization={activeOrganization}
+          onSelectOrg={orgId => {
+            void switchOrganization(orgId, null);
+            addToast('Organization selected');
+          }}
+        />
+      ) : (
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))', gap: 'var(--space-lg)' }}>
         {/* Organizations Panel */}
         <div className="card">
           <h3 style={{ fontSize: '1rem', marginBottom: 'var(--space-md)' }}>🏢 Organizations ({organizations.length})</h3>
@@ -467,6 +490,7 @@ export default function OrgsAndProjectsPage() {
           </div>
         </div>
       </div>
+      )}
 
       {/* Modal: View Organization Details */}
       {viewOrgDetail && (

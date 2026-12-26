@@ -2,6 +2,8 @@
 
 import AppPageHeader from '@/components/AppPageHeader';
 import CloseButton from '@/components/CloseButton';
+import { AlertsPageDashboard } from '@/components/dashboards/SecurityOpsDashboards';
+import { PageModeTabs, usePageModeTab, useViewMode, ViewModeToggle } from '@/components/PageViewChrome';
 import SmoothMultiSelect, { type SmoothMultiSelectOption } from '@/components/SmoothMultiSelect';
 import SmoothSelect from '@/components/SmoothSelect';
 import {
@@ -148,6 +150,8 @@ export default function AlertsPage() {
   const [webhooks, setWebhooks] = useState<api.WebhookItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [restricted, setRestricted] = useState(false);
+  const { mode: pageMode, setMode: setPageMode, observer: pageTabObserver } = usePageModeTab('workspace');
+  const [alertsViewMode, setAlertsViewMode] = useViewMode('infravault_view_alerts_list', 'row');
 
   // Create form
   const [name, setName] = useState('');
@@ -312,7 +316,21 @@ export default function AlertsPage() {
         }
       />
 
-      {restricted ? (
+      <PageModeTabs
+        mode={pageMode}
+        onChange={setPageMode}
+        observer={pageTabObserver}
+        primaryLabel="Alerts"
+        primaryIcon={<IconBell size={15} />}
+      />
+
+      {pageMode === 'dashboard' ? (
+        <AlertsPageDashboard
+          accessToken={accessToken}
+          activeOrganization={activeOrganization}
+          webhooks={webhooks}
+        />
+      ) : restricted ? (
         <div className="card" style={{ borderColor: 'var(--border-strong)' }}>
           <p style={{ margin: 0, fontSize: '0.86rem', color: 'var(--on-surface-variant)' }}>
             🔒 Managing Alert Channels requires an Organization <strong>OWNER</strong>, <strong>ADMIN</strong>, or the <code>manage_webhooks</code> custom role permission.
@@ -458,6 +476,7 @@ export default function AlertsPage() {
                   Configured Alert Channels ({webhooks.length})
                 </h3>
               </div>
+              <ViewModeToggle value={alertsViewMode} onChange={setAlertsViewMode} />
             </div>
 
             {loading ? (
@@ -467,6 +486,44 @@ export default function AlertsPage() {
             ) : webhooks.length === 0 ? (
               <div style={{ padding: 'var(--space-xl)', textAlign: 'center', color: 'var(--outline)', fontSize: '0.84rem' }}>
                 No alert channels configured yet. Add a Slack, Google Chat, or Custom webhook above to receive real-time alerts.
+              </div>
+            ) : alertsViewMode === 'card' ? (
+              <div className="entity-cards-grid" style={{ padding: 'var(--space-lg)' }}>
+                {webhooks.map(hook => (
+                  <div key={hook.id} className="surface-item" style={{ padding: '0.95rem', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                      <span style={{ fontWeight: 700, color: '#fff' }}>{hook.name}</span>
+                      <span className="badge badge-primary" style={{ fontSize: '0.68rem' }}>{getChannelBadge(hook.channelType)}</span>
+                    </div>
+                    <div style={{ fontFamily: 'var(--font-mono)', fontSize: '0.72rem', color: 'var(--outline)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {hook.url}
+                    </div>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.25rem' }}>
+                      {hook.events.slice(0, 4).map(ev => (
+                        <span key={ev} className="badge" style={{ fontFamily: 'var(--font-mono)', fontSize: '0.65rem' }}>{ev}</span>
+                      ))}
+                      {hook.events.length > 4 && <span className="badge" style={{ fontSize: '0.65rem', color: 'var(--primary)' }}>+{hook.events.length - 4}</span>}
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.73rem', marginTop: 'auto', paddingTop: 4 }}>
+                      <button
+                        type="button"
+                        className={`status-led ${hook.isActive ? 'active' : 'revoked'}`}
+                        style={{ cursor: 'pointer', background: 'transparent', border: 'none', padding: 0 }}
+                        onClick={() => void handleToggleActive(hook)}
+                      >
+                        {hook.isActive ? 'Active' : 'Paused'}
+                      </button>
+                      <span style={{ fontFamily: 'var(--font-mono)' }}>{hook.lastStatus ? `HTTP ${hook.lastStatus}` : 'Never pinged'}</span>
+                    </div>
+                    <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap', paddingTop: 4, borderTop: '1px solid var(--border-subtle)' }}>
+                      <button type="button" className="vault-scope-btn accent" disabled={pingingId === hook.id} onClick={() => void handlePing(hook)}>
+                        {pingingId === hook.id ? 'Testing…' : 'Test Alert'}
+                      </button>
+                      <button type="button" className="vault-scope-btn" onClick={() => openEditModal(hook)}>Edit</button>
+                      <button type="button" className="vault-scope-btn danger" onClick={() => void handleDelete(hook)}>Delete</button>
+                    </div>
+                  </div>
+                ))}
               </div>
             ) : (
               <div style={{ overflowX: 'auto' }}>

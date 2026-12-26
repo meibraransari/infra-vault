@@ -1,12 +1,15 @@
 'use client';
 
 import AppPageHeader from '@/components/AppPageHeader';
+import { BarChart, CHART_PALETTE, DonutPieChart, MiniSparkline, TrendAreaChart } from '@/components/Charts';
+import OrgAvatar from '@/components/OrgAvatar';
+import { useViewMode, ViewModeToggle } from '@/components/PageViewChrome';
 import SmoothSelect from '@/components/SmoothSelect';
 import { useAuth } from '@/lib/auth-context';
-import { useToast } from '@/lib/toast-context';
 import { getCredentialTypeDef } from '@/lib/credential-types';
+import { useToast } from '@/lib/toast-context';
 import * as api from '@/lib/api';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 
 export default function DashboardPage() {
@@ -21,14 +24,13 @@ export default function DashboardPage() {
   } = useAuth();
   const { addToast } = useToast();
 
-  const [summary, setSummary] = useState<api.VaultSummary | null>(null);
-  const [orgSecretsCount, setOrgSecretsCount] = useState(0);
+  const [viewMode, setViewMode] = useViewMode('infravault_view_main_dashboard', 'card');
+  const [analytics, setAnalytics] = useState<api.OrganizationAnalyticsResponse | null>(null);
   const [receivedShares, setReceivedShares] = useState<api.ReceivedShareItem[]>([]);
   const [grantedShares, setGrantedShares] = useState<api.CredentialShareItem[]>([]);
-  const [passports, setPassports] = useState<api.MachineIdentity[]>([]);
   const [auditEvents, setAuditEvents] = useState<api.AuditEntry[]>([]);
-  const [chainStatus, setChainStatus] = useState<'present' | 'empty'>('empty');
-  const [apiStatus, setApiStatus] = useState('checking…');
+  const [webhooks, setWebhooks] = useState<api.WebhookItem[]>([]);
+  const [apiStatus, setApiStatus] = useState<'checking' | 'online' | 'offline'>('checking');
   const [apiVersion, setApiVersion] = useState('');
   const [redisStatus, setRedisStatus] = useState('');
 
@@ -46,43 +48,19 @@ export default function DashboardPage() {
   useEffect(() => {
     if (!accessToken || !activeOrganization?.id) return;
 
+    api
+      .getOrganizationAnalytics(accessToken, activeOrganization.id, activeProject?.id)
+      .then(setAnalytics)
+      .catch(() => setAnalytics(null));
+
     api.listReceivedShares(accessToken).then(r => setReceivedShares(r.data || [])).catch(() => setReceivedShares([]));
     api.listGrantedShares(accessToken, activeProject?.id).then(r => setGrantedShares(r.data || [])).catch(() => setGrantedShares([]));
-    api.listPassports(accessToken, activeOrganization.id).then(r => setPassports(r.data || [])).catch(() => setPassports([]));
-    api.listOrgSecrets(accessToken, activeOrganization.id).then(r => setOrgSecretsCount((r.secrets || []).length)).catch(() => setOrgSecretsCount(0));
-
     api
-      .listOrgAudit(accessToken, activeOrganization.id, 12, {
-        projectId: activeProject?.id,
-      })
-      .then(r => {
-        setAuditEvents(r.data || []);
-        setChainStatus(r.chainStatus || 'empty');
-      })
-      .catch(() => {
-        setAuditEvents([]);
-        setChainStatus('empty');
-      });
-
-    if (activeProject?.id) {
-      api.getVaultSummary(accessToken, activeProject.id).then(setSummary).catch(() => setSummary(null));
-    } else {
-      setSummary(null);
-    }
+      .listOrgAudit(accessToken, activeOrganization.id, 12, { projectId: activeProject?.id })
+      .then(r => setAuditEvents(r.data || []))
+      .catch(() => setAuditEvents([]));
+    api.listWebhooks(accessToken, activeOrganization.id).then(r => setWebhooks(r.data || [])).catch(() => setWebhooks([]));
   }, [accessToken, activeOrganization?.id, activeProject?.id]);
-
-  const activeGrantedShares = grantedShares.filter(
-    s => !s.revokedAt && new Date(s.expiresAt).getTime() > Date.now(),
-  );
-  const expiringSoonShares = activeGrantedShares.filter(s => {
-    const diff = new Date(s.expiresAt).getTime() - Date.now();
-    return diff > 0 && diff <= 48 * 3600 * 1000;
-  });
-
-  const activeIdentities = passports.filter(p => p.isActive).length;
-  const totalEnvs = summary ? summary.environments.length : 0;
-  const envEntries = summary ? Object.entries(summary.envCounts) : [];
-  const maxEnvCount = envEntries.reduce((m, [, c]) => Math.max(m, c), 1);
 
   async function handleOrgSelect(orgId: string) {
     if (!orgId || orgId === activeOrganization?.id) return;
@@ -94,17 +72,156 @@ export default function DashboardPage() {
     }
   }
 
+  const categoryPieData = useMemo(() => {
+    if (!analytics?.vault.byCredentialType.length) return [];
+    const catMap = new Map<string, number>();
+    for (const item of analytics.vault.byCredentialType) {
+      const def = getCredentialTypeDef(item.type);
+      const label = def.category.charAt(0).toUpperCase() + def.category.slice(1);
+      catMap.set(label, (catMap.get(label) || 0) + item.count);
+    }
+    return Array.from(catMap.entries()).map(([label, value], i) => ({
+      label,
+      value,
+      color: CHART_PALETTE[i % CHART_PALETTE.length],
+    }));
+  }, [analytics]);
+
+  const envBarData = useMemo(() => {
+    return (analytics?.vault.byEnvironment || []).map((e, i) => ({
+      label: `${e.isProtected ? '🛡️ ' : '🌿 '}${e.slug}`,
+      value: e.count,
+      hint: `${e.count} credentials · ${e.folders} folders`,
+      color: e.isProtected ? '#f59e0b' : CHART_PALETTE[i % CHART_PALETTE.length],
+    }));
+  }, [analytics]);
+
+  const actionBarData = useMemo(() => {
+    return (analytics?.audit.byAction || []).slice(0, 7).map((a, i) => ({
+      label: a.action,
+      value: a.count,
+      color: CHART_PALETTE[i % CHART_PALETTE.length],
+    }));
+  }, [analytics]);
+
+  const webhookChannelPieData = useMemo(() => {
+    const labelMap: Record<string, string> = {
+      SLACK: 'Slack',
+      GOOGLE_CHAT: 'Google Chat',
+      CUSTOM: 'Custom / SIEM',
+    };
+    return (analytics?.alerts.byChannel || []).map((c, i) => ({
+      label: labelMap[c.channel] || c.channel,
+      value: c.count,
+      color: CHART_PALETTE[i % CHART_PALETTE.length],
+    }));
+  }, [analytics]);
+
+  const dailyLabels = useMemo(
+    () => (analytics?.audit.dailyTrends || []).map(d => d.label),
+    [analytics],
+  );
+
+  const auditTrendSeries = useMemo(() => {
+    const rows = analytics?.audit.dailyTrends || [];
+    return [
+      { key: 'auditTotal', label: 'All Events', color: '#2dd4bf', values: rows.map(r => r.auditTotal) },
+      { key: 'writes', label: 'Writes & Rotations', color: '#38bdf8', values: rows.map(r => r.writes) },
+      { key: 'reads', label: 'Decrypted Reads', color: '#a78bfa', values: rows.map(r => r.reads) },
+      { key: 'shares', label: 'Shares Granted', color: '#f59e0b', values: rows.map(r => r.shares) },
+      { key: 'alerts', label: 'Security Alerts', color: '#fb7185', values: rows.map(r => r.securityAlerts) },
+    ];
+  }, [analytics]);
+
+  const activeGrantedShares = grantedShares.filter(
+    s => !s.revokedAt && new Date(s.expiresAt).getTime() > Date.now(),
+  );
+
+  const moduleHighlights = useMemo(() => {
+    const v = analytics?.vault;
+    const s = analytics?.shares;
+    const a = analytics?.access;
+    const al = analytics?.alerts;
+    const au = analytics?.audit;
+    return [
+      {
+        title: '🧭 Org & Project Workspace',
+        href: '/workspace',
+        dashHref: '/workspace?tab=dashboard',
+        primaryStat: `${analytics?.portfolio.totalOrganizations ?? organizations.length} Orgs · ${analytics?.portfolio.totalProjects ?? projects.length} Projects`,
+        secondaryStat: `Active: ${activeOrganization?.name || '—'}${activeProject ? ` › ${activeProject.name}` : ''}`,
+        badge: 'Portfolio',
+      },
+      {
+        title: '🔐 Vault Explorer & Versioning',
+        href: '/vault',
+        dashHref: '/vault?tab=dashboard',
+        primaryStat: `${v?.secretsCount ?? 0} Keys · ${v?.versionsCount ?? 0} Versions`,
+        secondaryStat: `${v?.environmentsCount ?? 0} envs · ${v?.foldersCount ?? 0} folders · ${v?.protectedEnvSecretsCount ?? 0} prod keys`,
+        badge: 'AES-256-GCM',
+      },
+      {
+        title: '🔗 Micro-Shares & External Drops',
+        href: '/shares',
+        dashHref: '/shares?tab=dashboard',
+        primaryStat: `${(s?.grantedActive ?? 0) + (s?.folderSharesActive ?? 0)} Granted · ${s?.receivedCredCount ?? receivedShares.length} Received`,
+        secondaryStat: `${s?.expiringSoon48h ?? 0} expiring <48h · ${s?.externalLinksActive ?? 0} burn links`,
+        badge: 'Time-Bound',
+      },
+      {
+        title: '🏢 Multi-Org Administration',
+        href: '/projects',
+        dashHref: '/projects?tab=dashboard',
+        primaryStat: `${v?.projectsCount ?? projects.length} Org Projects`,
+        secondaryStat: `${analytics?.portfolio.totalSecrets ?? 0} total secrets across portfolio`,
+        badge: activeOrganization?.role || 'RBAC',
+      },
+      {
+        title: '🛡️ Access, Roles, JIT & Passports',
+        href: '/access',
+        dashHref: '/access?tab=dashboard',
+        primaryStat: `${a?.membersCount ?? 0} Members · ${a?.customRolesCount ?? 0} Custom Roles`,
+        secondaryStat: `${a?.jitPending ?? 0} JIT pending · ${a?.passportsActive ?? 0} passports (${a?.passportsIpBound ?? 0} IP-bound)`,
+        badge: 'Zero-Trust',
+      },
+      {
+        title: '📜 Security Audit Trail',
+        href: '/audit',
+        dashHref: '/audit?tab=dashboard',
+        primaryStat: `${au?.totalCount ?? 0} Total Events (${au?.recent24hCount ?? 0} / 24h)`,
+        secondaryStat: `Chain: ${au?.chainStatus === 'present' ? 'HMAC Active' : 'Ready'} · ${au?.securityAlerts24h ?? 0} alerts (24h)`,
+        badge: 'HMAC-SHA256',
+      },
+      {
+        title: '🔔 Security Alert Channels',
+        href: '/alerts',
+        dashHref: '/alerts?tab=dashboard',
+        primaryStat: `${al?.webhooksActive ?? 0} / ${al?.webhooksTotal ?? webhooks.length} Channels Active`,
+        secondaryStat: `${al?.webhooksHealthy ?? 0} healthy 2xx · ${al?.webhooksFailing ?? 0} failing`,
+        badge: 'Slack / Chat / SIEM',
+      },
+      {
+        title: '💻 Runtime CLI & Machine API',
+        href: '/runtime-cli',
+        dashHref: '/runtime-cli?tab=dashboard',
+        primaryStat: `${a?.passportsActive ?? 0} Active Identities`,
+        secondaryStat: `${au?.machineAuth24h ?? 0} machine calls (24h) · Memory-only injection`,
+        badge: 'iv-run.sh',
+      },
+    ];
+  }, [analytics, organizations.length, projects.length, activeOrganization, activeProject, receivedShares.length, webhooks.length]);
+
   return (
     <>
       <AppPageHeader
         kicker={`${activeOrganization?.name || 'Organization'}${activeProject ? ` › ${activeProject.name}` : ''}`}
-        title="📊 Operations Dashboard"
-        description="Executive view of organizations, project credentials, micro-shared access, machine identities, and HMAC audit integrity."
+        title="📊 Enterprise Security & Operations Dashboard"
+        description="Unified telemetry across organizations, encrypted vault secrets, micro-shares, RBAC, JIT approvals, machine passports, alerts, and HMAC audit trails."
         actions={
-          <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
+            <ViewModeToggle value={viewMode} onChange={setViewMode} />
             <Link href="/vault" className="btn btn-primary">🔐 Open Vault</Link>
-            <Link href="/shares" className="btn btn-ghost">🔗 Shared With Me ({receivedShares.length})</Link>
-            <Link href="/projects" className="btn btn-ghost">🏢 Manage Orgs</Link>
+            <Link href="/shares" className="btn btn-ghost">🔗 Shares ({receivedShares.length})</Link>
           </div>
         }
       />
@@ -114,8 +231,8 @@ export default function DashboardPage() {
         className="card"
         style={{
           marginBottom: 'var(--space-lg)',
-          padding: 'var(--space-lg)',
-          background: 'linear-gradient(135deg, rgba(13, 148, 136, 0.08), rgba(22, 30, 44, 0.96))',
+          padding: 'var(--space-md) var(--space-lg)',
+          background: 'linear-gradient(135deg, rgba(13, 148, 136, 0.09), rgba(22, 30, 44, 0.96))',
           borderColor: activeProject ? 'var(--border-subtle)' : 'rgba(45, 212, 191, 0.38)',
         }}
       >
@@ -134,16 +251,16 @@ export default function DashboardPage() {
               />
             </div>
             <div style={{ minWidth: 240, flex: '1 1 240px' }}>
-              <label className="form-label" htmlFor="dash-proj-select">2. Active Project</label>
+              <label className="form-label" htmlFor="dash-proj-select">2. Scope Filter (Project or Whole Org)</label>
               <SmoothSelect
                 id="dash-proj-select"
                 value={activeProject?.id || ''}
                 onChange={val => {
                   selectProject(val || null);
-                  if (val) addToast('Project selected');
+                  addToast(val ? 'Dashboard scoped to selected project' : 'Showing organization-wide analytics');
                 }}
                 options={[
-                  { value: '', label: `Select a project in ${activeOrganization?.name || 'organization'}…` },
+                  { value: '', label: `🌐 All Projects in ${activeOrganization?.name || 'Organization'} (${projects.length})` },
                   ...projects.map(p => ({
                     value: p.id,
                     label: `📁 ${p.name}`,
@@ -155,136 +272,325 @@ export default function DashboardPage() {
           </div>
 
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-            <Link href="/workspace" className="btn btn-ghost">🧭 Full Picker</Link>
-            {activeProject && (
-              <Link href="/vault" className="btn btn-primary">Manage Secrets →</Link>
-            )}
+            <Link href="/workspace" className="btn btn-ghost">🧭 Org & Project</Link>
+            <Link href="/alerts" className="btn btn-ghost">🔔 Alerts ({webhooks.length})</Link>
           </div>
         </div>
       </div>
 
-      {/* KPI Cards */}
-      <div className="stats-grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(195px, 1fr))' }}>
+      {/* KPI Row */}
+      <div className="stats-grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(195px, 1fr))', marginBottom: 'var(--space-lg)' }}>
         <div className="stat-card">
-          <div className="stat-label">🏢 Organizations</div>
-          <div className="stat-value">{organizations.length}</div>
-          <div className="stat-delta neutral">{projects.length} project(s) in org</div>
-        </div>
-        <div className="stat-card">
-          <div className="stat-label">🔐 Credentials</div>
-          <div className="stat-value">{activeProject ? (summary?.totalCredentials ?? 0) : orgSecretsCount}</div>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div className="stat-label">🏢 Portfolio Footprint</div>
+            <MiniSparkline values={auditTrendSeries[0]?.values || []} color="#2dd4bf" />
+          </div>
+          <div className="stat-value">{analytics?.portfolio.totalOrganizations ?? organizations.length} / {analytics?.portfolio.totalProjects ?? projects.length}</div>
           <div className="stat-delta neutral">
-            {activeProject ? `${totalEnvs} envs in ${activeProject.name}` : `Across ${activeOrganization?.name || 'org'}`}
+            Orgs / Projects · {analytics?.portfolio.totalSecrets ?? 0} total keys
           </div>
         </div>
+
         <div className="stat-card">
-          <div className="stat-label">🔗 Micro-Shares</div>
-          <div className="stat-value">{receivedShares.length}</div>
-          <div className="stat-delta neutral">
-            {activeGrantedShares.length} granted · {expiringSoonShares.length} expiring &lt;48h
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div className="stat-label">🔐 Encrypted Secrets</div>
+            <MiniSparkline values={auditTrendSeries[1]?.values || []} color="#38bdf8" />
+          </div>
+          <div className="stat-value">{analytics?.vault.secretsCount ?? 0}</div>
+          <div className="stat-delta positive">
+            {analytics?.vault.versionsCount ?? 0} versions · {analytics?.vault.foldersCount ?? 0} folders
           </div>
         </div>
+
         <div className="stat-card">
-          <div className="stat-label">🤖 Machine Passports</div>
-          <div className="stat-value">{activeIdentities}</div>
-          <div className="stat-delta neutral">{passports.length} total identities</div>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div className="stat-label">🔗 Shares &amp; Links</div>
+            <MiniSparkline values={auditTrendSeries[3]?.values || []} color="#f59e0b" />
+          </div>
+          <div className="stat-value">{(analytics?.shares.grantedActive ?? 0) + (analytics?.shares.receivedCredCount ?? receivedShares.length)}</div>
+          <div className="stat-delta neutral">
+            {analytics?.shares.expiringSoon48h ?? 0} expiring &lt;48h · {analytics?.shares.externalLinksActive ?? 0} burn links
+          </div>
         </div>
+
         <div className="stat-card">
-          <div className="stat-label">🛡️ Security &amp; Health</div>
-          <div className="stat-value" style={{ fontSize: '1rem', marginTop: 4 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div className="stat-label">🛡️ RBAC &amp; Passports</div>
+          </div>
+          <div className="stat-value">{analytics?.access.membersCount ?? 0}</div>
+          <div className="stat-delta neutral">
+            {analytics?.access.passportsActive ?? 0} passports ({analytics?.access.passportsIpBound ?? 0} IP-bound) · {analytics?.access.jitPending ?? 0} JIT pending
+          </div>
+        </div>
+
+        <div className="stat-card">
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div className="stat-label">🔔 Alerts &amp; Health</div>
+          </div>
+          <div className="stat-value" style={{ fontSize: '1.05rem', marginTop: 4 }}>
             <span className={`status-led ${apiStatus === 'online' ? 'active' : 'error'}`}>
-              {apiStatus === 'online' ? `API v${apiVersion} · Redis ${redisStatus}` : 'API Offline'}
+              {apiStatus === 'online' ? `v${apiVersion} · Redis ${redisStatus}` : 'API Offline'}
             </span>
           </div>
           <div className="stat-delta positive" style={{ marginTop: 8 }}>
-            {chainStatus === 'present' ? '✓ HMAC Audit Chain Active' : 'Audit Chain Ready'}
+            {analytics?.alerts.webhooksActive ?? 0} active alerts · {analytics?.audit.chainStatus === 'present' ? '✓ HMAC Chain' : 'Chain Ready'}
           </div>
         </div>
       </div>
 
-      {/* Main Analytics & Activity Grid */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(310px, 1fr))', gap: 'var(--space-lg)', marginBottom: 'var(--space-lg)' }}>
-        {/* Environment Breakdown */}
-        <div className="card">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 'var(--space-md)' }}>
-            <h3 style={{ fontSize: '1rem', margin: 0 }}>🌿 Credentials by Environment</h3>
-            <Link href="/vault" className="btn btn-ghost" style={{ padding: '4px 10px', fontSize: '0.74rem' }}>Vault →</Link>
+      {/* 14-Day Multi-Series Trend Chart */}
+      <div style={{ marginBottom: 'var(--space-lg)' }}>
+        <TrendAreaChart
+          title="📈 14-Day Vault, Access & Security Activity Trend"
+          subtitle="Click legend pills to toggle metrics. Tracks secret mutations, decrypted reads, shares, and security alerts."
+          labels={dailyLabels}
+          series={auditTrendSeries}
+          height={235}
+        />
+      </div>
+
+      {/* Pie / Donut & Bar Charts Grid */}
+      <div className="charts-grid-3">
+        <DonutPieChart
+          title="🧩 Credential Mix by Category"
+          subtitle="Across 35 supported cloud, DB, DevOps & app types"
+          data={categoryPieData}
+          centerLabel="Keys"
+          variant="donut"
+        />
+
+        <BarChart
+          title="🌿 Credentials per Environment"
+          subtitle="Distribution across lifecycle tiers"
+          data={envBarData}
+          orientation="horizontal"
+          emptyMessage="Create secrets in any environment to view lifecycle breakdown."
+        />
+
+        <DonutPieChart
+          title="🔔 Alert Channels & Routing"
+          subtitle="Slack, Google Chat & Custom/SIEM coverage"
+          data={webhookChannelPieData}
+          centerLabel="Channels"
+          variant="pie"
+          emptyMessage="No alert webhooks configured for this organization yet."
+        />
+      </div>
+
+      <div className="charts-grid-2">
+        <BarChart
+          title="📜 Top Audit Actions (14 Days)"
+          subtitle="Most frequent operator and machine activities"
+          data={actionBarData}
+          orientation="vertical"
+          emptyMessage="No audit actions recorded in the last 14 days."
+        />
+
+        <DonutPieChart
+          title="🤖 Audit Actors & Share Permissions"
+          subtitle="Human vs Machine vs System event origin"
+          data={(analytics?.audit.byActorType || []).map((a, i) => ({
+            label: a.actorType,
+            value: a.count,
+            color: CHART_PALETTE[i % CHART_PALETTE.length],
+          }))}
+          centerLabel="14d Events"
+          variant="donut"
+        />
+      </div>
+
+      {/* Cross-Page Control Plane Overview (Card View vs Row View) */}
+      <div className="card" style={{ marginBottom: 'var(--space-lg)' }}>
+        <div className="section-header" style={{ marginBottom: 'var(--space-md)' }}>
+          <div>
+            <h3 style={{ fontSize: '1.05rem', margin: 0 }}>🧭 Control Plane Sections Overview</h3>
+            <p style={{ fontSize: '0.78rem', color: 'var(--outline)', margin: 0, marginTop: 2 }}>
+              Live status across every feature area. Jump straight to a workspace or open its dedicated analytics dashboard tab.
+            </p>
           </div>
-          {!activeProject ? (
-            <p style={{ color: 'var(--outline)', fontSize: '0.85rem' }}>
-              Select a project above to inspect environment distribution (Development, Quality, Staging, Production).
-            </p>
-          ) : envEntries.length === 0 ? (
-            <p style={{ color: 'var(--outline)', fontSize: '0.85rem' }}>
-              No credentials stored in {activeProject.name} yet.
-            </p>
-          ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-              {envEntries.map(([env, count]) => {
-                const pct = Math.round((count / maxEnvCount) * 100);
-                return (
-                  <div key={env}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', marginBottom: 4 }}>
-                      <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 600 }}>🌿 {env}</span>
-                      <span style={{ fontFamily: 'var(--font-mono)', color: 'var(--primary)' }}>{count}</span>
-                    </div>
-                    <div style={{ height: 7, borderRadius: 999, background: 'var(--surface-container-lowest)', overflow: 'hidden' }}>
-                      <div style={{ width: `${pct}%`, height: '100%', background: 'linear-gradient(90deg, var(--primary-container), var(--primary))' }} />
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
+          <ViewModeToggle value={viewMode} onChange={setViewMode} />
         </div>
 
-        {/* Credential Types Mix */}
-        <div className="card">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 'var(--space-md)' }}>
-            <h3 style={{ fontSize: '1rem', margin: 0 }}>🧩 Infrastructure Credential Mix</h3>
-            <Link href="/vault" className="btn btn-ghost" style={{ padding: '4px 10px', fontSize: '0.74rem' }}>Add →</Link>
+        {viewMode === 'card' ? (
+          <div className="entity-cards-grid">
+            {moduleHighlights.map(mod => (
+              <div key={mod.href} className="surface-item" style={{ padding: '0.95rem', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem' }}>
+                  <span style={{ fontWeight: 700, fontSize: '0.88rem', color: '#fff' }}>{mod.title}</span>
+                  <span className="badge badge-primary">{mod.badge}</span>
+                </div>
+                <div style={{ fontSize: '0.95rem', fontWeight: 700, color: 'var(--primary)', fontFamily: 'var(--font-mono)' }}>
+                  {mod.primaryStat}
+                </div>
+                <div style={{ fontSize: '0.76rem', color: 'var(--on-surface-variant)' }}>{mod.secondaryStat}</div>
+                <div style={{ display: 'flex', gap: '0.4rem', marginTop: 'auto', paddingTop: 6 }}>
+                  <Link href={mod.dashHref} className="btn btn-ghost" style={{ flex: 1, padding: '0.32rem 0.6rem', fontSize: '0.74rem' }}>
+                    📊 Dashboard
+                  </Link>
+                  <Link href={mod.href} className="btn btn-primary" style={{ flex: 1, padding: '0.32rem 0.6rem', fontSize: '0.74rem' }}>
+                    Open →
+                  </Link>
+                </div>
+              </div>
+            ))}
           </div>
-          {summary && Object.keys(summary.typeCounts).length > 0 ? (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
-              {Object.entries(summary.typeCounts).map(([typeId, count]) => {
-                const def = getCredentialTypeDef(typeId);
-                return (
-                  <div key={typeId} style={{ display: 'flex', justifyContent: 'space-between', padding: '0.4rem 0', borderBottom: '1px solid var(--border-subtle)' }}>
-                    <span style={{ fontSize: '0.84rem' }}>{def.emoji} {def.label}</span>
-                    <span style={{ fontFamily: 'var(--font-mono)', color: 'var(--primary)', fontWeight: 600 }}>{count}</span>
-                  </div>
-                );
-              })}
-            </div>
-          ) : (
-            <p style={{ color: 'var(--outline)', fontSize: '0.85rem' }}>
-              Supports AWS, GCP, Azure, PostgreSQL, MySQL, Redis, Grafana, Kubernetes, SSH, TLS, API keys &amp; Env Vars.
+        ) : (
+          <div style={{ overflowX: 'auto' }}>
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Module</th>
+                  <th>Live Telemetry</th>
+                  <th>Breakdown</th>
+                  <th>Tag</th>
+                  <th style={{ textAlign: 'right' }}>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {moduleHighlights.map(mod => (
+                  <tr key={mod.href} style={{ cursor: 'default' }}>
+                    <td style={{ fontWeight: 600, color: '#fff' }}>{mod.title}</td>
+                    <td style={{ fontFamily: 'var(--font-mono)', color: 'var(--primary)', fontWeight: 600 }}>{mod.primaryStat}</td>
+                    <td style={{ color: 'var(--on-surface-variant)', fontSize: '0.78rem' }}>{mod.secondaryStat}</td>
+                    <td><span className="badge badge-primary">{mod.badge}</span></td>
+                    <td style={{ textAlign: 'right' }}>
+                      <div style={{ display: 'inline-flex', gap: '0.4rem' }}>
+                        <Link href={mod.dashHref} className="btn btn-ghost" style={{ padding: '0.28rem 0.58rem', fontSize: '0.73rem' }}>
+                          📊 Dashboard
+                        </Link>
+                        <Link href={mod.href} className="btn btn-primary" style={{ padding: '0.28rem 0.58rem', fontSize: '0.73rem' }}>
+                          Open →
+                        </Link>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* Organization Portfolio & Active Projects */}
+      <div className="card" style={{ marginBottom: 'var(--space-lg)' }}>
+        <div className="section-header" style={{ marginBottom: 'var(--space-md)' }}>
+          <div>
+            <h3 style={{ fontSize: '1.05rem', margin: 0 }}>🏢 Organizations &amp; Projects Matrix</h3>
+            <p style={{ fontSize: '0.78rem', color: 'var(--outline)', margin: 0, marginTop: 2 }}>
+              All projects inside {activeOrganization?.name || 'your active organization'} ({analytics?.vault.byProject.length ?? projects.length} projects).
             </p>
-          )}
+          </div>
+          <Link href="/projects?tab=dashboard" className="btn btn-ghost" style={{ padding: '0.32rem 0.7rem', fontSize: '0.75rem' }}>
+            📊 Org Dashboard →
+          </Link>
         </div>
 
-        {/* Micro-Share Watch */}
+        {viewMode === 'card' ? (
+          <div className="entity-cards-grid">
+            {(analytics?.vault.byProject || []).map(p => (
+              <div
+                key={p.id}
+                className="surface-item"
+                style={{
+                  padding: '0.9rem',
+                  borderColor: activeProject?.id === p.id ? 'rgba(45, 212, 191, 0.48)' : undefined,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '0.45rem',
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.4rem' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', minWidth: 0 }}>
+                    <OrgAvatar name={activeOrganization?.name} icon={activeOrganization?.icon} size={22} />
+                    <span style={{ fontWeight: 700, color: '#fff', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      📁 {p.name}
+                    </span>
+                  </div>
+                  <span className="badge badge-primary">{String(p.metadata?.criticality || 'STANDARD')}</span>
+                </div>
+                <div style={{ display: 'flex', gap: '0.75rem', fontSize: '0.75rem', fontFamily: 'var(--font-mono)', color: 'var(--on-surface-variant)' }}>
+                  <span>🔑 {p.secretCount}</span>
+                  <span>🌿 {p.envCount}</span>
+                  <span>📂 {p.folderCount}</span>
+                  <span>🔗 {p.shareCount}</span>
+                </div>
+                <div style={{ display: 'flex', gap: '0.4rem', marginTop: 4 }}>
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    style={{ flex: 1, padding: '0.28rem 0.5rem', fontSize: '0.73rem' }}
+                    onClick={() => {
+                      selectProject(p.id);
+                      addToast(`Scoped to ${p.name}`);
+                    }}
+                  >
+                    Filter Scope
+                  </button>
+                  <Link
+                    href="/vault"
+                    onClick={() => selectProject(p.id)}
+                    className="btn btn-primary"
+                    style={{ flex: 1, padding: '0.28rem 0.5rem', fontSize: '0.73rem' }}
+                  >
+                    Vault →
+                  </Link>
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div style={{ overflowX: 'auto' }}>
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Project</th>
+                  <th>Criticality</th>
+                  <th>Region</th>
+                  <th>Credentials</th>
+                  <th>Envs / Folders</th>
+                  <th>Shares</th>
+                  <th style={{ textAlign: 'right' }}>Open</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(analytics?.vault.byProject || []).map(p => (
+                  <tr key={p.id} style={{ cursor: 'default' }}>
+                    <td style={{ fontWeight: 600, color: '#fff' }}>📁 {p.name}</td>
+                    <td><span className="badge badge-primary">{String(p.metadata?.criticality || 'STANDARD')}</span></td>
+                    <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.75rem' }}>{String(p.metadata?.region || 'global')}</td>
+                    <td style={{ fontFamily: 'var(--font-mono)', color: 'var(--primary)', fontWeight: 700 }}>{p.secretCount}</td>
+                    <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.76rem' }}>{p.envCount} / {p.folderCount}</td>
+                    <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.76rem' }}>{p.shareCount}</td>
+                    <td style={{ textAlign: 'right' }}>
+                      <Link href="/vault" onClick={() => selectProject(p.id)} className="btn btn-ghost" style={{ padding: '0.25rem 0.55rem', fontSize: '0.73rem' }}>
+                        Open Vault →
+                      </Link>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* Bottom: Micro-Shares Watch & Recent Audit Stream */}
+      <div className="charts-grid-2">
         <div className="card">
-          <div className="section-header">
-            <div className="section-header-title">
-              <h3 style={{ fontSize: '1rem', margin: 0 }}>Micro-Shared Credentials</h3>
-            </div>
-            <Link href="/shares" className="vault-scope-btn accent" style={{ textDecoration: 'none' }}>
-              Open Shares →
+          <div className="section-header" style={{ marginBottom: 'var(--space-md)' }}>
+            <h3 style={{ fontSize: '1rem', margin: 0 }}>🔗 Active Micro-Shares Watch</h3>
+            <Link href="/shares?tab=dashboard" className="btn btn-ghost" style={{ padding: '0.28rem 0.65rem', fontSize: '0.74rem' }}>
+              📊 Shares Dashboard →
             </Link>
           </div>
           {receivedShares.length === 0 && activeGrantedShares.length === 0 ? (
-            <div className="empty-state" style={{ padding: 'var(--space-lg)' }}>
-              <p style={{ color: 'var(--outline)', fontSize: '0.84rem', margin: 0 }}>
-                No active micro-shares. Share any single credential with exact expiry from Vault Explorer.
-              </p>
-            </div>
+            <div className="chart-empty">No active micro-shares in this scope.</div>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
               {receivedShares.slice(0, 3).map(s => (
-                <div key={s.shareId} className="surface-item" style={{ padding: '0.55rem 0.75rem', fontSize: '0.78rem' }}>
-                  <div style={{ fontWeight: 600, color: '#fff', display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <span>{s.credential.name}</span>
+                <div key={s.shareId} className="surface-item" style={{ padding: '0.58rem 0.78rem', fontSize: '0.78rem' }}>
+                  <div style={{ fontWeight: 600, color: '#fff', display: 'flex', justifyContent: 'space-between', gap: 6 }}>
+                    <span>📥 {s.credential.name}</span>
                     <span className="badge badge-primary">{s.permission}</span>
                   </div>
                   <div style={{ color: 'var(--outline)', fontSize: '0.72rem', marginTop: 2 }}>
@@ -293,9 +599,10 @@ export default function DashboardPage() {
                 </div>
               ))}
               {activeGrantedShares.slice(0, 3).map(s => (
-                <div key={s.id} className="surface-item" style={{ padding: '0.55rem 0.75rem', fontSize: '0.78rem' }}>
-                  <div style={{ fontWeight: 600 }}>
-                    {s.secret?.name} → {s.sharedWithUser.email}
+                <div key={s.id} className="surface-item" style={{ padding: '0.58rem 0.78rem', fontSize: '0.78rem' }}>
+                  <div style={{ fontWeight: 600, color: '#fff', display: 'flex', justifyContent: 'space-between', gap: 6 }}>
+                    <span>📤 {s.secret?.name} → {s.sharedWithUser.email}</span>
+                    <span className="badge badge-primary">{s.permission}</span>
                   </div>
                   <div style={{ color: 'var(--tertiary)', fontSize: '0.71rem', marginTop: 2 }}>
                     Expires: {new Date(s.expiresAt).toLocaleString()}
@@ -305,55 +612,61 @@ export default function DashboardPage() {
             </div>
           )}
         </div>
-      </div>
 
-      {/* Live Audit Stream */}
-      <div className="card">
-        <div className="section-header">
-          <div>
-            <h3 style={{ fontSize: '1rem', margin: 0 }}>Recent Audit Activity</h3>
-            <p style={{ fontSize: '0.78rem', color: 'var(--outline)', margin: 0, marginTop: 2 }}>
-              Every read, write, rotation, share, login, and role update in {activeOrganization?.name || 'your organization'}.
-            </p>
+        <div className="card">
+          <div className="section-header" style={{ marginBottom: 'var(--space-md)' }}>
+            <h3 style={{ fontSize: '1rem', margin: 0 }}>📜 Live Audit Activity</h3>
+            <Link href="/audit?tab=dashboard" className="btn btn-ghost" style={{ padding: '0.28rem 0.65rem', fontSize: '0.74rem' }}>
+              📊 Audit Dashboard →
+            </Link>
           </div>
-          <Link href="/audit" className="vault-scope-btn" style={{ textDecoration: 'none' }}>
-            View All Audit Logs →
-          </Link>
-        </div>
-        {auditEvents.length === 0 ? (
-          <div className="empty-state" style={{ padding: 'var(--space-lg)' }}>
-            <p style={{ color: 'var(--outline)', fontSize: '0.84rem', margin: 0 }}>No audit events recorded yet.</p>
-          </div>
-        ) : (
-          <div style={{ overflowX: 'auto' }}>
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>Time</th>
-                  <th>Actor</th>
-                  <th>Action</th>
-                  <th>Resource</th>
-                  <th>Project</th>
-                </tr>
-              </thead>
-              <tbody>
-                {auditEvents.slice(0, 8).map(ev => (
-                  <tr key={ev.id}>
-                    <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.74rem', color: 'var(--outline)' }}>
-                      {new Date(ev.createdAt).toLocaleString()}
-                    </td>
-                    <td style={{ fontSize: '0.78rem' }}>{ev.actorEmail || ev.actorType}</td>
-                    <td><span className="badge badge-primary">{ev.action}</span></td>
-                    <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.76rem' }}>{ev.resourceId}</td>
-                    <td style={{ fontSize: '0.76rem', color: 'var(--on-surface-variant)' }}>
-                      {ev.project?.name || 'Org-wide'}
-                    </td>
+          {auditEvents.length === 0 ? (
+            <div className="chart-empty">No recent audit activity recorded yet.</div>
+          ) : viewMode === 'card' ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
+              {auditEvents.slice(0, 6).map(ev => (
+                <div key={ev.id} className="surface-item" style={{ padding: '0.52rem 0.75rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem' }}>
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <span className="badge badge-primary">{ev.action}</span>
+                      <span style={{ fontSize: '0.76rem', color: '#fff', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {ev.actorEmail || ev.actorType}
+                      </span>
+                    </div>
+                    <div style={{ fontSize: '0.7rem', color: 'var(--outline)', marginTop: 2, fontFamily: 'var(--font-mono)' }}>
+                      {ev.project?.name || 'Org-wide'} · {new Date(ev.createdAt).toLocaleString()}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div style={{ overflowX: 'auto' }}>
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Time</th>
+                    <th>Actor</th>
+                    <th>Action</th>
+                    <th>Project</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
+                </thead>
+                <tbody>
+                  {auditEvents.slice(0, 6).map(ev => (
+                    <tr key={ev.id} style={{ cursor: 'default' }}>
+                      <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.72rem', color: 'var(--outline)' }}>
+                        {new Date(ev.createdAt).toLocaleTimeString()}
+                      </td>
+                      <td style={{ fontSize: '0.76rem' }}>{ev.actorEmail || ev.actorType}</td>
+                      <td><span className="badge badge-primary">{ev.action}</span></td>
+                      <td style={{ fontSize: '0.75rem' }}>{ev.project?.name || 'Org-wide'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
       </div>
     </>
   );

@@ -1617,6 +1617,111 @@ export async function cleanAllData(
   });
 }
 
+export interface OrganizationAnalyticsResponse {
+  generatedAt: string;
+  scope: { tenantId: string; projectId: string | null };
+  portfolio: {
+    totalOrganizations: number;
+    totalProjects: number;
+    totalSecrets: number;
+    totalMemberships: number;
+    organizations: Array<{
+      id: string;
+      name: string;
+      slug: string;
+      icon?: string;
+      role: string;
+      projectsCount: number;
+      secretsCount: number;
+      membersCount: number;
+      sharesCount: number;
+    }>;
+  };
+  vault: {
+    projectsCount: number;
+    secretsCount: number;
+    versionsCount: number;
+    multiVersionSecretsCount: number;
+    environmentsCount: number;
+    foldersCount: number;
+    protectedEnvSecretsCount: number;
+    byEnvironment: Array<{ slug: string; count: number; folders: number; isProtected: boolean }>;
+    byCredentialType: Array<{ type: string; count: number }>;
+    byProject: Array<{
+      id: string;
+      name: string;
+      slug: string;
+      secretCount: number;
+      envCount: number;
+      folderCount: number;
+      memberCount: number;
+      shareCount: number;
+      metadata?: Record<string, unknown> | null;
+      updatedAt: string;
+    }>;
+  };
+  shares: {
+    receivedCredCount: number;
+    receivedFolderCount: number;
+    grantedTotal: number;
+    grantedActive: number;
+    expiringSoon48h: number;
+    revoked: number;
+    expired: number;
+    folderSharesActive: number;
+    externalLinksActive: number;
+    externalLinksTotal: number;
+    externalLinksTotalViews: number;
+    readVsWrite: { read: number; write: number };
+  };
+  access: {
+    membersCount: number;
+    customRolesCount: number;
+    builtinRolesCount: number;
+    projectMembersCount: number;
+    rolesBreakdown: Array<{ role: string; count: number }>;
+    jitPending: number;
+    jitApproved: number;
+    jitDenied: number;
+    jitTotal: number;
+    passportsTotal: number;
+    passportsActive: number;
+    passportsRevoked: number;
+    passportsIpBound: number;
+  };
+  alerts: {
+    webhooksTotal: number;
+    webhooksActive: number;
+    webhooksHealthy: number;
+    webhooksFailing: number;
+    byChannel: Array<{ channel: string; count: number }>;
+  };
+  audit: {
+    totalCount: number;
+    recent14dCount: number;
+    recent24hCount: number;
+    securityAlerts24h: number;
+    machineAuth24h: number;
+    chainStatus: 'present' | 'empty';
+    byAction: Array<{ action: string; count: number }>;
+    byActorType: Array<{ actorType: string; count: number }>;
+    dailyTrends: Array<{
+      date: string;
+      label: string;
+      auditTotal: number;
+      writes: number;
+      reads: number;
+      shares: number;
+      securityAlerts: number;
+    }>;
+  };
+}
+
+export async function getOrganizationAnalytics(token: string, orgId: string, projectId?: string) {
+  const qs = projectId ? `?projectId=${encodeURIComponent(projectId)}` : '';
+  return apiFetch<OrganizationAnalyticsResponse>(`/api/v1/organizations/${orgId}/analytics${qs}`, { token });
+}
+
 export async function healthCheck() {
   return apiFetch<{ status: string; version: string; timestamp?: string; service?: string; redis?: string; swaggerEnabled?: boolean }>('/health');
 }

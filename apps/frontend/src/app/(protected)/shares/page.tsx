@@ -2,6 +2,9 @@
 
 import AppPageHeader from '@/components/AppPageHeader';
 import CloseButton from '@/components/CloseButton';
+import { SharesPageDashboard } from '@/components/dashboards/VaultOrgDashboards';
+import { IconLink } from '@/components/kv-icons';
+import { PageModeTabs, usePageModeTab, useViewMode, ViewModeToggle } from '@/components/PageViewChrome';
 import { useAuth } from '@/lib/auth-context';
 import { useToast } from '@/lib/toast-context';
 import { getCredentialTypeDef } from '@/lib/credential-types';
@@ -24,6 +27,8 @@ export default function SharesPage() {
   const { addToast } = useToast();
 
   const [tab, setTab] = useState<'received' | 'folders' | 'granted'>('received');
+  const { mode: pageMode, setMode: setPageMode, observer: pageTabObserver } = usePageModeTab('workspace');
+  const [sharesViewMode, setSharesViewMode] = useViewMode('infravault_view_shares_list', 'row');
   const [received, setReceived] = useState<api.ReceivedShareItem[]>([]);
   const [receivedFolders, setReceivedFolders] = useState<api.ReceivedFolderShareItem[]>([]);
   const [granted, setGranted] = useState<api.CredentialShareItem[]>([]);
@@ -153,7 +158,28 @@ export default function SharesPage() {
         kicker="Micro-Level Access"
         title="🔗 Shared Credentials & Folders"
         description="Granular, time-bound credential and folder sharing across organizations and projects. Recipients see only the specific shared item."
+        actions={<ViewModeToggle value={sharesViewMode} onChange={setSharesViewMode} />}
       />
+
+      <PageModeTabs
+        mode={pageMode}
+        onChange={setPageMode}
+        observer={pageTabObserver}
+        primaryLabel="Shared With Me"
+        primaryIcon={<IconLink size={15} />}
+      />
+
+      {pageMode === 'dashboard' ? (
+        <SharesPageDashboard
+          accessToken={accessToken}
+          activeOrganization={activeOrganization}
+          received={received}
+          receivedFolders={receivedFolders}
+          granted={granted}
+          grantedFolders={grantedFolders}
+        />
+      ) : (
+        <>
 
       <div style={{ display: 'flex', gap: '0.5rem', marginBottom: 'var(--space-lg)', flexWrap: 'wrap' }}>
         <button
@@ -192,6 +218,34 @@ export default function SharesPage() {
               <p style={{ fontSize: '0.82rem', color: 'var(--outline)', marginTop: 4 }}>
                 When another administrator shares a specific credential with your account, it appears here with its exact path and expiry.
               </p>
+            </div>
+          ) : sharesViewMode === 'card' ? (
+            <div className="entity-cards-grid" style={{ padding: 'var(--space-lg)' }}>
+              {received.map(item => {
+                const typeDef = getCredentialTypeDef(item.credential.credentialType);
+                return (
+                  <div key={item.shareId} className="surface-item" style={{ padding: '0.9rem', display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                      <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 700, color: '#fff', fontSize: '0.84rem' }}>
+                        🔗 {item.credential.name}
+                      </span>
+                      <span className="badge badge-primary">{item.permission}</span>
+                    </div>
+                    <div style={{ fontSize: '0.73rem', color: 'var(--on-surface-variant)' }}>
+                      {typeDef.emoji} {typeDef.shortLabel} · By {item.sharedBy.email}
+                    </div>
+                    <div style={{ fontFamily: 'var(--font-mono)', fontSize: '0.72rem', color: 'var(--primary)' }}>
+                      🏢 {item.organization.name} › 📁 {item.project?.name || 'Default'} › 🌿 {item.credential.environment}
+                    </div>
+                    <div style={{ fontSize: '0.72rem', color: 'var(--tertiary)', fontWeight: 600 }}>
+                      ⏳ {formatTimeRemaining(item.expiresAt)}
+                    </div>
+                    <button type="button" className="btn btn-primary" style={{ marginTop: 'auto', padding: '0.32rem 0.65rem', fontSize: '0.76rem' }} onClick={() => handleReveal(item.shareId)}>
+                      👁️ Access Credential
+                    </button>
+                  </div>
+                );
+              })}
             </div>
           ) : (
             <div style={{ overflowX: 'auto' }}>
@@ -507,6 +561,8 @@ export default function SharesPage() {
             </div>
           </div>
         </div>
+      )}
+        </>
       )}
     </>
   );

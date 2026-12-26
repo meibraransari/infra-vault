@@ -2,6 +2,8 @@
 
 import AppPageHeader from '@/components/AppPageHeader';
 import CalendarPicker from '@/components/CalendarPicker';
+import { AuditPageDashboard } from '@/components/dashboards/SecurityOpsDashboards';
+import { PageModeTabs, usePageModeTab } from '@/components/PageViewChrome';
 import SmoothSelect from '@/components/SmoothSelect';
 import {
   IconChevronRight,
@@ -81,6 +83,7 @@ const ACTION_OPTIONS = [
 export default function AuditPage() {
   const { accessToken, activeOrganization, projects } = useAuth();
   const { addToast } = useToast();
+  const { mode: pageMode, setMode: setPageMode, observer: pageTabObserver } = usePageModeTab('workspace');
   const [logs, setLogs] = useState<api.AuditEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [chainStatus, setChainStatus] = useState<'present' | 'empty'>('empty');
@@ -194,6 +197,24 @@ export default function AuditPage() {
           </div>
         }
       />
+
+      <PageModeTabs
+        mode={pageMode}
+        onChange={setPageMode}
+        observer={pageTabObserver}
+        primaryLabel="Audit Logs"
+        primaryIcon={<IconScroll size={15} />}
+      />
+
+      {pageMode === 'dashboard' ? (
+        <AuditPageDashboard
+          accessToken={accessToken}
+          activeOrganization={activeOrganization}
+          logs={logs}
+          chainStatus={chainStatus}
+        />
+      ) : (
+        <>
 
       {verifyResult && (
         <div
@@ -596,6 +617,8 @@ export default function AuditPage() {
           </div>
         )}
       </div>
+        </>
+      )}
     </>
   );
 }

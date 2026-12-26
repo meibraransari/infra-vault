@@ -9,6 +9,7 @@ import {
   createVaultCredential,
   deleteSecret,
   getProjectCredentialValueByName,
+  getProjectRuntimeBundle,
   listVaultCredentials,
   rotateSecret,
 } from '../controllers/secrets.controller';
@@ -90,6 +91,13 @@ router.get(
   authenticate,
   rateLimitMiddleware(60, '60s') as any,
   getProjectCredentialValueByName as any,
+);
+
+router.post(
+  '/:projectId/environments/:environment/runtime-bundle',
+  authenticate,
+  rateLimitMiddleware(30, '60s') as any,
+  getProjectRuntimeBundle as any,
 );
 
 router.put(

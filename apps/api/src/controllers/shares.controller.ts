@@ -127,6 +127,93 @@ export async function listGrantedShares(req: Request, res: Response): Promise<vo
   }
 }
 
+/** PATCH /api/v1/shares/:shareId — Extend expiry or change READ/WRITE permission */
+export async function updateCredentialShare(req: Request, res: Response): Promise<void> {
+  const authCtx = getAuthContext(req);
+  if (!authCtx.tenantId) {
+    res.status(403).json({ error: 'Forbidden' });
+    return;
+  }
+
+  const shareCheck = uuidSchema.safeParse(req.params.shareId);
+  if (!shareCheck.success) {
+    res.status(400).json({ error: 'Invalid shareId' });
+    return;
+  }
+
+  const rawPerm = req.body?.permission;
+  const permission =
+    rawPerm === 'READ' || rawPerm === 'WRITE' ? (rawPerm as 'READ' | 'WRITE') : undefined;
+  if (rawPerm !== undefined && !permission) {
+    res.status(400).json({ error: 'Permission must be READ or WRITE' });
+    return;
+  }
+
+  let expiresAt: Date | undefined;
+  if (req.body?.expiresAt !== undefined) {
+    const parsedDate = new Date(String(req.body.expiresAt));
+    if (Number.isNaN(parsedDate.getTime()) || parsedDate.getTime() <= Date.now()) {
+      res.status(400).json({ error: 'expiresAt must be a valid future ISO timestamp' });
+      return;
+    }
+    expiresAt = parsedDate;
+  }
+
+  const note =
+    req.body?.note !== undefined
+      ? typeof req.body.note === 'string'
+        ? req.body.note.trim() || null
+        : null
+      : undefined;
+
+  if (!permission && !expiresAt && note === undefined) {
+    res.status(400).json({ error: 'Provide permission, expiresAt, or note to update' });
+    return;
+  }
+
+  try {
+    const share = await shareService.updateShare(authCtx.tenantId, shareCheck.data, authCtx.actorId, {
+      permission,
+      expiresAt,
+      note,
+    });
+    res.json({ share });
+  } catch (err: any) {
+    if (err.message === 'Share not found') {
+      res.status(404).json({ error: err.message });
+      return;
+    }
+    if (err.message === 'Cannot update a revoked share') {
+      res.status(400).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to update share' });
+  }
+}
+
+/** GET /api/v1/shares/external/granted */
+export async function listGrantedExternalLinks(req: Request, res: Response): Promise<void> {
+  const authCtx = getAuthContext(req);
+  if (!authCtx.tenantId) {
+    res.status(403).json({ error: 'Forbidden' });
+    return;
+  }
+
+  const projectIdRaw = typeof req.query.projectId === 'string' ? req.query.projectId : undefined;
+  const projectCheck = projectIdRaw ? uuidSchema.safeParse(projectIdRaw) : null;
+  if (projectCheck && !projectCheck.success) {
+    res.status(400).json({ error: 'Invalid projectId filter' });
+    return;
+  }
+
+  try {
+    const links = await shareService.listGrantedExternalLinks(authCtx.tenantId, projectCheck?.data);
+    res.json({ data: links });
+  } catch {
+    res.status(500).json({ error: 'Failed to list external share links' });
+  }
+}
+
 /** DELETE /api/v1/shares/:shareId */
 export async function revokeCredentialShare(req: Request, res: Response): Promise<void> {
   const authCtx = getAuthContext(req);

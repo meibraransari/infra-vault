@@ -61,6 +61,7 @@ const ALERT_EVENT_OPTIONS: SmoothMultiSelectOption[] = [
   { value: 'SECRET_RESTORE', label: 'SECRET_RESTORE', description: 'Soft-deleted credential restored from Vault Trash', group: 'Vault Credentials' },
   { value: 'SECRET_PURGE', label: 'SECRET_PURGE', description: 'Soft-deleted credential permanently purged from Trash', group: 'Vault Credentials' },
   { value: 'ACCESS_VALUE', label: 'ACCESS_VALUE', description: 'Decrypted plaintext credential viewed/fetched', group: 'Vault Credentials' },
+  { value: 'RUNTIME_BUNDLE_FETCH', label: 'RUNTIME_BUNDLE_FETCH', description: 'Batch runtime secret bundle injected via iv-run.sh / API', group: 'Vault Credentials' },
   { value: 'BULK_IMPORT', label: 'BULK_IMPORT', description: '.env batch import executed', group: 'Vault Credentials' },
 
   { value: 'ENV_CREATE', label: 'ENV_CREATE', description: 'Environment created', group: 'Environments & Folders' },
@@ -81,6 +82,7 @@ const ALERT_EVENT_OPTIONS: SmoothMultiSelectOption[] = [
   { value: 'EXTERNAL_LINK_ACCESS', label: 'EXTERNAL_LINK_ACCESS', description: 'External burn-after-reading link opened', group: 'Sharing & External Drops' },
 
   { value: 'LOGIN', label: 'LOGIN', description: 'Operator signed in successfully', group: 'Auth, JIT & Passports' },
+  { value: 'LOGOUT', label: 'LOGOUT', description: 'Operator signed out and JWT session revoked', group: 'Auth, JIT & Passports' },
   { value: 'LOGIN_FAILED', label: 'LOGIN_FAILED', description: 'Failed login or OTP attempt', group: 'Auth, JIT & Passports' },
   { value: 'LOGIN_LOCKED', label: 'LOGIN_LOCKED', description: 'Account temporarily locked after repeated failed attempts', group: 'Auth, JIT & Passports' },
   { value: 'PASSPORT_LOGIN', label: 'PASSPORT_LOGIN', description: 'Machine Passport API login exchanged', group: 'Auth, JIT & Passports' },

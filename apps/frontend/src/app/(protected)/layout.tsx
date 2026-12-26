@@ -11,7 +11,7 @@ import CommandPalette from '@/components/CommandPalette';
 const SIDEBAR_STORAGE_KEY = 'infra_vault_sidebar_collapsed';
 
 export default function DashboardLayout({ children }: { children: React.ReactNode }) {
-  const { isAuthenticated, isLoading, user } = useAuth();
+  const { isAuthenticated, isLoading, user, idleWarningSeconds, staySignedIn, logout } = useAuth();
   const router = useRouter();
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -112,6 +112,25 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
         <div className="main-content-inner">{children}</div>
       </main>
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
+      {idleWarningSeconds !== null && (
+        <div className="modal-overlay" style={{ zIndex: 9900 }}>
+          <div className="modal" style={{ maxWidth: 420 }}>
+            <h3 style={{ marginTop: 0, marginBottom: '0.45rem' }}>⏳ Session Expiring Soon</h3>
+            <p style={{ fontSize: '0.84rem', color: 'var(--on-surface-variant)', marginBottom: 'var(--space-md)' }}>
+              You have been inactive. For security, Infra Vault will sign you out automatically in{' '}
+              <strong style={{ color: 'var(--tertiary)', fontFamily: 'var(--font-mono)' }}>{idleWarningSeconds}s</strong>.
+            </p>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
+              <button type="button" className="btn btn-ghost" onClick={logout}>
+                Sign Out Now
+              </button>
+              <button type="button" className="btn btn-primary" onClick={staySignedIn}>
+                Stay Signed In
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

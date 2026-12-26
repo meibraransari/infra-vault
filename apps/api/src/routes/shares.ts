@@ -5,6 +5,7 @@ import { rateLimitMiddleware } from '../middlewares/rate-limit';
 import {
   getFolderShareSecretValue,
   getReceivedShareValue,
+  listGrantedExternalLinks,
   listGrantedFolderShares,
   listGrantedShares,
   listReceivedFolderShares,
@@ -12,6 +13,7 @@ import {
   revokeCredentialShare,
   revokeExternalLink,
   revokeFolderShare,
+  updateCredentialShare,
   updateReceivedShareValue,
 } from '../controllers/shares.controller';
 
@@ -60,7 +62,9 @@ router.get(
 
 // Admin share management within active organization
 router.get('/granted', authenticate, rbacMiddleware('admin', 'share_secrets') as any, listGrantedShares as any);
+router.patch('/:shareId', authenticate, rbacMiddleware('admin', 'share_secrets') as any, updateCredentialShare as any);
 router.get('/folders/granted', authenticate, rbacMiddleware('admin', 'share_secrets') as any, listGrantedFolderShares as any);
+router.get('/external/granted', authenticate, rbacMiddleware('admin', 'share_secrets') as any, listGrantedExternalLinks as any);
 router.delete('/folders/:folderShareId', authenticate, rbacMiddleware('admin', 'share_secrets') as any, revokeFolderShare as any);
 router.delete('/external/:linkId', authenticate, rbacMiddleware('admin', 'share_secrets') as any, revokeExternalLink as any);
 router.delete('/:shareId', authenticate, rbacMiddleware('admin', 'share_secrets') as any, revokeCredentialShare as any);

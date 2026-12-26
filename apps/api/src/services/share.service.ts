@@ -177,6 +177,75 @@ export class ShareService {
     });
   }
 
+  async updateShare(
+    tenantId: string,
+    shareId: string,
+    actorId: string,
+    updates: { permission?: 'READ' | 'WRITE'; expiresAt?: Date; note?: string | null },
+  ) {
+    const existing = await prisma.credentialShare.findFirst({
+      where: { id: shareId, tenantId },
+      include: {
+        secret: { select: { id: true, name: true, environment: true, folderPath: true, isDeleted: true } },
+        sharedWithUser: { select: { id: true, email: true } },
+      },
+    });
+    if (!existing || existing.secret.isDeleted) {
+      throw new Error('Share not found');
+    }
+    if (existing.revokedAt) {
+      throw new Error('Cannot update a revoked share');
+    }
+
+    const updated = await prisma.credentialShare.update({
+      where: { id: existing.id },
+      data: {
+        ...(updates.permission ? { permission: updates.permission } : {}),
+        ...(updates.expiresAt ? { expiresAt: updates.expiresAt } : {}),
+        ...(updates.note !== undefined ? { note: updates.note } : {}),
+      },
+      select: {
+        id: true,
+        permission: true,
+        expiresAt: true,
+        revokedAt: true,
+        note: true,
+        lastAccessedAt: true,
+        createdAt: true,
+        project: { select: { id: true, name: true } },
+        secret: {
+          select: {
+            id: true,
+            name: true,
+            credentialType: true,
+            folderPath: true,
+            environment: true,
+          },
+        },
+        sharedWithUser: { select: { id: true, email: true } },
+        sharedByUser: { select: { id: true, email: true } },
+      },
+    });
+
+    await safeLogAuditEvent({
+      tenantId: existing.tenantId,
+      projectId: existing.projectId,
+      actorId,
+      actorType: 'USER',
+      action: 'SHARE_UPDATE',
+      resourceType: 'CREDENTIAL_SHARE',
+      resourceId: existing.id,
+      metadata: {
+        secretName: existing.secret.name,
+        sharedWithEmail: existing.sharedWithUser.email,
+        permission: updated.permission,
+        expiresAt: updated.expiresAt.toISOString(),
+      },
+    });
+
+    return updated;
+  }
+
   async revokeShare(tenantId: string, shareId: string, actorId: string) {
     const existing = await prisma.credentialShare.findFirst({
       where: { id: shareId, tenantId },
@@ -775,6 +844,52 @@ export class ShareService {
         createdAt: r.createdAt,
       })),
     );
+  }
+
+  async listGrantedExternalLinks(tenantId: string, projectId?: string) {
+    const rows = await prisma.externalShareLink.findMany({
+      where: {
+        tenantId,
+        ...(projectId ? { projectId } : {}),
+        secret: { isDeleted: false },
+      },
+      orderBy: { createdAt: 'desc' },
+      select: {
+        id: true,
+        maxViews: true,
+        viewCount: true,
+        expiresAt: true,
+        revokedAt: true,
+        note: true,
+        pinHash: true,
+        createdAt: true,
+        project: { select: { id: true, name: true } },
+        secret: {
+          select: {
+            id: true,
+            name: true,
+            credentialType: true,
+            folderPath: true,
+            environment: true,
+          },
+        },
+        createdByUser: { select: { id: true, email: true } },
+      },
+    });
+
+    return rows.map(r => ({
+      id: r.id,
+      maxViews: r.maxViews,
+      viewCount: r.viewCount,
+      expiresAt: r.expiresAt,
+      revokedAt: r.revokedAt,
+      note: r.note,
+      pinProtected: !!r.pinHash,
+      createdAt: r.createdAt,
+      project: r.project,
+      secret: r.secret,
+      createdBy: r.createdByUser,
+    }));
   }
 
   async revokeExternalShareLink(tenantId: string, linkId: string, actorId: string) {

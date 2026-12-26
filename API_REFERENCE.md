@@ -60,7 +60,8 @@ Every API response includes strict zero-trust headers:
 | `POST` | `/api/v1/auth/otp/send` | Public | 5 / 300s | Generates 6-digit login OTP. In `production`, sends **via SMTP mail only** (returns `400` if SMTP is unconfigured and never logs the code); in `development`, prints OTP in API logs (and emails if SMTP is configured) |
 | `POST` | `/api/v1/auth/login` | Public | 10 / 300s | Sign in via `{ email, password }` or `{ email, otp }` (accepts 6-digit OTP or recovery code); returns `accessToken`, `refreshToken`, `organizations`, `mustChangePassword` |
 | `POST` | `/api/v1/auth/passport-login` | Public *(via Passport token)* | 20 / 60s | Exchanges Machine Identity Passport (`body.token` or `X-Passport-Token`) for a short-lived `Bearer` JWT (`expiresIn`: `15m`–`24h`) scoped to the machine's org & environments |
-| `POST` | `/api/v1/auth/refresh` | Public | 20 / 300s | Exchanges `{ refreshToken }` for a fresh `accessToken` + `refreshToken` using live DB permissions |
+| `POST` | `/api/v1/auth/refresh` | Public | 20 / 300s | Rotates and exchanges `{ refreshToken }` (rejects revoked `jti` tokens) for fresh `accessToken` + `refreshToken` using live DB permissions |
+| `POST` | `/api/v1/auth/logout` | Bearer | — | Revokes active `accessToken` and optional `{ refreshToken }` in Redis `jti` blocklist and logs `LOGOUT` audit event |
 | `GET` | `/api/v1/auth/me` | Bearer | — | Returns authenticated user profile (`displayName`, `jobTitle`, `department`, `phone`, `timezone`, `bio`, `avatarIcon`, `avatarUrl`), organizations, visible projects, and live effective permissions |
 | `GET` | `/api/v1/auth/profile` | Bearer | — | Fetches full operator profile & avatar details plus remaining recovery codes count |
 | `PATCH` | `/api/v1/auth/profile` | Bearer | 20 / 60s | Updates `displayName`, `jobTitle`, `department`, `phone`, `timezone`, `bio`, `avatarIcon` (emoji), or `avatarUrl` (HTTPS or base64 image up to ~300KB); audit logged `USER_PROFILE_UPDATE` |
@@ -203,7 +204,9 @@ Every API response includes strict zero-trust headers:
 | `GET` | `/api/v1/shares/folders/received` | Bearer | Lists active folder shares granted to caller along with contained credential metadata |
 | `GET` | `/api/v1/shares/folders/received/:folderShareId/secrets/:secretId/value` | Bearer (60/60s) | Decrypts a credential inside a shared folder (audit logged `FOLDER_SHARE_ACCESS`) |
 | `GET` | `/api/v1/shares/granted` | Bearer (`ADMIN` / `share_secrets`) | Lists micro-shares granted in active organization |
+| `PATCH` | `/api/v1/shares/:shareId` | Bearer (`ADMIN` / `share_secrets`) | Updates active micro-share (`permission`, `expiresAt`, `note`) and logs `SHARE_UPDATE` |
 | `GET` | `/api/v1/shares/folders/granted` | Bearer (`ADMIN` / `share_secrets`) | Lists folder shares granted in active organization |
+| `GET` | `/api/v1/shares/external/granted` | Bearer (`ADMIN` / `share_secrets`) | Lists all organization external burn-after-reading links (`viewCount`, `maxViews`, `pinProtected`, `expiresAt`, `revokedAt`) |
 | `DELETE` | `/api/v1/shares/:shareId` | Bearer (`ADMIN` / `share_secrets`) | Revokes individual micro-share |
 | `DELETE` | `/api/v1/shares/folders/:folderShareId` | Bearer (`ADMIN` / `share_secrets`) | Revokes folder share |
 | `DELETE` | `/api/v1/shares/external/:linkId` | Bearer (`ADMIN` / `share_secrets`) | Revokes external burn-after-reading share link |
@@ -223,7 +226,7 @@ Every API response includes strict zero-trust headers:
 
 | Method | Path | Auth / Permission | Description |
 | :--- | :--- | :--- | :--- |
-| `GET` | `/api/v1/organizations/:tenantId/audit` | Bearer (`AUDITOR` / `read_audit`) | Queries audit logs (`?limit=150&projectId=&action=&actorType=&resourceType=&from=&to=`) with `hmacHash`, `metadata`, `actorEmail`, and `chainStatus` |
+| `GET` | `/api/v1/organizations/:tenantId/audit` | Bearer (`AUDITOR` / `read_audit`) | Queries paginated audit logs (`?page=1&limit=25&projectId=&action=&actorType=&resourceType=&from=&to=`) returning `data`, `pagination`, `hmacHash`, `actorEmail`, and `chainStatus` |
 | `GET` | `/api/v1/organizations/:tenantId/audit/verify` | Bearer (`AUDITOR` / `verify_audit`) | Recomputes canonical SHA-256 HMAC chain from genesis entry to validate zero tampering (`{ valid, totalChecked, brokenAtId?, verifiedAt }`) |
 | `GET` | `/api/v1/organizations/:tenantId/audit/export` | Bearer (`AUDITOR` / `verify_audit`) | Downloads filtered audit logs as `.csv` or `.json` (`?format=csv\|json`) |
 
@@ -269,6 +272,7 @@ Used by `scripts/iv-run.sh` and external apps via **either** `Authorization: Bea
 | :--- | :--- | :--- | :--- |
 | `GET` | `/api/v1/projects/:projectId/environments/:environment/secrets` | Bearer / Passport (`read` scope, 120/60s) | Lists credentials in target project & environment (optional `?folderPath=`) |
 | `GET` | `/api/v1/projects/:projectId/environments/:environment/secrets/:secretName/value` | Bearer / Passport (`read` scope, 60/60s) | Decrypts any credential (`value` + structured `payload`) in target project & environment (`?folderPath=&resolve=true`, `Cache-Control: no-store`) |
+| `POST` | `/api/v1/projects/:projectId/environments/:environment/runtime-bundle` | Bearer / Passport (`read` scope, 30/60s) | Atomically decrypts & resolves all environment credentials in RAM in a single request (`{ folderPath?, resolve? }`, used by `scripts/iv-run.sh`, logs `RUNTIME_BUNDLE_FETCH`) |
 | `GET` | `/api/v1/vault/:projectId/secrets/:secretId/value` | Bearer / Passport (`read` scope, 60/60s) | Decrypts any credential by exact `secretId` (supports all 35 types & `?resolve=true`) |
 | `POST` | `/api/v1/projects/:projectId/environments/:environment/secrets` | Bearer / Passport (`write` scope, 10/60s) | Creates credential in target project & environment |
 | `PUT` | `/api/v1/projects/:projectId/environments/:environment/secrets/:secretName/rotate` | Bearer (`ADMIN`, 30/60s) | Rotates secret DEK or value and increments active version |

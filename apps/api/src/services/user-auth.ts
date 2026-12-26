@@ -12,7 +12,7 @@
 import jwt from 'jsonwebtoken';
 import bcrypt from 'bcryptjs';
 import nodemailer from 'nodemailer';
-import { randomInt, randomBytes } from 'crypto';
+import { randomInt, randomBytes, randomUUID } from 'crypto';
 import prisma from '../lib/prisma';
 import { config } from '../config/env';
 import { getRedisClient } from '../config/redis';
@@ -148,6 +148,77 @@ export class AuthService {
   private otpStore: Map<string, { otp: string; expires: Date }> = new Map();
   private signupOtpStore: Map<string, { otp: string; expires: Date }> = new Map();
   private failedLoginStore: Map<string, { count: number; lockedUntil?: number }> = new Map();
+  private revokedJtiFallback: Map<string, number> = new Map();
+
+  async revokeJti(jti: string, expUnix?: number): Promise<void> {
+    if (!jti) return;
+    const nowSec = Math.floor(Date.now() / 1000);
+    const ttlSec = expUnix && expUnix > nowSec ? expUnix - nowSec : 7 * 24 * 3600;
+    this.revokedJtiFallback.set(jti, (nowSec + ttlSec) * 1000);
+
+    try {
+      const client = await getRedisClient();
+      if (client) {
+        await client.set(`auth:revoked:jti:${jti}`, '1', { EX: ttlSec });
+      }
+    } catch {
+      // in-memory fallback remains populated
+    }
+  }
+
+  async isJtiRevoked(jti?: string): Promise<boolean> {
+    if (!jti) return false;
+    const memExp = this.revokedJtiFallback.get(jti);
+    if (memExp) {
+      if (memExp > Date.now()) return true;
+      this.revokedJtiFallback.delete(jti);
+    }
+
+    try {
+      const client = await getRedisClient();
+      if (client) {
+        const hit = await client.get(`auth:revoked:jti:${jti}`);
+        if (hit) return true;
+      }
+    } catch {
+      // ignore
+    }
+    return false;
+  }
+
+  async logoutSession(params: {
+    accessToken?: string;
+    refreshToken?: string;
+    actorId: string;
+    tenantId?: string | null;
+  }): Promise<void> {
+    const tokens: Array<{ raw?: string; secret: string }> = [
+      { raw: params.accessToken, secret: this.jwtSecret },
+      { raw: params.refreshToken, secret: this.refreshSecret },
+    ];
+
+    for (const item of tokens) {
+      if (!item.raw) continue;
+      try {
+        const decoded = jwt.verify(item.raw, item.secret) as jwt.JwtPayload;
+        if (decoded?.jti) {
+          await this.revokeJti(String(decoded.jti), decoded.exp);
+        }
+      } catch {
+        // Ignore already-expired or malformed token during logout
+      }
+    }
+
+    await safeLogAuditEvent({
+      tenantId: params.tenantId || null,
+      actorId: params.actorId,
+      actorType: 'USER',
+      action: 'LOGOUT',
+      resourceType: 'AUTH',
+      resourceId: params.actorId,
+      metadata: { revoked: true },
+    });
+  }
 
   private async getLockoutRemainingSeconds(emailLower: string): Promise<number> {
     const maxAttempts = systemSettingsService.getNumber('MAX_FAILED_LOGIN_ATTEMPTS', 5);
@@ -1071,14 +1142,14 @@ export class AuthService {
       permissions: ctx.permissions,
     };
 
-    return jwt.sign(payload, this.jwtSecret, { expiresIn: '2h' });
+    return jwt.sign(payload, this.jwtSecret, { expiresIn: '2h', jwtid: randomUUID() });
   }
 
   private generateRefreshToken(userId: string, tenantId: string): string {
     return jwt.sign(
       { sub: userId, tenantId, type: 'refresh' },
       this.refreshSecret,
-      { expiresIn: '7d' },
+      { expiresIn: '7d', jwtid: randomUUID() },
     );
   }
 
@@ -1093,10 +1164,16 @@ export class AuthService {
         sub: string;
         tenantId: string;
         type: string;
+        jti?: string;
+        exp?: number;
       };
 
       if (decoded.type !== 'refresh') {
         return { success: false, message: 'Invalid token type' };
+      }
+
+      if (decoded.jti && (await this.isJtiRevoked(decoded.jti))) {
+        return { success: false, message: 'Session revoked. Please sign in again.' };
       }
 
       const membership = await prisma.userTenant.findUnique({
@@ -1109,6 +1186,10 @@ export class AuthService {
 
       if (!membership) {
         return { success: false, message: 'User not found or no longer a member of this organization' };
+      }
+
+      if (decoded.jti) {
+        await this.revokeJti(decoded.jti, decoded.exp);
       }
 
       const effectiveOrgRole = membership.customRole ? membership.customRole.baseRole : membership.role;
@@ -1246,6 +1327,11 @@ export class AuthService {
     targetUserId: string,
     tempPassword: string,
   ): Promise<{ success: boolean; message: string }> {
+    const minPwdLen = Math.max(6, systemSettingsService.getNumber('MIN_PASSWORD_LENGTH', 8));
+    if (!tempPassword || tempPassword.length < minPwdLen) {
+      return { success: false, message: `Temporary password must be at least ${minPwdLen} characters.` };
+    }
+
     const targetUser = await prisma.user.findUnique({
       where: { id: targetUserId },
       select: { id: true, email: true },

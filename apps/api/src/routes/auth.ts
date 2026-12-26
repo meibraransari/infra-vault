@@ -15,6 +15,7 @@ import {
   sendSignupOtp,
   sendOtp,
   login,
+  logout,
   passportLogin,
   refreshToken,
   getMe,
@@ -267,5 +268,6 @@ router.post('/switch-tenant', authenticate, rateLimitMiddleware(30, '300s') as a
  *         description: User not found or already a member
  */
 router.post('/invite', authenticate, rbacMiddleware('admin') as any, rateLimitMiddleware(20, '300s') as any, inviteUser as any);
+router.post('/logout', authenticate, logout as any);
 
 export default router;

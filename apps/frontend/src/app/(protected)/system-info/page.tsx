@@ -317,6 +317,20 @@ export default function SystemInfoPage() {
               <MetricRow label="HMAC Audit Signer" value={info.services.security.hmacAuditChain ? 'Active' : 'Missing Key'} />
               <MetricRow label="Password Login" value={info.services.security.allowPasswordLogin ? 'Enabled' : 'Disabled'} />
               <MetricRow
+                label="Password &amp; Brute-Force Policy"
+                value={`Min ${info.services.security.minPasswordLength ?? 8} chars · Lock ${info.services.security.maxFailedLoginAttempts ?? 5} fails / ${info.services.security.lockoutMinutes ?? 15}m`}
+                mono
+              />
+              <MetricRow
+                label="Idle Auto-Logout"
+                value={
+                  (info.services.security.sessionIdleTimeoutMinutes ?? 60) > 0
+                    ? `${info.services.security.sessionIdleTimeoutMinutes ?? 60} min`
+                    : 'Disabled'
+                }
+                mono
+              />
+              <MetricRow
                 label="Global IP Restriction"
                 value={
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem' }}>

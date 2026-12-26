@@ -1,4 +1,6 @@
 import crypto from 'crypto';
+import dns from 'dns/promises';
+import net from 'net';
 import prisma from '../lib/prisma';
 import { logger } from '../utils/logger';
 import { isIpAllowed } from '../utils/ip-allowlist';
@@ -41,6 +43,25 @@ function isAllowedWebhookUrl(rawUrl: string): boolean {
       return false;
     }
     return true;
+  } catch {
+    return false;
+  }
+}
+
+async function assertSafeWebhookTarget(rawUrl: string): Promise<boolean> {
+  if (!isAllowedWebhookUrl(rawUrl)) return false;
+  const allowInternal = systemSettingsService.getBoolean('ALLOW_INTERNAL_WEBHOOK_URLS', false);
+  if (allowInternal) return true;
+
+  try {
+    const parsed = new URL(rawUrl);
+    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    if (net.isIP(host)) {
+      return !isIpAllowed(host, PRIVATE_CIDR_TARGETS);
+    }
+    const records = await dns.lookup(host, { all: true });
+    if (!records || records.length === 0) return false;
+    return records.every(rec => !isIpAllowed(rec.address, PRIVATE_CIDR_TARGETS));
   } catch {
     return false;
   }
@@ -147,8 +168,8 @@ export class WebhookService {
       isActive?: boolean;
     },
   ) {
-    if (!isAllowedWebhookUrl(input.url)) {
-      throw new Error('Invalid or disallowed webhook URL');
+    if (!(await assertSafeWebhookTarget(input.url))) {
+      throw new Error('Invalid or disallowed webhook URL (resolved to private/metadata IP)');
     }
 
     const channelType = detectChannelType(input.url, input.channelType);
@@ -212,8 +233,8 @@ export class WebhookService {
     });
     if (!existing) throw new Error('Webhook not found');
 
-    if (updates.url !== undefined && !isAllowedWebhookUrl(updates.url)) {
-      throw new Error('Invalid or disallowed webhook URL');
+    if (updates.url !== undefined && !(await assertSafeWebhookTarget(updates.url))) {
+      throw new Error('Invalid or disallowed webhook URL (resolved to private/metadata IP)');
     }
 
     const nextUrl = updates.url !== undefined ? updates.url.trim() : existing.url;
@@ -291,7 +312,7 @@ export class WebhookService {
 
       await Promise.allSettled(
         matching.map(async hook => {
-          if (!isAllowedWebhookUrl(hook.url)) return;
+          if (!(await assertSafeWebhookTarget(hook.url))) return;
           const body = buildChannelBody(hook.channelType || detectChannelType(hook.url), {
             event,
             timestamp,
@@ -319,6 +340,7 @@ export class WebhookService {
                 'X-InfraVault-Signature': `sha256=${sig}`,
               },
               body,
+              redirect: 'error',
               signal: controller.signal,
             });
             clearTimeout(timer);
@@ -354,7 +376,7 @@ export class WebhookService {
       where: { id: webhookId, tenantId },
     });
     if (!hook) throw new Error('Webhook not found');
-    if (!isAllowedWebhookUrl(hook.url)) throw new Error('Disallowed webhook URL');
+    if (!(await assertSafeWebhookTarget(hook.url))) throw new Error('Disallowed webhook URL');
 
     const tenant = await prisma.tenant.findUnique({ where: { id: tenantId }, select: { name: true } });
     const channelType = hook.channelType || detectChannelType(hook.url);
@@ -387,6 +409,7 @@ export class WebhookService {
           'X-InfraVault-Signature': `sha256=${sig}`,
         },
         body,
+        redirect: 'error',
         signal: controller.signal,
       });
       clearTimeout(timer);

@@ -12,6 +12,7 @@
  */
 
 import { Request, Response } from 'express';
+import { randomUUID } from 'crypto';
 import jwt from 'jsonwebtoken';
 import { config } from '../config/env';
 import { authService } from '../services/user-auth';
@@ -165,7 +166,7 @@ export async function passportLogin(req: Request, res: Response): Promise<void> 
         role: 'service',
       },
       config.JWT_SECRET,
-      { expiresIn: requestedTtl as any },
+      { expiresIn: requestedTtl as any, jwtid: randomUUID() },
     );
 
     await safeLogAuditEvent({
@@ -216,6 +217,31 @@ export async function refreshToken(req: Request, res: Response): Promise<void> {
   }
 
   res.json(result);
+}
+
+/** POST /logout — Revoke active access & refresh JWTs in Redis blocklist */
+export async function logout(req: Request, res: Response): Promise<void> {
+  const user = (req as any).user;
+  const authHeader = req.headers.authorization;
+  const accessToken = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : undefined;
+  const refreshTokenStr = typeof req.body?.refreshToken === 'string' ? req.body.refreshToken.trim() : undefined;
+
+  if (!user?.sub) {
+    res.status(401).json({ error: 'Unauthorized' });
+    return;
+  }
+
+  try {
+    await authService.logoutSession({
+      accessToken,
+      refreshToken: refreshTokenStr,
+      actorId: String(user.sub),
+      tenantId: user.tenantId ? String(user.tenantId) : null,
+    });
+    res.json({ success: true, message: 'Session revoked and logged out' });
+  } catch {
+    res.status(500).json({ error: 'Failed to revoke session' });
+  }
 }
 
 /** GET /me */

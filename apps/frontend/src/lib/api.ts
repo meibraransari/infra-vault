@@ -545,6 +545,14 @@ export async function passportLogin(passportToken: string, expiresIn: '15m' | '1
   });
 }
 
+export async function logoutSession(token: string, refreshTokenStr?: string | null) {
+  return apiFetch<{ success: boolean; message: string }>('/api/v1/auth/logout', {
+    method: 'POST',
+    body: refreshTokenStr ? { refreshToken: refreshTokenStr } : {},
+    token,
+  });
+}
+
 export async function refreshToken(refreshTokenStr: string) {
   return apiFetch<{
     success: boolean;
@@ -1188,6 +1196,43 @@ export async function listGrantedShares(token: string, projectId?: string) {
   return apiFetch<{ data: CredentialShareItem[] }>(`/api/v1/shares/granted${qs}`, { token });
 }
 
+export async function updateCredentialShare(
+  token: string,
+  shareId: string,
+  input: { permission?: 'READ' | 'WRITE'; expiresAt?: string; note?: string | null },
+) {
+  return apiFetch<{ share: CredentialShareItem }>(`/api/v1/shares/${shareId}`, {
+    method: 'PATCH',
+    body: input,
+    token,
+  });
+}
+
+export interface GrantedExternalShareLinkItem {
+  id: string;
+  maxViews: number;
+  viewCount: number;
+  expiresAt: string;
+  revokedAt: string | null;
+  note?: string | null;
+  pinProtected: boolean;
+  createdAt: string;
+  project?: { id: string; name: string } | null;
+  secret?: {
+    id: string;
+    name: string;
+    credentialType: string;
+    folderPath: string;
+    environment: string;
+  } | null;
+  createdBy?: { id: string; email: string } | null;
+}
+
+export async function listGrantedExternalLinks(token: string, projectId?: string) {
+  const qs = projectId ? `?projectId=${encodeURIComponent(projectId)}` : '';
+  return apiFetch<{ data: GrantedExternalShareLinkItem[] }>(`/api/v1/shares/external/granted${qs}`, { token });
+}
+
 export async function revokeCredentialShare(token: string, shareId: string) {
   return apiFetch<{ success: boolean }>(`/api/v1/shares/${shareId}`, {
     method: 'DELETE',
@@ -1483,10 +1528,11 @@ export async function listOrgAudit(
   token: string,
   orgId: string,
   limit = 100,
-  filters?: { projectId?: string; action?: string; actorType?: string; resourceType?: string; from?: string; to?: string },
+  filters?: { projectId?: string; action?: string; actorType?: string; resourceType?: string; from?: string; to?: string; page?: number },
 ) {
   const params = new URLSearchParams();
   params.set('limit', String(limit));
+  if (filters?.page) params.set('page', String(filters.page));
   if (filters?.projectId) params.set('projectId', filters.projectId);
   if (filters?.action) params.set('action', filters.action);
   if (filters?.actorType) params.set('actorType', filters.actorType);
@@ -1496,6 +1542,7 @@ export async function listOrgAudit(
 
   return apiFetch<{
     data: AuditEntry[];
+    pagination?: { page: number; limit: number; total: number; totalPages: number };
     chainStatus: 'present' | 'empty';
   }>(`/api/v1/organizations/${orgId}/audit?${params.toString()}`, { token });
 }

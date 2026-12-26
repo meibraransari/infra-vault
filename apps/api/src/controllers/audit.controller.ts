@@ -42,6 +42,9 @@ export async function listProjectAudit(req: Request, res: Response): Promise<voi
   }
 
   const limit = readLimit(req.query.limit);
+  const rawPage = Number(req.query.page);
+  const page = Number.isFinite(rawPage) && rawPage >= 1 ? Math.floor(rawPage) : 1;
+  const skip = (page - 1) * limit;
   const action = typeof req.query.action === 'string' && req.query.action.trim()
     ? req.query.action.trim().toUpperCase()
     : undefined;
@@ -72,31 +75,37 @@ export async function listProjectAudit(req: Request, res: Response): Promise<voi
       : undefined;
 
   try {
-    const entries = await prisma.auditLog.findMany({
-      where: {
-        tenantId: orgCheck.data,
-        ...(projectCheck ? { projectId: projectCheck.data } : {}),
-        ...(action ? { action } : {}),
-        ...(actorType ? { actorType } : {}),
-        ...(resourceType ? { resourceType } : {}),
-        ...(createdAt ? { createdAt } : {}),
-      },
-      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-      take: limit,
-      select: {
-        id: true,
-        actorId: true,
-        actorType: true,
-        action: true,
-        resourceType: true,
-        resourceId: true,
-        projectId: true,
-        metadata: true,
-        hmacHash: true,
-        createdAt: true,
-        project: { select: { id: true, name: true } },
-      },
-    });
+    const whereClause = {
+      tenantId: orgCheck.data,
+      ...(projectCheck ? { projectId: projectCheck.data } : {}),
+      ...(action ? { action } : {}),
+      ...(actorType ? { actorType } : {}),
+      ...(resourceType ? { resourceType } : {}),
+      ...(createdAt ? { createdAt } : {}),
+    };
+
+    const [total, entries] = await Promise.all([
+      prisma.auditLog.count({ where: whereClause }),
+      prisma.auditLog.findMany({
+        where: whereClause,
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        skip,
+        take: limit,
+        select: {
+          id: true,
+          actorId: true,
+          actorType: true,
+          action: true,
+          resourceType: true,
+          resourceId: true,
+          projectId: true,
+          metadata: true,
+          hmacHash: true,
+          createdAt: true,
+          project: { select: { id: true, name: true } },
+        },
+      }),
+    ]);
 
     const userActorIds = Array.from(
       new Set(
@@ -118,6 +127,12 @@ export async function listProjectAudit(req: Request, res: Response): Promise<voi
         ...entry,
         actorEmail: entry.actorId ? emailMap.get(entry.actorId) || null : null,
       })),
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.max(1, Math.ceil(total / limit)),
+      },
       chainStatus: entries.length > 0 && entries.every(entry => !!entry.hmacHash) ? 'present' : 'empty',
       filters: {
         action: action || null,

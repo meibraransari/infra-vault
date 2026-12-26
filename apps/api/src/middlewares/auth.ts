@@ -12,6 +12,7 @@ import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
 import prisma from '../lib/prisma';
 import { machineIdentityService } from '../services/machine-identity.service';
+import { authService } from '../services/user-auth';
 import { builtinRolesService } from '../services/builtin-roles.service';
 import { safeLogAuditEvent } from '../services/audit.service';
 import { extractRequestClientIp, isIpAllowed } from '../utils/ip-allowlist';
@@ -113,6 +114,10 @@ export const authenticate = async (
 
     if (!decoded || !decoded.sub) {
       return res.status(401).json({ error: 'Unauthorized' });
+    }
+
+    if (decoded.jti && (await authService.isJtiRevoked(String(decoded.jti)))) {
+      return res.status(401).json({ error: 'Session revoked. Please sign in again.' });
     }
 
     // Support Bearer JWTs issued via POST /api/v1/auth/passport-login

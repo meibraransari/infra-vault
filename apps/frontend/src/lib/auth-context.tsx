@@ -36,6 +36,8 @@ interface AuthContextValue extends AuthState {
   activeOrganization: api.OrganizationSummary | null;
   activeProject: api.ProjectSummary | null;
   projects: api.ProjectSummary[];
+  idleWarningSeconds: number | null;
+  staySignedIn: () => void;
   login: (email: string, credentials: { password?: string; otp?: string }) => Promise<{
     success: boolean;
     message: string;
@@ -92,8 +94,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     isLoading: true,
   });
 
+  const [idleWarningSeconds, setIdleWarningSeconds] = useState<number | null>(null);
+
   const logout = useCallback(() => {
-    setState({ ...EMPTY_AUTH_STATE });
+    setIdleWarningSeconds(null);
+    setState(prev => {
+      if (prev.accessToken) {
+        api.logoutSession(prev.accessToken, prev.refreshToken).catch(() => {});
+      }
+      return { ...EMPTY_AUTH_STATE };
+    });
     if (typeof window !== 'undefined') {
       localStorage.removeItem(AUTH_STORAGE_KEY);
     }
@@ -241,22 +251,55 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return () => window.removeEventListener('infravault:unauthorized', onUnauthorized);
   }, [logout]);
 
-  // Idle session auto-logout enforced from System Settings (SESSION_IDLE_TIMEOUT_MINUTES)
+  // Idle session warning (60s) + auto-logout enforced from System Settings (SESSION_IDLE_TIMEOUT_MINUTES)
   useEffect(() => {
-    if (!state.isAuthenticated) return;
+    if (!state.isAuthenticated) {
+      setIdleWarningSeconds(null);
+      return;
+    }
     let cancelled = false;
-    let idleTimer: ReturnType<typeof setTimeout> | null = null;
+    let warnTimer: ReturnType<typeof setTimeout> | null = null;
+    let countdownTimer: ReturnType<typeof setInterval> | null = null;
     let timeoutMs = 60 * 60 * 1000;
 
-    const armTimer = () => {
-      if (idleTimer) clearTimeout(idleTimer);
-      if (timeoutMs <= 0) return;
-      idleTimer = setTimeout(() => {
-        logout();
-      }, timeoutMs);
+    const clearTimers = () => {
+      if (warnTimer) clearTimeout(warnTimer);
+      if (countdownTimer) clearInterval(countdownTimer);
+      warnTimer = null;
+      countdownTimer = null;
     };
 
-    const onActivity = () => armTimer();
+    const armTimer = () => {
+      clearTimers();
+      setIdleWarningSeconds(null);
+      if (timeoutMs <= 0) return;
+      const warnLeadMs = timeoutMs > 60_000 ? 60_000 : Math.floor(timeoutMs / 2);
+      const triggerAtMs = Math.max(1000, timeoutMs - warnLeadMs);
+      warnTimer = setTimeout(() => {
+        if (cancelled) return;
+        let secs = Math.max(5, Math.round(warnLeadMs / 1000));
+        setIdleWarningSeconds(secs);
+        countdownTimer = setInterval(() => {
+          secs -= 1;
+          if (secs <= 0) {
+            clearTimers();
+            logout();
+          } else {
+            setIdleWarningSeconds(secs);
+          }
+        }, 1000);
+      }, triggerAtMs);
+    };
+
+    const onActivity = () => {
+      // Only auto-reset silently while warning modal is not visible
+      setIdleWarningSeconds(prev => {
+        if (prev === null) {
+          armTimer();
+        }
+        return prev;
+      });
+    };
     const events = ['mousemove', 'mousedown', 'keydown', 'scroll', 'touchstart'];
     events.forEach(ev => window.addEventListener(ev, onActivity, { passive: true }));
 
@@ -274,10 +317,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     return () => {
       cancelled = true;
-      if (idleTimer) clearTimeout(idleTimer);
+      clearTimers();
       events.forEach(ev => window.removeEventListener(ev, onActivity));
     };
   }, [state.isAuthenticated, logout]);
+
+  const staySignedIn = useCallback(() => {
+    setIdleWarningSeconds(null);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('mousedown'));
+    }
+  }, []);
 
   useEffect(() => {
     if (!state.isLoading) {
@@ -437,6 +487,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         activeOrganization,
         activeProject,
         projects,
+        idleWarningSeconds,
+        staySignedIn,
         login: loginFn,
         register: registerFn,
         logout,

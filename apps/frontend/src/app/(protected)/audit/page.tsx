@@ -22,6 +22,7 @@ const ACTION_OPTIONS = [
   'LOGIN',
   'LOGIN_FAILED',
   'LOGIN_LOCKED',
+  'LOGOUT',
   'OTP_SEND',
   'PASSWORD_CHANGE',
   'RECOVERY_CODES_REGENERATE',
@@ -74,6 +75,7 @@ const ACTION_OPTIONS = [
   'SHARE_ACCESS',
   'SHARE_UPDATE',
   'SHARE_REVOKE',
+  'RUNTIME_BUNDLE_FETCH',
   'FOLDER_SHARE_CREATE',
   'FOLDER_SHARE_ACCESS',
   'FOLDER_SHARE_REVOKE',
@@ -91,6 +93,8 @@ export default function AuditPage() {
   const [auditViewMode, setAuditViewMode] = useViewMode('infravault_view_audit_list', 'row');
   const [auditPage, setAuditPage] = useState(1);
   const [auditPageSize, setAuditPageSize] = useState(25);
+  const [auditTotal, setAuditTotal] = useState(0);
+  const [auditTotalPages, setAuditTotalPages] = useState(1);
   const [logs, setLogs] = useState<api.AuditEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [chainStatus, setChainStatus] = useState<'present' | 'empty'>('empty');
@@ -119,10 +123,15 @@ export default function AuditPage() {
   }
 
   useEffect(() => {
+    setAuditPage(1);
+  }, [activeOrganization?.id, projectFilter, action, actorType, fromDate, toDate, auditPageSize]);
+
+  useEffect(() => {
     if (!accessToken || !activeOrganization?.id) return;
     setLoading(true);
     api
-      .listOrgAudit(accessToken, activeOrganization.id, 150, {
+      .listOrgAudit(accessToken, activeOrganization.id, auditPageSize, {
+        page: auditPage,
         projectId: projectFilter || undefined,
         action: action || undefined,
         actorType: actorType || undefined,
@@ -131,15 +140,18 @@ export default function AuditPage() {
       })
       .then(res => {
         setLogs(res.data || []);
+        setAuditTotal(res.pagination?.total ?? (res.data || []).length);
+        setAuditTotalPages(res.pagination?.totalPages ?? 1);
         setChainStatus(res.chainStatus || 'empty');
-        setAuditPage(1);
       })
       .catch(() => {
         setLogs([]);
+        setAuditTotal(0);
+        setAuditTotalPages(1);
         setChainStatus('empty');
       })
       .finally(() => setLoading(false));
-  }, [accessToken, activeOrganization?.id, projectFilter, action, actorType, fromDate, toDate]);
+  }, [accessToken, activeOrganization?.id, projectFilter, action, actorType, fromDate, toDate, auditPage, auditPageSize]);
 
   async function handleVerifyChain() {
     if (!accessToken || !activeOrganization?.id) return;
@@ -357,7 +369,7 @@ export default function AuditPage() {
           </div>
         ) : auditViewMode === 'card' ? (
           <div className="entity-cards-grid" style={{ padding: 'var(--space-lg)' }}>
-            {logs.slice((auditPage - 1) * auditPageSize, auditPage * auditPageSize).map(entry => {
+            {logs.map(entry => {
               const isExpanded = !!expandedIds[entry.id];
               return (
                 <div key={entry.id} className="surface-item" style={{ padding: '0.9rem', display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
@@ -402,7 +414,7 @@ export default function AuditPage() {
                 </tr>
               </thead>
               <tbody>
-                {logs.slice((auditPage - 1) * auditPageSize, auditPage * auditPageSize).map(entry => {
+                {logs.map(entry => {
                   const isExpanded = !!expandedIds[entry.id];
                   const metadataEntries = entry.metadata ? Object.entries(entry.metadata) : [];
 
@@ -673,7 +685,7 @@ export default function AuditPage() {
             }}
           >
             <div>
-              Showing <strong style={{ color: '#fff' }}>{(auditPage - 1) * auditPageSize + 1}–{Math.min(auditPage * auditPageSize, logs.length)}</strong> of <strong style={{ color: '#fff' }}>{logs.length}</strong> events
+              Showing <strong style={{ color: '#fff' }}>{(auditPage - 1) * auditPageSize + 1}–{Math.min(auditPage * auditPageSize, auditTotal)}</strong> of <strong style={{ color: '#fff' }}>{auditTotal}</strong> events
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
               <SmoothSelect
@@ -699,13 +711,13 @@ export default function AuditPage() {
                 ‹ Prev
               </button>
               <span style={{ fontFamily: 'var(--font-mono)', fontSize: '0.74rem' }}>
-                {auditPage} / {Math.max(1, Math.ceil(logs.length / auditPageSize))}
+                {auditPage} / {auditTotalPages}
               </span>
               <button
                 type="button"
                 className="vault-scope-btn"
-                disabled={auditPage >= Math.max(1, Math.ceil(logs.length / auditPageSize))}
-                onClick={() => setAuditPage(p => Math.min(Math.max(1, Math.ceil(logs.length / auditPageSize)), p + 1))}
+                disabled={auditPage >= auditTotalPages}
+                onClick={() => setAuditPage(p => Math.min(auditTotalPages, p + 1))}
               >
                 Next ›
               </button>

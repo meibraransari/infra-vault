@@ -1,10 +1,12 @@
 'use client';
 
 import AppPageHeader from '@/components/AppPageHeader';
+import CalendarPicker from '@/components/CalendarPicker';
 import CloseButton from '@/components/CloseButton';
 import { SharesPageDashboard } from '@/components/dashboards/VaultOrgDashboards';
 import { IconLink } from '@/components/kv-icons';
 import { PageModeTabs, usePageModeTab, useViewMode, ViewModeToggle } from '@/components/PageViewChrome';
+import SmoothSelect from '@/components/SmoothSelect';
 import { useAuth } from '@/lib/auth-context';
 import { useToast } from '@/lib/toast-context';
 import { getCredentialTypeDef } from '@/lib/credential-types';
@@ -26,13 +28,19 @@ export default function SharesPage() {
   const { accessToken, activeOrganization } = useAuth();
   const { addToast } = useToast();
 
-  const [tab, setTab] = useState<'received' | 'folders' | 'granted'>('received');
+  const [tab, setTab] = useState<'received' | 'folders' | 'granted' | 'external'>('received');
   const { mode: pageMode, setMode: setPageMode, observer: pageTabObserver } = usePageModeTab('workspace');
   const [sharesViewMode, setSharesViewMode] = useViewMode('infravault_view_shares_list', 'row');
   const [received, setReceived] = useState<api.ReceivedShareItem[]>([]);
   const [receivedFolders, setReceivedFolders] = useState<api.ReceivedFolderShareItem[]>([]);
   const [granted, setGranted] = useState<api.CredentialShareItem[]>([]);
   const [grantedFolders, setGrantedFolders] = useState<api.FolderShareItem[]>([]);
+  const [grantedExternal, setGrantedExternal] = useState<api.GrantedExternalShareLinkItem[]>([]);
+  const [editShareTarget, setEditShareTarget] = useState<api.CredentialShareItem | null>(null);
+  const [editSharePerm, setEditSharePerm] = useState<'READ' | 'WRITE'>('READ');
+  const [editShareExpiry, setEditShareExpiry] = useState('');
+  const [editShareNote, setEditShareNote] = useState('');
+  const [savingShare, setSavingShare] = useState(false);
   const [loading, setLoading] = useState(true);
 
   const [revealed, setRevealed] = useState<{
@@ -66,15 +74,18 @@ export default function SharesPage() {
     }
 
     try {
-      const [gr, grF] = await Promise.all([
+      const [gr, grF, grExt] = await Promise.all([
         api.listGrantedShares(accessToken),
         api.listGrantedFolderShares(accessToken),
+        api.listGrantedExternalLinks(accessToken),
       ]);
       setGranted(gr.data || []);
       setGrantedFolders(grF.data || []);
+      setGrantedExternal(grExt.data || []);
     } catch {
       setGranted([]);
       setGrantedFolders([]);
+      setGrantedExternal([]);
     } finally {
       setLoading(false);
     }
@@ -152,6 +163,48 @@ export default function SharesPage() {
     }
   }
 
+  async function handleRevokeExternal(linkId: string) {
+    if (!accessToken) return;
+    try {
+      await api.revokeExternalLink(accessToken, linkId);
+      addToast('External burn link revoked');
+      await loadShares();
+    } catch (err: unknown) {
+      addToast((err as Error).message, 'error');
+    }
+  }
+
+  function openEditShareModal(share: api.CredentialShareItem) {
+    setEditShareTarget(share);
+    setEditSharePerm(share.permission);
+    const d = new Date(share.expiresAt);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    setEditShareExpiry(
+      `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`,
+    );
+    setEditShareNote(share.note || '');
+  }
+
+  async function handleSaveShareUpdate(e: React.FormEvent) {
+    e.preventDefault();
+    if (!accessToken || !editShareTarget) return;
+    setSavingShare(true);
+    try {
+      await api.updateCredentialShare(accessToken, editShareTarget.id, {
+        permission: editSharePerm,
+        expiresAt: new Date(editShareExpiry).toISOString(),
+        note: editShareNote.trim() || null,
+      });
+      addToast('Micro-share updated');
+      setEditShareTarget(null);
+      await loadShares();
+    } catch (err: unknown) {
+      addToast((err as Error).message, 'error');
+    } finally {
+      setSavingShare(false);
+    }
+  }
+
   return (
     <>
       <AppPageHeader
@@ -202,6 +255,13 @@ export default function SharesPage() {
           onClick={() => setTab('granted')}
         >
           📤 Granted by Organization ({granted.length + grantedFolders.length})
+        </button>
+        <button
+          type="button"
+          className={`btn ${tab === 'external' ? 'btn-primary' : 'btn-ghost'}`}
+          onClick={() => setTab('external')}
+        >
+          🔥 External Burn Links ({grantedExternal.length})
         </button>
       </div>
 
@@ -414,9 +474,14 @@ export default function SharesPage() {
                           {isRevoked ? 'Revoked' : isExpired ? 'Expired' : `Active · ${formatTimeRemaining(s.expiresAt)}`}
                         </span>
                         {!isRevoked && !isExpired && (
-                          <button type="button" className="vault-scope-btn danger" onClick={() => handleRevoke(s.id)}>
-                            Revoke
-                          </button>
+                          <div style={{ display: 'inline-flex', gap: '0.35rem' }}>
+                            <button type="button" className="vault-scope-btn" onClick={() => openEditShareModal(s)}>
+                              ✏️ Extend / Edit
+                            </button>
+                            <button type="button" className="vault-scope-btn danger" onClick={() => handleRevoke(s.id)}>
+                              Revoke
+                            </button>
+                          </div>
                         )}
                       </div>
                     </div>
@@ -463,9 +528,14 @@ export default function SharesPage() {
                           </td>
                           <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
                             {!isRevoked && !isExpired && (
-                              <button type="button" className="vault-scope-btn danger" onClick={() => handleRevoke(s.id)}>
-                                Revoke
-                              </button>
+                              <div style={{ display: 'inline-flex', gap: '0.35rem' }}>
+                                <button type="button" className="vault-scope-btn" onClick={() => openEditShareModal(s)}>
+                                  ✏️ Extend
+                                </button>
+                                <button type="button" className="vault-scope-btn danger" onClick={() => handleRevoke(s.id)}>
+                                  Revoke
+                                </button>
+                              </div>
                             )}
                           </td>
                         </tr>
@@ -525,6 +595,142 @@ export default function SharesPage() {
                 </table>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {tab === 'external' && (
+        <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
+          <div style={{ padding: 'var(--space-md) var(--space-lg)', borderBottom: '1px solid var(--border-subtle)', fontWeight: 600, fontSize: '0.9rem' }}>
+            🔥 External Burn-After-Reading Share Links ({grantedExternal.length})
+          </div>
+          {grantedExternal.length === 0 ? (
+            <div style={{ padding: 'var(--space-lg)', color: 'var(--outline)', fontSize: '0.84rem' }}>
+              No external burn-after-reading links generated in {activeOrganization?.name || 'this organization'}. Create one from any secret&apos;s Share modal in Vault Explorer.
+            </div>
+          ) : sharesViewMode === 'card' ? (
+            <div className="entity-cards-grid" style={{ padding: 'var(--space-lg)' }}>
+              {grantedExternal.map(link => {
+                const isBurned = link.viewCount >= link.maxViews;
+                const isRevoked = !!link.revokedAt;
+                const isExpired = !isRevoked && new Date(link.expiresAt).getTime() <= Date.now();
+                return (
+                  <div key={link.id} className="surface-item" style={{ padding: '0.9rem', display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                      <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 700, color: '#fff', fontSize: '0.84rem' }}>
+                        🔥 {link.secret?.name || 'Credential'}
+                      </span>
+                      <span className="badge badge-primary">{link.viewCount} / {link.maxViews} views</span>
+                    </div>
+                    <div style={{ fontSize: '0.73rem', color: 'var(--on-surface-variant)' }}>
+                      📁 {link.project?.name || 'Default'} › 🌿 {link.secret?.environment} · {link.pinProtected ? '🔐 PIN Protected' : 'No PIN'}
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 'auto', paddingTop: 4 }}>
+                      <span style={{ fontSize: '0.74rem', color: isRevoked || isBurned ? 'var(--error)' : isExpired ? 'var(--tertiary)' : 'var(--primary)' }}>
+                        {isRevoked ? 'Revoked' : isBurned ? 'Burned' : isExpired ? 'Expired' : `Active · ${formatTimeRemaining(link.expiresAt)}`}
+                      </span>
+                      {!isRevoked && !isExpired && !isBurned && (
+                        <button type="button" className="vault-scope-btn danger" onClick={() => void handleRevokeExternal(link.id)}>
+                          Revoke
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div style={{ overflowX: 'auto' }}>
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Credential</th>
+                    <th>Views</th>
+                    <th>PIN</th>
+                    <th>Status / Expiry</th>
+                    <th>Created By</th>
+                    <th style={{ textAlign: 'right' }}>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {grantedExternal.map(link => {
+                    const isBurned = link.viewCount >= link.maxViews;
+                    const isRevoked = !!link.revokedAt;
+                    const isExpired = !isRevoked && new Date(link.expiresAt).getTime() <= Date.now();
+                    return (
+                      <tr key={link.id} style={{ cursor: 'default' }}>
+                        <td>
+                          <div style={{ fontFamily: 'var(--font-mono)', fontWeight: 600 }}>🔥 {link.secret?.name || 'Credential'}</div>
+                          <div style={{ fontSize: '0.72rem', color: 'var(--outline)' }}>
+                            📁 {link.project?.name || 'Default'} › 🌿 {link.secret?.environment}
+                          </div>
+                        </td>
+                        <td><span className="badge badge-primary">{link.viewCount} / {link.maxViews}</span></td>
+                        <td style={{ whiteSpace: 'nowrap', fontSize: '0.76rem' }}>{link.pinProtected ? '🔐 PIN' : 'Public'}</td>
+                        <td style={{ whiteSpace: 'nowrap', fontSize: '0.76rem' }}>
+                          {isRevoked ? 'Revoked' : isBurned ? 'Burned' : isExpired ? 'Expired' : `Active · ${formatTimeRemaining(link.expiresAt)}`}
+                        </td>
+                        <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.75rem', whiteSpace: 'nowrap' }}>{link.createdBy?.email || '—'}</td>
+                        <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                          {!isRevoked && !isExpired && !isBurned && (
+                            <button type="button" className="vault-scope-btn danger" onClick={() => void handleRevokeExternal(link.id)}>
+                              Revoke
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {editShareTarget && (
+        <div className="modal-overlay" onClick={() => setEditShareTarget(null)}>
+          <div className="modal" style={{ maxWidth: 460 }} onClick={e => e.stopPropagation()}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 'var(--space-md)' }}>
+              <h3 style={{ margin: 0 }}>✏️ Update Micro-Share</h3>
+              <CloseButton onClick={() => setEditShareTarget(null)} />
+            </div>
+            <p style={{ fontSize: '0.8rem', color: 'var(--outline)', marginBottom: 'var(--space-md)' }}>
+              Adjust permission or extend expiry for <strong>{editShareTarget.secret?.name}</strong> shared with{' '}
+              <code>{editShareTarget.sharedWithUser.email}</code>.
+            </p>
+            <form onSubmit={handleSaveShareUpdate} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-sm)' }}>
+              <div>
+                <label className="form-label">Permission</label>
+                <SmoothSelect
+                  value={editSharePerm}
+                  onChange={v => setEditSharePerm(v as 'READ' | 'WRITE')}
+                  options={[
+                    { value: 'READ', label: '👁️ READ ONLY' },
+                    { value: 'WRITE', label: '✏️ READ & WRITE' },
+                  ]}
+                />
+              </div>
+              <div>
+                <label className="form-label">New Expiry Date &amp; Time *</label>
+                <CalendarPicker
+                  mode="datetime"
+                  value={editShareExpiry}
+                  onChange={setEditShareExpiry}
+                  minNow
+                />
+              </div>
+              <div>
+                <label className="form-label">Note (Optional)</label>
+                <input className="form-input" value={editShareNote} onChange={e => setEditShareNote(e.target.value)} />
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', marginTop: 'var(--space-sm)' }}>
+                <button type="button" className="btn btn-ghost" onClick={() => setEditShareTarget(null)}>Cancel</button>
+                <button type="submit" className="btn btn-primary" disabled={savingShare}>
+                  {savingShare ? 'Saving…' : 'Save Share Changes'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

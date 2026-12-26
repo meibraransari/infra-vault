@@ -1111,3 +1111,151 @@ export async function purgeVaultCredential(req: Request, res: Response): Promise
     res.status(500).json({ error: 'Failed to permanently delete credential' });
   }
 }
+
+function sanitizeEnvVarKey(raw: string): string {
+  return String(raw || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+}
+
+/** POST /api/v1/projects/:projectId/environments/:environment/runtime-bundle */
+export async function getProjectRuntimeBundle(req: Request, res: Response): Promise<void> {
+  const authCtx = getAuthContext(req);
+  const projCheck = uuidSchema.safeParse(req.params.projectId);
+  const envCheck = environmentSchema.safeParse(req.params.environment);
+  if (!projCheck.success || !envCheck.success) {
+    res.status(400).json({ error: 'Invalid projectId or environment' });
+    return;
+  }
+
+  const access = await assertProjectAccess(authCtx, projCheck.data, 'VIEWER');
+  if (!access.allowed) {
+    res.status(access.status).json({ error: access.error });
+    return;
+  }
+
+  const readScopeCheck = assertMachineScope(authCtx, envCheck.data, 'read');
+  if (!readScopeCheck.allowed) {
+    res.status(403).json({ error: readScopeCheck.error });
+    return;
+  }
+
+  const rawFolder = typeof req.body?.folderPath === 'string'
+    ? req.body.folderPath
+    : typeof req.query?.folderPath === 'string'
+      ? req.query.folderPath
+      : undefined;
+  const folderPath = rawFolder ? rawFolder.replace(/^\/+|\/+$/g, '').replace(/\/+/g, '/') : undefined;
+  const shouldResolve = req.body?.resolve !== false && req.query?.resolve !== 'false';
+
+  try {
+    const secretsMeta = await prisma.secret.findMany({
+      where: {
+        tenantId: access.tenantId,
+        projectId: access.projectId,
+        environment: envCheck.data,
+        isDeleted: false,
+        ...(folderPath
+          ? {
+              OR: [
+                { folderPath },
+                { folderPath: { startsWith: `${folderPath}/` } },
+              ],
+            }
+          : {}),
+      },
+      orderBy: { name: 'asc' },
+      select: { id: true },
+    });
+
+    const variables: Record<string, string> = {};
+    const credentials: Array<{
+      id: string;
+      name: string;
+      credentialType: string;
+      folderPath: string;
+      version: number;
+      value: string;
+      payload: Record<string, unknown> | null;
+    }> = [];
+
+    for (const meta of secretsMeta) {
+      const detail = await secretService.getDecryptedSecretDetailById(
+        access.tenantId,
+        meta.id,
+        access.projectId,
+      );
+
+      let resolvedValue = detail.value;
+      if (shouldResolve && typeof detail.value === 'string' && !detail.payload) {
+        resolvedValue = await secretService.resolveReferences(
+          access.tenantId,
+          access.projectId,
+          detail.environment,
+          detail.value,
+        );
+      }
+
+      credentials.push({
+        id: detail.id,
+        name: detail.name,
+        credentialType: detail.credentialType,
+        folderPath: detail.folderPath,
+        version: detail.version,
+        value: resolvedValue,
+        payload: detail.payload,
+      });
+
+      if (detail.credentialType === 'ENV_VAR' && detail.payload && typeof detail.payload === 'object') {
+        for (const [k, v] of Object.entries(detail.payload)) {
+          if (k) variables[k] = v === null || v === undefined ? '' : String(v);
+        }
+      } else {
+        const envKey = sanitizeEnvVarKey(detail.name) || detail.name;
+        if (typeof resolvedValue === 'string') {
+          variables[envKey] = resolvedValue;
+        }
+        if (detail.payload && typeof detail.payload === 'object') {
+          for (const [k, v] of Object.entries(detail.payload)) {
+            const subKey = `${envKey}_${sanitizeEnvVarKey(k)}`;
+            if (subKey && v !== null && v !== undefined && String(v) !== '') {
+              variables[subKey] = String(v);
+            }
+          }
+        }
+      }
+    }
+
+    await secretService.logAudit(
+      access.tenantId,
+      authCtx.actorId,
+      'RUNTIME_BUNDLE_FETCH',
+      envCheck.data,
+      {
+        environment: envCheck.data,
+        folderPath: folderPath || null,
+        credentialCount: credentials.length,
+        variableCount: Object.keys(variables).length,
+      },
+      authCtx.actorType,
+      'SECRET',
+      access.projectId,
+    );
+
+    res.setHeader('Cache-Control', 'no-store, max-age=0');
+    res.setHeader('Pragma', 'no-cache');
+    res.json({
+      projectId: access.projectId,
+      environment: envCheck.data,
+      folderPath: folderPath || null,
+      count: credentials.length,
+      variables,
+      credentials,
+    });
+  } catch (err: any) {
+    logger.error('[Vault:RuntimeBundle] Failed', { code: err?.code || 'unknown' });
+    res.status(500).json({ error: 'Failed to assemble runtime secret bundle' });
+  }
+}

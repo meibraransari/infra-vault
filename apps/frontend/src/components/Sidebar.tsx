@@ -6,7 +6,22 @@ import { useEffect, useState } from 'react';
 import { useAuth } from '@/lib/auth-context';
 import * as api from '@/lib/api';
 import OrgAvatar from '@/components/OrgAvatar';
-import { IconLogOut } from '@/components/kv-icons';
+import {
+  IconBuilding,
+  IconChevronsLeft,
+  IconChevronsRight,
+  IconCompass,
+  IconCpu,
+  IconDashboard,
+  IconFolder,
+  IconLink,
+  IconLock,
+  IconLogOut,
+  IconScroll,
+  IconSettings,
+  IconShield,
+  IconTerminal,
+} from '@/components/kv-icons';
 
 interface SidebarProps {
   collapsed: boolean;
@@ -36,16 +51,16 @@ export default function Sidebar({
   const initials = user?.email ? user.email.substring(0, 2).toUpperCase() : 'IV';
 
   const navItems = [
-    { href: '/dashboard', label: 'Dashboard', emoji: '📊' },
-    { href: '/workspace', label: 'Org & Project', emoji: '🧭' },
-    { href: '/vault', label: 'Vault Explorer', emoji: '🔐' },
-    { href: '/shares', label: 'Shared With Me', emoji: '🔗', badge: sharedCount },
-    { href: '/projects', label: 'Manage Orgs', emoji: '🏢' },
-    { href: '/access', label: 'Access & Roles', emoji: '🛡️' },
-    { href: '/audit', label: 'Audit Logs', emoji: '📜' },
-    { href: '/runtime-cli', label: 'Runtime CLI', emoji: '🔑' },
-    { href: '/system-info', label: 'System Info', emoji: '🖥️' },
-    { href: '/settings', label: 'Settings', emoji: '⚙️' },
+    { href: '/dashboard', label: 'Dashboard', Icon: IconDashboard },
+    { href: '/workspace', label: 'Org & Project', Icon: IconCompass },
+    { href: '/vault', label: 'Vault Explorer', Icon: IconLock },
+    { href: '/shares', label: 'Shared With Me', Icon: IconLink, badge: sharedCount },
+    { href: '/projects', label: 'Manage Orgs', Icon: IconBuilding },
+    { href: '/access', label: 'Access & Roles', Icon: IconShield },
+    { href: '/audit', label: 'Audit Logs', Icon: IconScroll },
+    { href: '/runtime-cli', label: 'Runtime CLI', Icon: IconTerminal },
+    { href: '/system-info', label: 'System Info', Icon: IconCpu },
+    { href: '/settings', label: 'Settings', Icon: IconSettings },
   ];
 
   return (
@@ -70,11 +85,11 @@ export default function Sidebar({
                 border: '1px solid rgba(45, 212, 191, 0.35)',
                 display: 'grid',
                 placeItems: 'center',
-                fontSize: '1.05rem',
+                color: 'var(--primary)',
                 flexShrink: 0,
               }}
             >
-              🛡️
+              <IconShield size={18} />
             </div>
             {!collapsed && (
               <div style={{ minWidth: 0 }}>
@@ -91,9 +106,9 @@ export default function Sidebar({
               className="icon-btn"
               title="Minimize sidebar"
               aria-label="Minimize sidebar"
-              style={{ border: '1px solid var(--border-subtle)', fontSize: '0.85rem' }}
+              style={{ border: '1px solid var(--border-subtle)' }}
             >
-              «
+              <IconChevronsLeft size={15} />
             </button>
           )}
         </div>
@@ -106,9 +121,9 @@ export default function Sidebar({
               className="icon-btn"
               title="Maximize sidebar"
               aria-label="Maximize sidebar"
-              style={{ border: '1px solid var(--border-subtle)', fontSize: '0.85rem' }}
+              style={{ border: '1px solid var(--border-subtle)' }}
             >
-              »
+              <IconChevronsRight size={15} />
             </button>
           </div>
         )}
@@ -121,7 +136,7 @@ export default function Sidebar({
             style={{
               display: 'block',
               marginTop: 'var(--space-md)',
-              padding: '0.5rem 0.65rem',
+              padding: '0.55rem 0.68rem',
               borderRadius: 'var(--radius-md)',
               background: 'var(--surface-container-low)',
               border: '1px solid var(--border-subtle)',
@@ -139,8 +154,11 @@ export default function Sidebar({
                 {activeOrganization?.name || 'Select Organization'}
               </div>
             </div>
-            <div style={{ fontSize: '0.78rem', color: 'var(--primary)', fontWeight: 600, marginTop: '4px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              📁 {activeProject?.name || 'Select Project →'}
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.78rem', color: 'var(--primary)', fontWeight: 600, marginTop: '6px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              <IconFolder size={13} style={{ flexShrink: 0 }} />
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                {activeProject?.name || 'Select Project →'}
+              </span>
             </div>
           </Link>
         ) : (
@@ -170,7 +188,7 @@ export default function Sidebar({
       </div>
 
       <nav className="sidebar-nav" aria-label="Primary">
-        {navItems.map(({ href, label, emoji, badge }) => {
+        {navItems.map(({ href, label, Icon, badge }) => {
           const active =
             pathname === href ||
             pathname.startsWith(`${href}/`) ||
@@ -185,8 +203,8 @@ export default function Sidebar({
               title={collapsed ? label : undefined}
               style={{ position: 'relative' }}
             >
-              <span className="nav-icon" aria-hidden style={{ fontSize: '1rem' }}>
-                {emoji}
+              <span className="nav-icon" aria-hidden style={{ display: 'inline-flex', alignItems: 'center' }}>
+                <Icon size={17} />
               </span>
               {!collapsed && <span style={{ flex: 1 }}>{label}</span>}
               {typeof badge === 'number' && badge > 0 && (

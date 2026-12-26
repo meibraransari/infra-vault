@@ -249,12 +249,15 @@ export default function AuditPage() {
 
       <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
         {loading ? (
-          <div style={{ padding: 'var(--space-xl)', textAlign: 'center', color: 'var(--outline)' }}>
-            Loading audit stream…
+          <div className="empty-state" style={{ border: 'none', borderRadius: 0 }}>
+            <div style={{ color: 'var(--outline)', fontSize: '0.86rem' }}>Loading audit stream…</div>
           </div>
         ) : logs.length === 0 ? (
-          <div style={{ padding: 'var(--space-xl)', textAlign: 'center', color: 'var(--outline)' }}>
-            No audit events match the selected filters.
+          <div className="empty-state" style={{ border: 'none', borderRadius: 0 }}>
+            <div style={{ fontWeight: 600 }}>No audit events</div>
+            <p style={{ margin: 0, color: 'var(--outline)', fontSize: '0.82rem' }}>
+              No audit events match the selected filters.
+            </p>
           </div>
         ) : (
           <div style={{ overflowX: 'auto' }}>

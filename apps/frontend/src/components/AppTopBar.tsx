@@ -4,7 +4,17 @@ import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useAuth } from '@/lib/auth-context';
 import { useToast } from '@/lib/toast-context';
-import { IconChevronRight } from '@/components/kv-icons';
+import {
+  IconBuilding,
+  IconChevronRight,
+  IconChevronsLeft,
+  IconChevronsRight,
+  IconFolder,
+  IconLink,
+  IconMenu,
+  IconSearch,
+  IconShield,
+} from '@/components/kv-icons';
 
 const ROUTE_LABELS: Record<string, string> = {
   dashboard: 'Dashboard',
@@ -80,7 +90,7 @@ export default function AppTopBar({
             aria-label="Open menu"
             style={{ border: '1px solid var(--border-subtle)' }}
           >
-            ☰
+            <IconMenu size={16} />
           </button>
         )}
         {onToggleSidebar && (
@@ -90,54 +100,63 @@ export default function AppTopBar({
             onClick={onToggleSidebar}
             title={sidebarCollapsed ? 'Maximize sidebar' : 'Minimize sidebar'}
             aria-label={sidebarCollapsed ? 'Maximize sidebar' : 'Minimize sidebar'}
-            style={{ border: '1px solid var(--border-subtle)', fontSize: '0.85rem' }}
+            style={{ border: '1px solid var(--border-subtle)' }}
           >
-            {sidebarCollapsed ? '»' : '«'}
+            {sidebarCollapsed ? <IconChevronsRight size={15} /> : <IconChevronsLeft size={15} />}
           </button>
         )}
 
-        <Link href="/dashboard">🛡️ Infra Vault</Link>
+        <Link href="/dashboard" style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', fontWeight: 600 }}>
+          <IconShield size={15} style={{ color: 'var(--primary)' }} />
+          <span>Infra Vault</span>
+        </Link>
         <IconChevronRight aria-hidden className="opacity-50" />
-        <select
-          aria-label="Active Organization"
-          value={activeOrganization?.id || ''}
-          onChange={e => handleOrgChange(e.target.value)}
-          className="form-input"
-          style={{
-            width: 'auto',
-            minWidth: 160,
-            padding: '0.25rem 0.6rem',
-            fontSize: '0.78rem',
-            background: 'var(--surface-container-low)',
-          }}
-        >
-          {organizations.map(org => (
-            <option key={org.id} value={org.id}>
-              🏢 {org.name} ({org.role})
-            </option>
-          ))}
-        </select>
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem' }}>
+          <IconBuilding size={13} style={{ color: 'var(--outline)' }} />
+          <select
+            aria-label="Active Organization"
+            value={activeOrganization?.id || ''}
+            onChange={e => handleOrgChange(e.target.value)}
+            className="form-input"
+            style={{
+              width: 'auto',
+              minWidth: 155,
+              padding: '0.25rem 0.6rem',
+              fontSize: '0.78rem',
+              background: 'var(--surface-container-low)',
+            }}
+          >
+            {organizations.map(org => (
+              <option key={org.id} value={org.id}>
+                {org.name} ({org.role})
+              </option>
+            ))}
+          </select>
+        </div>
         <IconChevronRight aria-hidden className="opacity-50" />
-        <select
-          aria-label="Active Project"
-          value={activeProject?.id || ''}
-          onChange={e => handleProjectChange(e.target.value)}
-          className="form-input"
-          style={{
-            width: 'auto',
-            minWidth: 165,
-            padding: '0.25rem 0.6rem',
-            fontSize: '0.78rem',
-            background: 'var(--surface-container-low)',
-          }}
-        >
-          <option value="">Select project…</option>
-          {projects.map(p => (
-            <option key={p.id} value={p.id}>
-              📁 {p.name}
-            </option>
-          ))}
-        </select>
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem' }}>
+          <IconFolder size={13} style={{ color: 'var(--outline)' }} />
+          <select
+            aria-label="Active Project"
+            value={activeProject?.id || ''}
+            onChange={e => handleProjectChange(e.target.value)}
+            className="form-input"
+            style={{
+              width: 'auto',
+              minWidth: 160,
+              padding: '0.25rem 0.6rem',
+              fontSize: '0.78rem',
+              background: 'var(--surface-container-low)',
+            }}
+          >
+            <option value="">Select project…</option>
+            {projects.map(p => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+        </div>
         <IconChevronRight aria-hidden className="opacity-50" />
         <strong>{title}</strong>
       </div>
@@ -155,16 +174,23 @@ export default function AppTopBar({
         {onOpenCommandPalette && (
           <button
             type="button"
-            className="btn btn-ghost"
+            className="vault-scope-btn"
             onClick={onOpenCommandPalette}
-            style={{ padding: '0.22rem 0.6rem', fontSize: '0.72rem' }}
+            style={{ padding: '0.28rem 0.65rem', fontSize: '0.74rem', border: '1px solid var(--border-subtle)' }}
             title="Quick Jump (Ctrl+K)"
           >
-            🔎 Quick Jump <span style={{ opacity: 0.65 }}>Ctrl+K</span>
+            <IconSearch size={13} />
+            <span>Quick Jump</span>
+            <span style={{ opacity: 0.55, fontSize: '0.68rem' }}>Ctrl+K</span>
           </button>
         )}
-        <Link href="/shares" className="badge badge-primary" style={{ textDecoration: 'none' }}>
-          🔗 Shared Vault
+        <Link
+          href="/shares"
+          className="badge badge-primary"
+          style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: '0.3rem' }}
+        >
+          <IconLink size={12} />
+          <span>Shared Vault</span>
         </Link>
         <span>{user?.email}</span>
       </div>

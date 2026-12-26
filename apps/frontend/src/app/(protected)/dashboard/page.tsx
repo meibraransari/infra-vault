@@ -214,7 +214,7 @@ export default function DashboardPage() {
           </div>
           {!activeProject ? (
             <p style={{ color: 'var(--outline)', fontSize: '0.85rem' }}>
-              Select a project above to inspect environment distribution (`dev`, `preview`, `prod`).
+              Select a project above to inspect environment distribution (Development, Quality, Staging, Production).
             </p>
           ) : envEntries.length === 0 ? (
             <p style={{ color: 'var(--outline)', fontSize: '0.85rem' }}>
@@ -267,20 +267,27 @@ export default function DashboardPage() {
 
         {/* Micro-Share Watch */}
         <div className="card">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 'var(--space-md)' }}>
-            <h3 style={{ fontSize: '1rem', margin: 0 }}>🔗 Micro-Shared Credentials</h3>
-            <Link href="/shares" className="btn btn-ghost" style={{ padding: '4px 10px', fontSize: '0.74rem' }}>Open →</Link>
+          <div className="section-header">
+            <div className="section-header-title">
+              <h3 style={{ fontSize: '1rem', margin: 0 }}>Micro-Shared Credentials</h3>
+            </div>
+            <Link href="/shares" className="vault-scope-btn accent" style={{ textDecoration: 'none' }}>
+              Open Shares →
+            </Link>
           </div>
           {receivedShares.length === 0 && activeGrantedShares.length === 0 ? (
-            <p style={{ color: 'var(--outline)', fontSize: '0.85rem' }}>
-              No active micro-shares. Share any single credential with exact expiry from Vault Explorer.
-            </p>
+            <div className="empty-state" style={{ padding: 'var(--space-lg)' }}>
+              <p style={{ color: 'var(--outline)', fontSize: '0.84rem', margin: 0 }}>
+                No active micro-shares. Share any single credential with exact expiry from Vault Explorer.
+              </p>
+            </div>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
               {receivedShares.slice(0, 3).map(s => (
-                <div key={s.shareId} style={{ padding: '0.5rem 0.65rem', borderRadius: 'var(--radius-md)', background: 'var(--surface-container-low)', border: '1px solid var(--border-subtle)', fontSize: '0.78rem' }}>
-                  <div style={{ fontWeight: 600, color: '#fff' }}>
-                    🔗 {s.credential.name} <span className="badge badge-primary" style={{ marginLeft: 4 }}>{s.permission}</span>
+                <div key={s.shareId} className="surface-item" style={{ padding: '0.55rem 0.75rem', fontSize: '0.78rem' }}>
+                  <div style={{ fontWeight: 600, color: '#fff', display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <span>{s.credential.name}</span>
+                    <span className="badge badge-primary">{s.permission}</span>
                   </div>
                   <div style={{ color: 'var(--outline)', fontSize: '0.72rem', marginTop: 2 }}>
                     {s.organization.name} › {s.project?.name || 'Default'} › {s.credential.environment}
@@ -288,9 +295,9 @@ export default function DashboardPage() {
                 </div>
               ))}
               {activeGrantedShares.slice(0, 3).map(s => (
-                <div key={s.id} style={{ padding: '0.5rem 0.65rem', borderRadius: 'var(--radius-md)', background: 'var(--surface-container-low)', border: '1px solid var(--border-subtle)', fontSize: '0.78rem' }}>
+                <div key={s.id} className="surface-item" style={{ padding: '0.55rem 0.75rem', fontSize: '0.78rem' }}>
                   <div style={{ fontWeight: 600 }}>
-                    📤 {s.secret?.name} → {s.sharedWithUser.email}
+                    {s.secret?.name} → {s.sharedWithUser.email}
                   </div>
                   <div style={{ color: 'var(--tertiary)', fontSize: '0.71rem', marginTop: 2 }}>
                     Expires: {new Date(s.expiresAt).toLocaleString()}
@@ -304,17 +311,21 @@ export default function DashboardPage() {
 
       {/* Live Audit Stream */}
       <div className="card">
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 'var(--space-md)' }}>
+        <div className="section-header">
           <div>
-            <h3 style={{ fontSize: '1rem', margin: 0 }}>📜 Recent Audit Activity</h3>
+            <h3 style={{ fontSize: '1rem', margin: 0 }}>Recent Audit Activity</h3>
             <p style={{ fontSize: '0.78rem', color: 'var(--outline)', margin: 0, marginTop: 2 }}>
               Every read, write, rotation, share, login, and role update in {activeOrganization?.name || 'your organization'}.
             </p>
           </div>
-          <Link href="/audit" className="btn btn-ghost" style={{ padding: '4px 12px', fontSize: '0.76rem' }}>View All Audit Logs →</Link>
+          <Link href="/audit" className="vault-scope-btn" style={{ textDecoration: 'none' }}>
+            View All Audit Logs →
+          </Link>
         </div>
         {auditEvents.length === 0 ? (
-          <p style={{ color: 'var(--outline)', fontSize: '0.85rem' }}>No audit events recorded yet.</p>
+          <div className="empty-state" style={{ padding: 'var(--space-lg)' }}>
+            <p style={{ color: 'var(--outline)', fontSize: '0.84rem', margin: 0 }}>No audit events recorded yet.</p>
+          </div>
         ) : (
           <div style={{ overflowX: 'auto' }}>
             <table className="data-table">

@@ -247,11 +247,8 @@ export default function WorkspacePickerPage() {
               return (
                 <div
                   key={org.id}
+                  className={`surface-item ${isSelected ? 'is-active' : ''}`}
                   style={{
-                    padding: 'var(--space-md)',
-                    borderRadius: 'var(--radius-md)',
-                    border: isSelected ? '1px solid #10b981' : '1px solid var(--border-subtle)',
-                    background: isSelected ? 'rgba(16, 185, 129, 0.07)' : 'var(--surface-container-low)',
                     display: 'flex',
                     flexDirection: 'column',
                     gap: 'var(--space-sm)',
@@ -290,37 +287,34 @@ export default function WorkspacePickerPage() {
                             key={proj.id}
                             type="button"
                             onClick={() => void handleOpenOrgProject(org.id, proj.id)}
-                            className="btn btn-ghost"
-                            style={{
-                              padding: '0.25rem 0.6rem',
-                              fontSize: '0.74rem',
-                              borderColor: isProjActive ? 'var(--primary)' : 'var(--border-subtle)',
-                              background: isProjActive ? 'rgba(45, 212, 191, 0.14)' : 'var(--surface-container)',
-                            }}
+                            className={`vault-scope-btn ${isProjActive ? 'accent' : ''}`}
+                            style={{ padding: '0.26rem 0.62rem', fontSize: '0.74rem' }}
                           >
-                            📁 {proj.name} ({proj.secretCount ?? 0})
+                            <span>{proj.name}</span>
+                            <span className="vault-count-pill">{proj.secretCount ?? 0}</span>
                           </button>
                         );
                       })
                     )}
                   </div>
 
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 'auto', paddingTop: '0.35rem', borderTop: '1px solid var(--border-subtle)' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 'auto', paddingTop: '0.45rem', borderTop: '1px solid var(--border-subtle)' }}>
                     <button
                       type="button"
-                      className={isSelected ? 'btn btn-ghost' : 'btn btn-primary'}
-                      style={{ padding: '0.3rem 0.75rem', fontSize: '0.76rem' }}
+                      className={isSelected ? 'vault-scope-btn accent' : 'btn btn-primary'}
+                      style={{ padding: '0.32rem 0.78rem', fontSize: '0.76rem' }}
                       disabled={busyOrg}
                       onClick={() => void handleDropdownOrgChange(org.id)}
                     >
-                      {isSelected ? 'Selected ✓' : 'Select Organization'}
+                      {isSelected ? 'Active Organization' : 'Select Organization'}
                     </button>
                     <Link
                       href="/projects"
                       onClick={() => {
                         if (!isSelected) void handleDropdownOrgChange(org.id);
                       }}
-                      style={{ fontSize: '0.76rem', color: 'var(--primary)', textDecoration: 'none' }}
+                      className="vault-scope-btn"
+                      style={{ fontSize: '0.75rem', textDecoration: 'none' }}
                     >
                       Manage →
                     </Link>

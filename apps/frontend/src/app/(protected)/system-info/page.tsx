@@ -1,6 +1,7 @@
 'use client';
 
 import AppPageHeader from '@/components/AppPageHeader';
+import { IconActivity, IconCpu, IconLock, IconRefresh, IconShield } from '@/components/kv-icons';
 import { useAuth } from '@/lib/auth-context';
 import { useToast } from '@/lib/toast-context';
 import * as api from '@/lib/api';
@@ -108,8 +109,21 @@ export default function SystemInfoPage() {
     <>
       <AppPageHeader
         kicker="Cluster Telemetry & Versions"
-        title="🖥️ System Info & Service Health"
+        title="System Info & Service Health"
+        icon={<IconCpu size={20} />}
         description="Inspect live container health, PostgreSQL 18, Redis, encryption engine telemetry, and active system control plane states."
+        actions={
+          <button
+            type="button"
+            className="vault-scope-btn accent"
+            style={{ border: '1px solid rgba(45, 212, 191, 0.3)', padding: '0.45rem 0.85rem', fontSize: '0.8rem' }}
+            onClick={() => void loadInfo()}
+            disabled={loading}
+          >
+            <IconRefresh size={14} />
+            <span>{loading ? 'Checking…' : 'Refresh Health'}</span>
+          </button>
+        }
       />
 
       {/* Overall Health Header */}
@@ -154,9 +168,9 @@ export default function SystemInfoPage() {
             </div>
           </div>
         </div>
-        <button type="button" className="btn btn-ghost" onClick={() => void loadInfo()} disabled={loading}>
-          🔄 {loading ? 'Checking…' : 'Refresh Health'}
-        </button>
+        <span className="badge badge-primary" style={{ fontFamily: 'var(--font-mono)', fontSize: '0.72rem' }}>
+          {info ? `API v${info.services.api.version}` : 'Telemetry Live'}
+        </span>
       </div>
 
       {/* Balanced 2x2 Services Status Grid */}
@@ -170,18 +184,13 @@ export default function SystemInfoPage() {
         >
           {/* Control Plane API */}
           <div className="card">
-            <div
-              style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                gap: '0.75rem',
-                paddingBottom: 'var(--space-sm)',
-                marginBottom: 'var(--space-xs)',
-                borderBottom: '1px solid var(--border-subtle)',
-              }}
-            >
-              <h3 style={{ margin: 0, fontSize: '1rem' }}>⚡ Control Plane API</h3>
+            <div className="section-header">
+              <div className="section-header-title">
+                <span className="section-icon">
+                  <IconActivity size={16} />
+                </span>
+                <h3 style={{ margin: 0, fontSize: '1rem' }}>Control Plane API</h3>
+              </div>
               <StatusPill status={info.services.api.status} />
             </div>
             <div>
@@ -294,18 +303,13 @@ export default function SystemInfoPage() {
 
           {/* Encryption & Auth Subsystems */}
           <div className="card">
-            <div
-              style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                gap: '0.75rem',
-                paddingBottom: 'var(--space-sm)',
-                marginBottom: 'var(--space-xs)',
-                borderBottom: '1px solid var(--border-subtle)',
-              }}
-            >
-              <h3 style={{ margin: 0, fontSize: '1rem' }}>🔐 Encryption &amp; Auth Subsystems</h3>
+            <div className="section-header">
+              <div className="section-header-title">
+                <span className="section-icon">
+                  <IconLock size={16} />
+                </span>
+                <h3 style={{ margin: 0, fontSize: '1rem' }}>Encryption &amp; Auth Subsystems</h3>
+              </div>
               <StatusPill status={info.services.security.kekConfigured ? 'HEALTHY' : 'DEGRADED'} />
             </div>
             <div>

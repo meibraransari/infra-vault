@@ -2,6 +2,7 @@
 
 import AppPageHeader from '@/components/AppPageHeader';
 import OrgAvatar from '@/components/OrgAvatar';
+import { IconBuilding, IconCompass, IconCopy, IconKey, IconTerminal } from '@/components/kv-icons';
 import { useAuth } from '@/lib/auth-context';
 import { useToast } from '@/lib/toast-context';
 import Link from 'next/link';
@@ -46,14 +47,25 @@ export default function RuntimeCliPage() {
     <>
       <AppPageHeader
         kicker="Zero-Disk Runtime Secret Injection"
-        title="🔑 Runtime CLI & Active Workspace"
+        title="Runtime CLI & Active Workspace"
+        icon={<IconTerminal size={20} />}
         description="Inspect your active workspace coordinates and generate ready-to-run commands for memory-only secret injection using scripts/iv-run.sh."
       />
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: 'var(--space-lg)' }}>
         {/* Active Workspace Card */}
         <div className="card">
-          <h3 style={{ marginBottom: 'var(--space-md)', fontSize: '1rem' }}>🖥️ Active Workspace</h3>
+          <div className="section-header">
+            <div className="section-header-title">
+              <span className="section-icon">
+                <IconBuilding size={16} />
+              </span>
+              <h3 style={{ margin: 0, fontSize: '1rem' }}>Active Workspace</h3>
+            </div>
+            <span className="badge badge-primary">
+              {user?.customRoleName || user?.role?.toUpperCase() || 'USER'}
+            </span>
+          </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-md)' }}>
             <div>
               <div className="form-label">Organization</div>
@@ -75,31 +87,25 @@ export default function RuntimeCliPage() {
 
             <div>
               <div className="form-label">Selected Project</div>
-              <div style={{ fontWeight: 600 }}>📁 {effectiveProject?.name || 'None selected'}</div>
+              <div style={{ fontWeight: 600 }}>{effectiveProject?.name || 'None selected'}</div>
               <div style={{ fontFamily: 'var(--font-mono)', fontSize: '0.74rem', color: 'var(--outline)', marginTop: 3 }}>
                 {effectiveProject?.id || 'Choose a project on the right or from Workspace Switcher'}
               </div>
             </div>
 
-            <div style={{ display: 'flex', gap: '1.5rem', flexWrap: 'wrap' }}>
-              <div>
-                <div className="form-label">Role</div>
-                <span className="badge badge-primary">
-                  {user?.customRoleName || user?.role?.toUpperCase() || 'USER'}
-                </span>
-              </div>
-              <div>
-                <div className="form-label">Operator Email</div>
-                <div style={{ fontSize: '0.84rem', fontFamily: 'var(--font-mono)' }}>{user?.email}</div>
-              </div>
+            <div>
+              <div className="form-label">Operator Email</div>
+              <div style={{ fontSize: '0.84rem', fontFamily: 'var(--font-mono)' }}>{user?.email}</div>
             </div>
 
-            <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', paddingTop: '0.35rem', borderTop: '1px solid var(--border-subtle)' }}>
-              <Link href="/workspace" className="btn btn-ghost" style={{ fontSize: '0.78rem' }}>
-                🧭 Switch Org / Project
+            <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', paddingTop: '0.55rem', borderTop: '1px solid var(--border-subtle)' }}>
+              <Link href="/workspace" className="vault-scope-btn" style={{ textDecoration: 'none' }}>
+                <IconCompass size={14} />
+                <span>Switch Org / Project</span>
               </Link>
-              <Link href="/access" className="btn btn-ghost" style={{ fontSize: '0.78rem' }}>
-                🤖 Manage Passports
+              <Link href="/access" className="vault-scope-btn accent" style={{ textDecoration: 'none' }}>
+                <IconKey size={14} />
+                <span>Manage Passports</span>
               </Link>
             </div>
           </div>
@@ -107,18 +113,29 @@ export default function RuntimeCliPage() {
 
         {/* Interactive Memory-Only Injection CLI Card */}
         <div className="card">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 'var(--space-sm)' }}>
-            <h3 style={{ margin: 0, fontSize: '1rem' }}>🔑 Memory-Only Injection CLI (`scripts/iv-run.sh`)</h3>
+          <div className="section-header">
+            <div className="section-header-title">
+              <span className="section-icon">
+                <IconTerminal size={16} />
+              </span>
+              <h3 style={{ margin: 0, fontSize: '1rem', display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+                <span>Memory-Only Injection CLI</span>
+                <code style={{ fontSize: '0.75rem', padding: '0.1rem 0.45rem', borderRadius: 6, background: 'var(--surface-container-low)', border: '1px solid var(--border-subtle)', color: 'var(--primary)' }}>
+                  scripts/iv-run.sh
+                </code>
+              </h3>
+            </div>
             <button
               type="button"
               className="btn btn-primary"
-              style={{ fontSize: '0.76rem', padding: '0.28rem 0.75rem' }}
+              style={{ fontSize: '0.76rem', padding: '0.32rem 0.78rem', display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}
               onClick={() => {
                 navigator.clipboard.writeText(cliSnippet);
                 addToast('Runtime CLI command copied');
               }}
             >
-              Copy
+              <IconCopy size={14} />
+              <span>Copy Command</span>
             </button>
           </div>
           <p style={{ fontSize: '0.8rem', color: 'var(--on-surface-variant)', marginBottom: 'var(--space-md)' }}>

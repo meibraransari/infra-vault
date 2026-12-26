@@ -315,11 +315,8 @@ export default function OrgsAndProjectsPage() {
               return (
                 <div
                   key={org.id}
+                  className={`surface-item ${active ? 'is-active' : ''}`}
                   style={{
-                    padding: '0.75rem',
-                    borderRadius: 'var(--radius-md)',
-                    border: active ? '1px solid var(--primary-fixed-dim)' : '1px solid var(--border-subtle)',
-                    background: 'var(--surface-container-low)',
                     display: 'flex',
                     flexDirection: 'column',
                     gap: '0.5rem',
@@ -340,7 +337,7 @@ export default function OrgsAndProjectsPage() {
                     {active ? (
                       <span className="badge badge-primary">Active</span>
                     ) : (
-                      <button type="button" className="btn btn-ghost" style={{ padding: '0.22rem 0.65rem', fontSize: '0.74rem' }} onClick={() => void handleSwitchOrg(org.id)}>
+                      <button type="button" className="vault-scope-btn accent" onClick={() => void handleSwitchOrg(org.id)}>
                         Switch
                       </button>
                     )}
@@ -351,17 +348,17 @@ export default function OrgsAndProjectsPage() {
                   )}
 
                   <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
-                    <button type="button" className="btn btn-ghost" style={{ padding: '0.2rem 0.55rem', fontSize: '0.72rem' }} onClick={() => void handleViewOrg(org.id)}>
-                      👁 View
+                    <button type="button" className="vault-scope-btn" onClick={() => void handleViewOrg(org.id)}>
+                      View Details
                     </button>
                     {isOrgAdmin && (
-                      <button type="button" className="btn btn-ghost" style={{ padding: '0.2rem 0.55rem', fontSize: '0.72rem' }} onClick={() => void openEditOrg(org)}>
-                        ✏️ Edit / Icon
+                      <button type="button" className="vault-scope-btn" onClick={() => void openEditOrg(org)}>
+                        Edit / Icon
                       </button>
                     )}
                     {isOwner && organizations.length > 1 && (
-                      <button type="button" className="btn btn-ghost" style={{ padding: '0.2rem 0.55rem', fontSize: '0.72rem', color: 'var(--error)' }} onClick={() => void handleDeleteOrg(org)}>
-                        🗑️ Delete
+                      <button type="button" className="vault-scope-btn danger" onClick={() => void handleDeleteOrg(org)}>
+                        Delete
                       </button>
                     )}
                   </div>
@@ -407,11 +404,8 @@ export default function OrgsAndProjectsPage() {
               return (
                 <div
                   key={p.id}
+                  className={`surface-item ${active ? 'is-active' : ''}`}
                   style={{
-                    padding: '0.75rem',
-                    borderRadius: 'var(--radius-md)',
-                    border: active ? '1px solid var(--primary-fixed-dim)' : '1px solid var(--border-subtle)',
-                    background: 'var(--surface-container-low)',
                     display: 'flex',
                     flexDirection: 'column',
                     gap: '0.45rem',
@@ -419,7 +413,7 @@ export default function OrgsAndProjectsPage() {
                 >
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.5rem' }}>
                     <div style={{ minWidth: 0 }}>
-                      <div style={{ fontWeight: 600 }}>📁 {p.name}</div>
+                      <div style={{ fontWeight: 600 }}>{p.name}</div>
                       <div style={{ fontSize: '0.73rem', color: 'var(--outline)' }}>
                         {p.secretCount ?? 0} secrets · {p.memberCount ?? 0} members · Role: {p.role}
                       </div>
@@ -444,24 +438,24 @@ export default function OrgsAndProjectsPage() {
                   {(p.metadata?.stack || p.metadata?.region || p.metadata?.ownerTeam || p.metadata?.criticality) && (
                     <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
                       {p.metadata?.criticality && <span className="badge badge-primary" style={{ fontSize: '0.66rem' }}>{p.metadata.criticality}</span>}
-                      {p.metadata?.ownerTeam && <span className="badge" style={{ fontSize: '0.66rem' }}>👥 {p.metadata.ownerTeam}</span>}
-                      {p.metadata?.stack && <span className="badge" style={{ fontSize: '0.66rem' }}>🧱 {p.metadata.stack}</span>}
-                      {p.metadata?.region && <span className="badge" style={{ fontSize: '0.66rem' }}>🌍 {p.metadata.region}</span>}
+                      {p.metadata?.ownerTeam && <span className="badge" style={{ fontSize: '0.66rem' }}>{p.metadata.ownerTeam}</span>}
+                      {p.metadata?.stack && <span className="badge" style={{ fontSize: '0.66rem' }}>{p.metadata.stack}</span>}
+                      {p.metadata?.region && <span className="badge" style={{ fontSize: '0.66rem' }}>{p.metadata.region}</span>}
                     </div>
                   )}
 
                   <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
-                    <button type="button" className="btn btn-ghost" style={{ padding: '0.2rem 0.55rem', fontSize: '0.72rem' }} onClick={() => void handleViewProject(p.id)}>
-                      👁 View
+                    <button type="button" className="vault-scope-btn" onClick={() => void handleViewProject(p.id)}>
+                      View Details
                     </button>
                     {isOrgAdmin && (
-                      <button type="button" className="btn btn-ghost" style={{ padding: '0.2rem 0.55rem', fontSize: '0.72rem' }} onClick={() => openEditProject(p)}>
-                        ✏️ Rename / Edit
+                      <button type="button" className="vault-scope-btn" onClick={() => openEditProject(p)}>
+                        Rename / Edit
                       </button>
                     )}
                     {isOrgAdmin && projects.length > 1 && (
-                      <button type="button" className="btn btn-ghost" style={{ padding: '0.2rem 0.55rem', fontSize: '0.72rem', color: 'var(--error)' }} onClick={() => void handleDeleteProject(p.id, p.name)}>
-                        🗑️ Delete
+                      <button type="button" className="vault-scope-btn danger" onClick={() => void handleDeleteProject(p.id, p.name)}>
+                        Delete
                       </button>
                     )}
                   </div>

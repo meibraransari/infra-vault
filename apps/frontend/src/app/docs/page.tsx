@@ -1,4 +1,5 @@
 import Link from 'next/link';
+import { IconShield } from '@/components/kv-icons';
 
 export default function DocumentationPage() {
   return (
@@ -7,10 +8,10 @@ export default function DocumentationPage() {
         <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-4 px-6">
           <Link href="/" className="flex items-center gap-3 font-headline text-sm font-semibold">
             <span
-              className="grid h-8 w-8 place-items-center rounded-md border border-[var(--border-subtle)] text-base"
+              className="grid h-8 w-8 place-items-center rounded-md border border-[rgba(45,212,191,0.3)] text-[var(--primary)]"
               style={{ background: 'var(--surface-container)' }}
             >
-              🛡️
+              <IconShield size={16} />
             </span>
             Infra Vault
           </Link>
@@ -34,26 +35,27 @@ export default function DocumentationPage() {
           <p className="kv-kicker mb-3">Documentation</p>
           <h1 className="font-headline text-3xl font-semibold tracking-tight">Infra Vault Architecture &amp; API</h1>
           <p className="mt-4 text-[var(--on-surface-variant)] leading-relaxed">
-            Infra Vault organizes infrastructure credentials across Organizations, Projects, Environments, and Server Folders with AES-256-GCM
+            Infra Vault organizes infrastructure credentials across Organizations, Projects, Environments, and nested Server Folders with AES-256-GCM
             envelope encryption, micro-level time-bound credential sharing, and HMAC-chained audit logging.
           </p>
 
           <h2 className="font-headline mt-8 text-xl font-semibold">Hierarchy Model</h2>
           <pre className="terminal mt-4 text-xs leading-relaxed">
-{`Organization (A-company / B-company)
-├── Project Client A
-│   ├── dev      -> DATABASE_URL, API_KEY, AUTH_SECRET
-│   ├── preview  -> DATABASE_URL, API_KEY
-│   └── prod     -> server-9/db/readonly-user (🔗 Shared with expiry)
-└── Project Client B
-    ├── dev      -> NEXT_PUBLIC_API_URL
-    └── prod     -> NEXT_PUBLIC_API_URL`}
+{`Organization A
+├── Project A
+│   ├── Development  -> server-9/db/DATABASE_URL, API_KEY, AUTH_SECRET
+│   ├── Quality      -> QA_DATABASE_URL, QA_API_KEY
+│   ├── Staging      -> STAGING_DATABASE_URL, STAGING_API_KEY
+│   └── Production   -> server-9/db/readonly-user (Shared with expiry)
+└── Project B
+    ├── Development  -> NEXT_PUBLIC_API_URL
+    └── Production   -> NEXT_PUBLIC_API_URL`}
           </pre>
 
           <h2 className="font-headline mt-8 text-xl font-semibold">Runtime Secret Retrieval</h2>
           <div className="terminal mt-4 text-xs">
             <div><span className="comment"># Fetch decrypted secret at runtime with a Machine Passport</span></div>
-            <div><span className="keyword">GET</span> /api/v1/projects/&lt;tenantId&gt;/environments/prod/secrets/DATABASE_URL/value</div>
+            <div><span className="keyword">GET</span> /api/v1/projects/&lt;projectId&gt;/environments/production/secrets/DATABASE_URL/value</div>
             <div>Header: X-Passport-Token: bv_...</div>
           </div>
         </article>

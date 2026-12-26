@@ -1,6 +1,7 @@
 'use client';
 
 import AppPageHeader from '@/components/AppPageHeader';
+import { IconCheck, IconSearch, IconSettings, IconSliders } from '@/components/kv-icons';
 import { useAuth } from '@/lib/auth-context';
 import { useToast } from '@/lib/toast-context';
 import * as api from '@/lib/api';
@@ -347,7 +348,8 @@ export default function SettingsPage() {
     <>
       <AppPageHeader
         kicker="Database-Backed Runtime Control Plane"
-        title="⚙️ Settings, System Engine & Security"
+        title="Settings, System Engine & Security"
+        icon={<IconSettings size={20} />}
         description="Configure Swagger OpenAPI access, SMTP email delivery, runtime logging, vault guardrails, webhooks, and operator credentials."
       />
 
@@ -376,11 +378,11 @@ export default function SettingsPage() {
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
-              fontSize: '1.15rem',
+              color: '#34d399',
               flexShrink: 0,
             }}
           >
-            🎛️
+            <IconSliders size={18} />
           </div>
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', flexWrap: 'wrap' }}>
@@ -424,9 +426,13 @@ export default function SettingsPage() {
           style={{
             opacity: dirtyKeys.length === 0 ? 0.55 : 1,
             whiteSpace: 'nowrap',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '0.4rem',
           }}
         >
-          💾 {savingSystem ? 'Applying…' : dirtyKeys.length > 0 ? `Save & Apply Now (${dirtyKeys.length})` : 'Save & Apply Now'}
+          <IconCheck size={15} />
+          <span>{savingSystem ? 'Applying…' : dirtyKeys.length > 0 ? `Save & Apply Now (${dirtyKeys.length})` : 'Save & Apply Now'}</span>
         </button>
       </div>
 
@@ -488,17 +494,21 @@ export default function SettingsPage() {
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', flexWrap: 'wrap' }}>
-          <input
-            className="form-input"
-            style={{ flex: '1 1 260px' }}
-            placeholder="🔍 Search setting name, key, or description (e.g. ENABLE_SWAGGER, SMTP_HOST)…"
-            value={searchQuery}
-            onChange={e => setSearchQuery(e.target.value)}
-          />
+          <div className="search-input-wrap" style={{ flex: '1 1 260px' }}>
+            <span className="search-icon">
+              <IconSearch size={15} />
+            </span>
+            <input
+              className="form-input"
+              placeholder="Search setting name, key, or description (e.g. ENABLE_SWAGGER, SMTP_HOST)…"
+              value={searchQuery}
+              onChange={e => setSearchQuery(e.target.value)}
+            />
+          </div>
           {(selectedCard !== 'all' || searchQuery) && (
             <button
               type="button"
-              className="btn btn-ghost"
+              className="vault-scope-btn"
               onClick={() => {
                 setSelectedCard('all');
                 setSearchQuery('');

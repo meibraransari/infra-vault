@@ -1289,7 +1289,7 @@ export async function listOrgAudit(
 }
 
 export async function listOrgSecrets(token: string, orgId: string) {
-  return apiFetch<{ secrets: SecretMeta[] }>(`/api/v1/tenants/${orgId}/secrets`, { token });
+  return apiFetch<{ secrets: SecretMeta[] }>(`/api/v1/${orgId}/secrets`, { token });
 }
 
 export async function getOrgSettings(token: string, orgId: string) {

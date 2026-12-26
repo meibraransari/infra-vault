@@ -1,6 +1,17 @@
 'use client';
 
 import AppPageHeader from '@/components/AppPageHeader';
+import {
+  IconBuilding,
+  IconClock,
+  IconFolder,
+  IconKey,
+  IconPencil,
+  IconPlus,
+  IconShield,
+  IconSliders,
+  IconTrash,
+} from '@/components/kv-icons';
 import { useAuth } from '@/lib/auth-context';
 import { useToast } from '@/lib/toast-context';
 import * as api from '@/lib/api';
@@ -341,25 +352,36 @@ export default function AccessManagementPage() {
     <>
       <AppPageHeader
         kicker="Access Control & RBAC"
-        title="🛡️ Users, Roles, JIT & Passports"
+        title="Users, Roles, JIT & Passports"
+        icon={<IconShield size={20} />}
         description="Manage organization members, per-project roles, Just-In-Time access approvals, and machine identity passports."
       />
 
-      <div style={{ display: 'flex', gap: '0.5rem', marginBottom: 'var(--space-lg)', flexWrap: 'wrap' }}>
-        <button type="button" className={`btn ${tab === 'org' ? 'btn-primary' : 'btn-ghost'}`} onClick={() => setTab('org')}>
-          🏢 Organization Members ({orgMembers.length})
+      <div className="tab-strip" role="tablist" aria-label="Access sections">
+        <button type="button" role="tab" aria-selected={tab === 'org'} className={`tab-pill ${tab === 'org' ? 'active' : ''}`} onClick={() => setTab('org')}>
+          <IconBuilding size={14} />
+          <span>Organization Members</span>
+          <span className="tab-count">{orgMembers.length}</span>
         </button>
-        <button type="button" className={`btn ${tab === 'roles' ? 'btn-primary' : 'btn-ghost'}`} onClick={() => setTab('roles')}>
-          🎭 Role Manager ({builtinRoles.length + customRoles.length})
+        <button type="button" role="tab" aria-selected={tab === 'roles'} className={`tab-pill ${tab === 'roles' ? 'active' : ''}`} onClick={() => setTab('roles')}>
+          <IconSliders size={14} />
+          <span>Role Manager</span>
+          <span className="tab-count">{builtinRoles.length + customRoles.length}</span>
         </button>
-        <button type="button" className={`btn ${tab === 'project' ? 'btn-primary' : 'btn-ghost'}`} onClick={() => setTab('project')}>
-          📁 Project Roles ({projMembers.length})
+        <button type="button" role="tab" aria-selected={tab === 'project'} className={`tab-pill ${tab === 'project' ? 'active' : ''}`} onClick={() => setTab('project')}>
+          <IconFolder size={14} />
+          <span>Project Roles</span>
+          <span className="tab-count">{projMembers.length}</span>
         </button>
-        <button type="button" className={`btn ${tab === 'jit' ? 'btn-primary' : 'btn-ghost'}`} onClick={() => setTab('jit')}>
-          🙋 JIT Requests ({pendingJitCount} pending)
+        <button type="button" role="tab" aria-selected={tab === 'jit'} className={`tab-pill ${tab === 'jit' ? 'active' : ''}`} onClick={() => setTab('jit')}>
+          <IconClock size={14} />
+          <span>JIT Requests</span>
+          <span className="tab-count">{pendingJitCount}</span>
         </button>
-        <button type="button" className={`btn ${tab === 'passports' ? 'btn-primary' : 'btn-ghost'}`} onClick={() => setTab('passports')}>
-          🤖 Machine Passports ({passports.filter(p => p.isActive).length})
+        <button type="button" role="tab" aria-selected={tab === 'passports'} className={`tab-pill ${tab === 'passports' ? 'active' : ''}`} onClick={() => setTab('passports')}>
+          <IconKey size={14} />
+          <span>Machine Passports</span>
+          <span className="tab-count">{passports.filter(p => p.isActive).length}</span>
         </button>
       </div>
 
@@ -367,35 +389,37 @@ export default function AccessManagementPage() {
         <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-lg)' }}>
           <div className="card" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 'var(--space-md)', flexWrap: 'wrap' }}>
             <div>
-              <h3 style={{ margin: 0, fontSize: '1rem' }}>🎭 Role Manager — Built-In &amp; Custom RBAC Roles</h3>
+              <h3 style={{ margin: 0, fontSize: '1rem' }}>Role Manager — Built-In &amp; Custom RBAC Roles</h3>
               <p style={{ margin: '0.25rem 0 0', fontSize: '0.8rem', color: 'var(--outline)' }}>
                 Create custom permission sets (e.g. DevOps Lead, SRE On-Call, Security Reviewer) and assign them to members across {activeOrganization?.name}.
               </p>
             </div>
             {canManageRoles && (
-              <button type="button" className="btn btn-primary" onClick={openCreateRoleModal}>
-                + Create Custom Role
+              <button type="button" className="btn btn-primary" style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }} onClick={openCreateRoleModal}>
+                <IconPlus size={15} />
+                <span>Create Custom Role</span>
               </button>
             )}
           </div>
 
           {/* Custom Roles */}
           <div className="card">
-            <h4 style={{ margin: '0 0 var(--space-md)', fontSize: '0.94rem' }}>✨ Custom Roles ({customRoles.length})</h4>
+            <h4 style={{ margin: '0 0 var(--space-md)', fontSize: '0.94rem' }}>Custom Roles ({customRoles.length})</h4>
             {customRoles.length === 0 ? (
-              <p style={{ margin: 0, fontSize: '0.82rem', color: 'var(--outline)' }}>
-                No custom roles defined yet. Click &ldquo;+ Create Custom Role&rdquo; to tailor granular permissions.
-              </p>
+              <div className="empty-state" style={{ padding: 'var(--space-lg)' }}>
+                <p style={{ margin: 0, fontSize: '0.82rem', color: 'var(--outline)' }}>
+                  No custom roles defined yet. Click &ldquo;Create Custom Role&rdquo; to tailor granular permissions.
+                </p>
+              </div>
             ) : (
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(310px, 1fr))', gap: 'var(--space-md)' }}>
                 {customRoles.map(role => (
                   <div
                     key={role.id}
+                    className="surface-item"
                     style={{
                       padding: 'var(--space-md)',
-                      borderRadius: 'var(--radius-md)',
-                      background: 'var(--surface-container-low)',
-                      border: `1px solid ${role.color}55`,
+                      borderColor: `${role.color}55`,
                       display: 'flex',
                       flexDirection: 'column',
                       gap: '0.5rem',
@@ -412,12 +436,13 @@ export default function AccessManagementPage() {
                         </div>
                       </div>
                       {canManageRoles && (
-                        <div style={{ display: 'flex', gap: '0.3rem' }}>
-                          <button type="button" className="btn btn-ghost" style={{ padding: '0.2rem 0.55rem', fontSize: '0.72rem' }} onClick={() => openEditRoleModal(role)}>
-                            ✏️ Edit
+                        <div style={{ display: 'flex', gap: '0.25rem' }}>
+                          <button type="button" className="vault-scope-btn" onClick={() => openEditRoleModal(role)}>
+                            <IconPencil size={13} />
+                            <span>Edit</span>
                           </button>
-                          <button type="button" className="btn btn-ghost" style={{ padding: '0.2rem 0.55rem', fontSize: '0.72rem', color: 'var(--error)' }} onClick={() => void handleDeleteCustomRole(role)}>
-                            🗑️
+                          <button type="button" className="vault-scope-btn danger" onClick={() => void handleDeleteCustomRole(role)} aria-label={`Delete ${role.name}`}>
+                            <IconTrash size={13} />
                           </button>
                         </div>
                       )}
@@ -595,18 +620,18 @@ export default function AccessManagementPage() {
                         {canResetPass && (
                           <button
                             type="button"
-                            className="btn btn-ghost"
-                            style={{ padding: '0.25rem 0.6rem', fontSize: '0.74rem' }}
+                            className="vault-scope-btn"
                             onClick={() => {
                               setResetTarget(m);
                               setResetTempPass('');
                             }}
                           >
-                            🔑 Reset Password
+                            <IconKey size={13} />
+                            <span>Reset Password</span>
                           </button>
                         )}
                         {canRemove && (
-                          <button type="button" className="btn btn-ghost" style={{ padding: '0.25rem 0.6rem', fontSize: '0.74rem', color: 'var(--error)' }} onClick={() => handleRemoveOrgMember(m.userId, m.email)}>
+                          <button type="button" className="vault-scope-btn danger" onClick={() => handleRemoveOrgMember(m.userId, m.email)}>
                             Remove
                           </button>
                         )}
@@ -765,7 +790,7 @@ export default function AccessManagementPage() {
                             <button type="button" className="btn btn-primary" style={{ padding: '0.25rem 0.6rem', fontSize: '0.72rem' }} onClick={() => handleReviewJit(req.id, 'APPROVED')}>
                               Approve
                             </button>
-                            <button type="button" className="btn btn-ghost" style={{ padding: '0.25rem 0.6rem', fontSize: '0.72rem', color: 'var(--error)' }} onClick={() => handleReviewJit(req.id, 'DENIED')}>
+                            <button type="button" className="vault-scope-btn danger" onClick={() => handleReviewJit(req.id, 'DENIED')}>
                               Deny
                             </button>
                           </div>
@@ -819,7 +844,7 @@ export default function AccessManagementPage() {
                     </td>
                     <td style={{ textAlign: 'right' }}>
                       {p.isActive && (
-                        <button type="button" className="btn btn-ghost" style={{ padding: '0.25rem 0.6rem', fontSize: '0.74rem', color: 'var(--error)' }} onClick={() => handleRevokePassport(p.id)}>
+                        <button type="button" className="vault-scope-btn danger" onClick={() => handleRevokePassport(p.id)}>
                           Revoke
                         </button>
                       )}

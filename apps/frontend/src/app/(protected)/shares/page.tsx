@@ -262,16 +262,19 @@ export default function SharesPage() {
       {tab === 'folders' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-md)' }}>
           {receivedFolders.length === 0 ? (
-            <div className="card" style={{ textAlign: 'center', color: 'var(--outline)' }}>
-              No active folder shares granted to your account.
+            <div className="empty-state">
+              <div style={{ fontWeight: 600 }}>No active folder shares</div>
+              <p style={{ margin: 0, fontSize: '0.82rem', color: 'var(--outline)' }}>
+                Folder-scoped shares granted to your account will appear here.
+              </p>
             </div>
           ) : (
             receivedFolders.map(fs => (
               <div key={fs.folderShareId} className="card">
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem', marginBottom: 'var(--space-md)' }}>
+                <div className="section-header">
                   <div>
                     <div style={{ fontFamily: 'var(--font-mono)', fontWeight: 600, color: 'var(--primary)' }}>
-                      🔗 📂 🏢 {fs.organization.name} › 📁 {fs.project.name} › 🌿 {fs.environment} › {fs.folderPath}/*
+                      {fs.organization.name} › {fs.project.name} › {fs.environment} › {fs.folderPath}/*
                     </div>
                     <div style={{ fontSize: '0.74rem', color: 'var(--outline)', marginTop: 2 }}>
                       Shared by {fs.sharedBy.email} · {formatTimeRemaining(fs.expiresAt)} ({new Date(fs.expiresAt).toLocaleString()})
@@ -281,20 +284,20 @@ export default function SharesPage() {
                 </div>
 
                 {fs.credentials.length === 0 ? (
-                  <p style={{ fontSize: '0.82rem', color: 'var(--outline)' }}>No credentials currently in this folder.</p>
+                  <p style={{ fontSize: '0.82rem', color: 'var(--outline)', margin: 0 }}>No credentials currently in this folder.</p>
                 ) : (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
                     {fs.credentials.map(cred => {
                       const def = getCredentialTypeDef(cred.credentialType);
                       return (
-                        <div key={cred.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0.5rem 0.75rem', borderRadius: 'var(--radius-md)', background: 'var(--surface-container-low)', border: '1px solid var(--border-subtle)' }}>
+                        <div key={cred.id} className="surface-item" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0.55rem 0.78rem' }}>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                             <span>{def.emoji}</span>
                             <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 600 }}>{cred.name}</span>
                             <span style={{ fontSize: '0.72rem', color: 'var(--outline)' }}>{cred.folderPath}</span>
                           </div>
-                          <button type="button" className="btn btn-primary" style={{ padding: '0.25rem 0.65rem', fontSize: '0.74rem' }} onClick={() => handleRevealFolderSecret(fs.folderShareId, cred.id)}>
-                            👁️ Access
+                          <button type="button" className="btn btn-primary" style={{ padding: '0.26rem 0.7rem', fontSize: '0.74rem' }} onClick={() => handleRevealFolderSecret(fs.folderShareId, cred.id)}>
+                            Access Credential
                           </button>
                         </div>
                       );
@@ -357,7 +360,7 @@ export default function SharesPage() {
                           </td>
                           <td style={{ textAlign: 'right' }}>
                             {!isRevoked && !isExpired && (
-                              <button type="button" className="btn btn-ghost" style={{ padding: '0.28rem 0.6rem', fontSize: '0.74rem', color: 'var(--error)' }} onClick={() => handleRevoke(s.id)}>
+                              <button type="button" className="vault-scope-btn danger" onClick={() => handleRevoke(s.id)}>
                                 Revoke
                               </button>
                             )}
@@ -407,7 +410,7 @@ export default function SharesPage() {
                           </td>
                           <td style={{ textAlign: 'right' }}>
                             {!isRevoked && !isExpired && (
-                              <button type="button" className="btn btn-ghost" style={{ padding: '0.28rem 0.6rem', fontSize: '0.74rem', color: 'var(--error)' }} onClick={() => handleRevokeFolder(fs.id)}>
+                              <button type="button" className="vault-scope-btn danger" onClick={() => handleRevokeFolder(fs.id)}>
                                 Revoke
                               </button>
                             )}

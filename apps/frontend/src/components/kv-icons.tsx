@@ -130,3 +130,190 @@ export function IconSearch({ size = 16, ...p }: IconProps) {
     </svg>
   );
 }
+
+export function IconChevronLeft({ size = 14, ...p }: IconProps) {
+  return (
+    <svg {...baseProps(size)} {...p}>
+      <path d="m15 18-6-6 6-6" />
+    </svg>
+  );
+}
+
+export function IconChevronsLeft({ size = 15, ...p }: IconProps) {
+  return (
+    <svg {...baseProps(size)} {...p}>
+      <path d="m11 17-5-5 5-5" />
+      <path d="m18 17-5-5 5-5" />
+    </svg>
+  );
+}
+
+export function IconChevronsRight({ size = 15, ...p }: IconProps) {
+  return (
+    <svg {...baseProps(size)} {...p}>
+      <path d="m6 17 5-5-5-5" />
+      <path d="m13 17 5-5-5-5" />
+    </svg>
+  );
+}
+
+export function IconMenu({ size = 16, ...p }: IconProps) {
+  return (
+    <svg {...baseProps(size)} {...p}>
+      <line x1="4" x2="20" y1="6" y2="6" />
+      <line x1="4" x2="20" y1="12" y2="12" />
+      <line x1="4" x2="20" y1="18" y2="18" />
+    </svg>
+  );
+}
+
+export function IconShield({ size = 18, ...p }: IconProps) {
+  return (
+    <svg {...baseProps(size)} {...p}>
+      <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z" />
+    </svg>
+  );
+}
+
+export function IconBuilding({ size = 18, ...p }: IconProps) {
+  return (
+    <svg {...baseProps(size)} {...p}>
+      <rect x="4" y="2" width="16" height="20" rx="2" />
+      <path d="M9 22v-4h6v4" />
+      <path d="M8 6h.01M16 6h.01M12 6h.01M12 10h.01M12 14h.01M16 10h.01M16 14h.01M8 10h.01M8 14h.01" />
+    </svg>
+  );
+}
+
+export function IconFolder({ size = 16, ...p }: IconProps) {
+  return (
+    <svg {...baseProps(size)} {...p}>
+      <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" />
+    </svg>
+  );
+}
+
+export function IconLock({ size = 18, ...p }: IconProps) {
+  return (
+    <svg {...baseProps(size)} {...p}>
+      <rect width="18" height="11" x="3" y="11" rx="2" />
+      <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+    </svg>
+  );
+}
+
+export function IconLink({ size = 16, ...p }: IconProps) {
+  return (
+    <svg {...baseProps(size)} {...p}>
+      <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+      <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+    </svg>
+  );
+}
+
+export function IconCompass({ size = 18, ...p }: IconProps) {
+  return (
+    <svg {...baseProps(size)} {...p}>
+      <circle cx="12" cy="12" r="10" />
+      <polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76" />
+    </svg>
+  );
+}
+
+export function IconTerminal({ size = 18, ...p }: IconProps) {
+  return (
+    <svg {...baseProps(size)} {...p}>
+      <polyline points="4 17 10 11 4 5" />
+      <line x1="12" x2="20" y1="19" y2="19" />
+    </svg>
+  );
+}
+
+export function IconCpu({ size = 18, ...p }: IconProps) {
+  return (
+    <svg {...baseProps(size)} {...p}>
+      <rect x="4" y="4" width="16" height="16" rx="2" />
+      <rect x="9" y="9" width="6" height="6" />
+      <path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3" />
+    </svg>
+  );
+}
+
+export function IconUsers({ size = 16, ...p }: IconProps) {
+  return (
+    <svg {...baseProps(size)} {...p}>
+      <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+      <circle cx="9" cy="7" r="4" />
+      <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
+      <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+    </svg>
+  );
+}
+
+export function IconSliders({ size = 16, ...p }: IconProps) {
+  return (
+    <svg {...baseProps(size)} {...p}>
+      <line x1="4" x2="4" y1="21" y2="14" />
+      <line x1="4" x2="4" y1="10" y2="3" />
+      <line x1="12" x2="12" y1="21" y2="12" />
+      <line x1="12" x2="12" y1="8" y2="3" />
+      <line x1="20" x2="20" y1="21" y2="16" />
+      <line x1="20" x2="20" y1="12" y2="3" />
+      <line x1="2" x2="6" y1="14" y2="14" />
+      <line x1="10" x2="14" y1="8" y2="8" />
+      <line x1="18" x2="22" y1="16" y2="16" />
+    </svg>
+  );
+}
+
+export function IconActivity({ size = 16, ...p }: IconProps) {
+  return (
+    <svg {...baseProps(size)} {...p}>
+      <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
+    </svg>
+  );
+}
+
+export function IconPencil({ size = 15, ...p }: IconProps) {
+  return (
+    <svg {...baseProps(size)} {...p}>
+      <path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
+    </svg>
+  );
+}
+
+export function IconCopy({ size = 15, ...p }: IconProps) {
+  return (
+    <svg {...baseProps(size)} {...p}>
+      <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+      <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+    </svg>
+  );
+}
+
+export function IconDownload({ size = 15, ...p }: IconProps) {
+  return (
+    <svg {...baseProps(size)} {...p}>
+      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+      <polyline points="7 10 12 15 17 10" />
+      <line x1="12" x2="12" y1="15" y2="3" />
+    </svg>
+  );
+}
+
+export function IconCheck({ size = 15, ...p }: IconProps) {
+  return (
+    <svg {...baseProps(size)} {...p}>
+      <polyline points="20 6 9 17 4 12" />
+    </svg>
+  );
+}
+
+export function IconClock({ size = 16, ...p }: IconProps) {
+  return (
+    <svg {...baseProps(size)} {...p}>
+      <circle cx="12" cy="12" r="10" />
+      <polyline points="12 6 12 12 16 14" />
+    </svg>
+  );
+}

@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { useAuth } from '@/lib/auth-context';
 import { useToast } from '@/lib/toast-context';
 import * as api from '@/lib/api';
+import { IconSearch } from '@/components/kv-icons';
 
 interface CommandPaletteProps {
   open: boolean;
@@ -133,14 +134,18 @@ export default function CommandPalette({ open, onClose }: CommandPaletteProps) {
         onClick={e => e.stopPropagation()}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.75rem' }}>
-          <span style={{ fontSize: '1rem' }}>🔎</span>
-          <input
-            className="form-input"
-            placeholder="Jump to organization, project, credential, or page…"
-            value={query}
-            onChange={e => setQuery(e.target.value)}
-            autoFocus
-          />
+          <div className="search-input-wrap" style={{ flex: 1 }}>
+            <span className="search-icon">
+              <IconSearch size={15} />
+            </span>
+            <input
+              className="form-input"
+              placeholder="Jump to organization, project, credential, or page…"
+              value={query}
+              onChange={e => setQuery(e.target.value)}
+              autoFocus
+            />
+          </div>
           <button type="button" className="btn btn-ghost" style={{ padding: '0.35rem 0.6rem', fontSize: '0.74rem' }} onClick={onClose}>
             Esc
           </button>

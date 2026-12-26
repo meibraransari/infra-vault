@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { useParams } from 'next/navigation';
 import * as api from '@/lib/api';
 import { getCredentialTypeDef } from '@/lib/credential-types';
+import { IconCopy, IconShield } from '@/components/kv-icons';
 
 export default function PublicExternalSharePage() {
   const params = useParams<{ token: string }>();
@@ -74,8 +75,10 @@ export default function PublicExternalSharePage() {
   return (
     <div className="auth-page">
       <div className="auth-card" style={{ maxWidth: 540 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', marginBottom: '1rem' }}>
-          <span style={{ fontSize: '1.35rem' }}>🛡️</span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '1.15rem' }}>
+          <div className="page-header-icon" aria-hidden style={{ width: 38, height: 38 }}>
+            <IconShield size={18} />
+          </div>
           <div>
             <div style={{ fontWeight: 700, fontSize: '1.05rem' }}>Infra Vault</div>
             <div style={{ fontSize: '0.72rem', color: 'var(--primary)', fontFamily: 'var(--font-mono)' }}>
@@ -98,11 +101,12 @@ export default function PublicExternalSharePage() {
             {revealed.payload ? (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
                 {Object.entries(revealed.payload).map(([k, v]) => (
-                  <div key={k} style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border-subtle)', borderRadius: 'var(--radius-md)', padding: '0.55rem 0.75rem' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                  <div key={k} className="surface-item" style={{ padding: '0.55rem 0.75rem' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                       <span style={{ fontSize: '0.72rem', fontFamily: 'var(--font-mono)', color: 'var(--outline)' }}>{k}</span>
-                      <button type="button" className="btn btn-ghost" style={{ padding: '2px 8px', fontSize: '0.7rem' }} onClick={() => copyWithAutoClear(String(v ?? ''))}>
-                        Copy
+                      <button type="button" className="vault-scope-btn" style={{ padding: '2px 8px', fontSize: '0.7rem' }} onClick={() => copyWithAutoClear(String(v ?? ''))}>
+                        <IconCopy size={12} />
+                        <span>Copy</span>
                       </button>
                     </div>
                     <pre style={{ marginTop: 4, fontSize: '0.8rem', fontFamily: 'var(--font-mono)', color: 'var(--primary-fixed)', whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
@@ -112,11 +116,12 @@ export default function PublicExternalSharePage() {
                 ))}
               </div>
             ) : (
-              <div style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border-subtle)', borderRadius: 'var(--radius-md)', padding: '0.75rem' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
+              <div className="surface-item" style={{ padding: '0.75rem' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
                   <span style={{ fontSize: '0.72rem', fontFamily: 'var(--font-mono)', color: 'var(--outline)' }}>SECRET VALUE</span>
-                  <button type="button" className="btn btn-ghost" style={{ padding: '2px 8px', fontSize: '0.7rem' }} onClick={() => copyWithAutoClear(revealed.value)}>
-                    Copy
+                  <button type="button" className="vault-scope-btn" style={{ padding: '2px 8px', fontSize: '0.7rem' }} onClick={() => copyWithAutoClear(revealed.value)}>
+                    <IconCopy size={12} />
+                    <span>Copy</span>
                   </button>
                 </div>
                 <pre style={{ fontSize: '0.84rem', fontFamily: 'var(--font-mono)', color: 'var(--primary-fixed)', whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>

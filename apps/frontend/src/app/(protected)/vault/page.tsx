@@ -174,6 +174,10 @@ export default function VaultExplorerPage() {
 
   // Folder Manager Modals (View / Create / Edit-Rename-Move / Delete)
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
+  const [treeWidth, setTreeWidth] = useState<number>(345);
+  const [resizingTree, setResizingTree] = useState(false);
+  const [isCompactLayout, setIsCompactLayout] = useState(false);
+  const treeResizeRef = useRef<{ startX: number; startWidth: number } | null>(null);
   const [viewFolderModal, setViewFolderModal] = useState<api.VaultFolderItem | null>(null);
   const [folderModalMode, setFolderModalMode] = useState<'closed' | 'create' | 'edit'>('closed');
   const [editingFolder, setEditingFolder] = useState<api.VaultFolderItem | null>(null);
@@ -260,10 +264,54 @@ export default function VaultExplorerPage() {
   const [importing, setImporting] = useState(false);
 
   useEffect(() => {
+    try {
+      const saved = Number(localStorage.getItem('infravault_tree_width'));
+      if (!Number.isNaN(saved) && saved >= 260 && saved <= 680) {
+        setTreeWidth(saved);
+      }
+    } catch {
+      // Ignore storage access errors
+    }
+
+    const mq = window.matchMedia('(max-width: 960px)');
+    const syncViewport = () => setIsCompactLayout(mq.matches);
+    syncViewport();
+    mq.addEventListener('change', syncViewport);
+
     return () => {
+      mq.removeEventListener('change', syncViewport);
       if (timerRef.current) clearInterval(timerRef.current);
     };
   }, []);
+
+  useEffect(() => {
+    if (!resizingTree) return;
+    const onMove = (ev: PointerEvent) => {
+      if (!treeResizeRef.current) return;
+      const delta = ev.clientX - treeResizeRef.current.startX;
+      const next = Math.min(680, Math.max(260, treeResizeRef.current.startWidth + delta));
+      setTreeWidth(next);
+    };
+    const onUp = () => {
+      setResizingTree(false);
+      treeResizeRef.current = null;
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+      try {
+        localStorage.setItem('infravault_tree_width', String(treeWidth));
+      } catch {
+        // Ignore storage errors
+      }
+    };
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+  }, [resizingTree, treeWidth]);
 
   async function refreshStructure() {
     if (!accessToken || !activeProject?.id) {
@@ -1581,23 +1629,66 @@ export default function VaultExplorerPage() {
       ) : (
         <div
           style={{
-            display: 'grid',
-            gridTemplateColumns: 'minmax(290px, 345px) minmax(0, 1fr)',
-            gap: 'var(--space-lg)',
-            alignItems: 'start',
+            display: 'flex',
+            flexDirection: isCompactLayout ? 'column' : 'row',
+            gap: isCompactLayout ? 'var(--space-md)' : 0,
+            alignItems: isCompactLayout ? 'stretch' : 'flex-start',
+            width: '100%',
+            minWidth: 0,
           }}
         >
-          {/* Left Hierarchy Tree */}
-          <aside className="card" style={{ padding: 'var(--space-md)' }}>
-            <div style={{ fontSize: '0.72rem', fontFamily: 'var(--font-mono)', color: 'var(--outline)', textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: '0.75rem' }}>
-              Infrastructure Tree
+          {/* Left Hierarchy Tree (Responsive & Resizable) */}
+          <aside
+            className="card"
+            style={{
+              padding: 'var(--space-md)',
+              width: isCompactLayout ? '100%' : treeWidth,
+              minWidth: isCompactLayout ? 0 : 260,
+              maxWidth: isCompactLayout ? '100%' : 680,
+              flexShrink: 0,
+              minHeight: 240,
+              maxHeight: isCompactLayout ? '65vh' : '82vh',
+              overflow: 'auto',
+              resize: 'vertical',
+              boxSizing: 'border-box',
+              borderColor: resizingTree ? 'var(--primary)' : undefined,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', marginBottom: '0.75rem' }}>
+              <span style={{ fontSize: '0.72rem', fontFamily: 'var(--font-mono)', color: 'var(--outline)', textTransform: 'uppercase', letterSpacing: '0.08em' }}>
+                Infrastructure Tree
+              </span>
+              {!isCompactLayout && treeWidth !== 345 && (
+                <button
+                  type="button"
+                  title="Reset tree panel width to default (345px)"
+                  onClick={() => {
+                    setTreeWidth(345);
+                    try {
+                      localStorage.removeItem('infravault_tree_width');
+                    } catch {}
+                  }}
+                  style={{
+                    background: 'transparent',
+                    border: '1px solid var(--border-subtle)',
+                    borderRadius: 4,
+                    color: 'var(--outline)',
+                    fontSize: '0.66rem',
+                    fontFamily: 'var(--font-mono)',
+                    padding: '1px 5px',
+                    cursor: 'pointer',
+                  }}
+                >
+                  ↺ {treeWidth}px
+                </button>
+              )}
             </div>
 
             <div style={{ fontSize: '0.85rem', fontWeight: 600, color: 'var(--primary)', marginBottom: '0.5rem' }}>
               🏢 {activeOrganization?.name}
             </div>
 
-            <div style={{ paddingLeft: '0.65rem', borderLeft: '1px solid var(--border-strong)', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+            <div style={{ paddingLeft: '0.65rem', borderLeft: '1px solid var(--border-strong)', display: 'flex', flexDirection: 'column', gap: '0.5rem', minWidth: '100%', width: 'max-content', boxSizing: 'border-box' }}>
               {projects.map(proj => {
                 const isSelectedProj = proj.id === activeProject.id;
                 return (
@@ -1752,8 +1843,69 @@ export default function VaultExplorerPage() {
             </div>
           </aside>
 
+          {/* Draggable Horizontal Splitter (Desktop) */}
+          {!isCompactLayout && (
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize Infrastructure Tree panel"
+              title="Drag to resize tree width (double-click to reset)"
+              onPointerDown={e => {
+                e.preventDefault();
+                treeResizeRef.current = { startX: e.clientX, startWidth: treeWidth };
+                setResizingTree(true);
+              }}
+              onDoubleClick={() => {
+                setTreeWidth(345);
+                try {
+                  localStorage.removeItem('infravault_tree_width');
+                } catch {}
+              }}
+              style={{
+                width: 18,
+                alignSelf: 'stretch',
+                minHeight: 240,
+                cursor: 'col-resize',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                flexShrink: 0,
+                touchAction: 'none',
+              }}
+            >
+              <div
+                style={{
+                  width: resizingTree ? 3 : 2,
+                  height: '100%',
+                  minHeight: 160,
+                  borderRadius: 2,
+                  background: resizingTree ? 'var(--primary)' : 'var(--border-subtle)',
+                  transition: 'background 0.15s ease',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                <span
+                  style={{
+                    background: 'var(--surface-container)',
+                    border: `1px solid ${resizingTree ? 'var(--primary)' : 'var(--border-strong)'}`,
+                    borderRadius: 4,
+                    color: resizingTree ? 'var(--primary)' : 'var(--outline)',
+                    fontSize: '0.7rem',
+                    lineHeight: 1,
+                    padding: '6px 2px',
+                    userSelect: 'none',
+                  }}
+                >
+                  ⋮
+                </span>
+              </div>
+            </div>
+          )}
+
           {/* Main Credentials Panel */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-md)' }}>
+          <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 'var(--space-md)' }}>
             {/* Filters */}
             <div className="card" style={{ padding: 'var(--space-md)', display: 'flex', flexWrap: 'wrap', gap: '0.75rem', alignItems: 'center' }}>
               <input

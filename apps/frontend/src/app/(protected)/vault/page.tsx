@@ -277,11 +277,10 @@ export default function VaultExplorerPage() {
   const [folderShareNote, setFolderShareNote] = useState('');
   const [sharingFolder, setSharingFolder] = useState(false);
 
-  // Bulk .env Import Modal
-  const [showImport, setShowImport] = useState(false);
+  // Inline .env Import / Export inside Credential Env section
+  const [showInlineEnvImport, setShowInlineEnvImport] = useState(false);
   const [importText, setImportText] = useState('');
-  const [importFolder, setImportFolder] = useState('');
-  const [importing, setImporting] = useState(false);
+  const [exportingEnv, setExportingEnv] = useState(false);
 
   useEffect(() => {
     try {
@@ -865,6 +864,8 @@ export default function VaultExplorerPage() {
     setFormFields({});
     setMaskedInputs({});
     setEnvPairs([{ key: '', value: '' }]);
+    setShowInlineEnvImport(false);
+    setImportText('');
   }
 
   async function openEditModal(item: api.SecretMeta) {
@@ -880,6 +881,8 @@ export default function VaultExplorerPage() {
       applyFolderSelectionState(detail.folderPath || '');
       setFormDescription(detail.description || '');
       setMaskedInputs({});
+      setShowInlineEnvImport(false);
+      setImportText('');
       if (detail.payload) {
         const next: Record<string, string> = {};
         for (const [k, v] of Object.entries(detail.payload)) {
@@ -1208,50 +1211,59 @@ export default function VaultExplorerPage() {
     }
   }
 
-  async function handleImportEnv(e: React.FormEvent) {
-    e.preventDefault();
-    if (!accessToken || !activeProject?.id || !importText.trim()) return;
-    const lines = importText
+  function handleApplyImportedEnvLines(rawText = importText) {
+    const lines = rawText
       .split(/\r?\n/)
       .map(l => l.trim())
       .filter(l => l && !l.startsWith('#'));
 
-    const entries: Array<{ name: string; value: string }> = [];
+    const parsed: Array<{ key: string; value: string }> = [];
     for (const line of lines) {
-      const idx = line.indexOf('=');
+      const cleanedLine = line.startsWith('export ') ? line.slice(7).trim() : line;
+      const idx = cleanedLine.indexOf('=');
       if (idx <= 0) continue;
-      const name = line.slice(0, idx).trim();
-      let value = line.slice(idx + 1).trim();
+      const key = cleanedLine.slice(0, idx).trim();
+      let value = cleanedLine.slice(idx + 1).trim();
       if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
         value = value.slice(1, -1);
       }
-      if (name && value) entries.push({ name, value });
+      if (key) parsed.push({ key, value });
     }
 
-    if (entries.length === 0) {
+    if (parsed.length === 0) {
       addToast('No valid KEY=VALUE lines found', 'error');
       return;
     }
 
-    setImporting(true);
-    try {
-      const res = await api.bulkImportEnv(accessToken, activeProject.id, activeEnv, entries, importFolder.trim());
-      addToast(`Imported ${res.createdCount} secret(s), skipped ${res.skippedCount}`);
-      setShowImport(false);
-      setImportText('');
-      await loadCredentials();
-    } catch (err: unknown) {
-      addToast((err as Error).message, 'error');
-    } finally {
-      setImporting(false);
-    }
+    setEnvPairs(prev => {
+      const nonEmpty = prev.filter(r => r.key.trim() !== '' || r.value !== '');
+      const merged = new Map<string, string>();
+      for (const row of nonEmpty) merged.set(row.key.trim(), row.value);
+      for (const row of parsed) merged.set(row.key, row.value);
+      return Array.from(merged.entries()).map(([key, value]) => ({ key, value }));
+    });
+    setShowInlineEnvImport(false);
+    setImportText('');
+    addToast(`Loaded ${parsed.length} variable(s) into key-value pairs — click Encrypt & Save when ready.`);
   }
 
-  async function handleExportEnv() {
+  async function handleExportEnv(targetEnv = formEnv, targetFolder = resolvedFormFolder) {
     if (!accessToken || !activeProject?.id) return;
+    setExportingEnv(true);
     try {
+      const envRes = await api.listVaultCredentials(accessToken, activeProject.id, targetEnv);
+      const scoped = (envRes.data || []).filter(item =>
+        targetFolder ? (item.folderPath || '') === targetFolder : true,
+      );
+      if (scoped.length === 0) {
+        addToast(
+          `No stored credentials in ${targetEnv}${targetFolder ? ` / ${targetFolder}` : ''} to export`,
+          'error',
+        );
+        return;
+      }
       const lines: string[] = [];
-      for (const item of filteredCredentials) {
+      for (const item of scoped) {
         const detail = await api.getVaultCredentialValue(accessToken, activeProject.id, item.id, true);
         lines.push(`${detail.name}=${detail.value}`);
       }
@@ -1259,12 +1271,15 @@ export default function VaultExplorerPage() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `${activeProject.slug || 'project'}.${activeEnv}.env`;
+      const folderSuffix = targetFolder ? `.${targetFolder.replace(/\//g, '_')}` : '';
+      a.download = `${activeProject.slug || 'project'}.${targetEnv}${folderSuffix}.env`;
       a.click();
       URL.revokeObjectURL(url);
-      addToast(`Exported ${lines.length} credential(s)`);
+      addToast(`Exported ${lines.length} credential(s) from ${targetEnv}${targetFolder ? ` / ${targetFolder}` : ''}`);
     } catch (err: unknown) {
       addToast((err as Error).message, 'error');
+    } finally {
+      setExportingEnv(false);
     }
   }
 
@@ -1557,12 +1572,6 @@ export default function VaultExplorerPage() {
               }}
             >
               ⚖️ {viewMode === 'diff' ? 'Back to List' : 'Compare Envs'}
-            </button>
-            <button type="button" className="btn btn-ghost" onClick={() => setShowImport(true)}>
-              📥 Import .env
-            </button>
-            <button type="button" className="btn btn-ghost" onClick={handleExportEnv} disabled={filteredCredentials.length === 0}>
-              📤 Export .env
             </button>
             <button type="button" className="btn btn-primary" onClick={openCreateModal}>
               + Add Credential
@@ -2476,19 +2485,90 @@ export default function VaultExplorerPage() {
                   </div>
 
                   <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: 'var(--space-md)', display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.45rem' }}>
                       <div style={{ fontSize: '0.84rem', fontWeight: 600, color: activeTypeDef.color }}>
                         {activeTypeDef.emoji} Environment Variable Key-Value Pairs
                       </div>
-                      <button
-                        type="button"
-                        className="btn btn-ghost"
-                        style={{ padding: '0.32rem 0.7rem', fontSize: '0.76rem', borderColor: 'rgba(45, 212, 191, 0.4)', color: 'var(--primary)' }}
-                        onClick={() => setEnvPairs(prev => [...prev, { key: '', value: '' }])}
-                      >
-                        + Add Key-Value Pair
-                      </button>
+                      <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
+                        <button
+                          type="button"
+                          className="btn btn-ghost"
+                          style={{ padding: '0.32rem 0.65rem', fontSize: '0.74rem' }}
+                          onClick={() => setShowInlineEnvImport(prev => !prev)}
+                        >
+                          📥 Import .env
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-ghost"
+                          style={{ padding: '0.32rem 0.65rem', fontSize: '0.74rem' }}
+                          disabled={exportingEnv}
+                          onClick={() => void handleExportEnv(formEnv, resolvedFormFolder)}
+                        >
+                          {exportingEnv ? 'Exporting…' : '📤 Export .env'}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-ghost"
+                          style={{ padding: '0.32rem 0.7rem', fontSize: '0.76rem', borderColor: 'rgba(45, 212, 191, 0.4)', color: 'var(--primary)' }}
+                          onClick={() => setEnvPairs(prev => [...prev, { key: '', value: '' }])}
+                        >
+                          + Add Key-Value Pair
+                        </button>
+                      </div>
                     </div>
+
+                    {showInlineEnvImport && (
+                      <div style={{ padding: '0.75rem', borderRadius: 'var(--radius-md)', background: 'var(--surface-container-low)', border: '1px solid rgba(45, 212, 191, 0.35)', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.4rem' }}>
+                          <span style={{ fontSize: '0.75rem', color: 'var(--on-surface-variant)' }}>
+                            Paste <code>KEY=VALUE</code> lines or load a <code>.env</code> file into pairs below:
+                          </span>
+                          <label className="btn btn-ghost" style={{ padding: '0.22rem 0.55rem', fontSize: '0.72rem', cursor: 'pointer' }}>
+                            📂 Choose .env File
+                            <input
+                              type="file"
+                              accept=".env,.txt,text/plain"
+                              style={{ display: 'none' }}
+                              onChange={e => {
+                                const file = e.target.files?.[0];
+                                if (!file) return;
+                                const reader = new FileReader();
+                                reader.onload = () => {
+                                  const txt = String(reader.result || '');
+                                  setImportText(txt);
+                                  handleApplyImportedEnvLines(txt);
+                                };
+                                reader.readAsText(file);
+                                e.target.value = '';
+                              }}
+                            />
+                          </label>
+                        </div>
+                        <textarea
+                          className="form-input"
+                          rows={5}
+                          placeholder={'DATABASE_URL=postgres://localhost/mydb\nAPI_KEY=sk-dev-xxx\nAUTH_SECRET=random-dev-key'}
+                          value={importText}
+                          onChange={e => setImportText(e.target.value)}
+                          style={{ fontFamily: 'var(--font-mono)', fontSize: '0.78rem' }}
+                        />
+                        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.4rem' }}>
+                          <button type="button" className="btn btn-ghost" style={{ padding: '0.28rem 0.65rem', fontSize: '0.74rem' }} onClick={() => setShowInlineEnvImport(false)}>
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-primary"
+                            style={{ padding: '0.28rem 0.75rem', fontSize: '0.74rem' }}
+                            disabled={!importText.trim()}
+                            onClick={() => handleApplyImportedEnvLines()}
+                          >
+                            Load into Key-Value Pairs
+                          </button>
+                        </div>
+                      </div>
+                    )}
 
                     {envPairs.map((pair, idx) => (
                       <div
@@ -2576,21 +2656,34 @@ export default function VaultExplorerPage() {
                   </div>
 
                   <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: 'var(--space-md)', display: 'flex', flexDirection: 'column', gap: 'var(--space-sm)' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.4rem' }}>
                       <div style={{ fontSize: '0.82rem', fontWeight: 600, color: activeTypeDef.color }}>
                         {activeTypeDef.emoji} {activeTypeDef.label} Fields
                       </div>
-                      {formType === 'SSH_KEY' && (
-                        <button
-                          type="button"
-                          className="btn btn-ghost"
-                          style={{ padding: '0.28rem 0.65rem', fontSize: '0.74rem', color: 'var(--primary)' }}
-                          onClick={handleGenerateSshKeypair}
-                          disabled={generatingSsh}
-                        >
-                          {generatingSsh ? 'Generating…' : '🔑 Generate Ed25519 Key'}
-                        </button>
-                      )}
+                      <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
+                        {formType === 'ENV_VAR' && (
+                          <button
+                            type="button"
+                            className="btn btn-ghost"
+                            style={{ padding: '0.28rem 0.65rem', fontSize: '0.74rem' }}
+                            disabled={exportingEnv}
+                            onClick={() => void handleExportEnv(formEnv, resolvedFormFolder)}
+                          >
+                            {exportingEnv ? 'Exporting…' : '📤 Export .env'}
+                          </button>
+                        )}
+                        {formType === 'SSH_KEY' && (
+                          <button
+                            type="button"
+                            className="btn btn-ghost"
+                            style={{ padding: '0.28rem 0.65rem', fontSize: '0.74rem', color: 'var(--primary)' }}
+                            onClick={handleGenerateSshKeypair}
+                            disabled={generatingSsh}
+                          >
+                            {generatingSsh ? 'Generating…' : '🔑 Generate Ed25519 Key'}
+                          </button>
+                        )}
+                      </div>
                     </div>
 
                     {activeTypeDef.fields.map(field => {
@@ -3021,32 +3114,6 @@ export default function VaultExplorerPage() {
                 <button type="submit" className="btn btn-primary" disabled={sharingFolder}>
                   {sharingFolder ? 'Sharing…' : 'Grant Folder Share'}
                 </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* Bulk .env Import Modal */}
-      {showImport && (
-        <div className="modal-overlay" onClick={() => setShowImport(false)}>
-          <div className="modal" style={{ maxWidth: 560 }} onClick={e => e.stopPropagation()}>
-            <h3 style={{ marginBottom: 4 }}>📥 Import .env into {activeEnv}</h3>
-            <p style={{ fontSize: '0.8rem', color: 'var(--outline)', marginBottom: 'var(--space-md)' }}>
-              Paste `KEY=VALUE` lines below to encrypt and import them in one batch.
-            </p>
-            <form onSubmit={handleImportEnv} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-sm)' }}>
-              <div>
-                <label className="form-label">Target Folder (optional)</label>
-                <input className="form-input" placeholder="e.g. server-9/app" value={importFolder} onChange={e => setImportFolder(e.target.value)} />
-              </div>
-              <div>
-                <label className="form-label">.env Content</label>
-                <textarea className="form-input" rows={8} placeholder={'DATABASE_URL=postgres://localhost/mydb\nAPI_KEY=sk-dev-xxx\nAUTH_SECRET=random-dev-key'} value={importText} onChange={e => setImportText(e.target.value)} style={{ fontFamily: 'var(--font-mono)', fontSize: '0.8rem' }} required />
-              </div>
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
-                <button type="button" className="btn btn-ghost" onClick={() => setShowImport(false)}>Cancel</button>
-                <button type="submit" className="btn btn-primary" disabled={importing}>{importing ? 'Importing…' : 'Encrypt & Import'}</button>
               </div>
             </form>
           </div>

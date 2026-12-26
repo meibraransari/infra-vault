@@ -2,8 +2,8 @@ import bcrypt from 'bcryptjs';
 import { createHash, generateKeyPairSync, randomBytes } from 'crypto';
 import prisma from '../lib/prisma';
 import { cacheService } from './cache.service';
-import { secretService } from './secret-service';
-import { vaultStructureService } from './vault-structure.service';
+import { encryptionService } from './encryption';
+import { encodeSecretPayload } from './secret-service';
 import { safeLogAuditEvent } from './audit.service';
 import { BUILTIN_ROLE_PERMISSIONS } from '../config/permissions';
 import { authService } from './user-auth';
@@ -40,12 +40,438 @@ async function clearAllCaches(tenantIds: string[]): Promise<void> {
   );
 }
 
+interface DemoOrgBlueprint {
+  key: string;
+  name: string;
+  slugPrefix: string;
+  icon: string;
+  description: string;
+  region: string;
+  projects: Array<{
+    name: string;
+    slug: string;
+    description: string;
+    ownerTeam: string;
+    stack: string;
+    criticality: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
+    extraEnv?: { name: string; slug: string; icon: string; color: string };
+  }>;
+}
+
+const DEMO_ORG_BLUEPRINTS: DemoOrgBlueprint[] = [
+  {
+    key: 'acme',
+    name: 'Acme FinTech Cloud',
+    slugPrefix: 'acme-fintech',
+    icon: '🏦',
+    description: 'Multi-region production payments, PostgreSQL HA clusters, and Kubernetes control plane.',
+    region: 'us-east-1',
+    projects: [
+      {
+        name: 'Payment Gateway Core',
+        slug: 'payment-gateway-core',
+        description: 'PCI-DSS isolated payment processing services, RDS primary clusters, and KMS credentials.',
+        ownerTeam: 'FinTech Core SRE',
+        stack: 'TypeScript / PostgreSQL 18 / Kubernetes',
+        criticality: 'CRITICAL',
+        extraEnv: { name: 'DR Failover', slug: 'dr-failover', icon: '🌐', color: '#f472b6' },
+      },
+      {
+        name: 'Ledger & Settlement Engine',
+        slug: 'ledger-settlement-engine',
+        description: 'Double-entry settlement ledger, Kafka event buses, and HSM signing keys.',
+        ownerTeam: 'Core Banking Platform',
+        stack: 'Go / Kafka / PostgreSQL 18',
+        criticality: 'CRITICAL',
+      },
+      {
+        name: 'Card Issuing & KYC',
+        slug: 'card-issuing-kyc',
+        description: 'Identity verification webhooks, vendor S3 buckets, and partner TLS mTLS certs.',
+        ownerTeam: 'Risk & Compliance Eng',
+        stack: 'Python / FastAPI / Redis 8',
+        criticality: 'HIGH',
+      },
+    ],
+  },
+  {
+    key: 'nimbus',
+    name: 'Nimbus SaaS Platform',
+    slugPrefix: 'nimbus-saas',
+    icon: '☁️',
+    description: 'Customer web portal, Edge Auth API, telemetry dashboards, and CI/CD runners.',
+    region: 'eu-central-1',
+    projects: [
+      {
+        name: 'Edge Auth & Portal',
+        slug: 'edge-auth-portal',
+        description: 'Zero-trust customer edge gateway, Cloudflare Workers, OAuth apps, and SMTP relays.',
+        ownerTeam: 'Identity Engineering',
+        stack: 'Next.js 16 / Cloudflare / OAuth2',
+        criticality: 'HIGH',
+        extraEnv: { name: 'Sandbox', slug: 'sandbox', icon: '💻', color: '#38bdf8' },
+      },
+      {
+        name: 'Billing & Usage Meter',
+        slug: 'billing-usage-meter',
+        description: 'Metered subscription rating pipeline, Stripe webhooks, and MongoDB archives.',
+        ownerTeam: 'Monetization Team',
+        stack: 'Node.js / MongoDB / Redis',
+        criticality: 'HIGH',
+      },
+      {
+        name: 'Notification & Relay Hub',
+        slug: 'notification-relay-hub',
+        description: 'Transactional SMTP relays, Slack Alert dispatchers, and RabbitMQ worker queues.',
+        ownerTeam: 'Messaging SRE',
+        stack: 'RabbitMQ / Postmark / Node.js',
+        criticality: 'MEDIUM',
+      },
+    ],
+  },
+  {
+    key: 'vertex',
+    name: 'Vertex AI & MLOps',
+    slugPrefix: 'vertex-ai-mlops',
+    icon: '🧠',
+    description: 'GPU training clusters, LLM inference gateways, vector stores, and model registries.',
+    region: 'us-west-2',
+    projects: [
+      {
+        name: 'LLM Inference Gateway',
+        slug: 'llm-inference-gateway',
+        description: 'API key routing proxy, rate-limit Redis cluster, and observability Grafana tokens.',
+        ownerTeam: 'AI Platform Team',
+        stack: 'Rust / Envoy / Redis 8',
+        criticality: 'CRITICAL',
+      },
+      {
+        name: 'Feature Store & Vector DB',
+        slug: 'feature-store-vector-db',
+        description: 'Embeddings Elasticsearch/OpenSearch clusters and S3 MinIO artifact buckets.',
+        ownerTeam: 'ML Data Infrastructure',
+        stack: 'Elasticsearch / MinIO / Python',
+        criticality: 'HIGH',
+      },
+      {
+        name: 'GPU Training Cluster',
+        slug: 'gpu-training-cluster',
+        description: 'Bastion SSH keypairs, container registries, and Terraform GPU node orchestrators.',
+        ownerTeam: 'Compute Infrastructure',
+        stack: 'Kubernetes / NVIDIA / Terraform',
+        criticality: 'HIGH',
+      },
+    ],
+  },
+  {
+    key: 'aether',
+    name: 'Aether Logistics & IoT',
+    slugPrefix: 'aether-logistics-iot',
+    icon: '🛰️',
+    description: 'Global fleet telemetry ingestion, WireGuard edge tunnels, and warehouse automation.',
+    region: 'ap-south-1',
+    projects: [
+      {
+        name: 'Telemetry Stream Broker',
+        slug: 'telemetry-stream-broker',
+        description: 'High-throughput Kafka telemetry brokers and Timescale/PostgreSQL metrics sinks.',
+        ownerTeam: 'IoT Ingestion SRE',
+        stack: 'Kafka / PostgreSQL / Go',
+        criticality: 'HIGH',
+      },
+      {
+        name: 'Fleet Dispatch API',
+        slug: 'fleet-dispatch-api',
+        description: 'Routing optimization engines, Google Cloud Maps keys, and MySQL operational DB.',
+        ownerTeam: 'Dispatch Backend',
+        stack: 'TypeScript / MySQL / GCP',
+        criticality: 'HIGH',
+      },
+      {
+        name: 'Warehouse Edge Gateways',
+        slug: 'warehouse-edge-gateways',
+        description: 'WireGuard VPN peers, SNMP network switches, and local bastion SSH access.',
+        ownerTeam: 'Edge NetOps',
+        stack: 'WireGuard / SNMPv3 / Linux',
+        criticality: 'MEDIUM',
+      },
+    ],
+  },
+  {
+    key: 'helios',
+    name: 'Helios Healthcare Vault',
+    slugPrefix: 'helios-healthcare',
+    icon: '🩺',
+    description: 'HIPAA-aligned clinical analytics, FHIR integration bridges, and encrypted audit lakes.',
+    region: 'eu-west-1',
+    projects: [
+      {
+        name: 'Patient Portal API',
+        slug: 'patient-portal-api',
+        description: 'Patient-facing OAuth2/OIDC portal, Azure Key Vault sync, and encrypted RDS.',
+        ownerTeam: 'Clinical Access Team',
+        stack: 'Azure / Next.js / PostgreSQL',
+        criticality: 'CRITICAL',
+      },
+      {
+        name: 'HL7 & FHIR Bridge',
+        slug: 'hl7-fhir-bridge',
+        description: 'Hospital mTLS certificates, VPN tunnels, and RabbitMQ clinical message queues.',
+        ownerTeam: 'Interoperability Eng',
+        stack: 'Java / RabbitMQ / mTLS',
+        criticality: 'CRITICAL',
+      },
+      {
+        name: 'Compliance & Archive Lake',
+        slug: 'compliance-archive-lake',
+        description: 'Immutable S3 compliance buckets, Grafana audit dashboards, and SIEM exporters.',
+        ownerTeam: 'Governance & InfoSec',
+        stack: 'AWS S3 / Grafana / Elastic',
+        criticality: 'HIGH',
+      },
+    ],
+  },
+];
+
+const STANDARD_ENV_SPECS = [
+  { slug: 'development', name: 'Development', icon: '🛠️', color: '#38bdf8', isProtected: false, sortOrder: 10 },
+  { slug: 'quality', name: 'Quality', icon: '🧪', color: '#a78bfa', isProtected: false, sortOrder: 20 },
+  { slug: 'staging', name: 'Staging', icon: '🚀', color: '#f59e0b', isProtected: false, sortOrder: 30 },
+  { slug: 'production', name: 'Production', icon: '🛡️', color: '#10b981', isProtected: true, sortOrder: 40 },
+];
+
+const PROJECT_FOLDER_TEMPLATES = [
+  { env: 'production', path: 'aws/iam', desc: 'Root & CI IAM credentials', host: 'iam.amazonaws.com', svc: 'AWS IAM' },
+  { env: 'production', path: 'aws/rds/primary', desc: 'Primary PostgreSQL 18 cluster', host: 'pg-prod-01.internal', svc: 'PostgreSQL 18' },
+  { env: 'production', path: 'k8s/ingress', desc: 'Ingress TLS & cluster kubeconfigs', host: 'k8s-prod-api.internal', svc: 'Kubernetes' },
+  { env: 'production', path: 'server-9/db', desc: 'Bastion SSH & database admin nodes', host: '10.24.9.18', svc: 'Ubuntu 24.04 LTS' },
+  { env: 'production', path: 'monitoring/grafana', desc: 'Observability dashboards & Redis', host: 'grafana.internal', svc: 'Grafana Enterprise' },
+  { env: 'staging', path: 'server-9/db', desc: 'Staging database & runtime config', host: '10.24.19.12', svc: 'PostgreSQL 18' },
+  { env: 'development', path: 'local/app', desc: 'Local developer sandbox config', host: 'localhost', svc: 'Node.js API' },
+];
+
+interface KeyTemplateInput {
+  projSlug: string;
+  projIdx: number;
+  orgIdx: number;
+  publicKey: string;
+  privateKey: string;
+}
+
+function buildProjectCredentialTemplates(ctx: KeyTemplateInput): Array<{
+  env: string;
+  folderPath: string;
+  name: string;
+  credentialType: string;
+  description: string;
+  payload: Record<string, string>;
+  mutateV2?: boolean;
+}> {
+  const tag = `o${ctx.orgIdx + 1}_p${ctx.projIdx + 1}`;
+  const dbName = ctx.projSlug.replace(/-/g, '_');
+
+  return [
+    {
+      env: 'production',
+      folderPath: 'aws/rds/primary',
+      name: `${tag.toUpperCase()}_PRIMARY_POSTGRES`,
+      credentialType: 'POSTGRES',
+      description: `Primary PostgreSQL 18 writer role for ${ctx.projSlug}`,
+      payload: {
+        host: `pg-${tag}.internal`,
+        port: '5432',
+        database: `${dbName}_prod`,
+        username: `${tag}_rw`,
+        password: `pg_${randomBytes(10).toString('hex')}`,
+        sslMode: 'verify-full',
+      },
+      mutateV2: true,
+    },
+    {
+      env: 'production',
+      folderPath: 'aws/iam',
+      name: `${tag.toUpperCase()}_AWS_DEPLOY_IAM`,
+      credentialType: 'AWS',
+      description: `Production AWS IAM deployer credentials for ${ctx.projSlug}`,
+      payload: {
+        accountId: `492019384${100 + ctx.orgIdx * 10 + ctx.projIdx}`,
+        region: 'us-east-1',
+        accessKeyId: `AKIA${randomBytes(8).toString('hex').toUpperCase()}`,
+        secretAccessKey: randomBytes(18).toString('base64'),
+        roleArn: `arn:aws:iam::492019384712:role/${ctx.projSlug}-deploy`,
+      },
+      mutateV2: true,
+    },
+    {
+      env: 'production',
+      folderPath: 'k8s/ingress',
+      name: `${tag.toUpperCase()}_K8S_CLUSTER`,
+      credentialType: 'KUBERNETES',
+      description: `Kubernetes service account & API token for ${ctx.projSlug}`,
+      payload: {
+        clusterName: `eks-${tag}-prod`,
+        apiServer: `https://k8s-${tag}.internal:6443`,
+        namespace: ctx.projSlug,
+        token: `k8s_${randomBytes(16).toString('hex')}`,
+      },
+    },
+    {
+      env: 'production',
+      folderPath: 'k8s/ingress',
+      name: `${tag.toUpperCase()}_INGRESS_TLS`,
+      credentialType: 'TLS_CERT',
+      description: `Edge mTLS/TLS certificate for *.${ctx.projSlug}.demo.local`,
+      payload: {
+        commonName: `*.${ctx.projSlug}.demo.local`,
+        issuer: 'Infra Vault Internal CA',
+        expiresAt: '2027-12-31',
+        certificatePem: '-----BEGIN CERTIFICATE-----\nDEMO-CERT\n-----END CERTIFICATE-----',
+        privateKeyPem: '-----BEGIN PRIVATE KEY-----\nDEMO-KEY\n-----END PRIVATE KEY-----',
+      },
+    },
+    {
+      env: 'production',
+      folderPath: 'server-9/db',
+      name: `${tag.toUpperCase()}_BASTION_SSH`,
+      credentialType: 'SSH_KEY',
+      description: `Ed25519 SSH keypair for ${ctx.projSlug} bastion node`,
+      payload: {
+        host: `10.24.${ctx.orgIdx + 1}.${10 + ctx.projIdx}`,
+        port: '22',
+        username: `ops-${tag}`,
+        publicKey: ctx.publicKey,
+        privateKey: ctx.privateKey,
+        passphrase: '',
+      },
+    },
+    {
+      env: 'production',
+      folderPath: 'server-9/db',
+      name: `${tag.toUpperCase()}_READONLY_DB`,
+      credentialType: 'POSTGRES',
+      description: `Read-only replica user scoped for micro-sharing in ${ctx.projSlug}`,
+      payload: {
+        host: `10.24.${ctx.orgIdx + 1}.${10 + ctx.projIdx}`,
+        port: '5432',
+        database: `${dbName}_replica`,
+        username: `${tag}_ro`,
+        password: `ro_${randomBytes(10).toString('hex')}`,
+        sslMode: 'require',
+      },
+    },
+    {
+      env: 'production',
+      folderPath: 'monitoring/grafana',
+      name: `${tag.toUpperCase()}_GRAFANA_SA`,
+      credentialType: 'GRAFANA',
+      description: `Grafana service account & dashboard provisioning key`,
+      payload: {
+        url: `https://grafana-${tag}.internal`,
+        orgId: String(ctx.orgIdx + 1),
+        apiToken: `glsa_${randomBytes(14).toString('hex')}`,
+        username: `svc_grafana_${tag}`,
+        password: `gf_${randomBytes(10).toString('hex')}`,
+      },
+    },
+    {
+      env: 'production',
+      folderPath: 'monitoring/grafana',
+      name: `${tag.toUpperCase()}_REDIS_CACHE`,
+      credentialType: 'REDIS',
+      description: `Redis 8 cluster ACL password for ${ctx.projSlug}`,
+      payload: {
+        host: `redis-${tag}.internal`,
+        port: '6379',
+        username: 'default',
+        password: `rds_${randomBytes(12).toString('hex')}`,
+      },
+    },
+    {
+      env: 'production',
+      folderPath: '',
+      name: `${tag.toUpperCase()}_PROD_ENV_BUNDLE`,
+      credentialType: 'ENV_VAR',
+      description: `Production runtime environment variables`,
+      payload: {
+        NODE_ENV: 'production',
+        SERVICE_SLUG: ctx.projSlug,
+        JWT_SIGNING_SECRET: `jwt_${randomBytes(14).toString('hex')}`,
+        API_SHARED_SECRET: `sec_${randomBytes(12).toString('hex')}`,
+      },
+      mutateV2: true,
+    },
+    {
+      env: 'production',
+      folderPath: '',
+      name: `${tag.toUpperCase()}_CLOUDFLARE_EDGE`,
+      credentialType: 'CLOUDFLARE',
+      description: `Cloudflare zone & DNS API token`,
+      payload: {
+        accountId: `cf-acc-${ctx.orgIdx + 1}00`,
+        zoneId: `cf-zone-${tag}`,
+        apiToken: `cf_${randomBytes(16).toString('hex')}`,
+      },
+    },
+    {
+      env: 'staging',
+      folderPath: 'server-9/db',
+      name: `${tag.toUpperCase()}_STAGING_ENV`,
+      credentialType: 'ENV_VAR',
+      description: `Staging runtime environment bundle`,
+      payload: {
+        NODE_ENV: 'staging',
+        DATABASE_URL: `postgresql://stg_user:demo_pass@10.24.19.12:5432/${dbName}_stg`,
+        REDIS_URL: `redis://:stg_redis@redis-stg-${tag}.internal:6379`,
+      },
+    },
+    {
+      env: 'staging',
+      folderPath: '',
+      name: `${tag.toUpperCase()}_GITHUB_CI_BOT`,
+      credentialType: 'GITHUB',
+      description: `GitHub Actions package & deployment token`,
+      payload: {
+        username: `${tag}-ci-bot`,
+        token: `ghp_demo_${randomBytes(14).toString('hex')}`,
+        scopes: 'repo,write:packages',
+      },
+    },
+    {
+      env: 'quality',
+      folderPath: '',
+      name: `${tag.toUpperCase()}_QA_MYSQL_DB`,
+      credentialType: 'MYSQL',
+      description: `QA automated test database credentials`,
+      payload: {
+        host: `mysql-qa-${tag}.internal`,
+        port: '3306',
+        database: `${dbName}_qa`,
+        username: `qa_${tag}`,
+        password: `qa_${randomBytes(10).toString('hex')}`,
+      },
+    },
+    {
+      env: 'development',
+      folderPath: 'local/app',
+      name: `${tag.toUpperCase()}_DEV_SANDBOX_ENV`,
+      credentialType: 'ENV_VAR',
+      description: `Local development sandbox .env variables`,
+      payload: {
+        NODE_ENV: 'development',
+        DATABASE_URL: `postgresql://postgres:devpass@localhost:5432/${dbName}_dev`,
+        API_KEY: `ivk_dev_${tag}_${randomBytes(8).toString('hex')}`,
+        LOG_LEVEL: 'DEBUG',
+      },
+    },
+  ];
+}
+
 export class DemoSeedService {
   async loadDemoData(superAdminUserId: string): Promise<DemoLoadSummary> {
     const suffix = randomBytes(2).toString('hex');
     const demoPassHash = await bcrypt.hash('DemoVault#2026!', 10);
 
-    // 1. Create or reuse demo operator accounts (non-human functional roles)
+    // 1. Create or reuse functional demo accounts
     const demoUserSpecs = [
       {
         email: 'sre-lead@demo.infravault.local',
@@ -74,6 +500,13 @@ export class DemoSeedService {
         jobTitle: 'Reporting Analyst',
         department: 'Data Ops',
         avatarIcon: '🗄️',
+      },
+      {
+        email: 'mlops-runner@demo.infravault.local',
+        displayName: 'MLOps Pipeline Agent',
+        jobTitle: 'AI Infrastructure Operator',
+        department: 'Vertex AI',
+        avatarIcon: '🧠',
       },
     ];
 
@@ -109,609 +542,316 @@ export class DemoSeedService {
     const auditorUser = demoUsers['sec-auditor@demo.infravault.local'];
     const dbReadUser = demoUsers['db-readonly@demo.infravault.local'];
 
-    // 2. Create two rich demo organizations owned by the Superadmin
-    const org1 = await prisma.tenant.create({
-      data: {
-        name: `Acme FinTech Cloud (${suffix})`,
-        slug: `acme-fintech-${suffix}`,
-        description: 'Multi-region production payments, PostgreSQL HA clusters, and Kubernetes control plane.',
-        icon: '🏦',
-        settings: { defaultRegion: 'us-east-1', allowMachineIdentities: true },
-      },
-    });
-
-    const org2 = await prisma.tenant.create({
-      data: {
-        name: `Nimbus SaaS Platform (${suffix})`,
-        slug: `nimbus-saas-${suffix}`,
-        description: 'Customer web portal, Edge Auth API, telemetry dashboards, and CI/CD runners.',
-        icon: '☁️',
-        settings: { defaultRegion: 'eu-central-1', allowMachineIdentities: true },
-      },
-    });
-
-    // Attach Superadmin as OWNER + demo members with varied roles
-    const org1CustomRole = await prisma.customRole.create({
-      data: {
-        tenantId: org1.id,
-        name: 'Platform SRE Lead',
-        slug: 'platform-sre-lead',
-        description: 'Full vault engineering access across all org projects with rotation & sharing.',
-        baseRole: 'USER',
-        color: '#38bdf8',
-        permissions: [
-          'access_all_projects',
-          'read_secrets',
-          'manage_secrets',
-          'rotate_secrets',
-          'share_secrets',
-          'read_audit',
-        ],
-      },
-    });
-
-    await prisma.userTenant.createMany({
-      data: [
-        { userId: superAdminUserId, tenantId: org1.id, role: 'OWNER' },
-        { userId: sreUser.id, tenantId: org1.id, role: 'USER', customRoleId: org1CustomRole.id },
-        { userId: devopsUser.id, tenantId: org1.id, role: 'ADMIN' },
-        { userId: auditorUser.id, tenantId: org1.id, role: 'AUDITOR' },
-        { userId: dbReadUser.id, tenantId: org1.id, role: 'USER' },
-
-        { userId: superAdminUserId, tenantId: org2.id, role: 'OWNER' },
-        { userId: devopsUser.id, tenantId: org2.id, role: 'ADMIN' },
-        { userId: sreUser.id, tenantId: org2.id, role: 'USER' },
-      ],
-    });
-
-    // 3. Create Projects across both demo orgs
-    const projPayments = await prisma.project.create({
-      data: {
-        tenantId: org1.id,
-        name: 'Payment Gateway Core',
-        slug: 'payment-gateway-core',
-        description: 'PCI-DSS isolated payment processing services, RDS primary clusters, and KMS credentials.',
-        environmentDefaults: ['development', 'quality', 'staging', 'production'],
-        metadata: {
-          ownerTeam: 'FinTech Core SRE',
-          stack: 'TypeScript / PostgreSQL 18 / Kubernetes',
-          region: 'us-east-1',
-          criticality: 'CRITICAL',
-          repoUrl: 'https://github.com/meibraransari/infra-vault',
-        },
-      },
-    });
-
-    const projAnalytics = await prisma.project.create({
-      data: {
-        tenantId: org1.id,
-        name: 'Analytics & BI Lake',
-        slug: 'analytics-bi-lake',
-        description: 'Data warehouse connectors, Grafana telemetry, Redis pipelines, and ETL credentials.',
-        environmentDefaults: ['development', 'quality', 'staging', 'production'],
-        metadata: {
-          ownerTeam: 'Data Platform',
-          stack: 'Kafka / Redis 8 / Grafana / S3',
-          region: 'us-west-2',
-          criticality: 'HIGH',
-        },
-      },
-    });
-
-    const projPortal = await prisma.project.create({
-      data: {
-        tenantId: org2.id,
-        name: 'Edge Auth & Portal',
-        slug: 'edge-auth-portal',
-        description: 'Zero-trust customer edge gateway, Cloudflare Workers, OAuth apps, and SMTP relays.',
-        environmentDefaults: ['development', 'quality', 'staging', 'production'],
-        metadata: {
-          ownerTeam: 'Identity Engineering',
-          stack: 'Next.js 16 / Cloudflare / OAuth2',
-          region: 'eu-central-1',
-          criticality: 'HIGH',
-        },
-      },
-    });
-
-    // Assign project-level memberships
-    await prisma.projectMember.createMany({
-      data: [
-        { userId: superAdminUserId, projectId: projPayments.id, role: 'ADMIN' },
-        { userId: superAdminUserId, projectId: projAnalytics.id, role: 'ADMIN' },
-        { userId: superAdminUserId, projectId: projPortal.id, role: 'ADMIN' },
-        { userId: devopsUser.id, projectId: projPayments.id, role: 'EDITOR' },
-        { userId: dbReadUser.id, projectId: projPayments.id, role: 'VIEWER' },
-        { userId: sreUser.id, projectId: projPortal.id, role: 'EDITOR' },
-      ],
-    });
-
-    // 4. Initialize Environments & Custom Environments + Folders
-    await vaultStructureService.syncProjectStructure(org1.id, projPayments.id);
-    await vaultStructureService.syncProjectStructure(org1.id, projAnalytics.id);
-    await vaultStructureService.syncProjectStructure(org2.id, projPortal.id);
-
-    await vaultStructureService.createEnvironment(org1.id, projPayments.id, superAdminUserId, {
-      name: 'DR Failover',
-      description: 'Active-passive disaster recovery environment in eu-west-1',
-      icon: '🌐',
-      color: '#f472b6',
-      isProtected: true,
-      metadata: { region: 'eu-west-1', cluster: 'eks-dr-01', ownerTeam: 'FinTech Core SRE' },
-    });
-
-    const folderSpecs = [
-      { tenantId: org1.id, projectId: projPayments.id, env: 'production', path: 'aws/iam', desc: 'Root & CI IAM credentials', host: 'iam.amazonaws.com', svc: 'AWS IAM' },
-      { tenantId: org1.id, projectId: projPayments.id, env: 'production', path: 'aws/rds/primary', desc: 'Primary PostgreSQL 18 cluster', host: 'pg-prod-01.internal', svc: 'PostgreSQL 18' },
-      { tenantId: org1.id, projectId: projPayments.id, env: 'production', path: 'k8s/ingress', desc: 'Ingress TLS & cluster kubeconfigs', host: 'k8s-prod-api.internal', svc: 'Kubernetes' },
-      { tenantId: org1.id, projectId: projPayments.id, env: 'production', path: 'server-9/db', desc: 'Bastion SSH & database admin nodes', host: '10.24.9.18', svc: 'Ubuntu 24.04 LTS' },
-      { tenantId: org1.id, projectId: projPayments.id, env: 'staging', path: 'server-9/db', desc: 'Staging database server node', host: '10.24.19.12', svc: 'PostgreSQL 18' },
-      { tenantId: org1.id, projectId: projPayments.id, env: 'development', path: 'local/app', desc: 'Local developer sandbox config', host: 'localhost', svc: 'Node.js API' },
-      { tenantId: org1.id, projectId: projAnalytics.id, env: 'production', path: 'monitoring/grafana', desc: 'Observability dashboards & Redis', host: 'grafana.internal', svc: 'Grafana Enterprise' },
-      { tenantId: org1.id, projectId: projAnalytics.id, env: 'production', path: 'data/pipelines', desc: 'Cache & document store', host: '10.28.4.50', svc: 'Redis 8 / MongoDB' },
-      { tenantId: org2.id, projectId: projPortal.id, env: 'production', path: 'edge/cloudflare', desc: 'Edge DNS & Workers tokens', host: 'api.cloudflare.com', svc: 'Cloudflare' },
-      { tenantId: org2.id, projectId: projPortal.id, env: 'production', path: 'ci/runners', desc: 'GitHub & Terraform automation', host: 'runner-01.internal', svc: 'CI/CD' },
-    ];
-
-    for (const f of folderSpecs) {
-      await vaultStructureService.createFolder(f.tenantId, f.projectId, f.env, superAdminUserId, {
-        path: f.path,
-        description: f.desc,
-        metadata: { serverHost: f.host, serviceType: f.svc, ownerTeam: 'Demo Platform Team' },
-      });
-    }
-
-    // 5. Generate Ephemeral Ed25519 SSH Keypair for realistic SSH demo credential
+    // Generate shared Ed25519 SSH keypair in RAM for demo SSH keys
     const { publicKey, privateKey } = generateKeyPairSync('ed25519', {
       publicKeyEncoding: { type: 'spki', format: 'pem' },
       privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
     });
 
-    // 6. Store 22+ AES-256-GCM Encrypted Credentials across all types & environments
-    const credentialSpecs: Array<{
-      tenantId: string;
-      projectId: string;
-      env: string;
-      folderPath: string;
-      name: string;
-      credentialType: string;
-      description: string;
-      payload: Record<string, string>;
-      metadata?: Record<string, unknown>;
-      mutateV2?: boolean;
-    }> = [
-      {
-        tenantId: org1.id,
-        projectId: projPayments.id,
-        env: 'production',
-        folderPath: 'aws/rds/primary',
-        name: 'PAYMENTS_PRIMARY_PG',
-        credentialType: 'POSTGRES',
-        description: 'Primary PostgreSQL 18 HA cluster writer role for payment ledger',
-        payload: {
-          host: 'pg-prod-01.internal',
-          port: '5432',
-          database: 'payments_prod',
-          username: 'payments_rw',
-          password: `pg_${randomBytes(12).toString('hex')}`,
-          sslMode: 'verify-full',
-        },
-        metadata: { owner: 'FinTech Core SRE', rotationDays: '90', classification: 'RESTRICTED' },
-        mutateV2: true,
-      },
-      {
-        tenantId: org1.id,
-        projectId: projPayments.id,
-        env: 'production',
-        folderPath: 'aws/iam',
-        name: 'AWS_PROD_KMS_DEPLOYER',
-        credentialType: 'AWS',
-        description: 'Production AWS IAM credentials scoped to KMS & EKS deployment',
-        payload: {
-          accountId: '492019384712',
-          region: 'us-east-1',
-          accessKeyId: `AKIA${randomBytes(8).toString('hex').toUpperCase()}`,
-          secretAccessKey: randomBytes(20).toString('base64'),
-          roleArn: 'arn:aws:iam::492019384712:role/PaymentsDeployRole',
-        },
-        metadata: { owner: 'Cloud Security', rotationDays: '60', classification: 'CRITICAL' },
-        mutateV2: true,
-      },
-      {
-        tenantId: org1.id,
-        projectId: projPayments.id,
-        env: 'production',
-        folderPath: 'k8s/ingress',
-        name: 'EKS_PROD_KUBECONFIG',
-        credentialType: 'KUBERNETES',
-        description: 'Kubernetes production cluster API endpoint & service token',
-        payload: {
-          clusterName: 'eks-payments-prod-01',
-          apiServer: 'https://eks-prod.internal:6443',
-          namespace: 'payments',
-          token: `k8s-tok-${randomBytes(18).toString('hex')}`,
-        },
-      },
-      {
-        tenantId: org1.id,
-        projectId: projPayments.id,
-        env: 'production',
-        folderPath: 'k8s/ingress',
-        name: 'INGRESS_WILDCARD_TLS',
-        credentialType: 'TLS_CERT',
-        description: 'Wildcard TLS certificate for *.payments.demo.local',
-        payload: {
-          commonName: '*.payments.demo.local',
-          issuer: 'Infra Vault Internal CA',
-          expiresAt: '2027-12-31',
-          certificatePem: '-----BEGIN CERTIFICATE-----\nDEMO-CERT-DATA\n-----END CERTIFICATE-----',
-          privateKeyPem: '-----BEGIN PRIVATE KEY-----\nDEMO-KEY-DATA\n-----END PRIVATE KEY-----',
-        },
-      },
-      {
-        tenantId: org1.id,
-        projectId: projPayments.id,
-        env: 'production',
-        folderPath: 'server-9/db',
-        name: 'SERVER9_BASTION_SSH',
-        credentialType: 'SSH_KEY',
-        description: 'Ed25519 SSH keypair for bastion host 10.24.9.18',
-        payload: {
-          host: '10.24.9.18',
-          port: '22',
-          username: 'ops-bastion',
-          publicKey,
-          privateKey,
-          passphrase: '',
-        },
-      },
-      {
-        tenantId: org1.id,
-        projectId: projPayments.id,
-        env: 'production',
-        folderPath: 'server-9/db',
-        name: 'READONLY_REPORT_DB_USER',
-        credentialType: 'POSTGRES',
-        description: 'Read-only PostgreSQL reporting credential on server-9/db (micro-shared demo)',
-        payload: {
-          host: '10.24.9.18',
-          port: '5432',
-          database: 'payments_replica',
-          username: 'report_ro',
-          password: `ro_${randomBytes(10).toString('hex')}`,
-          sslMode: 'require',
-        },
-      },
-      {
-        tenantId: org1.id,
-        projectId: projPayments.id,
-        env: 'production',
-        folderPath: '',
-        name: 'CORE_RUNTIME_ENV',
-        credentialType: 'ENV_VAR',
-        description: 'Core microservice runtime environment bundle',
-        payload: {
-          NODE_ENV: 'production',
-          STRIPE_API_KEY: `sk_live_demo_${randomBytes(12).toString('hex')}`,
-          JWT_AUDIENCE: 'payments.infravault.local',
-          WEBHOOK_SIGNING_SECRET: `whsec_${randomBytes(12).toString('hex')}`,
-        },
-        mutateV2: true,
-      },
-      {
-        tenantId: org1.id,
-        projectId: projPayments.id,
-        env: 'staging',
-        folderPath: 'server-9/db',
-        name: 'STAGING_CORE_ENV',
-        credentialType: 'ENV_VAR',
-        description: 'Staging runtime environment variables',
-        payload: {
-          NODE_ENV: 'staging',
-          DATABASE_URL: 'postgresql://stg_app:demo_stg_pass@10.24.19.12:5432/payments_stg',
-          REDIS_URL: 'redis://:demo_redis@redis-stg.internal:6379',
-        },
-      },
-      {
-        tenantId: org1.id,
-        projectId: projPayments.id,
-        env: 'quality',
-        folderPath: '',
-        name: 'QA_MYSQL_TESTBED',
-        credentialType: 'MYSQL',
-        description: 'QA automated regression test database',
-        payload: {
-          host: 'mysql-qa.internal',
-          port: '3306',
-          database: 'payments_qa',
-          username: 'qa_runner',
-          password: `qa_${randomBytes(8).toString('hex')}`,
-        },
-      },
-      {
-        tenantId: org1.id,
-        projectId: projPayments.id,
-        env: 'development',
-        folderPath: 'local/app',
-        name: 'DEV_SANDBOX_ENV',
-        credentialType: 'ENV_VAR',
-        description: 'Local developer environment defaults',
-        payload: {
-          DATABASE_URL: 'postgresql://postgres:devpass@localhost:5432/payments_dev',
-          API_KEY: 'sk_dev_demo_local_12345',
-          LOG_LEVEL: 'DEBUG',
-        },
-      },
-      {
-        tenantId: org1.id,
-        projectId: projPayments.id,
-        env: 'dr-failover',
-        folderPath: '',
-        name: 'DR_AZURE_VAULT_SPN',
-        credentialType: 'AZURE',
-        description: 'Azure DR replication service principal',
-        payload: {
-          tenantId: '22222222-3333-4444-5555-666666666666',
-          clientId: '99999999-8888-7777-6666-555555555555',
-          clientSecret: `az_${randomBytes(14).toString('hex')}`,
-          subscriptionId: 'sub-demo-dr-001',
-        },
-      },
-      // Analytics & BI Lake
-      {
-        tenantId: org1.id,
-        projectId: projAnalytics.id,
-        env: 'production',
-        folderPath: 'monitoring/grafana',
-        name: 'GRAFANA_ADMIN_API',
-        credentialType: 'GRAFANA',
-        description: 'Grafana service account token for automated dashboard provisioning',
-        payload: {
-          url: 'https://grafana.internal',
-          orgId: '1',
-          apiToken: `glsa_${randomBytes(16).toString('hex')}`,
-          username: 'svc_grafana',
-          password: `gf_${randomBytes(10).toString('hex')}`,
-        },
-      },
-      {
-        tenantId: org1.id,
-        projectId: projAnalytics.id,
-        env: 'production',
-        folderPath: 'data/pipelines',
-        name: 'ANALYTICS_REDIS_CLUSTER',
-        credentialType: 'REDIS',
-        description: 'Redis 8 stream cluster password & ACL token',
-        payload: {
-          host: '10.28.4.50',
-          port: '6379',
-          username: 'default',
-          password: `rds_${randomBytes(12).toString('hex')}`,
-        },
-      },
-      {
-        tenantId: org1.id,
-        projectId: projAnalytics.id,
-        env: 'production',
-        folderPath: 'data/pipelines',
-        name: 'EVENTS_MONGO_ATLAS',
-        credentialType: 'MONGODB',
-        description: 'Telemetry event ingestion cluster URI & credentials',
-        payload: {
-          connectionUri: 'mongodb+srv://ingest_svc:demo@analytics.internal/events',
-          username: 'ingest_svc',
-          password: `mng_${randomBytes(12).toString('hex')}`,
-          database: 'events',
-        },
-      },
-      {
-        tenantId: org1.id,
-        projectId: projAnalytics.id,
-        env: 'development',
-        folderPath: '',
-        name: 'GCP_BIGQUERY_SA',
-        credentialType: 'GCP',
-        description: 'GCP BigQuery export service account credentials',
-        payload: {
-          projectId: 'acme-analytics-demo',
-          clientEmail: 'bq-exporter@acme-analytics-demo.iam.gserviceaccount.com',
-          privateKeyId: randomBytes(8).toString('hex'),
-          serviceAccountJson: '{"type":"service_account","project_id":"acme-analytics-demo"}',
-        },
-      },
-      // Nimbus SaaS Platform
-      {
-        tenantId: org2.id,
-        projectId: projPortal.id,
-        env: 'production',
-        folderPath: 'edge/cloudflare',
-        name: 'CLOUDFLARE_EDGE_DNS',
-        credentialType: 'CLOUDFLARE',
-        description: 'Cloudflare Zone & Workers deployment API token',
-        payload: {
-          accountId: 'cf-acc-982341',
-          zoneId: 'cf-zone-edge-01',
-          apiToken: `cf_${randomBytes(18).toString('hex')}`,
-        },
-      },
-      {
-        tenantId: org2.id,
-        projectId: projPortal.id,
-        env: 'production',
-        folderPath: 'edge/cloudflare',
-        name: 'SSO_OIDC_CLIENT',
-        credentialType: 'OAUTH',
-        description: 'Enterprise SSO OIDC client secret',
-        payload: {
-          clientId: 'nimbus-edge-sso-client',
-          clientSecret: `oidc_${randomBytes(16).toString('hex')}`,
-          issuerUrl: 'https://auth.nimbus-demo.local',
-        },
-      },
-      {
-        tenantId: org2.id,
-        projectId: projPortal.id,
-        env: 'production',
-        folderPath: 'ci/runners',
-        name: 'GITHUB_RELEASE_BOT',
-        credentialType: 'GITHUB',
-        description: 'GitHub fine-grained release runner token',
-        payload: {
-          username: 'nimbus-release-bot',
-          token: `ghp_demo_${randomBytes(16).toString('hex')}`,
-          scopes: 'repo,write:packages',
-        },
-      },
-      {
-        tenantId: org2.id,
-        projectId: projPortal.id,
-        env: 'production',
-        folderPath: 'ci/runners',
-        name: 'TERRAFORM_CLOUD_RUN',
-        credentialType: 'TERRAFORM',
-        description: 'Terraform Cloud team workspace automation token',
-        payload: {
-          organization: 'nimbus-infra',
-          workspace: 'edge-prod',
-          token: `tfc_${randomBytes(16).toString('hex')}`,
-        },
-      },
-      {
-        tenantId: org2.id,
-        projectId: projPortal.id,
-        env: 'staging',
-        folderPath: '',
-        name: 'SMTP_POSTMARK_RELAY',
-        credentialType: 'SMTP',
-        description: 'Transactional email relay credentials',
-        payload: {
-          host: 'smtp.postmarkapp.com',
-          port: '587',
-          username: 'pm_demo_key',
-          password: `pm_${randomBytes(12).toString('hex')}`,
-        },
-      },
-      {
-        tenantId: org2.id,
-        projectId: projPortal.id,
-        env: 'development',
-        folderPath: '',
-        name: 'DEV_GATEWAY_API_KEY',
-        credentialType: 'API_KEY',
-        description: 'Local gateway bearer API key',
-        payload: {
-          provider: 'Internal Edge Gateway',
-          apiKey: `ivk_demo_${randomBytes(14).toString('hex')}`,
-          headerName: 'Authorization',
-        },
-      },
-    ];
+    const createdOrgIds: string[] = [];
+    const createdProjects: Array<{ orgId: string; projectId: string; projSlug: string; orgIdx: number; projIdx: number }> = [];
+    let foldersCreated = 0;
+    let credentialsCreated = 0;
+    const sampleShareSecrets: Array<{ id: string; tenantId: string; projectId: string; name: string }> = [];
 
-    const createdSecretMap: Record<string, { id: string; tenantId: string; projectId: string }> = {};
+    // 2. Create 5 Organizations × 3 Projects = 15 Projects + 210 Credentials (14 per project)
+    for (let orgIdx = 0; orgIdx < DEMO_ORG_BLUEPRINTS.length; orgIdx++) {
+      const bp = DEMO_ORG_BLUEPRINTS[orgIdx];
+      const org = await prisma.tenant.create({
+        data: {
+          name: `${bp.name} (${suffix})`,
+          slug: `${bp.slugPrefix}-${suffix}`,
+          description: bp.description,
+          icon: bp.icon,
+          settings: { defaultRegion: bp.region, allowMachineIdentities: true },
+        },
+      });
+      createdOrgIds.push(org.id);
 
-    for (const spec of credentialSpecs) {
-      const created = await secretService.createSecret(spec.tenantId, spec.env, {
-        name: spec.name,
-        value: JSON.stringify(spec.payload),
-        payload: spec.payload,
-        credentialType: spec.credentialType,
-        folderPath: spec.folderPath,
-        description: spec.description,
-        metadata: spec.metadata,
-        ownerId: superAdminUserId,
-        projectId: spec.projectId,
+      const customRole = await prisma.customRole.create({
+        data: {
+          tenantId: org.id,
+          name: 'Platform SRE Lead',
+          slug: 'platform-sre-lead',
+          description: 'Full vault engineering access across all org projects with rotation & sharing.',
+          baseRole: 'USER',
+          color: '#38bdf8',
+          permissions: [
+            'access_all_projects',
+            'read_secrets',
+            'manage_secrets',
+            'rotate_secrets',
+            'share_secrets',
+            'read_audit',
+          ],
+        },
       });
 
-      if (spec.mutateV2) {
-        const rotatedPayload = {
-          ...spec.payload,
-          ...(spec.payload.password ? { password: `${spec.payload.password}_v2` } : {}),
-          ...(spec.payload.STRIPE_API_KEY ? { STRIPE_API_KEY: `sk_live_rotated_${randomBytes(10).toString('hex')}` } : {}),
-          ...(spec.payload.secretAccessKey ? { secretAccessKey: randomBytes(20).toString('base64') } : {}),
-        };
-        await secretService.updateSecretById(
-          spec.tenantId,
-          created.id,
-          {
-            value: JSON.stringify(rotatedPayload),
-            payload: rotatedPayload,
-            changeNote: 'Scheduled demo credential rotation (v2 active)',
-          },
-          spec.projectId,
-          superAdminUserId,
-        );
-      }
+      await prisma.userTenant.createMany({
+        data: [
+          { userId: superAdminUserId, tenantId: org.id, role: 'OWNER' },
+          { userId: sreUser.id, tenantId: org.id, role: 'USER', customRoleId: customRole.id },
+          { userId: devopsUser.id, tenantId: org.id, role: 'ADMIN' },
+          { userId: auditorUser.id, tenantId: org.id, role: 'AUDITOR' },
+          { userId: dbReadUser.id, tenantId: org.id, role: 'USER' },
+        ],
+      });
 
-      createdSecretMap[spec.name] = {
-        id: created.id,
-        tenantId: spec.tenantId,
-        projectId: spec.projectId,
-      };
+      for (let projIdx = 0; projIdx < bp.projects.length; projIdx++) {
+        const pSpec = bp.projects[projIdx];
+        const envDefaults = [
+          'development',
+          'quality',
+          'staging',
+          'production',
+          ...(pSpec.extraEnv ? [pSpec.extraEnv.slug] : []),
+        ];
+
+        const project = await prisma.project.create({
+          data: {
+            tenantId: org.id,
+            name: pSpec.name,
+            slug: pSpec.slug,
+            description: pSpec.description,
+            environmentDefaults: envDefaults,
+            metadata: {
+              ownerTeam: pSpec.ownerTeam,
+              stack: pSpec.stack,
+              region: bp.region,
+              criticality: pSpec.criticality,
+              repoUrl: 'https://github.com/meibraransari/infra-vault',
+            },
+          },
+        });
+        createdProjects.push({ orgId: org.id, projectId: project.id, projSlug: pSpec.slug, orgIdx, projIdx });
+
+        await prisma.projectMember.createMany({
+          data: [
+            { userId: superAdminUserId, projectId: project.id, role: 'ADMIN' },
+            { userId: devopsUser.id, projectId: project.id, role: 'EDITOR' },
+            { userId: dbReadUser.id, projectId: project.id, role: 'VIEWER' },
+          ],
+        });
+
+        // Bulk insert VaultEnvironments
+        const envSpecs = [
+          ...STANDARD_ENV_SPECS,
+          ...(pSpec.extraEnv
+            ? [{ ...pSpec.extraEnv, isProtected: pSpec.extraEnv.slug === 'dr-failover', sortOrder: 50 }]
+            : []),
+        ];
+
+        await prisma.vaultEnvironment.createMany({
+          data: envSpecs.map(es => ({
+            tenantId: org.id,
+            projectId: project.id,
+            name: es.name,
+            slug: es.slug,
+            icon: es.icon,
+            color: es.color,
+            isProtected: es.isProtected,
+            sortOrder: es.sortOrder,
+          })),
+        });
+
+        const createdEnvRows = await prisma.vaultEnvironment.findMany({
+          where: { projectId: project.id, tenantId: org.id },
+          select: { id: true, slug: true },
+        });
+        const envIdBySlug = new Map(createdEnvRows.map(e => [e.slug, e.id]));
+
+        // Bulk insert VaultFolders including parent ancestors
+        const folderRows: Array<{
+          tenantId: string;
+          projectId: string;
+          envSlug: string;
+          vaultEnvId: string | null;
+          path: string;
+          description: string;
+          metadata: { serverHost: string; serviceType: string; ownerTeam: string };
+        }> = [];
+        const seenFolders = new Set<string>();
+
+        for (const ft of PROJECT_FOLDER_TEMPLATES) {
+          const segments = ft.path.split('/');
+          for (let i = 1; i <= segments.length; i++) {
+            const subPath = segments.slice(0, i).join('/');
+            const key = `${ft.env}::${subPath}`;
+            if (seenFolders.has(key)) continue;
+            seenFolders.add(key);
+            folderRows.push({
+              tenantId: org.id,
+              projectId: project.id,
+              envSlug: ft.env,
+              vaultEnvId: envIdBySlug.get(ft.env) || null,
+              path: subPath,
+              description: i === segments.length ? ft.desc : `Folder group ${subPath}`,
+              metadata: { serverHost: ft.host, serviceType: ft.svc, ownerTeam: pSpec.ownerTeam },
+            });
+          }
+        }
+
+        await prisma.vaultFolder.createMany({
+          data: folderRows,
+          skipDuplicates: true,
+        });
+        foldersCreated += folderRows.length;
+
+        // Create 14 AES-256-GCM Encrypted Credentials for this project (210 total across 15 projects)
+        const keyTemplates = buildProjectCredentialTemplates({
+          projSlug: pSpec.slug,
+          projIdx,
+          orgIdx,
+          publicKey,
+          privateKey,
+        });
+
+        const createdInProject = await Promise.all(
+          keyTemplates.map(async spec => {
+            const serializedV1 = encodeSecretPayload(JSON.stringify(spec.payload), spec.payload);
+            const encV1 = encryptionService.encrypt(serializedV1);
+
+            let activeEnc = encV1;
+            let activeVersion = 1;
+            let rotatedEnc: ReturnType<typeof encryptionService.encrypt> | null = null;
+
+            if (spec.mutateV2) {
+              const rotatedPayload = {
+                ...spec.payload,
+                ...(spec.payload.password ? { password: `${spec.payload.password}_v2` } : {}),
+                ...(spec.payload.secretAccessKey ? { secretAccessKey: randomBytes(18).toString('base64') } : {}),
+                ...(spec.payload.JWT_SIGNING_SECRET ? { JWT_SIGNING_SECRET: `jwt_v2_${randomBytes(12).toString('hex')}` } : {}),
+              };
+              rotatedEnc = encryptionService.encrypt(
+                encodeSecretPayload(JSON.stringify(rotatedPayload), rotatedPayload),
+              );
+              activeEnc = rotatedEnc;
+              activeVersion = 2;
+            }
+
+            const secret = await prisma.secret.create({
+              data: {
+                tenantId: org.id,
+                projectId: project.id,
+                environment: spec.env,
+                folderPath: spec.folderPath,
+                name: spec.name,
+                credentialType: spec.credentialType,
+                description: spec.description,
+                encryptedData: activeEnc.encryptedData,
+                encryptedDek: activeEnc.encryptedDek,
+                algorithm: 'AES-256-GCM',
+                iv: activeEnc.iv,
+                authTag: activeEnc.authTag,
+                dekIv: activeEnc.dekIv,
+                dekAuthTag: activeEnc.dekAuthTag,
+                version: activeVersion,
+                metadata: { owner: pSpec.ownerTeam, classification: 'RESTRICTED' },
+                ownerId: superAdminUserId,
+              },
+              select: { id: true, name: true, tenantId: true, projectId: true },
+            });
+
+            await prisma.secretVersion.create({
+              data: {
+                secretId: secret.id,
+                version: 1,
+                isActive: activeVersion === 1,
+                credentialType: spec.credentialType,
+                encryptedData: encV1.encryptedData,
+                encryptedDek: encV1.encryptedDek,
+                algorithm: 'AES-256-GCM',
+                iv: encV1.iv,
+                authTag: encV1.authTag,
+                dekIv: encV1.dekIv,
+                dekAuthTag: encV1.dekAuthTag,
+                createdByUserId: superAdminUserId,
+                changeNote: 'Initial encrypted credential snapshot',
+              },
+            });
+
+            if (rotatedEnc) {
+              await prisma.secretVersion.create({
+                data: {
+                  secretId: secret.id,
+                  version: 2,
+                  isActive: true,
+                  credentialType: spec.credentialType,
+                  encryptedData: rotatedEnc.encryptedData,
+                  encryptedDek: rotatedEnc.encryptedDek,
+                  algorithm: 'AES-256-GCM',
+                  iv: rotatedEnc.iv,
+                  authTag: rotatedEnc.authTag,
+                  dekIv: rotatedEnc.dekIv,
+                  dekAuthTag: rotatedEnc.dekAuthTag,
+                  createdByUserId: superAdminUserId,
+                  changeNote: 'Scheduled demo credential rotation (v2 active)',
+                },
+              });
+            }
+
+            return secret;
+          }),
+        );
+
+        credentialsCreated += createdInProject.length;
+        for (const item of createdInProject) {
+          if (item.name.endsWith('_READONLY_DB') || item.name.endsWith('_CLOUDFLARE_EDGE')) {
+            sampleShareSecrets.push({
+              id: item.id,
+              tenantId: item.tenantId,
+              projectId: item.projectId || project.id,
+              name: item.name,
+            });
+          }
+        }
+      }
     }
 
-    // 7. Create Micro-Level Shares, Folder Share & External Burn-After-Reading Share Link
+    // 3. Micro-Level Credential Shares, Folder Shares & Burn-After-Reading External Drops
     const in48h = new Date(Date.now() + 48 * 60 * 60 * 1000);
     const in7d = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
-
-    const roSecret = createdSecretMap['READONLY_REPORT_DB_USER'];
-    const pgSecret = createdSecretMap['PAYMENTS_PRIMARY_PG'];
-    const cfSecret = createdSecretMap['CLOUDFLARE_EDGE_DNS'];
-
     let sharesCreated = 0;
 
-    if (roSecret) {
+    const roTarget = sampleShareSecrets.find(s => s.name.endsWith('_READONLY_DB'));
+    const cfTargets = sampleShareSecrets.filter(s => s.name.endsWith('_CLOUDFLARE_EDGE'));
+
+    if (roTarget) {
       await prisma.credentialShare.create({
         data: {
-          secretId: roSecret.id,
-          tenantId: org1.id,
-          projectId: projPayments.id,
+          secretId: roTarget.id,
+          tenantId: roTarget.tenantId,
+          projectId: roTarget.projectId,
           sharedWithUserId: dbReadUser.id,
           sharedByUserId: superAdminUserId,
           permission: 'READ',
           expiresAt: in48h,
-          note: 'Server-9 DB read-only reporting access (48h window)',
+          note: 'Server-9 DB read-only reporting access (48h micro-share)',
         },
       });
       sharesCreated++;
     }
 
-    if (pgSecret) {
+    if (cfTargets[1]) {
       await prisma.credentialShare.create({
         data: {
-          secretId: pgSecret.id,
-          tenantId: org1.id,
-          projectId: projPayments.id,
-          sharedWithUserId: sreUser.id,
-          sharedByUserId: superAdminUserId,
-          permission: 'WRITE',
-          expiresAt: in7d,
-          note: 'Incident response failover write access',
-        },
-      });
-      sharesCreated++;
-    }
-
-    if (cfSecret) {
-      // Also demonstrate a shared credential received in Shared With Me
-      await prisma.credentialShare.create({
-        data: {
-          secretId: cfSecret.id,
-          tenantId: org2.id,
-          projectId: projPortal.id,
+          secretId: cfTargets[1].id,
+          tenantId: cfTargets[1].tenantId,
+          projectId: cfTargets[1].projectId,
           sharedWithUserId: superAdminUserId,
           sharedByUserId: devopsUser.id,
           permission: 'READ',
           expiresAt: in7d,
-          note: 'Shared DNS edge token for cross-team review',
+          note: 'Cross-team edge DNS token shared with Superadmin',
         },
       });
       sharesCreated++;
 
       await prisma.externalShareLink.create({
         data: {
-          secretId: cfSecret.id,
-          tenantId: org2.id,
-          projectId: projPortal.id,
+          secretId: cfTargets[1].id,
+          tenantId: cfTargets[1].tenantId,
+          projectId: cfTargets[1].projectId,
           createdByUserId: superAdminUserId,
           tokenHash: createHash('sha256').update(randomBytes(24)).digest('hex'),
           maxViews: 3,
@@ -723,27 +863,33 @@ export class DemoSeedService {
       sharesCreated++;
     }
 
-    await prisma.folderShare.create({
-      data: {
-        tenantId: org1.id,
-        projectId: projAnalytics.id,
-        environment: 'production',
-        folderPath: 'monitoring/grafana',
-        sharedWithUserId: devopsUser.id,
-        sharedByUserId: superAdminUserId,
-        permission: 'READ',
-        expiresAt: in7d,
-        note: 'Observability folder micro-share',
-      },
-    });
-    sharesCreated++;
+    if (createdProjects[0]) {
+      await prisma.folderShare.create({
+        data: {
+          tenantId: createdProjects[0].orgId,
+          projectId: createdProjects[0].projectId,
+          environment: 'production',
+          folderPath: 'monitoring/grafana',
+          sharedWithUserId: devopsUser.id,
+          sharedByUserId: superAdminUserId,
+          permission: 'READ',
+          expiresAt: in7d,
+          note: 'Observability folder micro-share',
+        },
+      });
+      sharesCreated++;
+    }
 
-    // 8. Create JIT Access Requests (PENDING + APPROVED)
+    // 4. JIT Requests, IP-Bound Machine Passports, and Alert Webhook Channels across demo orgs
+    const p0 = createdProjects[0];
+    const p1 = createdProjects[3] || createdProjects[1];
+    const p2 = createdProjects[6] || createdProjects[2];
+
     await prisma.accessRequest.createMany({
       data: [
         {
-          tenantId: org1.id,
-          projectId: projPayments.id,
+          tenantId: p0.orgId,
+          projectId: p0.projectId,
           requesterUserId: dbReadUser.id,
           requestedRole: 'EDITOR',
           durationHours: 4,
@@ -751,8 +897,8 @@ export class DemoSeedService {
           status: 'PENDING',
         },
         {
-          tenantId: org1.id,
-          projectId: projAnalytics.id,
+          tenantId: p1.orgId,
+          projectId: p1.projectId,
           requesterUserId: sreUser.id,
           requestedRole: 'ADMIN',
           durationHours: 8,
@@ -762,15 +908,23 @@ export class DemoSeedService {
           reviewedAt: new Date(),
           expiresAt: new Date(Date.now() + 8 * 3600 * 1000),
         },
+        {
+          tenantId: p2.orgId,
+          projectId: p2.projectId,
+          requesterUserId: devopsUser.id,
+          requestedRole: 'EDITOR',
+          durationHours: 2,
+          reason: 'INC-519: Inspect GPU cluster kubeconfig token',
+          status: 'PENDING',
+        },
       ],
     });
 
-    // 9. Create Machine Identity Passports with IP/Subnet bindings
     await prisma.machineIdentity.createMany({
       data: [
         {
-          tenantId: org1.id,
-          projectId: projPayments.id,
+          tenantId: p0.orgId,
+          projectId: p0.projectId,
           name: `k8s-prod-injector-${suffix}`,
           scopes: ['production:read', 'staging:read'],
           allowedIps: ['10.0.0.0/8', '192.168.1.0/24'],
@@ -779,8 +933,8 @@ export class DemoSeedService {
           expiresAt: in7d,
         },
         {
-          tenantId: org2.id,
-          projectId: projPortal.id,
+          tenantId: p1.orgId,
+          projectId: p1.projectId,
           name: `github-actions-ci-${suffix}`,
           scopes: ['*:read'],
           allowedIps: ['192.168.1.0/24'],
@@ -788,14 +942,23 @@ export class DemoSeedService {
           isActive: true,
           expiresAt: in7d,
         },
+        {
+          tenantId: p2.orgId,
+          projectId: p2.projectId,
+          name: `vertex-mlops-runner-${suffix}`,
+          scopes: ['production:read', 'development:read'],
+          allowedIps: ['10.24.0.0/16'],
+          tokenHash: createHash('sha256').update(randomBytes(32)).digest('hex'),
+          isActive: true,
+          expiresAt: in7d,
+        },
       ],
     });
 
-    // 10. Create Demo Alert Webhook Channels (paused by default so no real HTTP traffic fires unconfigured)
     await prisma.webhookEndpoint.createMany({
       data: [
         {
-          tenantId: org1.id,
+          tenantId: p0.orgId,
           name: '#secops-fintech-slack (Demo)',
           channelType: 'SLACK',
           url: 'https://hooks.slack.com/services/T000DEMO/B000DEMO/InfraVaultDemo',
@@ -804,7 +967,7 @@ export class DemoSeedService {
           isActive: false,
         },
         {
-          tenantId: org1.id,
+          tenantId: p1.orgId,
           name: 'SRE Google Chat Room (Demo)',
           channelType: 'GOOGLE_CHAT',
           url: 'https://chat.googleapis.com/v1/spaces/DEMO_SPACE/messages?key=demo&token=demo',
@@ -812,38 +975,47 @@ export class DemoSeedService {
           signingSecret: `whsec_${randomBytes(24).toString('hex')}`,
           isActive: false,
         },
+        {
+          tenantId: p2.orgId,
+          name: 'SIEM Security Collector (Demo)',
+          channelType: 'CUSTOM',
+          url: 'https://siem.demo.infravault.local/webhooks/audit',
+          events: ['DELETE', 'PASSPORT_IP_DENIED', 'SYSTEM_SETTINGS_UPDATE'],
+          signingSecret: `whsec_${randomBytes(24).toString('hex')}`,
+          isActive: false,
+        },
       ],
     });
 
-    // 11. Write rich HMAC-chained audit entries for demo timeline
     await safeLogAuditEvent({
-      tenantId: org1.id,
-      projectId: projPayments.id,
+      tenantId: p0.orgId,
+      projectId: p0.projectId,
       actorId: superAdminUserId,
       actorType: 'USER',
       action: 'DEMO_DATA_LOADED',
       resourceType: 'SYSTEM_SETTING',
-      resourceId: org1.id,
+      resourceId: p0.orgId,
       metadata: {
-        organizationsCreated: 2,
-        projectsCreated: 3,
-        credentialsCreated: credentialSpecs.length,
+        organizationsCreated: createdOrgIds.length,
+        projectsCreated: createdProjects.length,
+        credentialsCreated,
+        foldersCreated,
         demoUsersCreated,
       },
     });
 
-    await clearAllCaches([org1.id, org2.id]);
+    await clearAllCaches(createdOrgIds);
 
     return {
-      organizationsCreated: 2,
-      projectsCreated: 3,
-      credentialsCreated: credentialSpecs.length,
-      foldersCreated: folderSpecs.length,
+      organizationsCreated: createdOrgIds.length,
+      projectsCreated: createdProjects.length,
+      credentialsCreated,
+      foldersCreated,
       demoUsersCreated,
       sharesCreated,
-      passportsCreated: 2,
-      jitRequestsCreated: 2,
-      webhooksCreated: 2,
+      passportsCreated: 3,
+      jitRequestsCreated: 3,
+      webhooksCreated: 3,
     };
   }
 

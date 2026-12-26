@@ -176,6 +176,8 @@ async function assertCallerIsSuperadmin(userId: string): Promise<boolean> {
 
 /** POST /api/v1/system-settings/demo-data — Load multi-org demo dataset (Superadmin OWNER only) */
 export async function loadDemoDataEndpoint(req: Request, res: Response): Promise<void> {
+  req.setTimeout(120_000);
+  res.setTimeout(120_000);
   const authCtx = getAuthContext(req);
   if (authCtx.actorType !== 'USER' || authCtx.role !== 'owner') {
     res.status(403).json({ error: 'Forbidden: Only a Superadmin (OWNER) can load demo data.' });
@@ -202,6 +204,8 @@ export async function loadDemoDataEndpoint(req: Request, res: Response): Promise
 
 /** POST /api/v1/system-settings/danger/clean-all-data — Permanently wipe all data (2-step confirmation, Superadmin OWNER only) */
 export async function cleanAllDataEndpoint(req: Request, res: Response): Promise<void> {
+  req.setTimeout(120_000);
+  res.setTimeout(120_000);
   const authCtx = getAuthContext(req);
   if (authCtx.actorType !== 'USER' || authCtx.role !== 'owner') {
     res.status(403).json({ error: 'Forbidden: Only a Superadmin (OWNER) can clean all data.' });

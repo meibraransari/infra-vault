@@ -1082,7 +1082,7 @@ export default function SettingsPage() {
                   🎭 Load Dummy Demo Data
                 </div>
                 <p style={{ fontSize: '0.79rem', color: 'var(--on-surface-variant)', marginTop: '0.4rem', lineHeight: 1.5 }}>
-                  Seeds a complete enterprise demo dataset across multiple organizations (<strong>Acme FinTech Cloud</strong> &amp; <strong>Nimbus SaaS Platform</strong>), 3 projects, custom environments, nested server folders, 21 encrypted credentials (AWS, GCP, Azure, PostgreSQL, Redis, Grafana, Kubernetes, Ed25519 SSH, TLS, <code>.env</code>, with v1/v2 history), micro-shares, JIT requests, Machine Passports, custom roles, and Alert channels.
+                  Seeds a complete enterprise demo dataset across <strong>5 Organizations</strong> (<strong>Acme FinTech Cloud</strong>, <strong>Nimbus SaaS Platform</strong>, <strong>Vertex AI &amp; MLOps</strong>, <strong>Aether Logistics &amp; IoT</strong>, <strong>Helios Healthcare Vault</strong>), <strong>15 Projects</strong>, custom environments, nested server folders, and <strong>210+ encrypted credentials/keys</strong> (AWS, GCP, Azure, PostgreSQL, Redis, Grafana, Kubernetes, Ed25519 SSH, TLS, <code>.env</code>, with v1/v2 history), micro-shares, JIT requests, Machine Passports, custom roles, and Alert channels.
                 </p>
               </div>
               <div>

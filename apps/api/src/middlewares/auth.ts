@@ -12,7 +12,7 @@ import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
 import prisma from '../lib/prisma';
 import { machineIdentityService } from '../services/machine-identity.service';
-import { BUILTIN_ROLE_PERMISSIONS } from '../config/permissions';
+import { builtinRolesService } from '../services/builtin-roles.service';
 import { config } from '../config/env';
 
 export interface AuthContext {
@@ -138,7 +138,7 @@ export const authenticate = async (
       } else {
         liveOrgRole = membership.role;
         liveRole = mapOrgRoleToJwtRole(membership.role);
-        livePermissions = BUILTIN_ROLE_PERMISSIONS[membership.role] || BUILTIN_ROLE_PERMISSIONS.USER;
+        livePermissions = await builtinRolesService.getEffectiveRolePermissions(String(decoded.tenantId), membership.role);
       }
     }
 

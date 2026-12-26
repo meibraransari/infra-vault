@@ -33,6 +33,8 @@ import {
   createCustomRole,
   deleteCustomRole,
   listOrgRoles,
+  resetBuiltinRole,
+  updateBuiltinRole,
   updateCustomRole,
 } from '../controllers/roles.controller';
 import {
@@ -81,6 +83,8 @@ router.get('/organizations/:tenantId/roles', authenticate, rbacMiddleware('viewe
 router.post('/organizations/:tenantId/roles', authenticate, rbacMiddleware('admin', 'manage_roles') as any, createCustomRole as any);
 router.patch('/organizations/:tenantId/roles/:roleId', authenticate, rbacMiddleware('admin', 'manage_roles') as any, updateCustomRole as any);
 router.delete('/organizations/:tenantId/roles/:roleId', authenticate, rbacMiddleware('admin', 'manage_roles') as any, deleteCustomRole as any);
+router.patch('/organizations/:tenantId/builtin-roles/:roleKey', authenticate, rbacMiddleware('admin', 'manage_roles') as any, updateBuiltinRole as any);
+router.delete('/organizations/:tenantId/builtin-roles/:roleKey', authenticate, rbacMiddleware('admin', 'manage_roles') as any, resetBuiltinRole as any);
 
 /**
  * @openapi

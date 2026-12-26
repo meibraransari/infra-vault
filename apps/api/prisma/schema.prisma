@@ -52,9 +52,10 @@ model Tenant {
   settings    Json
 
   // Relations
-  memberships        UserTenant[]
-  customRoles        CustomRole[]
-  projects           Project[]
+  memberships          UserTenant[]
+  customRoles          CustomRole[]
+  builtinRoleOverrides BuiltinRoleOverride[]
+  projects             Project[]
   secrets            Secret[]
   vaultEnvironments  VaultEnvironment[]
   vaultFolders       VaultFolder[]
@@ -213,6 +214,26 @@ model CustomRole {
   @@unique([tenantId, slug])
   @@index([tenantId])
   @@map("custom_role")
+}
+
+// ==========================================
+// BUILT-IN ROLE OVERRIDES (Per-Org Default Role Customization)
+// ==========================================
+model BuiltinRoleOverride {
+  id          String   @id @default(uuid())
+  tenantId    String   @map("tenant_id")
+  tenant      Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  roleKey     Role     @map("role_key")
+  name        String?
+  description String?
+  color       String?
+  permissions String[] @default([])
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  @@unique([tenantId, roleKey])
+  @@index([tenantId])
+  @@map("builtin_role_override")
 }
 
 // ==========================================

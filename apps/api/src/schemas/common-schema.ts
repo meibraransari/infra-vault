@@ -99,6 +99,13 @@ export const updateCustomRoleSchema = z.object({
   permissions: z.array(z.string().trim().min(1)).min(1).optional(),
 });
 
+export const updateBuiltinRoleSchema = z.object({
+  name: z.string().trim().min(2, 'Role name must be at least 2 characters').max(64).optional(),
+  description: z.string().trim().max(240).nullable().optional(),
+  color: z.string().trim().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+  permissions: z.array(z.string().trim().min(1)).min(1, 'Select at least one permission').optional(),
+});
+
 const orgIconSchema = z.string().trim().min(1).max(16);
 const orgImageUrlSchema = z
   .string()

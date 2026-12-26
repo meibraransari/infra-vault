@@ -4,14 +4,14 @@ import prisma from '../lib/prisma';
 import { getAuthContext } from '../utils/request';
 import { safeLogAuditEvent } from '../services/audit.service';
 import {
-  BUILTIN_ROLE_DESCRIPTIONS,
-  BUILTIN_ROLE_PERMISSIONS,
   PERMISSION_CATALOG,
   VALID_PERMISSION_KEYS,
 } from '../config/permissions';
+import { builtinRolesService, isBuiltinRoleKey } from '../services/builtin-roles.service';
 import {
   createCustomRoleSchema,
   tenantIdSchema,
+  updateBuiltinRoleSchema,
   updateCustomRoleSchema,
   uuidSchema,
 } from '../schemas/common-schema';
@@ -56,19 +56,8 @@ export async function listOrgRoles(req: Request, res: Response): Promise<void> {
       }),
     ]);
 
-    const countMap = new Map(builtinCounts.map(b => [b.role, b._count.role]));
-
-    const builtinRoles = ['OWNER', 'ADMIN', 'AUDITOR', 'USER'].map(key => ({
-      id: key,
-      name: BUILTIN_ROLE_DESCRIPTIONS[key].label,
-      slug: key.toLowerCase(),
-      description: BUILTIN_ROLE_DESCRIPTIONS[key].summary,
-      baseRole: key,
-      color: BUILTIN_ROLE_DESCRIPTIONS[key].color,
-      permissions: BUILTIN_ROLE_PERMISSIONS[key] || [],
-      isSystem: true,
-      memberCount: countMap.get(key as any) || 0,
-    }));
+    const countMap = new Map<string, number>(builtinCounts.map(b => [String(b.role), b._count.role]));
+    const builtinRoles = await builtinRolesService.getEffectiveBuiltinRoles(tenantCheck.data, countMap);
 
     res.json({
       builtinRoles,
@@ -282,5 +271,112 @@ export async function deleteCustomRole(req: Request, res: Response): Promise<voi
     res.json({ success: true });
   } catch {
     res.status(500).json({ error: 'Failed to delete custom role' });
+  }
+}
+
+/** PATCH /api/v1/organizations/:tenantId/builtin-roles/:roleKey */
+export async function updateBuiltinRole(req: Request, res: Response): Promise<void> {
+  const authCtx = getAuthContext(req);
+  const tenantCheck = tenantIdSchema.safeParse(req.params.tenantId);
+  const roleKeyRaw = String(req.params.roleKey || '').toUpperCase();
+  if (!tenantCheck.success || !isBuiltinRoleKey(roleKeyRaw)) {
+    res.status(400).json({ error: 'Invalid organization ID or built-in role key' });
+    return;
+  }
+  if (authCtx.tenantId && authCtx.tenantId !== tenantCheck.data) {
+    res.status(403).json({ error: 'Cross-organization access blocked' });
+    return;
+  }
+  if (roleKeyRaw === 'OWNER' && authCtx.orgRole !== 'OWNER' && authCtx.role !== 'owner') {
+    res.status(403).json({ error: 'Only an Organization Owner can modify the OWNER role' });
+    return;
+  }
+
+  const parsed = updateBuiltinRoleSchema.safeParse(req.body);
+  if (!parsed.success || Object.keys(parsed.data).length === 0) {
+    res.status(400).json({ error: 'Invalid built-in role update payload', details: parsed.error?.flatten() });
+    return;
+  }
+
+  if (parsed.data.permissions) {
+    const invalidPerms = parsed.data.permissions.filter(p => !VALID_PERMISSION_KEYS.has(p));
+    if (invalidPerms.length > 0) {
+      res.status(400).json({ error: `Unknown permissions: ${invalidPerms.join(', ')}` });
+      return;
+    }
+  }
+
+  try {
+    await builtinRolesService.upsertOverride(tenantCheck.data, roleKeyRaw, parsed.data);
+    const countMap = new Map<string, number>();
+    const memberCount = await prisma.userTenant.count({
+      where: { tenantId: tenantCheck.data, role: roleKeyRaw as any, customRoleId: null },
+    });
+    countMap.set(roleKeyRaw, memberCount);
+
+    const effectiveList = await builtinRolesService.getEffectiveBuiltinRoles(tenantCheck.data, countMap);
+    const updatedRole = effectiveList.find(r => r.id === roleKeyRaw);
+
+    await safeLogAuditEvent({
+      tenantId: tenantCheck.data,
+      actorId: authCtx.actorId,
+      actorType: 'USER',
+      action: 'BUILTIN_ROLE_UPDATE',
+      resourceType: 'BUILTIN_ROLE',
+      resourceId: roleKeyRaw,
+      metadata: {
+        name: updatedRole?.name,
+        permissions: updatedRole?.permissions,
+      },
+    });
+
+    res.json({ role: updatedRole });
+  } catch {
+    res.status(500).json({ error: 'Failed to update built-in role' });
+  }
+}
+
+/** DELETE /api/v1/organizations/:tenantId/builtin-roles/:roleKey */
+export async function resetBuiltinRole(req: Request, res: Response): Promise<void> {
+  const authCtx = getAuthContext(req);
+  const tenantCheck = tenantIdSchema.safeParse(req.params.tenantId);
+  const roleKeyRaw = String(req.params.roleKey || '').toUpperCase();
+  if (!tenantCheck.success || !isBuiltinRoleKey(roleKeyRaw)) {
+    res.status(400).json({ error: 'Invalid organization ID or built-in role key' });
+    return;
+  }
+  if (authCtx.tenantId && authCtx.tenantId !== tenantCheck.data) {
+    res.status(403).json({ error: 'Cross-organization access blocked' });
+    return;
+  }
+  if (roleKeyRaw === 'OWNER' && authCtx.orgRole !== 'OWNER' && authCtx.role !== 'owner') {
+    res.status(403).json({ error: 'Only an Organization Owner can reset the OWNER role' });
+    return;
+  }
+
+  try {
+    await builtinRolesService.resetOverride(tenantCheck.data, roleKeyRaw);
+    const countMap = new Map<string, number>();
+    const memberCount = await prisma.userTenant.count({
+      where: { tenantId: tenantCheck.data, role: roleKeyRaw as any, customRoleId: null },
+    });
+    countMap.set(roleKeyRaw, memberCount);
+
+    const effectiveList = await builtinRolesService.getEffectiveBuiltinRoles(tenantCheck.data, countMap);
+    const resetRole = effectiveList.find(r => r.id === roleKeyRaw);
+
+    await safeLogAuditEvent({
+      tenantId: tenantCheck.data,
+      actorId: authCtx.actorId,
+      actorType: 'USER',
+      action: 'BUILTIN_ROLE_RESET',
+      resourceType: 'BUILTIN_ROLE',
+      resourceId: roleKeyRaw,
+      metadata: { resetToDefault: true },
+    });
+
+    res.json({ role: resetRole });
+  } catch {
+    res.status(500).json({ error: 'Failed to reset built-in role' });
   }
 }

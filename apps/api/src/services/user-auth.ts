@@ -19,6 +19,7 @@ import { BUILTIN_ROLE_PERMISSIONS } from '../config/permissions';
 import { logger } from '../utils/logger';
 import { safeLogAuditEvent } from './audit.service';
 import { systemSettingsService } from './system-settings.service';
+import { builtinRolesService } from './builtin-roles.service';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -301,15 +302,28 @@ export class AuthService {
       orderBy: { createdAt: 'asc' },
     });
 
+    const overrideMap = await prisma.builtinRoleOverride
+      .findMany({
+        where: { tenantId: { in: memberships.map(m => m.tenant.id) } },
+      })
+      .then(rows => new Map(rows.map(r => [`${r.tenantId}:${r.roleKey}`, r.permissions])))
+      .catch(() => new Map<string, string[]>());
+
     return memberships.map(m => {
       const customPerms = m.customRole?.permissions || [];
+      const builtinPerms = overrideMap.get(`${m.tenant.id}:${m.role}`);
+      const effectiveBuiltinPerms =
+        builtinPerms && builtinPerms.length > 0
+          ? builtinPerms
+          : ROLE_PERMISSIONS[m.role] || ROLE_PERMISSIONS.USER;
+      const effectivePerms = m.customRole ? customPerms : effectiveBuiltinPerms;
       const effectiveOrgRole = m.customRole ? m.customRole.baseRole : m.role;
       const isOrgAdmin =
         effectiveOrgRole === 'OWNER' ||
         effectiveOrgRole === 'ADMIN' ||
         effectiveOrgRole === 'AUDITOR' ||
-        customPerms.includes('access_all_projects') ||
-        customPerms.includes('manage_projects');
+        effectivePerms.includes('access_all_projects') ||
+        effectivePerms.includes('manage_projects');
       const visibleProjects = m.tenant.projects
         .filter(p => isOrgAdmin || p.memberships.length > 0)
         .map(p => ({
@@ -322,7 +336,7 @@ export class AuthService {
           secretCount: p._count.secrets,
           memberCount: p._count.memberships,
           role:
-            effectiveOrgRole === 'OWNER' || effectiveOrgRole === 'ADMIN' || customPerms.includes('manage_projects')
+            effectiveOrgRole === 'OWNER' || effectiveOrgRole === 'ADMIN' || effectivePerms.includes('manage_projects')
               ? 'ADMIN'
               : p.memberships[0]?.role || 'VIEWER',
           createdAt: p.createdAt,
@@ -339,7 +353,7 @@ export class AuthService {
         role: effectiveOrgRole,
         customRoleId: m.customRole?.id || null,
         customRoleName: m.customRole?.name || null,
-        permissions: m.customRole ? customPerms : (ROLE_PERMISSIONS[m.role] || ROLE_PERMISSIONS.USER),
+        permissions: effectivePerms,
         createdAt: m.tenant.createdAt,
         updatedAt: m.tenant.updatedAt,
         projects: visibleProjects,
@@ -600,7 +614,7 @@ export class AuthService {
     const effectiveOrgRole = membership.customRole ? membership.customRole.baseRole : membership.role;
     const permissions = membership.customRole
       ? membership.customRole.permissions
-      : ROLE_PERMISSIONS[membership.role] || ROLE_PERMISSIONS.USER;
+      : await builtinRolesService.getEffectiveRolePermissions(targetTenantId, membership.role);
 
     const accessToken = this.generateAccessToken({
       userId,
@@ -845,19 +859,25 @@ export class AuthService {
 
       const membership = await prisma.userTenant.findUnique({
         where: { userId_tenantId: { userId: decoded.sub, tenantId: decoded.tenantId } },
-        include: { user: { select: { id: true, email: true } } },
+        include: {
+          user: { select: { id: true, email: true } },
+          customRole: { select: { permissions: true, baseRole: true } },
+        },
       });
 
       if (!membership) {
         return { success: false, message: 'User not found or no longer a member of this organization' };
       }
 
-      const permissions = ROLE_PERMISSIONS[membership.role] || ROLE_PERMISSIONS.USER;
+      const effectiveOrgRole = membership.customRole ? membership.customRole.baseRole : membership.role;
+      const permissions = membership.customRole
+        ? membership.customRole.permissions
+        : await builtinRolesService.getEffectiveRolePermissions(String(decoded.tenantId), membership.role);
 
       const newAccessToken = this.generateAccessToken({
         userId: membership.user.id,
         email: membership.user.email,
-        role: mapOrgRoleToJwtRole(membership.role),
+        role: mapOrgRoleToJwtRole(effectiveOrgRole),
         tenantId: decoded.tenantId,
         permissions,
       });

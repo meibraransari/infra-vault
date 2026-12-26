@@ -4,10 +4,12 @@ import AppPageHeader from '@/components/AppPageHeader';
 import {
   IconBuilding,
   IconClock,
+  IconEye,
   IconFolder,
   IconKey,
   IconPencil,
   IconPlus,
+  IconRefresh,
   IconShield,
   IconSliders,
   IconTrash,
@@ -18,7 +20,7 @@ import * as api from '@/lib/api';
 import { useEffect, useState } from 'react';
 
 export default function AccessManagementPage() {
-  const { accessToken, activeOrganization, activeProject, projects, user, hasPermission } = useAuth();
+  const { accessToken, activeOrganization, activeProject, projects, user, hasPermission, refreshOrganizations } = useAuth();
   const { addToast } = useToast();
 
   const [tab, setTab] = useState<'org' | 'roles' | 'project' | 'jit' | 'passports'>('org');
@@ -35,7 +37,9 @@ export default function AccessManagementPage() {
   const [customRoles, setCustomRoles] = useState<api.RoleDefinition[]>([]);
   const [permissionCatalog, setPermissionCatalog] = useState<api.PermissionCatalogItem[]>([]);
   const [roleModalOpen, setRoleModalOpen] = useState(false);
+  const [viewingRole, setViewingRole] = useState<api.RoleDefinition | null>(null);
   const [editingRole, setEditingRole] = useState<api.RoleDefinition | null>(null);
+  const [resettingBuiltin, setResettingBuiltin] = useState(false);
   const [roleName, setRoleName] = useState('');
   const [roleDesc, setRoleDesc] = useState('');
   const [roleBase, setRoleBase] = useState<'USER' | 'AUDITOR' | 'ADMIN'>('USER');
@@ -129,7 +133,12 @@ export default function AccessManagementPage() {
     setRoleModalOpen(true);
   }
 
+  const OWNER_LOCKED_PERMS = ['manage_roles', 'invite_users', 'manage_tenant', 'manage_system_settings'];
+
   function toggleRolePermission(key: string) {
+    if (editingRole?.isSystem && editingRole.id === 'OWNER' && OWNER_LOCKED_PERMS.includes(key)) {
+      return;
+    }
     setRolePermissions(prev =>
       prev.includes(key) ? prev.filter(p => p !== key) : [...prev, key],
     );
@@ -140,7 +149,16 @@ export default function AccessManagementPage() {
     if (!accessToken || !activeOrganization?.id || !roleName.trim() || rolePermissions.length === 0) return;
     setSavingRole(true);
     try {
-      if (editingRole) {
+      if (editingRole?.isSystem) {
+        await api.updateBuiltinRole(accessToken, activeOrganization.id, editingRole.id, {
+          name: roleName.trim(),
+          description: roleDesc.trim() || null,
+          color: roleColor,
+          permissions: rolePermissions,
+        });
+        addToast(`Updated built-in role "${editingRole.id}"`);
+        await refreshOrganizations();
+      } else if (editingRole) {
         await api.updateCustomRole(accessToken, activeOrganization.id, editingRole.id, {
           name: roleName.trim(),
           description: roleDesc.trim() || null,
@@ -165,6 +183,23 @@ export default function AccessManagementPage() {
       addToast((err as Error).message, 'error');
     } finally {
       setSavingRole(false);
+    }
+  }
+
+  async function handleResetBuiltinRole(role: api.RoleDefinition) {
+    if (!accessToken || !activeOrganization?.id || !role.isSystem) return;
+    if (!confirm(`Reset "${role.id}" back to platform default permissions and description?`)) return;
+    setResettingBuiltin(true);
+    try {
+      await api.resetBuiltinRole(accessToken, activeOrganization.id, role.id);
+      addToast(`Reset built-in role "${role.id}" to defaults`);
+      setRoleModalOpen(false);
+      await refreshOrganizations();
+      await loadAll();
+    } catch (err: unknown) {
+      addToast((err as Error).message, 'error');
+    } finally {
+      setResettingBuiltin(false);
     }
   }
 
@@ -463,39 +498,89 @@ export default function AccessManagementPage() {
 
           {/* Built-in System Roles Reference */}
           <div className="card">
-            <h4 style={{ margin: '0 0 var(--space-md)', fontSize: '0.94rem' }}>🏛️ Built-In Organization Roles ({builtinRoles.length})</h4>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(290px, 1fr))', gap: 'var(--space-md)' }}>
-              {builtinRoles.map(role => (
-                <div
-                  key={role.id}
-                  style={{
-                    padding: 'var(--space-md)',
-                    borderRadius: 'var(--radius-md)',
-                    background: 'var(--surface-container-low)',
-                    border: '1px solid var(--border-subtle)',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: '0.45rem',
-                  }}
-                >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
-                      <span style={{ width: 10, height: 10, borderRadius: '50%', background: role.color, display: 'inline-block' }} />
-                      <strong>{role.name}</strong>
+            <div className="section-header">
+              <div>
+                <h4 style={{ margin: 0, fontSize: '0.94rem' }}>🏛️ Built-In Organization Roles ({builtinRoles.length})</h4>
+                <p style={{ margin: '0.2rem 0 0', fontSize: '0.76rem', color: 'var(--outline)' }}>
+                  Inspect granted permissions or customize built-in role labels and capabilities for {activeOrganization?.name}.
+                </p>
+              </div>
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))', gap: 'var(--space-md)' }}>
+              {builtinRoles.map(role => {
+                const canEditThisBuiltin = canManageRoles && (role.id !== 'OWNER' || isOwner);
+                return (
+                  <div
+                    key={role.id}
+                    className="surface-item"
+                    style={{
+                      padding: 'var(--space-md)',
+                      borderColor: role.isCustomized ? `${role.color}55` : undefined,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '0.5rem',
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.5rem' }}>
+                      <div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+                          <span style={{ width: 10, height: 10, borderRadius: '50%', background: role.color, display: 'inline-block' }} />
+                          <strong>{role.name}</strong>
+                          <span style={{ fontSize: '0.68rem', fontFamily: 'var(--font-mono)', color: 'var(--outline)' }}>
+                            {role.id}
+                          </span>
+                          {role.isCustomized && (
+                            <span className="badge badge-primary" style={{ fontSize: '0.64rem', padding: '1px 6px' }}>
+                              Customized
+                            </span>
+                          )}
+                        </div>
+                        <div style={{ fontSize: '0.72rem', color: 'var(--outline)', marginTop: 2 }}>
+                          {role.memberCount} member(s) · {role.permissions.length} permission(s)
+                        </div>
+                      </div>
+                      <div style={{ display: 'flex', gap: '0.25rem', flexShrink: 0 }}>
+                        <button
+                          type="button"
+                          className="vault-scope-btn"
+                          onClick={() => setViewingRole(role)}
+                          title={`View ${role.name} permissions`}
+                        >
+                          <IconEye size={13} />
+                          <span>View</span>
+                        </button>
+                        {canEditThisBuiltin && (
+                          <button
+                            type="button"
+                            className="vault-scope-btn accent"
+                            onClick={() => openEditRoleModal(role)}
+                            title={`Edit ${role.name} role`}
+                          >
+                            <IconPencil size={13} />
+                            <span>Edit</span>
+                          </button>
+                        )}
+                      </div>
                     </div>
-                    <span className="badge" style={{ fontSize: '0.68rem' }}>{role.memberCount} member(s)</span>
+                    <div style={{ fontSize: '0.78rem', color: 'var(--on-surface-variant)' }}>{role.description}</div>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.28rem' }}>
+                      {role.permissions.slice(0, 8).map(p => (
+                        <span key={p} className="badge" style={{ fontSize: '0.64rem', fontFamily: 'var(--font-mono)' }}>{p}</span>
+                      ))}
+                      {role.permissions.length > 8 && (
+                        <button
+                          type="button"
+                          className="badge"
+                          style={{ fontSize: '0.64rem', cursor: 'pointer', color: 'var(--primary)', borderColor: 'rgba(45, 212, 191, 0.35)' }}
+                          onClick={() => setViewingRole(role)}
+                        >
+                          +{role.permissions.length - 8} more (view all)
+                        </button>
+                      )}
+                    </div>
                   </div>
-                  <div style={{ fontSize: '0.78rem', color: 'var(--on-surface-variant)' }}>{role.description}</div>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.28rem' }}>
-                    {role.permissions.slice(0, 8).map(p => (
-                      <span key={p} className="badge" style={{ fontSize: '0.64rem', fontFamily: 'var(--font-mono)' }}>{p}</span>
-                    ))}
-                    {role.permissions.length > 8 && (
-                      <span className="badge" style={{ fontSize: '0.64rem' }}>+{role.permissions.length - 8} more</span>
-                    )}
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         </div>
@@ -916,12 +1001,117 @@ export default function AccessManagementPage() {
         </div>
       )}
 
+      {viewingRole && (
+        <div className="modal-overlay" onClick={() => setViewingRole(null)}>
+          <div className="modal" style={{ maxWidth: 660, maxHeight: '88vh', overflowY: 'auto' }} onClick={e => e.stopPropagation()}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.75rem', marginBottom: 'var(--space-md)' }}>
+              <div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                  <span style={{ width: 12, height: 12, borderRadius: '50%', background: viewingRole.color, display: 'inline-block' }} />
+                  <h3 style={{ margin: 0 }}>{viewingRole.name}</h3>
+                  <span className="badge" style={{ fontFamily: 'var(--font-mono)', fontSize: '0.68rem' }}>
+                    {viewingRole.isSystem ? `BUILT-IN (${viewingRole.id})` : `CUSTOM (${viewingRole.baseRole})`}
+                  </span>
+                  {viewingRole.isCustomized && (
+                    <span className="badge badge-primary" style={{ fontSize: '0.66rem' }}>Customized</span>
+                  )}
+                </div>
+                <p style={{ fontSize: '0.8rem', color: 'var(--on-surface-variant)', margin: '0.35rem 0 0' }}>
+                  {viewingRole.description || 'No description provided.'}
+                </p>
+              </div>
+              <button type="button" className="btn btn-ghost" style={{ padding: '0.25rem 0.6rem', fontSize: '0.8rem' }} onClick={() => setViewingRole(null)}>
+                ✕
+              </button>
+            </div>
+
+            <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', marginBottom: 'var(--space-md)' }}>
+              <div className="surface-item" style={{ flex: '1 1 160px', padding: '0.55rem 0.75rem' }}>
+                <div className="form-label" style={{ marginBottom: 2 }}>Role Key</div>
+                <div style={{ fontFamily: 'var(--font-mono)', fontSize: '0.8rem', fontWeight: 600 }}>{viewingRole.id}</div>
+              </div>
+              <div className="surface-item" style={{ flex: '1 1 160px', padding: '0.55rem 0.75rem' }}>
+                <div className="form-label" style={{ marginBottom: 2 }}>Assigned Members</div>
+                <div style={{ fontFamily: 'var(--font-mono)', fontSize: '0.8rem', fontWeight: 600 }}>{viewingRole.memberCount}</div>
+              </div>
+              <div className="surface-item" style={{ flex: '1 1 160px', padding: '0.55rem 0.75rem' }}>
+                <div className="form-label" style={{ marginBottom: 2 }}>Granted Permissions</div>
+                <div style={{ fontFamily: 'var(--font-mono)', fontSize: '0.8rem', fontWeight: 600, color: 'var(--primary)' }}>
+                  {viewingRole.permissions.length} / {permissionCatalog.length}
+                </div>
+              </div>
+            </div>
+
+            <div>
+              <div className="form-label" style={{ marginBottom: '0.5rem' }}>
+                Effective Permission Matrix
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '0.45rem' }}>
+                {permissionCatalog.map(perm => {
+                  const granted = viewingRole.permissions.includes(perm.key);
+                  return (
+                    <div
+                      key={perm.key}
+                      style={{
+                        padding: '0.5rem 0.65rem',
+                        borderRadius: 8,
+                        border: granted ? '1px solid rgba(45, 212, 191, 0.35)' : '1px solid var(--border-subtle)',
+                        background: granted ? 'rgba(45, 212, 191, 0.08)' : 'var(--surface-container-low)',
+                        opacity: granted ? 1 : 0.45,
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                        <span style={{ fontSize: '0.78rem', fontWeight: 600 }}>{perm.label}</span>
+                        <span style={{ fontSize: '0.68rem', fontFamily: 'var(--font-mono)', color: granted ? 'var(--primary)' : 'var(--outline)' }}>
+                          {granted ? '✓ Granted' : '—'}
+                        </span>
+                      </div>
+                      <div style={{ fontSize: '0.68rem', color: 'var(--outline)', fontFamily: 'var(--font-mono)', marginTop: 2 }}>
+                        {perm.key} · {perm.group}
+                      </div>
+                      <div style={{ fontSize: '0.7rem', color: 'var(--on-surface-variant)', marginTop: 2 }}>
+                        {perm.description}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', marginTop: 'var(--space-md)' }}>
+              {canManageRoles && (!viewingRole.isSystem || viewingRole.id !== 'OWNER' || isOwner) && (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => {
+                    const target = viewingRole;
+                    setViewingRole(null);
+                    openEditRoleModal(target);
+                  }}
+                >
+                  Edit Role
+                </button>
+              )}
+              <button type="button" className="btn btn-ghost" onClick={() => setViewingRole(null)}>Close</button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {roleModalOpen && (
         <div className="modal-overlay" onClick={() => setRoleModalOpen(false)}>
           <div className="modal" style={{ maxWidth: 660, maxHeight: '88vh', overflowY: 'auto' }} onClick={e => e.stopPropagation()}>
-            <h3 style={{ marginBottom: 6 }}>{editingRole ? `✏️ Edit Custom Role: ${editingRole.name}` : '🎭 Create Custom Role'}</h3>
+            <h3 style={{ marginBottom: 6 }}>
+              {editingRole?.isSystem
+                ? `Edit Built-In Role: ${editingRole.id} (${editingRole.name})`
+                : editingRole
+                  ? `Edit Custom Role: ${editingRole.name}`
+                  : 'Create Custom Role'}
+            </h3>
             <p style={{ fontSize: '0.8rem', color: 'var(--outline)', marginBottom: 'var(--space-md)' }}>
-              Define granular permissions across projects, vault credentials, sharing, audit logs, and administration.
+              {editingRole?.isSystem
+                ? `Customize display label, description, color, and effective permissions for built-in ${editingRole.id} members in ${activeOrganization?.name}.`
+                : 'Define granular permissions across projects, vault credentials, sharing, audit logs, and administration.'}
             </p>
             <form onSubmit={handleSaveCustomRole} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-sm)' }}>
               <div style={{ display: 'grid', gridTemplateColumns: '1.5fr 1fr 90px', gap: '0.5rem' }}>
@@ -931,7 +1121,13 @@ export default function AccessManagementPage() {
                 </div>
                 <div>
                   <label className="form-label">Base Role Tier</label>
-                  <select className="form-input" value={roleBase} onChange={e => setRoleBase(e.target.value as 'USER' | 'AUDITOR' | 'ADMIN')}>
+                  <select
+                    className="form-input"
+                    value={editingRole?.isSystem ? editingRole.id : roleBase}
+                    disabled={!!editingRole?.isSystem}
+                    onChange={e => setRoleBase(e.target.value as 'USER' | 'AUDITOR' | 'ADMIN')}
+                  >
+                    {editingRole?.isSystem && editingRole.id === 'OWNER' && <option value="OWNER">OWNER</option>}
                     <option value="USER">USER</option>
                     <option value="AUDITOR">AUDITOR</option>
                     <option value="ADMIN">ADMIN</option>
@@ -948,6 +1144,12 @@ export default function AccessManagementPage() {
                 <input className="form-input" placeholder="What this role owns and can manage" value={roleDesc} onChange={e => setRoleDesc(e.target.value)} />
               </div>
 
+              {editingRole?.isSystem && editingRole.id === 'OWNER' && (
+                <div className="surface-item" style={{ padding: '0.55rem 0.75rem', borderColor: 'rgba(245, 158, 11, 0.35)', fontSize: '0.75rem', color: 'var(--on-surface-variant)' }}>
+                  Core organization governance permissions (<code>manage_roles</code>, <code>invite_users</code>, <code>manage_tenant</code>, <code>manage_system_settings</code>) remain enabled on <strong>OWNER</strong> to prevent accidental lockout.
+                </div>
+              )}
+
               <div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
                   <label className="form-label" style={{ margin: 0 }}>Granular Permissions ({rolePermissions.length} selected)</label>
@@ -960,20 +1162,23 @@ export default function AccessManagementPage() {
                     >
                       Select All
                     </button>
-                    <button
-                      type="button"
-                      className="btn btn-ghost"
-                      style={{ fontSize: '0.7rem', padding: '0.15rem 0.5rem' }}
-                      onClick={() => setRolePermissions(['read_secrets'])}
-                    >
-                      Minimal
-                    </button>
+                    {!(editingRole?.isSystem && editingRole.id === 'OWNER') && (
+                      <button
+                        type="button"
+                        className="btn btn-ghost"
+                        style={{ fontSize: '0.7rem', padding: '0.15rem 0.5rem' }}
+                        onClick={() => setRolePermissions(['read_secrets'])}
+                      >
+                        Minimal
+                      </button>
+                    )}
                   </div>
                 </div>
 
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '0.45rem' }}>
                   {permissionCatalog.map(perm => {
-                    const checked = rolePermissions.includes(perm.key);
+                    const lockedOwnerPerm = Boolean(editingRole?.isSystem && editingRole.id === 'OWNER' && OWNER_LOCKED_PERMS.includes(perm.key));
+                    const checked = lockedOwnerPerm || rolePermissions.includes(perm.key);
                     return (
                       <label
                         key={perm.key}
@@ -985,12 +1190,13 @@ export default function AccessManagementPage() {
                           borderRadius: 8,
                           border: checked ? '1px solid rgba(45, 212, 191, 0.45)' : '1px solid var(--border-subtle)',
                           background: checked ? 'rgba(45, 212, 191, 0.08)' : 'var(--surface-container-low)',
-                          cursor: 'pointer',
+                          cursor: lockedOwnerPerm ? 'not-allowed' : 'pointer',
                         }}
                       >
                         <input
                           type="checkbox"
                           checked={checked}
+                          disabled={lockedOwnerPerm}
                           onChange={() => toggleRolePermission(perm.key)}
                           style={{ marginTop: 3 }}
                         />
@@ -1007,11 +1213,26 @@ export default function AccessManagementPage() {
                 </div>
               </div>
 
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', marginTop: 'var(--space-md)' }}>
-                <button type="button" className="btn btn-ghost" onClick={() => setRoleModalOpen(false)}>Cancel</button>
-                <button type="submit" className="btn btn-primary" disabled={savingRole || rolePermissions.length === 0}>
-                  {savingRole ? 'Saving…' : editingRole ? 'Save Role Changes' : 'Create Custom Role'}
-                </button>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', marginTop: 'var(--space-md)', flexWrap: 'wrap' }}>
+                <div>
+                  {editingRole?.isSystem && editingRole.isCustomized && (
+                    <button
+                      type="button"
+                      className="vault-scope-btn"
+                      onClick={() => void handleResetBuiltinRole(editingRole)}
+                      disabled={resettingBuiltin}
+                    >
+                      <IconRefresh size={13} />
+                      <span>{resettingBuiltin ? 'Resetting…' : 'Reset to System Default'}</span>
+                    </button>
+                  )}
+                </div>
+                <div style={{ display: 'flex', gap: '0.5rem' }}>
+                  <button type="button" className="btn btn-ghost" onClick={() => setRoleModalOpen(false)}>Cancel</button>
+                  <button type="submit" className="btn btn-primary" disabled={savingRole || rolePermissions.length === 0}>
+                    {savingRole ? 'Saving…' : editingRole ? 'Save Role Changes' : 'Create Custom Role'}
+                  </button>
+                </div>
               </div>
             </form>
           </div>

@@ -238,6 +238,7 @@ export interface RoleDefinition {
   color: string;
   permissions: string[];
   isSystem: boolean;
+  isCustomized?: boolean;
   memberCount: number;
   createdAt?: string;
   updatedAt?: string;
@@ -689,6 +690,26 @@ export async function updateCustomRole(
 
 export async function deleteCustomRole(token: string, orgId: string, roleId: string) {
   return apiFetch<{ success: boolean }>(`/api/v1/organizations/${orgId}/roles/${roleId}`, {
+    method: 'DELETE',
+    token,
+  });
+}
+
+export async function updateBuiltinRole(
+  token: string,
+  orgId: string,
+  roleKey: string,
+  input: { name?: string; description?: string | null; color?: string; permissions?: string[] },
+) {
+  return apiFetch<{ role: RoleDefinition }>(`/api/v1/organizations/${orgId}/builtin-roles/${roleKey}`, {
+    method: 'PATCH',
+    body: input,
+    token,
+  });
+}
+
+export async function resetBuiltinRole(token: string, orgId: string, roleKey: string) {
+  return apiFetch<{ role: RoleDefinition }>(`/api/v1/organizations/${orgId}/builtin-roles/${roleKey}`, {
     method: 'DELETE',
     token,
   });

@@ -1,10 +1,17 @@
 'use client';
 
 import AppPageHeader from '@/components/AppPageHeader';
+import {
+  IconChevronRight,
+  IconCopy,
+  IconDownload,
+  IconScroll,
+  IconShield,
+} from '@/components/kv-icons';
 import { useAuth } from '@/lib/auth-context';
 import { useToast } from '@/lib/toast-context';
 import * as api from '@/lib/api';
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 
 const ACTION_OPTIONS = [
   'REGISTER',
@@ -85,6 +92,16 @@ export default function AuditPage() {
   const [actorType, setActorType] = useState('');
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
+  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
+
+  function toggleExpand(id: string) {
+    setExpandedIds(prev => ({ ...prev, [id]: !prev[id] }));
+  }
+
+  function copyText(text: string, label: string) {
+    navigator.clipboard.writeText(text);
+    addToast(`${label} copied`);
+  }
 
   useEffect(() => {
     if (!accessToken || !activeOrganization?.id) return;
@@ -136,18 +153,38 @@ export default function AuditPage() {
     <>
       <AppPageHeader
         kicker={activeOrganization?.name || 'Compliance'}
-        title="📜 Security Audit Trail"
-        description="Immutable HMAC-chained audit log capturing every read, write, rollback, share, login, JIT request, and role event."
+        title="Security Audit Trail"
+        icon={<IconScroll size={20} />}
+        description="Immutable HMAC-chained audit log capturing every read, write, rollback, share, login, JIT request, and role event. Click any row to expand full event details."
         actions={
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-            <button type="button" className="btn btn-primary" onClick={handleVerifyChain} disabled={verifying}>
-              {verifying ? 'Verifying…' : '🛡️ Verify HMAC Chain'}
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={handleVerifyChain}
+              disabled={verifying}
+              style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}
+            >
+              <IconShield size={15} />
+              <span>{verifying ? 'Verifying…' : 'Verify HMAC Chain'}</span>
             </button>
-            <button type="button" className="btn btn-ghost" onClick={() => handleExport('csv')}>
-              ⬇️ Export CSV
+            <button
+              type="button"
+              className="vault-scope-btn"
+              onClick={() => handleExport('csv')}
+              style={{ border: '1px solid var(--border-subtle)', padding: '0.45rem 0.85rem', fontSize: '0.8rem' }}
+            >
+              <IconDownload size={14} />
+              <span>Export CSV</span>
             </button>
-            <button type="button" className="btn btn-ghost" onClick={() => handleExport('json')}>
-              ⬇️ Export JSON
+            <button
+              type="button"
+              className="vault-scope-btn"
+              onClick={() => handleExport('json')}
+              style={{ border: '1px solid var(--border-subtle)', padding: '0.45rem 0.85rem', fontSize: '0.8rem' }}
+            >
+              <IconDownload size={14} />
+              <span>Export JSON</span>
             </button>
           </div>
         }
@@ -264,39 +301,267 @@ export default function AuditPage() {
             <table className="data-table">
               <thead>
                 <tr>
+                  <th style={{ width: 36 }} aria-label="Expand" />
                   <th>Timestamp</th>
                   <th>Actor</th>
                   <th>Action</th>
                   <th>Resource</th>
                   <th>Project</th>
-                  <th>Details</th>
+                  <th>Metadata Preview</th>
+                  <th style={{ textAlign: 'right' }}>Details</th>
                 </tr>
               </thead>
               <tbody>
-                {logs.map(entry => (
-                  <tr key={entry.id}>
-                    <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.74rem', color: 'var(--outline)' }}>
-                      {new Date(entry.createdAt).toLocaleString()}
-                    </td>
-                    <td style={{ fontSize: '0.78rem' }}>
-                      <div>{entry.actorEmail || entry.actorId?.slice(0, 14) || 'system'}</div>
-                      <div style={{ fontSize: '0.68rem', color: 'var(--outline)' }}>{entry.actorType}</div>
-                    </td>
-                    <td>
-                      <span className="badge badge-primary">{entry.action}</span>
-                    </td>
-                    <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.76rem' }}>
-                      <div>{entry.resourceId}</div>
-                      <div style={{ fontSize: '0.68rem', color: 'var(--outline)' }}>{entry.resourceType}</div>
-                    </td>
-                    <td style={{ fontSize: '0.76rem', color: 'var(--on-surface-variant)' }}>
-                      {entry.project?.name || 'Org-wide'}
-                    </td>
-                    <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.72rem', color: 'var(--outline)', maxWidth: 280, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      {entry.metadata ? JSON.stringify(entry.metadata) : '—'}
-                    </td>
-                  </tr>
-                ))}
+                {logs.map(entry => {
+                  const isExpanded = !!expandedIds[entry.id];
+                  const metadataEntries = entry.metadata ? Object.entries(entry.metadata) : [];
+
+                  return (
+                    <Fragment key={entry.id}>
+                      <tr
+                        onClick={() => toggleExpand(entry.id)}
+                        style={{
+                          cursor: 'pointer',
+                          background: isExpanded ? 'rgba(45, 212, 191, 0.06)' : undefined,
+                        }}
+                      >
+                        <td style={{ textAlign: 'center', color: isExpanded ? 'var(--primary)' : 'var(--outline)' }}>
+                          <span
+                            style={{
+                              display: 'inline-flex',
+                              transform: isExpanded ? 'rotate(90deg)' : 'rotate(0deg)',
+                              transition: 'transform 150ms ease',
+                            }}
+                          >
+                            <IconChevronRight size={14} />
+                          </span>
+                        </td>
+                        <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.74rem', color: 'var(--outline)', whiteSpace: 'nowrap' }}>
+                          {new Date(entry.createdAt).toLocaleString()}
+                        </td>
+                        <td style={{ fontSize: '0.78rem' }}>
+                          <div>{entry.actorEmail || entry.actorId?.slice(0, 14) || 'system'}</div>
+                          <div style={{ fontSize: '0.68rem', color: 'var(--outline)' }}>{entry.actorType}</div>
+                        </td>
+                        <td>
+                          <span className="badge badge-primary">{entry.action}</span>
+                        </td>
+                        <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.76rem' }}>
+                          <div>{entry.resourceId}</div>
+                          <div style={{ fontSize: '0.68rem', color: 'var(--outline)' }}>{entry.resourceType}</div>
+                        </td>
+                        <td style={{ fontSize: '0.76rem', color: 'var(--on-surface-variant)' }}>
+                          {entry.project?.name || 'Org-wide'}
+                        </td>
+                        <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.72rem', color: 'var(--outline)', maxWidth: 260, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {entry.metadata ? JSON.stringify(entry.metadata) : '—'}
+                        </td>
+                        <td style={{ textAlign: 'right' }}>
+                          <button
+                            type="button"
+                            className={`vault-scope-btn ${isExpanded ? 'accent' : ''}`}
+                            onClick={e => {
+                              e.stopPropagation();
+                              toggleExpand(entry.id);
+                            }}
+                            aria-expanded={isExpanded}
+                          >
+                            {isExpanded ? 'Hide' : 'Inspect'}
+                          </button>
+                        </td>
+                      </tr>
+
+                      {isExpanded && (
+                        <tr>
+                          <td
+                            colSpan={8}
+                            style={{
+                              padding: 'var(--space-md) var(--space-lg)',
+                              background: 'rgba(10, 16, 26, 0.86)',
+                              borderLeft: '3px solid var(--primary)',
+                            }}
+                          >
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap', marginBottom: '0.85rem' }}>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                                <span style={{ fontSize: '0.76rem', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--primary)' }}>
+                                  Audit Event Details
+                                </span>
+                                <span className="badge badge-primary">{entry.action}</span>
+                                <span
+                                  className="badge"
+                                  style={{
+                                    fontFamily: 'var(--font-mono)',
+                                    fontSize: '0.68rem',
+                                    color: entry.hmacHash ? '#4ade80' : 'var(--outline)',
+                                    borderColor: entry.hmacHash ? 'rgba(74, 222, 128, 0.35)' : 'var(--border-subtle)',
+                                  }}
+                                >
+                                  {entry.hmacHash ? 'HMAC-SHA256 Signed' : 'Unsigned'}
+                                </span>
+                              </div>
+                              <button
+                                type="button"
+                                className="vault-scope-btn accent"
+                                onClick={() => copyText(JSON.stringify(entry, null, 2), 'Full audit event JSON')}
+                              >
+                                <IconCopy size={13} />
+                                <span>Copy Event JSON</span>
+                              </button>
+                            </div>
+
+                            <div
+                              style={{
+                                display: 'grid',
+                                gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+                                gap: '0.65rem',
+                                marginBottom: '0.9rem',
+                              }}
+                            >
+                              <div className="surface-item" style={{ padding: '0.6rem 0.75rem' }}>
+                                <div className="form-label" style={{ marginBottom: 2 }}>Event ID</div>
+                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                                  <code style={{ fontSize: '0.72rem', wordBreak: 'break-all' }}>{entry.id}</code>
+                                  <button
+                                    type="button"
+                                    className="vault-mini-btn"
+                                    title="Copy Event ID"
+                                    onClick={() => copyText(entry.id, 'Event ID')}
+                                  >
+                                    <IconCopy size={12} />
+                                  </button>
+                                </div>
+                              </div>
+
+                              <div className="surface-item" style={{ padding: '0.6rem 0.75rem' }}>
+                                <div className="form-label" style={{ marginBottom: 2 }}>Timestamp (Local / UTC)</div>
+                                <div style={{ fontSize: '0.76rem', fontWeight: 600 }}>
+                                  {new Date(entry.createdAt).toLocaleString()}
+                                </div>
+                                <div style={{ fontSize: '0.69rem', fontFamily: 'var(--font-mono)', color: 'var(--outline)', marginTop: 2 }}>
+                                  {entry.createdAt}
+                                </div>
+                              </div>
+
+                              <div className="surface-item" style={{ padding: '0.6rem 0.75rem' }}>
+                                <div className="form-label" style={{ marginBottom: 2 }}>Actor</div>
+                                <div style={{ fontSize: '0.78rem', fontWeight: 600, wordBreak: 'break-all' }}>
+                                  {entry.actorEmail || 'system'}
+                                </div>
+                                <div style={{ fontSize: '0.7rem', fontFamily: 'var(--font-mono)', color: 'var(--outline)', marginTop: 2, wordBreak: 'break-all' }}>
+                                  {entry.actorType}
+                                  {entry.actorId ? ` · ${entry.actorId}` : ''}
+                                </div>
+                              </div>
+
+                              <div className="surface-item" style={{ padding: '0.6rem 0.75rem' }}>
+                                <div className="form-label" style={{ marginBottom: 2 }}>Resource &amp; Scope</div>
+                                <div style={{ fontSize: '0.78rem', fontWeight: 600, fontFamily: 'var(--font-mono)', wordBreak: 'break-all' }}>
+                                  {entry.resourceType} : {entry.resourceId}
+                                </div>
+                                <div style={{ fontSize: '0.7rem', color: 'var(--outline)', marginTop: 2 }}>
+                                  Project: {entry.project?.name || 'Org-wide'}
+                                  {entry.projectId ? ` (${entry.projectId})` : ''}
+                                </div>
+                              </div>
+                            </div>
+
+                            {entry.hmacHash && (
+                              <div className="surface-item" style={{ padding: '0.55rem 0.75rem', marginBottom: '0.85rem' }}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem' }}>
+                                  <span className="form-label" style={{ margin: 0 }}>HMAC Chain Signature</span>
+                                  <button
+                                    type="button"
+                                    className="vault-scope-btn"
+                                    style={{ padding: '2px 8px', fontSize: '0.68rem' }}
+                                    onClick={() => copyText(entry.hmacHash || '', 'HMAC hash')}
+                                  >
+                                    <IconCopy size={12} />
+                                    <span>Copy Hash</span>
+                                  </button>
+                                </div>
+                                <code style={{ display: 'block', fontSize: '0.72rem', color: '#4ade80', wordBreak: 'break-all', marginTop: 4 }}>
+                                  {entry.hmacHash}
+                                </code>
+                              </div>
+                            )}
+
+                            <div className="surface-item" style={{ padding: '0.7rem 0.85rem' }}>
+                              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', marginBottom: '0.5rem' }}>
+                                <span className="form-label" style={{ margin: 0 }}>
+                                  Event Metadata ({metadataEntries.length} {metadataEntries.length === 1 ? 'field' : 'fields'})
+                                </span>
+                                {entry.metadata && (
+                                  <button
+                                    type="button"
+                                    className="vault-scope-btn"
+                                    style={{ padding: '2px 8px', fontSize: '0.68rem' }}
+                                    onClick={() => copyText(JSON.stringify(entry.metadata, null, 2), 'Metadata JSON')}
+                                  >
+                                    <IconCopy size={12} />
+                                    <span>Copy Metadata</span>
+                                  </button>
+                                )}
+                              </div>
+
+                              {metadataEntries.length === 0 ? (
+                                <div style={{ fontSize: '0.76rem', color: 'var(--outline)' }}>
+                                  No additional metadata recorded for this event.
+                                </div>
+                              ) : (
+                                <>
+                                  <div
+                                    style={{
+                                      display: 'grid',
+                                      gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))',
+                                      gap: '0.45rem',
+                                      marginBottom: '0.6rem',
+                                    }}
+                                  >
+                                    {metadataEntries.map(([k, v]) => (
+                                      <div
+                                        key={k}
+                                        style={{
+                                          padding: '0.42rem 0.6rem',
+                                          borderRadius: 6,
+                                          background: 'var(--surface-base)',
+                                          border: '1px solid var(--border-subtle)',
+                                        }}
+                                      >
+                                        <div style={{ fontSize: '0.66rem', fontFamily: 'var(--font-mono)', color: 'var(--outline)' }}>{k}</div>
+                                        <div style={{ fontSize: '0.75rem', fontFamily: 'var(--font-mono)', color: 'var(--on-surface)', wordBreak: 'break-all', marginTop: 2 }}>
+                                          {typeof v === 'object' && v !== null ? JSON.stringify(v) : String(v ?? '—')}
+                                        </div>
+                                      </div>
+                                    ))}
+                                  </div>
+
+                                  <pre
+                                    style={{
+                                      margin: 0,
+                                      padding: '0.65rem 0.75rem',
+                                      borderRadius: 6,
+                                      background: '#060c14',
+                                      border: '1px solid var(--border-subtle)',
+                                      fontFamily: 'var(--font-mono)',
+                                      fontSize: '0.72rem',
+                                      color: 'var(--primary-fixed)',
+                                      whiteSpace: 'pre-wrap',
+                                      wordBreak: 'break-word',
+                                      maxHeight: 240,
+                                      overflowY: 'auto',
+                                    }}
+                                  >
+                                    {JSON.stringify(entry.metadata, null, 2)}
+                                  </pre>
+                                </>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </Fragment>
+                  );
+                })}
               </tbody>
             </table>
           </div>

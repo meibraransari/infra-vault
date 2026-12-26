@@ -71,7 +71,7 @@
 - **🔔 Multi-Channel Security Alerts (`/alerts`):** Dedicated sidebar Alert Channels control plane supporting **💬 Slack Incoming Webhooks** (Block Kit cards), **🗨️ Google Chat Webhooks** (formatted chat messages), and **🔌 Custom Webhooks / SIEM** (HMAC-SHA256 signed JSON with `X-InfraVault-Signature`). Subscribe with multi-select event filters (`CREATE`, `UPDATE`, `ROTATE`, `ACTIVATE_VERSION`, `DELETE`, `ACCESS_VALUE`, `ENV_*`, `FOLDER_*`, `SHARE_*`, `JIT_*`, `LOGIN_FAILED`, `PASSPORT_IP_DENIED`, `ROLE_*`, `SYSTEM_SETTINGS_UPDATE`, or `*`), edit/pause channels anytime, and run live **Test Alert** pings with HTTP delivery diagnostics.
 - **⚙️ Database-Backed System Settings Engine (`/settings`, `system_setting` table):** Card-wise control plane with **Zero-Restart Hot Reload**:
   - Toggle **Swagger OpenAPI UI** (`ENABLE_SWAGGER` at `/api-docs` & `/docs`) live
-  - Configure **Nodemailer SMTP** relay + encrypted `SMTP_PASS` + **OTP Console Log Fallback** (`OTP_CONSOLE_FALLBACK` & `.env` `PRINT_OTP_IN_LOG=true`) + live **Verify SMTP** button
+  - Configure **Nodemailer SMTP** relay + encrypted `SMTP_PASS` + environment-scoped **OTP Delivery Policy**: OTP codes print in API logs **only** in `development` mode (`NODE_ENV=development`) or during initial **Signup** (`POST /api/v1/auth/signup/otp`); in `production` (`NODE_ENV=production`), runtime login OTPs are delivered strictly via **SMTP mail only** and never logged + live **Verify SMTP** button
   - Configure **🌐 Global IP Address & Subnet Allowlist** (`ENABLE_GLOBAL_IP_RESTRICTION` + `GLOBAL_ALLOWED_IPS` in IPv4/IPv6 & CIDR notation such as `192.168.1.0/24, 10.0.0.0/8`) with live detected client IP detection, `+ Add My Current IP` helper, lockout prevention against empty allowlists, and immediate enforcement across API & Web UI (`IpAccessGuard`)
   - Configure `APP_BASE_URL`, `CORS_ORIGINS`, `ENABLE_CONSOLE_LOG`, `LOG_LEVEL`, `ALLOW_PASSWORD_LOGIN`, `OTP_EXPIRY_MINUTES`, `CLIPBOARD_CLEAR_SECONDS`, `AUDIT_RETENTION_DAYS`, `MAX_EXTERNAL_SHARE_HOURS`
 - **🖥️ Live System Info & Telemetry (`/system-info`):** Displays overall cluster status, API version/uptime/memory, PostgreSQL 18 version/ping & live table counts, Redis 8 latency, and encryption/auth subsystem health.
@@ -189,7 +189,7 @@ Only bootstrap infrastructure and cryptographic keys live in `.env`. Runtime app
 | `NEXT_PUBLIC_API_URL` | No | Set to `auto` to resolve API hostname dynamically in browser |
 | `NEXT_PUBLIC_API_PORT` | No | API port paired with `NEXT_PUBLIC_API_URL=auto` (default `8081`) |
 | `CORS_ORIGINS` | Yes | Comma-separated allowed browser origins (localhost + loopback + LAN IP origins) |
-| `PRINT_OTP_IN_LOG` | No | Default `true` in `.env.example` so OTP codes appear in `api` logs when SMTP isn't set (`false` for strict prod) |
+| `PRINT_OTP_IN_LOG` | No | Default `true` in `.env.example`; prints OTP codes in API logs **only** when `NODE_ENV=development` or during initial **Signup** (in `production`, login OTPs send via SMTP mail only) |
 | `POSTGRES_DB` | Yes | PostgreSQL database name (`infravault`) |
 | `POSTGRES_USER` | Yes | PostgreSQL username (`postgres`) |
 | `POSTGRES_PASSWORD` | Yes | Strong PostgreSQL password (URL-safe hex recommended) |

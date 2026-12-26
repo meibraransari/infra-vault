@@ -470,7 +470,7 @@ export async function getSetupStatus() {
   return apiFetch<{ initialized: boolean }>('/api/v1/auth/setup-status');
 }
 
-export async function register(email: string, password: string, organizationName?: string) {
+export async function register(email: string, password: string, organizationName?: string, otp?: string) {
   return apiFetch<{
     success: boolean;
     message: string;
@@ -480,7 +480,14 @@ export async function register(email: string, password: string, organizationName
     recoveryCodes?: string[];
   }>('/api/v1/auth/register', {
     method: 'POST',
-    body: { email, password, organizationName, tenantName: organizationName },
+    body: { email, password, ...(otp ? { otp } : {}), organizationName, tenantName: organizationName },
+  });
+}
+
+export async function sendSignupOtp(email: string) {
+  return apiFetch<{ message: string }>('/api/v1/auth/signup/otp', {
+    method: 'POST',
+    body: { email },
   });
 }
 
@@ -1497,6 +1504,9 @@ export async function getPublicSystemSettings() {
     clipboardClearSeconds: number;
     globalIpRestrictionEnabled?: boolean;
     clientIp?: string;
+    environment?: string;
+    isProduction?: boolean;
+    smtpConfigured?: boolean;
   }>('/api/v1/system-settings/public');
 }
 

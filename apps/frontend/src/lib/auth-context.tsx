@@ -40,7 +40,7 @@ interface AuthContextValue extends AuthState {
     success: boolean;
     message: string;
   }>;
-  register: (email: string, password: string, organizationName?: string) => Promise<{
+  register: (email: string, password: string, organizationName?: string, otp?: string) => Promise<{
     success: boolean;
     message: string;
     recoveryCodes?: string[];
@@ -280,8 +280,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     [],
   );
 
-  const registerFn = useCallback(async (email: string, password: string, organizationName?: string) => {
-    const result = await api.register(email, password, organizationName);
+  const registerFn = useCallback(async (email: string, password: string, organizationName?: string, otp?: string) => {
+    const result = await api.register(email, password, organizationName, otp);
     return {
       success: result.success,
       message: result.message,

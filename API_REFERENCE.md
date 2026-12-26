@@ -55,8 +55,9 @@ Every API response includes strict zero-trust headers:
 | Method | Path | Auth | Rate Limit | Description |
 | :--- | :--- | :--- | :--- | :--- |
 | `GET` | `/api/v1/auth/setup-status` | Public | — | Returns `{ initialized: boolean }` (`true` once first Owner account exists) |
-| `POST` | `/api/v1/auth/register` | Public *(locks after 1st user)* | 5 / 300s | Registers initial Owner, creates default **Organization A** & **Project A** with `development`, `quality`, `staging`, `production`, returns 8 one-time recovery codes |
-| `POST` | `/api/v1/auth/otp/send` | Public | 5 / 300s | Generates 6-digit OTP; sends via SMTP if configured or prints in API logs when `PRINT_OTP_IN_LOG=true` / `OTP_CONSOLE_FALLBACK=true` |
+| `POST` | `/api/v1/auth/register` | Public *(locks after 1st user)* | 5 / 300s | Registers initial Owner (`{ email, password, otp? }`), creates default **Organization A** & **Project A** with `development`, `quality`, `staging`, `production`, returns 8 one-time recovery codes |
+| `POST` | `/api/v1/auth/signup/otp` | Public *(locks after 1st user)* | 5 / 300s | Generates 6-digit initial signup verification OTP (printed in API logs during bootstrap/dev; also sent via SMTP if configured) |
+| `POST` | `/api/v1/auth/otp/send` | Public | 5 / 300s | Generates 6-digit login OTP. In `production`, sends **via SMTP mail only** (returns `400` if SMTP is unconfigured and never logs the code); in `development`, prints OTP in API logs (and emails if SMTP is configured) |
 | `POST` | `/api/v1/auth/login` | Public | 10 / 300s | Sign in via `{ email, password }` or `{ email, otp }` (accepts 6-digit OTP or recovery code); returns `accessToken`, `refreshToken`, `organizations`, `mustChangePassword` |
 | `POST` | `/api/v1/auth/passport-login` | Public *(via Passport token)* | 20 / 60s | Exchanges Machine Identity Passport (`body.token` or `X-Passport-Token`) for a short-lived `Bearer` JWT (`expiresIn`: `15m`–`24h`) scoped to the machine's org & environments |
 | `POST` | `/api/v1/auth/refresh` | Public | 20 / 300s | Exchanges `{ refreshToken }` for a fresh `accessToken` + `refreshToken` using live DB permissions |

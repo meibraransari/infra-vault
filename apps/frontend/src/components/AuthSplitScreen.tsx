@@ -15,8 +15,11 @@ export default function AuthSplitScreen() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [signupOtp, setSignupOtp] = useState('');
+  const [signupOtpSent, setSignupOtpSent] = useState(false);
   const [otp, setOtp] = useState('');
   const [otpSent, setOtpSent] = useState(false);
+  const [runtimeEnvInfo, setRuntimeEnvInfo] = useState<{ isProduction: boolean; smtpConfigured: boolean } | null>(null);
   const [recoveryCodes, setRecoveryCodes] = useState<string[] | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -42,10 +45,37 @@ export default function AuthSplitScreen() {
         if (!active) return;
         setSetupState('initialized');
       });
+    api
+      .getPublicSystemSettings()
+      .then(pub => {
+        if (!active) return;
+        setRuntimeEnvInfo({
+          isProduction: Boolean(pub.isProduction),
+          smtpConfigured: Boolean(pub.smtpConfigured),
+        });
+      })
+      .catch(() => {});
     return () => {
       active = false;
     };
   }, []);
+
+  async function handleSendSignupOtp() {
+    if (!email) {
+      addToast('Enter your Admin Email first', 'error');
+      return;
+    }
+    setLoading(true);
+    try {
+      const res = await api.sendSignupOtp(email);
+      setSignupOtpSent(true);
+      addToast(res.message);
+    } catch (err: unknown) {
+      addToast((err as Error).message, 'error');
+    } finally {
+      setLoading(false);
+    }
+  }
 
   async function handleInitialRegister(e: React.FormEvent) {
     e.preventDefault();
@@ -56,10 +86,12 @@ export default function AuthSplitScreen() {
     }
     setLoading(true);
     try {
-      const res = await register(email, password);
+      const res = await register(email, password, undefined, signupOtp.trim() || undefined);
       if (res.success) {
         setConfirmPassword('');
         setPassword('');
+        setSignupOtp('');
+        setSignupOtpSent(false);
         if (res.recoveryCodes && res.recoveryCodes.length > 0) {
           setRecoveryCodes(res.recoveryCodes);
         } else {
@@ -106,9 +138,9 @@ export default function AuthSplitScreen() {
     }
     setLoading(true);
     try {
-      await api.sendOtp(email);
+      const res = await api.sendOtp(email);
       setOtpSent(true);
-      addToast('OTP generated');
+      addToast(res.message || 'OTP generated');
     } catch (err: unknown) {
       addToast((err as Error).message, 'error');
     } finally {
@@ -307,17 +339,44 @@ export default function AuthSplitScreen() {
                 <form onSubmit={handleInitialRegister} className="space-y-3.5">
                   <div className="form-group" style={{ marginBottom: 0 }}>
                     <label className="form-label" htmlFor="init-email">Admin Email</label>
-                    <input
-                      id="init-email"
-                      type="email"
-                      className="form-input"
-                      placeholder="admin@company.com"
-                      value={email}
-                      onChange={e => setEmail(e.target.value)}
-                      required
-                      autoFocus
-                    />
+                    <div className="flex gap-2">
+                      <input
+                        id="init-email"
+                        type="email"
+                        className="form-input"
+                        placeholder="admin@company.com"
+                        value={email}
+                        onChange={e => setEmail(e.target.value)}
+                        required
+                        autoFocus
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-ghost shrink-0"
+                        onClick={handleSendSignupOtp}
+                        disabled={loading || !email}
+                      >
+                        {signupOtpSent ? 'Resend OTP' : 'Send OTP'}
+                      </button>
+                    </div>
                   </div>
+                  {signupOtpSent && (
+                    <div className="form-group" style={{ marginBottom: 0 }}>
+                      <label className="form-label" htmlFor="init-signup-otp">
+                        Signup Verification OTP (printed in API log during signup)
+                      </label>
+                      <input
+                        id="init-signup-otp"
+                        type="text"
+                        className="form-input"
+                        placeholder="6-digit OTP from API log or email"
+                        value={signupOtp}
+                        onChange={e => setSignupOtp(e.target.value)}
+                        style={{ fontFamily: 'var(--font-mono)', letterSpacing: '0.1em' }}
+                        required
+                      />
+                    </div>
+                  )}
                   <div className="form-group" style={{ marginBottom: 0 }}>
                     <label className="form-label" htmlFor="init-pass">Password (min 8 chars)</label>
                     <input
@@ -469,6 +528,15 @@ export default function AuthSplitScreen() {
                         style={{ fontFamily: 'var(--font-mono)', letterSpacing: '0.1em' }}
                         required
                       />
+                      {runtimeEnvInfo && (
+                        <p className="mt-1.5 text-[11px] text-[var(--on-surface-variant)]">
+                          {runtimeEnvInfo.isProduction
+                            ? runtimeEnvInfo.smtpConfigured
+                              ? 'Production mode: OTP is delivered via configured SMTP email only (never printed in API logs).'
+                              : 'Production mode: Configure SMTP in Settings to receive login OTP by email, or sign in with Password / Recovery Code.'
+                            : 'Development mode: OTP is printed in API container logs (and sent via SMTP if configured).'}
+                        </p>
+                      )}
                     </div>
                     <button
                       type="submit"

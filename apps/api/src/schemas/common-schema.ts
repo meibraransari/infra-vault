@@ -45,6 +45,7 @@ export const emailSchema = z.string().trim().email('email must be valid');
 export const registerRequestSchema = z.object({
   email: emailSchema,
   password: z.string().min(8, 'password must be at least 8 characters'),
+  otp: z.string().trim().min(6).max(16).optional(),
   tenantName: z.string().trim().min(2).max(80).optional(),
   organizationName: z.string().trim().min(2).max(80).optional(),
 });

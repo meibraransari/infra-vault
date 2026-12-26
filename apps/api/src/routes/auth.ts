@@ -12,6 +12,7 @@ import {
   changePassword,
   getSetupStatus,
   register,
+  sendSignupOtp,
   sendOtp,
   login,
   passportLogin,
@@ -49,6 +50,30 @@ router.get('/setup-status', getSetupStatus as any);
  *         description: Invalid input or user already exists
  */
 router.post('/register', rateLimitMiddleware(5, '300s') as any, register as any);
+
+/**
+ * @openapi
+ * /api/v1/auth/signup/otp:
+ *   post:
+ *     tags: [Authentication]
+ *     summary: Send verification OTP during initial admin signup
+ *     description: >
+ *       Generates a 6-digit signup verification OTP before initial setup is completed.
+ *       Printed to API server logs in development or during initial signup bootstrap; emailed if SMTP is configured.
+ *     security: []
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             $ref: '#/components/schemas/OTPRequest'
+ *     responses:
+ *       200:
+ *         description: Signup OTP generated
+ *       403:
+ *         description: Initial setup already complete
+ */
+router.post('/signup/otp', rateLimitMiddleware(5, '300s') as any, sendSignupOtp as any);
 
 /**
  * @openapi

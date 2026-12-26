@@ -148,8 +148,8 @@ export const SYSTEM_SETTING_DEFINITIONS: SystemSettingDefinition[] = [
   {
     key: 'OTP_CONSOLE_FALLBACK',
     category: 'smtp',
-    label: 'OTP Console Log Fallback',
-    description: 'Print generated login OTP codes in container logs when SMTP Host is blank.',
+    label: 'OTP Console Log Fallback (Dev & Signup)',
+    description: 'In development mode (or during initial signup), print generated OTP codes in API logs. Ignored for login OTPs in production (mail only).',
     valueType: 'boolean',
     sortOrder: 260,
     defaultValue: () => 'true',
@@ -496,6 +496,9 @@ class SystemSettingsService {
       allowPasswordLogin: this.getBoolean('ALLOW_PASSWORD_LOGIN', true),
       clipboardClearSeconds: this.getNumber('CLIPBOARD_CLEAR_SECONDS', 30),
       globalIpRestrictionEnabled: this.getBoolean('ENABLE_GLOBAL_IP_RESTRICTION', false),
+      environment: config.NODE_ENV,
+      isProduction: config.IS_PRODUCTION,
+      smtpConfigured: Boolean(this.get('SMTP_HOST', '').trim()),
     };
   }
 

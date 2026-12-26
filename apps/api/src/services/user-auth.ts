@@ -52,8 +52,17 @@ export interface OTPService {
 // ─── Email Service (SMTP via nodemailer when configured, else console fallback) ──
 
 export class EmailService {
-  async send(data: { to: string; subject: string; text: string; html: string }) {
+  async send(
+    data: { to: string; subject: string; text: string; html: string },
+    options?: { isSignup?: boolean },
+  ): Promise<{ sentViaSmtp: boolean; printedInLog: boolean }> {
     const smtpHost = systemSettingsService.get('SMTP_HOST', '').trim();
+    const isDev = !config.IS_PRODUCTION;
+    const isSignup = Boolean(options?.isSignup);
+    const consoleAllowedBySetting =
+      config.PRINT_OTP_IN_LOG || systemSettingsService.getBoolean('OTP_CONSOLE_FALLBACK', true);
+
+    let sentViaSmtp = false;
     if (smtpHost) {
       const port = systemSettingsService.getNumber('SMTP_PORT', 587);
       const secure = systemSettingsService.getBoolean('SMTP_SECURE', port === 465);
@@ -75,18 +84,34 @@ export class EmailService {
         text: data.text,
         html: data.html,
       });
+      sentViaSmtp = true;
       logger.info('[EmailService] SMTP email sent', { to: data.to, host: smtpHost });
-      return;
     }
 
-    logger.info('[EmailService] OTP email dispatched', { to: data.to });
-    const consoleFallback = systemSettingsService.getBoolean('OTP_CONSOLE_FALLBACK', true);
-    if (consoleFallback) {
+    // Strict Security Policy:
+    // OTP codes may ONLY be printed to API logs in `development` mode or during initial `signup`.
+    // In `production`, login OTPs must NEVER be logged and must be delivered via SMTP mail only.
+    const canPrintOtp = isDev || isSignup;
+    let printedInLog = false;
+
+    if (canPrintOtp && (!sentViaSmtp || isDev) && consoleAllowedBySetting) {
       const match = data.text.match(/OTP is: (\d{6})/);
       const code = match ? match[1] : 'unknown';
-      // Logged under "code" when OTP_CONSOLE_FALLBACK=true in system_setting
-      logger.info('[EmailService] OTP console fallback (no SMTP configured)', { to: data.to, code });
+      const prefix = isSignup ? '[SIGNUP OTP]' : '[DEV OTP]';
+      logger.info(`${prefix} Verification OTP for ${data.to}: ${code}`, {
+        to: data.to,
+        code,
+        environment: config.NODE_ENV,
+        context: isSignup ? 'signup' : 'login',
+      });
+      printedInLog = true;
+    } else if (!sentViaSmtp && config.IS_PRODUCTION && !isSignup) {
+      logger.warn('[EmailService] SMTP_HOST is not configured in production; login OTP was not printed to logs', {
+        to: data.to,
+      });
     }
+
+    return { sentViaSmtp, printedInLog };
   }
 }
 
@@ -120,6 +145,7 @@ export class AuthService {
   private refreshSecret: string;
   private emailService: EmailService;
   private otpStore: Map<string, { otp: string; expires: Date }> = new Map();
+  private signupOtpStore: Map<string, { otp: string; expires: Date }> = new Map();
 
   constructor() {
     this.jwtSecret = config.JWT_SECRET;
@@ -142,6 +168,7 @@ export class AuthService {
   async register(user: {
     email: string;
     password: string;
+    otp?: string;
     tenantName?: string;
     organizationName?: string;
   }): Promise<{
@@ -164,6 +191,26 @@ export class AuthService {
     }
 
     const email = user.email.toLowerCase().trim();
+
+    // If a signup OTP was generated for this email or supplied by the user, verify it
+    const pendingSignupOtp = this.signupOtpStore.get(email);
+    if (pendingSignupOtp || user.otp) {
+      if (!user.otp) {
+        return {
+          success: false,
+          message: 'Please enter the 6-digit signup verification OTP sent for this email.',
+          userId: '',
+        };
+      }
+      if (!pendingSignupOtp || pendingSignupOtp.expires.getTime() < Date.now() || pendingSignupOtp.otp !== user.otp.trim()) {
+        return {
+          success: false,
+          message: 'Invalid or expired signup verification OTP. Request a new signup code.',
+          userId: '',
+        };
+      }
+      this.signupOtpStore.delete(email);
+    }
 
     const existing = await prisma.user.findUnique({ where: { email } });
     if (existing) {
@@ -777,7 +824,57 @@ export class AuthService {
   }
 
   /**
-   * Send OTP via email.
+   * Send initial signup verification OTP (only available before initial admin setup is complete).
+   * In `development` mode or during initial signup bootstrap, OTP is printed to API logs.
+   * If SMTP is configured, it is also delivered via email.
+   */
+  async sendSignupOTP(email: string): Promise<{
+    success: boolean;
+    alreadyInitialized?: boolean;
+    message: string;
+    expiresAt?: Date;
+  }> {
+    const existingCount = await prisma.user.count();
+    if (existingCount > 0) {
+      return {
+        success: false,
+        alreadyInitialized: true,
+        message: 'Initial registration is already complete. Please sign in instead.',
+      };
+    }
+
+    const emailLower = email.toLowerCase().trim();
+    const otpMinutes = Math.max(1, systemSettingsService.getNumber('OTP_EXPIRY_MINUTES', 5));
+    const otp = this.generateOTP();
+    const expiresAt = new Date(Date.now() + otpMinutes * 60 * 1000);
+
+    this.pruneExpiredOtps();
+    this.signupOtpStore.set(emailLower, { otp, expires: expiresAt });
+
+    const appName = systemSettingsService.get('APP_NAME', 'Infra Vault');
+    const delivery = await this.emailService.send(
+      {
+        to: emailLower,
+        subject: `Your ${appName} signup verification code`,
+        text: `Your ${appName} signup OTP is: ${otp}. Valid for ${otpMinutes} minutes.`,
+        html: `<p>Your ${appName} initial admin signup OTP is: <strong>${otp}</strong></p><p>Valid for ${otpMinutes} minutes.</p>`,
+      },
+      { isSignup: true },
+    );
+
+    const deliveryNote = delivery.sentViaSmtp
+      ? `Signup verification OTP sent via email to ${emailLower}.`
+      : `Signup verification OTP generated and printed in API server logs.`;
+
+    return {
+      success: true,
+      message: deliveryNote,
+      expiresAt,
+    };
+  }
+
+  /**
+   * Send OTP via email (or API log strictly in development mode).
    */
   async sendOTP(email: string): Promise<{
     success: boolean;
@@ -785,6 +882,15 @@ export class AuthService {
     expiresAt: Date;
   }> {
     const emailLower = email.toLowerCase().trim();
+    const smtpConfigured = Boolean(systemSettingsService.get('SMTP_HOST', '').trim());
+
+    if (config.IS_PRODUCTION && !smtpConfigured) {
+      return {
+        success: false,
+        message: 'Production mode sends login OTP via email only, and SMTP is not configured yet. Sign in with password or recovery code and configure SMTP in Settings.',
+        expiresAt: new Date(),
+      };
+    }
 
     const user = await prisma.user.findUnique({
       where: { email: emailLower },
@@ -805,21 +911,16 @@ export class AuthService {
     this.pruneExpiredOtps();
     this.otpStore.set(emailLower, { otp, expires: expiresAt });
 
-    if (config.PRINT_OTP_IN_LOG) {
-      logger.info(`[DEV OTP] Login OTP for ${emailLower}: ${otp}`, {
-        email: emailLower,
-        code: otp,
-        expiresInMinutes: otpMinutes,
-      });
-    }
-
     const appName = systemSettingsService.get('APP_NAME', 'Infra Vault');
-    await this.emailService.send({
-      to: emailLower,
-      subject: `Your ${appName} login code`,
-      text: `Your ${appName} OTP is: ${otp}. Valid for ${otpMinutes} minutes.`,
-      html: `<p>Your ${appName} OTP is: <strong>${otp}</strong></p><p>Valid for ${otpMinutes} minutes.</p>`,
-    });
+    await this.emailService.send(
+      {
+        to: emailLower,
+        subject: `Your ${appName} login code`,
+        text: `Your ${appName} OTP is: ${otp}. Valid for ${otpMinutes} minutes.`,
+        html: `<p>Your ${appName} OTP is: <strong>${otp}</strong></p><p>Valid for ${otpMinutes} minutes.</p>`,
+      },
+      { isSignup: false },
+    );
 
     await safeLogAuditEvent({
       tenantId: user.memberships[0]?.tenantId || null,
@@ -828,12 +929,17 @@ export class AuthService {
       action: 'OTP_SEND',
       resourceType: 'AUTH',
       resourceId: user.id,
-      metadata: { email: emailLower },
+      metadata: {
+        email: emailLower,
+        delivery: smtpConfigured ? 'smtp' : 'dev_log',
+      },
     });
 
     return {
       success: true,
-      message: `If an account exists for ${emailLower}, an OTP has been sent.`,
+      message: smtpConfigured
+        ? `If an account exists for ${emailLower}, an OTP has been sent to that email.`
+        : `Development mode: OTP generated for ${emailLower} (check API logs).`,
       expiresAt,
     };
   }
@@ -1082,6 +1188,11 @@ export class AuthService {
     for (const [email, value] of this.otpStore.entries()) {
       if (value.expires.getTime() <= now) {
         this.otpStore.delete(email);
+      }
+    }
+    for (const [email, value] of this.signupOtpStore.entries()) {
+      if (value.expires.getTime() <= now) {
+        this.signupOtpStore.delete(email);
       }
     }
   }

@@ -330,13 +330,17 @@ export default function SystemInfoPage() {
                 }
               />
               <MetricRow
-                label="SMTP Relay"
+                label="SMTP &amp; OTP Delivery"
                 value={
                   info.services.security.smtpConfigured
-                    ? 'Configured'
-                    : info.services.security.otpConsoleFallback
-                      ? 'Console OTP Fallback'
-                      : 'Disabled'
+                    ? info.services.api.environment === 'production'
+                      ? 'SMTP Mail Only (Prod)'
+                      : 'SMTP + Dev API Log'
+                    : info.services.api.environment === 'production'
+                      ? 'SMTP Required (Prod — Logs Blocked)'
+                      : info.services.security.otpConsoleFallback
+                        ? 'Dev API Log Only'
+                        : 'Disabled'
                 }
               />
             </div>

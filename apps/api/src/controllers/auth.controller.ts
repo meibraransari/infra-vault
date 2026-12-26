@@ -48,8 +48,8 @@ export async function register(req: Request, res: Response): Promise<void> {
     return;
   }
 
-  const { email, password, tenantName, organizationName } = parsed.data;
-  const result = await authService.register({ email, password, tenantName, organizationName });
+  const { email, password, otp, tenantName, organizationName } = parsed.data;
+  const result = await authService.register({ email, password, otp, tenantName, organizationName });
 
   if (!result.success) {
     res.status(result.alreadyInitialized ? 403 : 400).json({ error: result.message });
@@ -57,6 +57,23 @@ export async function register(req: Request, res: Response): Promise<void> {
   }
 
   res.status(201).json(result);
+}
+
+/** POST /signup/otp */
+export async function sendSignupOtp(req: Request, res: Response): Promise<void> {
+  const parsed = otpSendRequestSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid request', details: parsed.error.flatten() });
+    return;
+  }
+
+  const result = await authService.sendSignupOTP(parsed.data.email);
+  if (!result.success) {
+    res.status(result.alreadyInitialized ? 403 : 400).json({ error: result.message });
+    return;
+  }
+
+  res.json({ message: result.message });
 }
 
 /** POST /otp/send */

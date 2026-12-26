@@ -13,6 +13,8 @@ import jwt from 'jsonwebtoken';
 import prisma from '../lib/prisma';
 import { machineIdentityService } from '../services/machine-identity.service';
 import { builtinRolesService } from '../services/builtin-roles.service';
+import { safeLogAuditEvent } from '../services/audit.service';
+import { extractRequestClientIp, isIpAllowed } from '../utils/ip-allowlist';
 import { config } from '../config/env';
 
 export interface AuthContext {
@@ -51,6 +53,26 @@ export const authenticate = async (
 
       if (!identity) {
         return res.status(401).json({ error: 'Unauthorized: Invalid or expired passport' });
+      }
+
+      if (identity.allowedIps && identity.allowedIps.length > 0) {
+        const clientIp = extractRequestClientIp(req);
+        if (!isIpAllowed(clientIp, identity.allowedIps)) {
+          await safeLogAuditEvent({
+            tenantId: identity.tenantId,
+            actorId: identity.identityId,
+            actorType: 'MACHINE_IDENTITY',
+            action: 'PASSPORT_IP_DENIED',
+            resourceType: 'MACHINE_IDENTITY',
+            resourceId: identity.identityId,
+            metadata: { clientIp, allowedIps: identity.allowedIps, path: req.originalUrl },
+          });
+          return res.status(403).json({
+            error: `Forbidden: Machine Passport "${identity.name}" cannot be used from IP (${clientIp || 'unknown'}).`,
+            code: 'PASSPORT_IP_RESTRICTED',
+            clientIp: clientIp || 'unknown',
+          });
+        }
       }
 
       const authContext: AuthContext = {
@@ -102,6 +124,7 @@ export const authenticate = async (
           tenantId: true,
           name: true,
           scopes: true,
+          allowedIps: true,
           isActive: true,
           revokedAt: true,
           expiresAt: true,
@@ -116,6 +139,26 @@ export const authenticate = async (
         (decoded.tenantId && identity.tenantId !== String(decoded.tenantId))
       ) {
         return res.status(401).json({ error: 'Unauthorized: Machine Identity revoked or expired' });
+      }
+
+      if (identity.allowedIps && identity.allowedIps.length > 0) {
+        const clientIp = extractRequestClientIp(req);
+        if (!isIpAllowed(clientIp, identity.allowedIps)) {
+          await safeLogAuditEvent({
+            tenantId: identity.tenantId,
+            actorId: identity.id,
+            actorType: 'MACHINE_IDENTITY',
+            action: 'PASSPORT_IP_DENIED',
+            resourceType: 'MACHINE_IDENTITY',
+            resourceId: identity.id,
+            metadata: { clientIp, allowedIps: identity.allowedIps, path: req.originalUrl },
+          });
+          return res.status(403).json({
+            error: `Forbidden: Machine Passport "${identity.name}" cannot be used from IP (${clientIp || 'unknown'}).`,
+            code: 'PASSPORT_IP_RESTRICTED',
+            clientIp: clientIp || 'unknown',
+          });
+        }
       }
 
       const authContext: AuthContext = {

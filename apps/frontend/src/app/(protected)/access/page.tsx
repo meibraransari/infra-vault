@@ -79,10 +79,16 @@ export default function AccessManagementPage() {
   const [vaultEnvs, setVaultEnvs] = useState<api.VaultEnvironmentItem[]>([]);
   const [passportName, setPassportName] = useState('');
   const [passportScopes, setPassportScopes] = useState<string[]>(['development:read', 'production:read']);
+  const [passportAllowedIps, setPassportAllowedIps] = useState('');
+  const [currentClientIp, setCurrentClientIp] = useState('');
+  const [editingPassportIps, setEditingPassportIps] = useState<api.MachineIdentity | null>(null);
+  const [editPassportIpDraft, setEditPassportIpDraft] = useState('');
+  const [savingPassportIps, setSavingPassportIps] = useState(false);
   const [createdPassport, setCreatedPassport] = useState<{
     token: string;
     name: string;
     scopes: string[];
+    allowedIps?: string[];
     apiUrl: string;
   } | null>(null);
 
@@ -185,6 +191,9 @@ export default function AccessManagementPage() {
     if (reqId) {
       setHighlightedJitId(reqId);
     }
+    api.getPublicSystemSettings().then(pub => {
+      if (pub.clientIp) setCurrentClientIp(pub.clientIp);
+    }).catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -464,13 +473,45 @@ export default function AccessManagementPage() {
       return;
     }
     try {
-      const res = await api.createPassport(accessToken, activeOrganization.id, passportName.trim(), passportScopes);
+      const allowedIps = passportAllowedIps
+        .split(/[\n,;]+/)
+        .map(s => s.trim())
+        .filter(Boolean);
+      const res = await api.createPassport(
+        accessToken,
+        activeOrganization.id,
+        passportName.trim(),
+        passportScopes,
+        undefined,
+        allowedIps,
+      );
       setCreatedPassport(res.passport);
       setPassportName('');
+      setPassportAllowedIps('');
       addToast('Machine Identity created');
       await loadAll();
     } catch (err: unknown) {
       addToast((err as Error).message, 'error');
+    }
+  }
+
+  async function handleSavePassportIps(e: React.FormEvent) {
+    e.preventDefault();
+    if (!accessToken || !activeOrganization?.id || !editingPassportIps) return;
+    setSavingPassportIps(true);
+    try {
+      const allowedIps = editPassportIpDraft
+        .split(/[\n,;]+/)
+        .map(s => s.trim())
+        .filter(Boolean);
+      await api.updatePassport(accessToken, activeOrganization.id, editingPassportIps.id, { allowedIps });
+      addToast('Machine Passport IP allowlist updated');
+      setEditingPassportIps(null);
+      await loadAll();
+    } catch (err: unknown) {
+      addToast((err as Error).message, 'error');
+    } finally {
+      setSavingPassportIps(false);
     }
   }
 
@@ -1196,7 +1237,7 @@ export default function AccessManagementPage() {
                 <label className="form-label">Service Name *</label>
                 <input className="form-input" placeholder="k8s-prod-worker" value={passportName} onChange={e => setPassportName(e.target.value)} required />
               </div>
-              <div style={{ flex: '1.5 1 280px' }}>
+              <div style={{ flex: '1.5 1 260px' }}>
                 <label className="form-label">Scopes *</label>
                 <SmoothMultiSelect
                   ariaLabel="Passport Scopes"
@@ -1218,6 +1259,32 @@ export default function AccessManagementPage() {
                   }}
                 />
               </div>
+              <div style={{ flex: '1.4 1 250px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                  <label className="form-label" style={{ margin: 0 }}>Allowed IPs / Subnets (Optional)</label>
+                  {currentClientIp && (
+                    <button
+                      type="button"
+                      className="calendar-preset-btn"
+                      onClick={() => {
+                        const cur = passportAllowedIps.split(/[\n,;]+/).map(s => s.trim()).filter(Boolean);
+                        if (!cur.includes(currentClientIp)) {
+                          setPassportAllowedIps([...cur, currentClientIp].join(', '));
+                        }
+                      }}
+                    >
+                      + My IP ({currentClientIp})
+                    </button>
+                  )}
+                </div>
+                <input
+                  className="form-input"
+                  style={{ fontFamily: 'var(--font-mono)', fontSize: '0.78rem' }}
+                  placeholder="192.168.1.0/24, 10.0.0.5 (blank = any allowed IP)"
+                  value={passportAllowedIps}
+                  onChange={e => setPassportAllowedIps(e.target.value)}
+                />
+              </div>
               <button type="submit" className="btn btn-primary">Generate Passport</button>
             </form>
           </div>
@@ -1228,6 +1295,7 @@ export default function AccessManagementPage() {
                 <tr>
                   <th>Identity</th>
                   <th>Scopes</th>
+                  <th>Allowed IPs / Subnets</th>
                   <th>Status</th>
                   <th style={{ textAlign: 'right' }}>Action</th>
                 </tr>
@@ -1246,21 +1314,98 @@ export default function AccessManagementPage() {
                       </div>
                     </td>
                     <td>
+                      {p.allowedIps && p.allowedIps.length > 0 ? (
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.3rem' }}>
+                          {p.allowedIps.map(ip => (
+                            <span key={ip} className="badge badge-warning" style={{ fontFamily: 'var(--font-mono)', fontSize: '0.7rem' }}>
+                              🔒 {ip}
+                            </span>
+                          ))}
+                        </div>
+                      ) : (
+                        <span style={{ fontSize: '0.74rem', color: 'var(--outline)' }}>🌐 Any allowed IP</span>
+                      )}
+                    </td>
+                    <td>
                       <span className={`status-led ${p.isActive ? 'active' : 'revoked'}`}>
                         {p.isActive ? 'Active' : 'Revoked'}
                       </span>
                     </td>
                     <td style={{ textAlign: 'right' }}>
-                      {p.isActive && (
-                        <button type="button" className="vault-scope-btn danger" onClick={() => handleRevokePassport(p.id)}>
-                          Revoke
-                        </button>
-                      )}
+                      <div style={{ display: 'inline-flex', gap: '0.35rem', alignItems: 'center' }}>
+                        {p.isActive && (
+                          <button
+                            type="button"
+                            className="vault-scope-btn"
+                            onClick={() => {
+                              setEditingPassportIps(p);
+                              setEditPassportIpDraft((p.allowedIps || []).join(', '));
+                            }}
+                          >
+                            <IconPencil size={12} />
+                            <span>Edit IPs</span>
+                          </button>
+                        )}
+                        {p.isActive && (
+                          <button type="button" className="vault-scope-btn danger" onClick={() => handleRevokePassport(p.id)}>
+                            Revoke
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))}
               </tbody>
             </table>
+          </div>
+        </div>
+      )}
+
+      {editingPassportIps && (
+        <div className="modal-overlay" onClick={() => setEditingPassportIps(null)}>
+          <div className="modal" style={{ maxWidth: 480 }} onClick={e => e.stopPropagation()}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', marginBottom: 6 }}>
+              <h3 style={{ margin: 0 }}>🌐 Passport IP / Subnet Binding</h3>
+              <CloseButton onClick={() => setEditingPassportIps(null)} />
+            </div>
+            <p style={{ fontSize: '0.8rem', color: 'var(--outline)', marginBottom: 'var(--space-md)' }}>
+              Restrict <strong>{editingPassportIps.name}</strong> to specific IP addresses or CIDR ranges (e.g. <code>192.168.1.0/24, 10.20.30.40</code>). Leave empty to allow any globally permitted network IP.
+            </p>
+            <form onSubmit={handleSavePassportIps} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-sm)' }}>
+              <div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                  <label className="form-label" style={{ margin: 0 }}>Allowed IPs / CIDR Subnets</label>
+                  {currentClientIp && (
+                    <button
+                      type="button"
+                      className="calendar-preset-btn"
+                      onClick={() => {
+                        const cur = editPassportIpDraft.split(/[\n,;]+/).map(s => s.trim()).filter(Boolean);
+                        if (!cur.includes(currentClientIp)) {
+                          setEditPassportIpDraft([...cur, currentClientIp].join(', '));
+                        }
+                      }}
+                    >
+                      + My IP ({currentClientIp})
+                    </button>
+                  )}
+                </div>
+                <textarea
+                  className="form-input"
+                  rows={3}
+                  style={{ fontFamily: 'var(--font-mono)', fontSize: '0.78rem', resize: 'vertical' }}
+                  placeholder="192.168.1.0/24, 10.0.0.5"
+                  value={editPassportIpDraft}
+                  onChange={e => setEditPassportIpDraft(e.target.value)}
+                />
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', marginTop: 'var(--space-sm)' }}>
+                <button type="button" className="btn btn-ghost" onClick={() => setEditingPassportIps(null)}>Cancel</button>
+                <button type="submit" className="btn btn-primary" disabled={savingPassportIps}>
+                  {savingPassportIps ? 'Saving…' : 'Save IP Binding'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}
@@ -1273,8 +1418,13 @@ export default function AccessManagementPage() {
               <CloseButton onClick={() => setCreatedPassport(null)} />
             </div>
             <p style={{ fontSize: '0.8rem', color: 'var(--outline)', marginBottom: 'var(--space-md)' }}>
-              Store this in your workload secret manager and pass it via <code>X-Passport-Token</code>.
+              Store this in your workload secret manager and pass it via <code>X-Passport-Token</code> or exchange it via <code>POST /api/v1/auth/passport-login</code>.
             </p>
+            {createdPassport.allowedIps && createdPassport.allowedIps.length > 0 && (
+              <div style={{ fontSize: '0.76rem', color: 'var(--on-surface-variant)', marginBottom: '0.5rem' }}>
+                Bound to IPs/Subnets: <code>{createdPassport.allowedIps.join(', ')}</code>
+              </div>
+            )}
             <pre style={{ padding: '0.75rem', borderRadius: 'var(--radius-md)', background: 'var(--surface-container-low)', fontFamily: 'var(--font-mono)', fontSize: '0.78rem', color: 'var(--primary-fixed)', wordBreak: 'break-all', whiteSpace: 'pre-wrap' }}>
               {createdPassport.token}
             </pre>

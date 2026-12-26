@@ -4,10 +4,14 @@ import { config } from '../config/env';
 import { getRedisClient, isRedisConnected } from '../config/redis';
 import { encryptionService } from '../services/encryption';
 import { systemSettingsService } from '../services/system-settings.service';
+import { extractRequestClientIp, parseAllowlistEntries } from '../utils/ip-allowlist';
 
 /** GET /api/v1/system-settings/public */
-export async function getPublicSystemSettings(_req: Request, res: Response): Promise<void> {
-  res.json(systemSettingsService.getPublicConfig());
+export async function getPublicSystemSettings(req: Request, res: Response): Promise<void> {
+  res.json({
+    ...systemSettingsService.getPublicConfig(),
+    clientIp: extractRequestClientIp(req),
+  });
 }
 
 /** GET /api/v1/system-settings/info — Full stack service health & version diagnostics */
@@ -112,6 +116,8 @@ export async function getSystemInfo(_req: Request, res: Response): Promise<void>
         smtpConfigured: Boolean(systemSettingsService.get('SMTP_HOST', '').trim()),
         otpConsoleFallback: systemSettingsService.getBoolean('OTP_CONSOLE_FALLBACK', true),
         logLevel: systemSettingsService.get('LOG_LEVEL', 'INFO'),
+        globalIpRestrictionEnabled: systemSettingsService.getBoolean('ENABLE_GLOBAL_IP_RESTRICTION', false),
+        globalAllowedIpCount: parseAllowlistEntries(systemSettingsService.get('GLOBAL_ALLOWED_IPS', '')).length,
       },
     },
   });

@@ -245,9 +245,10 @@ Every API response includes strict zero-trust headers:
 
 | Method | Path | Auth / Rate Limit | Description |
 | :--- | :--- | :--- | :--- |
-| `POST` | `/api/v1/identities/:tenantId/passports` | Bearer (`ADMIN` / `manage_identities`, 5/60s) | Provisions `{ name, scopes[], expiresAt? }` and returns raw `bv_...` token **ONCE** |
-| `GET` | `/api/v1/identities/:tenantId/passports` | Bearer (`ADMIN` / `manage_identities`) | Lists active/revoked Machine Identities and scopes |
-| `GET` | `/api/v1/identities/:tenantId/passports/:identityId` | Bearer (`ADMIN` / `manage_identities`) | Fetches single Machine Identity metadata |
+| `POST` | `/api/v1/identities/:tenantId/passports` | Bearer (`ADMIN` / `manage_identities`, 5/60s) | Provisions `{ name, scopes[], allowedIps[]?, expiresAt? }` (optional IPv4/IPv6/CIDR binding) and returns raw `bv_...` token **ONCE** |
+| `GET` | `/api/v1/identities/:tenantId/passports` | Bearer (`ADMIN` / `manage_identities`) | Lists active/revoked Machine Identities, scopes, and bound `allowedIps` |
+| `GET` | `/api/v1/identities/:tenantId/passports/:identityId` | Bearer (`ADMIN` / `manage_identities`) | Fetches single Machine Identity metadata including `allowedIps` |
+| `PATCH` | `/api/v1/identities/:tenantId/passports/:identityId` | Bearer (`ADMIN` / `manage_identities`) | Updates `allowedIps` (CIDR/IP list), `scopes`, or `name` on an existing Machine Identity |
 | `DELETE` | `/api/v1/identities/:tenantId/passports/:identityId` | Bearer (`ADMIN` / `manage_identities`) | Instant kill-switch revoking passport |
 
 ### Runtime Secret & Credential Endpoints (`/api/v1/projects` & `/api/v1/vault`)
@@ -273,16 +274,17 @@ All runtime flags below live in PostgreSQL (`system_setting` table) and **hot-re
 
 | Method | Path | Auth / Permission | Description |
 | :--- | :--- | :--- | :--- |
-| `GET` | `/api/v1/system-settings/public` | Public | Returns non-sensitive runtime flags (`ENABLE_SWAGGER`, `APP_NAME`, `ALLOW_PASSWORD_LOGIN`, `CLIPBOARD_CLEAR_SECONDS`) |
+| `GET` | `/api/v1/system-settings/public` | Public | Returns non-sensitive runtime flags (`ENABLE_SWAGGER`, `APP_NAME`, `ALLOW_PASSWORD_LOGIN`, `CLIPBOARD_CLEAR_SECONDS`, `globalIpRestrictionEnabled`, `clientIp`) |
 | `GET` | `/api/v1/system-settings/info` | Bearer | Returns live API diagnostics (version, Node version, uptime, RSS/heap), PostgreSQL 18 engine & latency + table counts, Redis ping latency, and security posture |
-| `GET` | `/api/v1/system-settings` | Bearer (`ADMIN` / `manage_system_settings`) | Lists all 18 `system_setting` rows grouped by `general`, `swagger`, `smtp`, `security` (secrets masked) |
-| `PUT` | `/api/v1/system-settings` | Bearer (`ADMIN` / `manage_system_settings`, 30/60s) | Saves `{ settings: { KEY: value } }` to PostgreSQL (encrypting secrets like `SMTP_PASS` with AES-256-GCM) and hot-reloads RAM |
+| `GET` | `/api/v1/system-settings` | Bearer (`ADMIN` / `manage_system_settings`) | Lists all 20 `system_setting` rows grouped by `general`, `swagger`, `smtp`, `security`, `network` (secrets masked) |
+| `PUT` | `/api/v1/system-settings` | Bearer (`ADMIN` / `manage_system_settings`, 30/60s) | Saves `{ settings: { KEY: value } }` to PostgreSQL (validating CIDR/IP rules & encrypting secrets with AES-256-GCM) and hot-reloads RAM |
 | `POST` | `/api/v1/system-settings/:key/reveal` | Bearer (`ADMIN` / `manage_system_settings`, 20/60s) | Decrypts and reveals an encrypted system setting (audit logged `SYSTEM_SETTING_REVEAL`) |
 | `POST` | `/api/v1/system-settings/test-smtp` | Bearer (`ADMIN` / `manage_system_settings`) | Tests live Nodemailer SMTP settings and optionally dispatches a verification email `{ to? }` |
 
-### Managed `system_setting` Keys (18 Total)
+### Managed `system_setting` Keys (20 Total)
 
 - **General (`general`):** `APP_NAME`, `APP_BASE_URL`, `CORS_ORIGINS`, `ENABLE_CONSOLE_LOG`, `LOG_LEVEL`
 - **Swagger (`swagger`):** `ENABLE_SWAGGER`
 - **SMTP (`smtp`):** `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS` *(encrypted)*, `SMTP_FROM`, `OTP_CONSOLE_FALLBACK`
 - **Security (`security`):** `ALLOW_PASSWORD_LOGIN`, `OTP_EXPIRY_MINUTES`, `CLIPBOARD_CLEAR_SECONDS`, `AUDIT_RETENTION_DAYS`, `MAX_EXTERNAL_SHARE_HOURS`
+- **Network & IP Access (`network`):** `ENABLE_GLOBAL_IP_RESTRICTION`, `GLOBAL_ALLOWED_IPS` *(IPv4/IPv6 addresses & CIDR subnets)*

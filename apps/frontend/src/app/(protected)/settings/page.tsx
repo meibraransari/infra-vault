@@ -15,6 +15,7 @@ type CardCategoryId =
   | 'swagger'
   | 'smtp'
   | 'security'
+  | 'network'
   | 'guardrails'
   | 'webhooks'
   | 'account';
@@ -33,13 +34,14 @@ const SETTING_CARDS: CategoryMeta[] = [
   { id: 'swagger', icon: '📘', title: 'Swagger OpenAPI', subtitle: 'Toggle API Docs Live', systemSection: true },
   { id: 'smtp', icon: '✉️', title: 'Email Delivery (SMTP)', subtitle: 'Relay, TLS & OTP Fallback', systemSection: true },
   { id: 'security', icon: '🛡️', title: 'Security & Auth', subtitle: 'Login, OTP TTL & Retention', systemSection: true },
+  { id: 'network', icon: '🌐', title: 'Network & IP Access', subtitle: 'Global IP & Subnet Allowlist', systemSection: true },
   { id: 'guardrails', icon: '🔏', title: 'Vault Guardrails', subtitle: 'Org Metadata & Prod Rules' },
   { id: 'webhooks', icon: '🔔', title: 'Webhooks & SIEM', subtitle: 'HMAC Alert Endpoints' },
   { id: 'account', icon: '🔐', title: 'Password & Recovery', subtitle: 'Operator Auth & Codes' },
 ];
 
 const SYSTEM_GROUP_HEADERS: Record<
-  'general' | 'swagger' | 'smtp' | 'security',
+  'general' | 'swagger' | 'smtp' | 'security' | 'network',
   { icon: string; badge?: string; title: string; subtitle: string }
 > = {
   general: {
@@ -65,6 +67,12 @@ const SYSTEM_GROUP_HEADERS: Record<
     title: 'Authentication & Retention Policy',
     subtitle: 'Control password login availability, OTP TTL, browser clipboard clearing, and retention defaults.',
   },
+  network: {
+    icon: '🌐',
+    badge: 'Firewall',
+    title: 'Global IP Address & Subnet Access Control',
+    subtitle: 'Restrict access to the Infra Vault web console & API exclusively to approved IP addresses and CIDR subnets.',
+  },
 };
 
 const MASKED_SENTINEL = '__MASKED__';
@@ -84,6 +92,7 @@ export default function SettingsPage() {
   const [loadingSystem, setLoadingSystem] = useState(false);
   const [systemRestricted, setSystemRestricted] = useState(false);
   const [savingSystem, setSavingSystem] = useState(false);
+  const [currentClientIp, setCurrentClientIp] = useState('');
   const [smtpTestEmail, setSmtpTestEmail] = useState('');
   const [testingSmtp, setTestingSmtp] = useState(false);
 
@@ -130,6 +139,12 @@ export default function SettingsPage() {
       setLoadingSystem(false);
     }
   }
+
+  useEffect(() => {
+    api.getPublicSystemSettings().then(pub => {
+      if (pub.clientIp) setCurrentClientIp(pub.clientIp);
+    }).catch(() => {});
+  }, []);
 
   useEffect(() => {
     if (!accessToken) return;
@@ -310,7 +325,7 @@ export default function SettingsPage() {
 
   function countForCard(id: CardCategoryId): number | null {
     if (id === 'all') return systemSettings.length + 4;
-    if (id === 'general' || id === 'swagger' || id === 'smtp' || id === 'security') {
+    if (id === 'general' || id === 'swagger' || id === 'smtp' || id === 'security' || id === 'network') {
       return systemSettings.filter(s => s.category === id).length;
     }
     if (id === 'guardrails') return 6;
@@ -321,7 +336,7 @@ export default function SettingsPage() {
   const normalizedQuery = searchQuery.trim().toLowerCase();
 
   const visibleSystemCategories = useMemo(() => {
-    const order: Array<'general' | 'swagger' | 'smtp' | 'security'> = ['general', 'swagger', 'smtp', 'security'];
+    const order: Array<'general' | 'swagger' | 'smtp' | 'security' | 'network'> = ['general', 'swagger', 'smtp', 'security', 'network'];
     return order.filter(cat => selectedCard === 'all' || selectedCard === cat);
   }, [selectedCard]);
 
@@ -523,7 +538,7 @@ export default function SettingsPage() {
       </div>
 
       {/* System Setting Cards (stored in system_setting table) */}
-      {systemRestricted && (selectedCard === 'all' || ['general', 'swagger', 'smtp', 'security'].includes(selectedCard)) && (
+      {systemRestricted && (selectedCard === 'all' || ['general', 'swagger', 'smtp', 'security', 'network'].includes(selectedCard)) && (
         <div className="card" style={{ marginBottom: 'var(--space-lg)', borderColor: 'var(--border-strong)' }}>
           <p style={{ margin: 0, fontSize: '0.84rem', color: 'var(--on-surface-variant)' }}>
             🔒 Global <code>system_setting</code> controls require an organization <strong>OWNER</strong> or <strong>ADMIN</strong> role. You can still manage your operator password, recovery codes, and workspace info below.
@@ -644,6 +659,48 @@ export default function SettingsPage() {
                     >
                       {testingSmtp ? 'Testing…' : '🧪 Verify SMTP'}
                     </button>
+                  </div>
+                )}
+
+                {category === 'network' && (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                    {currentClientIp && (
+                      <span
+                        style={{
+                          fontFamily: 'var(--font-mono)',
+                          fontSize: '0.75rem',
+                          padding: '0.28rem 0.6rem',
+                          borderRadius: 6,
+                          background: 'var(--surface-container-low)',
+                          border: '1px solid var(--border-subtle)',
+                          color: 'var(--on-surface-variant)',
+                        }}
+                      >
+                        Your IP: <strong style={{ color: 'var(--primary)' }}>{currentClientIp}</strong>
+                      </span>
+                    )}
+                    {currentClientIp && (
+                      <button
+                        type="button"
+                        className="btn btn-ghost"
+                        style={{ fontSize: '0.76rem', borderColor: 'rgba(45, 212, 191, 0.35)', color: 'var(--primary)' }}
+                        onClick={() => {
+                          const curRaw = draftValues['GLOBAL_ALLOWED_IPS'] ?? '';
+                          const list = curRaw
+                            .split(/[\n,;]+/)
+                            .map(s => s.trim())
+                            .filter(Boolean);
+                          if (!list.includes(currentClientIp)) {
+                            updateDraft('GLOBAL_ALLOWED_IPS', [...list, currentClientIp].join(', '));
+                            addToast(`Added ${currentClientIp} to draft allowlist`);
+                          } else {
+                            addToast(`${currentClientIp} is already in allowlist`);
+                          }
+                        }}
+                      >
+                        + Add My Current IP
+                      </button>
+                    )}
                   </div>
                 )}
               </div>

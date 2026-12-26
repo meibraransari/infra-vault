@@ -12,6 +12,7 @@ import { machineIdentityService } from '../services/machine-identity.service';
 import { cacheService } from '../services/cache.service';
 import { SecretService } from '../services/secret-service';
 import { getAuthContext } from '../utils/request';
+import { parseAllowlistEntries, validateAllowlist } from '../utils/ip-allowlist';
 import { logger } from '../utils/logger';
 import { identityIdSchema, tenantIdSchema } from '../schemas/common-schema';
 
@@ -21,7 +22,7 @@ const secretService = new SecretService();
 export async function createPassport(req: Request, res: Response): Promise<void> {
   try {
     const { tenantId } = req.params;
-    const { name, scopes, expiresAt } = req.body;
+    const { name, scopes, expiresAt, allowedIps } = req.body;
     const authCtx = getAuthContext(req);
 
     const tenantCheck = tenantIdSchema.safeParse(tenantId);
@@ -48,11 +49,26 @@ export async function createPassport(req: Request, res: Response): Promise<void>
       }
     }
 
+    const parsedIps = parseAllowlistEntries(allowedIps);
+    let normalizedIps: string[] = [];
+    if (parsedIps.length > 0) {
+      const ipCheck = validateAllowlist(parsedIps);
+      if (!ipCheck.valid) {
+        res.status(400).json({
+          error: `Invalid allowedIps entry: ${ipCheck.invalid.join('; ')}`,
+        });
+        return;
+      }
+      normalizedIps = ipCheck.normalized;
+    }
+
     const passport = await machineIdentityService.createPassport(
       tenantCheck.data,
       name,
       scopes,
       expiresAt ? new Date(expiresAt) : undefined,
+      undefined,
+      normalizedIps,
     );
 
     await cacheService.deleteByPrefix(`passports:${tenantCheck.data}:`);
@@ -60,7 +76,7 @@ export async function createPassport(req: Request, res: Response): Promise<void>
     // Audit log — never log the token
     await secretService.logAudit(
       tenantId, authCtx.actorId, 'CREATE', passport.identityId,
-      { name, scopes, expiresAt: passport.expiresAt },
+      { name, scopes, allowedIps: normalizedIps, expiresAt: passport.expiresAt },
       authCtx.actorType,
       'MACHINE_IDENTITY',
     );
@@ -70,6 +86,7 @@ export async function createPassport(req: Request, res: Response): Promise<void>
       identityId: passport.identityId,
       name,
       scopes,
+      allowedIps: normalizedIps,
     });
 
     // GLASS VAULT: Raw token returned ONCE. Admin must save it now.
@@ -131,6 +148,87 @@ export async function getPassport(req: Request, res: Response): Promise<void> {
       return;
     }
     logger.error('[MachineIdentity:Get] Error', { code: err.code || 'unknown' });
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+}
+
+/** PATCH /:tenantId/passports/:identityId */
+export async function updatePassport(req: Request, res: Response): Promise<void> {
+  try {
+    const { tenantId, identityId } = req.params;
+    const authCtx = getAuthContext(req);
+    const tenantCheck = tenantIdSchema.safeParse(tenantId);
+    const identityCheck = identityIdSchema.safeParse(identityId);
+    if (!tenantCheck.success || !identityCheck.success) {
+      res.status(400).json({ error: 'Invalid path parameters' });
+      return;
+    }
+
+    const updates: { name?: string; scopes?: string[]; allowedIps?: string[] } = {};
+
+    if (req.body.name !== undefined) {
+      const cleanName = String(req.body.name || '').trim();
+      if (!cleanName) {
+        res.status(400).json({ error: 'name cannot be empty' });
+        return;
+      }
+      updates.name = cleanName;
+    }
+
+    if (req.body.scopes !== undefined) {
+      if (!Array.isArray(req.body.scopes) || req.body.scopes.length === 0) {
+        res.status(400).json({ error: 'scopes must be a non-empty string[]' });
+        return;
+      }
+      const validScopePattern = /^(\*|[\w-]+):(read|write|\*)$/;
+      for (const scope of req.body.scopes) {
+        if (!validScopePattern.test(scope)) {
+          res.status(400).json({ error: `Invalid scope format: "${scope}"` });
+          return;
+        }
+      }
+      updates.scopes = req.body.scopes;
+    }
+
+    if (req.body.allowedIps !== undefined) {
+      const parsedIps = parseAllowlistEntries(req.body.allowedIps);
+      if (parsedIps.length > 0) {
+        const ipCheck = validateAllowlist(parsedIps);
+        if (!ipCheck.valid) {
+          res.status(400).json({ error: `Invalid allowedIps entry: ${ipCheck.invalid.join('; ')}` });
+          return;
+        }
+        updates.allowedIps = ipCheck.normalized;
+      } else {
+        updates.allowedIps = [];
+      }
+    }
+
+    const updated = await machineIdentityService.updatePassport(
+      tenantCheck.data,
+      identityCheck.data,
+      updates,
+    );
+
+    await cacheService.deleteByPrefix(`passports:${tenantCheck.data}:`);
+
+    await secretService.logAudit(
+      tenantCheck.data,
+      authCtx.actorId,
+      'UPDATE',
+      updated.id,
+      { name: updated.name, scopes: updated.scopes, allowedIps: updated.allowedIps },
+      authCtx.actorType,
+      'MACHINE_IDENTITY',
+    );
+
+    res.json({ data: updated });
+  } catch (err: any) {
+    if (err.message === 'Machine Identity not found') {
+      res.status(404).json({ error: 'Machine Identity not found' });
+      return;
+    }
+    logger.error('[MachineIdentity:Update] Error', { code: err.code || 'unknown' });
     res.status(500).json({ error: 'Internal Server Error' });
   }
 }

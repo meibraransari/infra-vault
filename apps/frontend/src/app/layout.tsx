@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import "./globals.css";
 import { AuthProvider } from "@/lib/auth-context";
 import { ToastProvider } from "@/lib/toast-context";
+import IpAccessGuard from "@/components/IpAccessGuard";
 
 export const metadata: Metadata = {
   title: "Infra Vault — Enterprise Infrastructure Secrets Control Plane",
@@ -18,7 +19,10 @@ export default function RootLayout({
     <html lang="en">
       <body>
         <AuthProvider>
-          <ToastProvider>{children}</ToastProvider>
+          <ToastProvider>
+            <IpAccessGuard />
+            {children}
+          </ToastProvider>
         </AuthProvider>
       </body>
     </html>

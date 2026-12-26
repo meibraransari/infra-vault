@@ -17,6 +17,7 @@ import { config } from '../config/env';
 import { authService } from '../services/user-auth';
 import { machineIdentityService } from '../services/machine-identity.service';
 import { safeLogAuditEvent } from '../services/audit.service';
+import { extractRequestClientIp, isIpAllowed } from '../utils/ip-allowlist';
 import {
   changePasswordSchema,
   inviteUserRequestSchema,
@@ -117,6 +118,25 @@ export async function passportLogin(req: Request, res: Response): Promise<void> 
       return;
     }
 
+    const clientIp = extractRequestClientIp(req);
+    if (identity.allowedIps && identity.allowedIps.length > 0 && !isIpAllowed(clientIp, identity.allowedIps)) {
+      await safeLogAuditEvent({
+        tenantId: identity.tenantId,
+        actorId: identity.identityId,
+        actorType: 'MACHINE_IDENTITY',
+        action: 'PASSPORT_IP_DENIED',
+        resourceType: 'MACHINE_IDENTITY',
+        resourceId: identity.identityId,
+        metadata: { clientIp, allowedIps: identity.allowedIps, path: '/api/v1/auth/passport-login' },
+      });
+      res.status(403).json({
+        error: `Forbidden: Machine Passport "${identity.name}" cannot log in from IP (${clientIp || 'unknown'}).`,
+        code: 'PASSPORT_IP_RESTRICTED',
+        clientIp: clientIp || 'unknown',
+      });
+      return;
+    }
+
     const accessToken = jwt.sign(
       {
         sub: identity.identityId,
@@ -154,6 +174,7 @@ export async function passportLogin(req: Request, res: Response): Promise<void> 
         name: identity.name,
         tenantId: identity.tenantId,
         scopes: identity.scopes,
+        allowedIps: identity.allowedIps,
       },
     });
   } catch {

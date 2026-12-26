@@ -21,6 +21,7 @@ export interface PassportPayload {
   identityId: string;
   name: string;
   scopes: string[];
+  allowedIps: string[];
   apiUrl: string;
   expiresAt: string | null;
 }
@@ -30,6 +31,7 @@ export interface ValidatedIdentity {
   tenantId: string;
   name: string;
   scopes: string[];
+  allowedIps: string[];
 }
 
 // ─── Service ─────────────────────────────────────────────────────────────────
@@ -49,6 +51,7 @@ export class MachineIdentityService {
     scopes: string[],
     expiresAt?: Date,
     apiUrl?: string,
+    allowedIps: string[] = [],
   ): Promise<PassportPayload> {
     // Generate cryptographically secure token
     const rawToken = `bv_${crypto.randomBytes(32).toString('hex')}`;
@@ -67,6 +70,7 @@ export class MachineIdentityService {
         tenantId,
         name,
         scopes,
+        allowedIps,
         tokenHash,
         isActive: true,
         expiresAt: expiresAt || defaultExpiry,
@@ -80,9 +84,42 @@ export class MachineIdentityService {
       identityId: identity.id,
       name: identity.name,
       scopes: identity.scopes,
+      allowedIps: identity.allowedIps,
       apiUrl: apiUrl || process.env.API_URL || 'http://localhost:8081',
       expiresAt: identity.expiresAt?.toISOString() || null,
     };
+  }
+
+  async updatePassport(
+    tenantId: string,
+    identityId: string,
+    updates: { name?: string; scopes?: string[]; allowedIps?: string[] },
+  ) {
+    const existing = await prisma.machineIdentity.findFirst({
+      where: { id: identityId, tenantId },
+    });
+    if (!existing) throw new Error('Machine Identity not found');
+
+    return prisma.machineIdentity.update({
+      where: { id: existing.id },
+      data: {
+        ...(updates.name !== undefined ? { name: updates.name } : {}),
+        ...(updates.scopes !== undefined ? { scopes: updates.scopes } : {}),
+        ...(updates.allowedIps !== undefined ? { allowedIps: updates.allowedIps } : {}),
+      },
+      select: {
+        id: true,
+        name: true,
+        scopes: true,
+        allowedIps: true,
+        isActive: true,
+        expiresAt: true,
+        createdAt: true,
+        lastUsedAt: true,
+        revokedAt: true,
+        revokedBy: true,
+      },
+    });
   }
 
   /**
@@ -119,6 +156,7 @@ export class MachineIdentityService {
       tenantId: identity.tenantId,
       name: identity.name,
       scopes: identity.scopes,
+      allowedIps: identity.allowedIps || [],
     };
   }
 
@@ -152,6 +190,7 @@ export class MachineIdentityService {
         id: true,
         name: true,
         scopes: true,
+        allowedIps: true,
         isActive: true,
         expiresAt: true,
         createdAt: true,
@@ -173,6 +212,7 @@ export class MachineIdentityService {
         id: true,
         name: true,
         scopes: true,
+        allowedIps: true,
         isActive: true,
         expiresAt: true,
         createdAt: true,

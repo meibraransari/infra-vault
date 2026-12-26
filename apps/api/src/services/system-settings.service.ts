@@ -7,11 +7,12 @@ import nodemailer from 'nodemailer';
 import prisma from '../lib/prisma';
 import { config } from '../config/env';
 import { encryptionService } from './encryption';
+import { parseAllowlistEntries, validateAllowlist } from '../utils/ip-allowlist';
 import { logger, setDynamicLogLevel } from '../utils/logger';
 import { safeLogAuditEvent } from './audit.service';
 
 export type SettingValueType = 'string' | 'number' | 'boolean' | 'secret' | 'select';
-export type SettingCategory = 'general' | 'swagger' | 'smtp' | 'security';
+export type SettingCategory = 'general' | 'swagger' | 'smtp' | 'security' | 'network';
 
 export interface SystemSettingDefinition {
   key: string;
@@ -200,6 +201,26 @@ export const SYSTEM_SETTING_DEFINITIONS: SystemSettingDefinition[] = [
     sortOrder: 340,
     defaultValue: () => '168',
   },
+
+  // ─── Network & Global IP / Subnet Access Control ────────────────────────
+  {
+    key: 'ENABLE_GLOBAL_IP_RESTRICTION',
+    category: 'network',
+    label: 'Enforce Global IP / Subnet Restriction',
+    description: 'Restrict web console & API access exclusively to IPs and CIDR subnets listed below.',
+    valueType: 'boolean',
+    sortOrder: 360,
+    defaultValue: () => 'false',
+  },
+  {
+    key: 'GLOBAL_ALLOWED_IPS',
+    category: 'network',
+    label: 'Allowed Global IPs / CIDR Subnets',
+    description: 'Comma-separated IPs or CIDR ranges permitted to access Infra Vault (e.g. 192.168.1.0/24, 10.0.0.0/8, 127.0.0.1).',
+    valueType: 'string',
+    sortOrder: 370,
+    defaultValue: () => '',
+  },
 ];
 
 const DEFINITION_MAP = new Map(SYSTEM_SETTING_DEFINITIONS.map(d => [d.key, d]));
@@ -373,6 +394,33 @@ class SystemSettingsService {
 
     const updatedKeys: string[] = [];
 
+    // Pre-validate global IP restriction settings before persisting any change
+    const nextAllowlistRaw =
+      updates.GLOBAL_ALLOWED_IPS !== undefined
+        ? String(updates.GLOBAL_ALLOWED_IPS ?? '')
+        : this.get('GLOBAL_ALLOWED_IPS', '');
+    const parsedAllowlist = parseAllowlistEntries(nextAllowlistRaw);
+    if (updates.GLOBAL_ALLOWED_IPS !== undefined && parsedAllowlist.length > 0) {
+      const check = validateAllowlist(parsedAllowlist);
+      if (!check.valid) {
+        throw new Error(`Invalid IP/CIDR entry in GLOBAL_ALLOWED_IPS: ${check.invalid.join('; ')}`);
+      }
+      updates = { ...updates, GLOBAL_ALLOWED_IPS: check.normalized.join(', ') };
+    }
+
+    const nextIpEnabled =
+      updates.ENABLE_GLOBAL_IP_RESTRICTION !== undefined
+        ? updates.ENABLE_GLOBAL_IP_RESTRICTION === true ||
+          String(updates.ENABLE_GLOBAL_IP_RESTRICTION).toLowerCase() === 'true' ||
+          String(updates.ENABLE_GLOBAL_IP_RESTRICTION) === '1'
+        : this.getBoolean('ENABLE_GLOBAL_IP_RESTRICTION', false);
+
+    if (nextIpEnabled && parsedAllowlist.length === 0) {
+      throw new Error(
+        'Cannot enable Global IP Restriction while GLOBAL_ALLOWED_IPS is empty — add your IP or subnet first to prevent lockout.',
+      );
+    }
+
     for (const [key, rawVal] of Object.entries(updates)) {
       const def = DEFINITION_MAP.get(key);
       if (!def) continue;
@@ -447,6 +495,7 @@ class SystemSettingsService {
       enableSwagger: this.getBoolean('ENABLE_SWAGGER', true),
       allowPasswordLogin: this.getBoolean('ALLOW_PASSWORD_LOGIN', true),
       clipboardClearSeconds: this.getNumber('CLIPBOARD_CLEAR_SECONDS', 30),
+      globalIpRestrictionEnabled: this.getBoolean('ENABLE_GLOBAL_IP_RESTRICTION', false),
     };
   }
 

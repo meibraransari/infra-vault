@@ -44,6 +44,14 @@ async function apiFetch<T>(path: string, opts: FetchOptions = {}): Promise<T> {
     window.dispatchEvent(new CustomEvent('infravault:unauthorized'));
   }
 
+  if (res.status === 403 && data?.code === 'IP_RESTRICTED' && typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent('infravault:ip-restricted', {
+        detail: { clientIp: data.clientIp, message: data.error },
+      }),
+    );
+  }
+
   if (!res.ok) {
     throw new Error(data.error || `Request failed: ${res.status}`);
   }
@@ -286,6 +294,8 @@ export interface SystemInfoResponse {
       smtpConfigured: boolean;
       otpConsoleFallback: boolean;
       logLevel: string;
+      globalIpRestrictionEnabled?: boolean;
+      globalAllowedIpCount?: number;
     };
   };
 }
@@ -402,6 +412,7 @@ export interface MachineIdentity {
   id: string;
   name: string;
   scopes: string[];
+  allowedIps?: string[];
   isActive: boolean;
   expiresAt: string | null;
   createdAt: string;
@@ -489,6 +500,7 @@ export async function passportLogin(passportToken: string, expiresIn: '15m' | '1
       name: string;
       tenantId: string;
       scopes: string[];
+      allowedIps?: string[];
     };
   }>('/api/v1/auth/passport-login', {
     method: 'POST',
@@ -1305,6 +1317,7 @@ export async function createPassport(
   name: string,
   scopes: string[],
   expiresAt?: string,
+  allowedIps?: string[],
 ) {
   return apiFetch<{
     message: string;
@@ -1314,12 +1327,26 @@ export async function createPassport(
       identityId: string;
       name: string;
       scopes: string[];
+      allowedIps?: string[];
       apiUrl: string;
       expiresAt: string | null;
     };
   }>(`/api/v1/identities/${tenantId}/passports`, {
     method: 'POST',
-    body: { name, scopes, expiresAt },
+    body: { name, scopes, expiresAt, ...(allowedIps && allowedIps.length > 0 ? { allowedIps } : {}) },
+    token,
+  });
+}
+
+export async function updatePassport(
+  token: string,
+  tenantId: string,
+  identityId: string,
+  updates: { name?: string; scopes?: string[]; allowedIps?: string[] },
+) {
+  return apiFetch<{ data: MachineIdentity }>(`/api/v1/identities/${tenantId}/passports/${identityId}`, {
+    method: 'PATCH',
+    body: updates,
     token,
   });
 }
@@ -1372,7 +1399,7 @@ export async function updateOrgSettings(token: string, orgId: string, settings: 
 
 export interface SystemSettingItem {
   key: string;
-  category: 'general' | 'swagger' | 'smtp' | 'security' | string;
+  category: 'general' | 'swagger' | 'smtp' | 'security' | 'network' | string;
   label: string;
   description?: string | null;
   valueType: 'string' | 'number' | 'boolean' | 'secret' | 'select' | string;
@@ -1392,6 +1419,8 @@ export async function getPublicSystemSettings() {
     enableSwagger: boolean;
     allowPasswordLogin: boolean;
     clipboardClearSeconds: number;
+    globalIpRestrictionEnabled?: boolean;
+    clientIp?: string;
   }>('/api/v1/system-settings/public');
 }
 

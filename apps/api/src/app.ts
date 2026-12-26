@@ -8,6 +8,7 @@ import { swaggerSpec } from './config/swagger';
 import { config } from './config/env';
 import { isRedisConnected } from './config/redis';
 import { systemSettingsService } from './services/system-settings.service';
+import { globalIpRestrictionMiddleware } from './middlewares/ip-restriction';
 import { logger } from './utils/logger';
 import routes from './routes';
 import { errorHandler } from './middlewares/error-handler';
@@ -126,6 +127,9 @@ app.use((req, res, next) => {
   });
   next();
 });
+
+// ─── GLOBAL IP / SUBNET ACCESS CONTROL (hot-reloaded from system_setting) ─
+app.use(globalIpRestrictionMiddleware);
 
 // Swagger API Documentation (gated live by ENABLE_SWAGGER in system_setting)
 const swaggerGate = (_req: express.Request, res: express.Response, next: express.NextFunction) => {

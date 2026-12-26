@@ -262,6 +262,7 @@ model MachineIdentity {
   id          String    @id @default(uuid())
   name        String
   scopes      String[]
+  allowedIps  String[]  @default([]) @map("allowed_ips")
   tokenHash   String    @unique
   isActive    Boolean   @default(true)
   expiresAt   DateTime?

@@ -317,6 +317,19 @@ export default function SystemInfoPage() {
               <MetricRow label="HMAC Audit Signer" value={info.services.security.hmacAuditChain ? 'Active' : 'Missing Key'} />
               <MetricRow label="Password Login" value={info.services.security.allowPasswordLogin ? 'Enabled' : 'Disabled'} />
               <MetricRow
+                label="Global IP Restriction"
+                value={
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem' }}>
+                    <StatusPill status={info.services.security.globalIpRestrictionEnabled ? 'ENABLED' : 'DISABLED'} />
+                    {typeof info.services.security.globalAllowedIpCount === 'number' && (
+                      <span style={{ fontFamily: 'var(--font-mono)', fontSize: '0.74rem', color: 'var(--outline)' }}>
+                        ({info.services.security.globalAllowedIpCount} rules)
+                      </span>
+                    )}
+                  </span>
+                }
+              />
+              <MetricRow
                 label="SMTP Relay"
                 value={
                   info.services.security.smtpConfigured

@@ -13,6 +13,7 @@ import {
   createPassport,
   listPassports,
   getPassport,
+  updatePassport,
   revokePassport,
 } from '../controllers/machine-identity.controller';
 
@@ -123,6 +124,13 @@ router.get(
   authenticate,
   rbacMiddleware('admin', 'manage_identities') as any,
   getPassport as any,
+);
+
+router.patch(
+  '/:tenantId/passports/:identityId',
+  authenticate,
+  rbacMiddleware('admin', 'manage_identities') as any,
+  updatePassport as any,
 );
 
 /**

@@ -209,7 +209,13 @@ export default function VaultExplorerPage() {
   // Create / Edit Modal
   const [editorMode, setEditorMode] = useState<'closed' | 'create' | 'edit'>('closed');
   const [editingSecret, setEditingSecret] = useState<api.SecretMeta | null>(null);
+  const [formTypeCategory, setFormTypeCategory] = useState<string>('ALL');
   const [formType, setFormType] = useState('ENV_VAR');
+  const [formEnv, setFormEnv] = useState('development');
+  const [formTopFolder, setFormTopFolder] = useState('');
+  const [formSubFolder, setFormSubFolder] = useState('');
+  const [modalFolders, setModalFolders] = useState<api.VaultFolderItem[]>([]);
+  const [loadingModalFolders, setLoadingModalFolders] = useState(false);
   const [formName, setFormName] = useState('');
   const [formFolder, setFormFolder] = useState('');
   const [formDescription, setFormDescription] = useState('');
@@ -758,14 +764,103 @@ export default function VaultExplorerPage() {
     });
   }, [credentials, activeFolder, typeFilter, searchQuery]);
 
+  useEffect(() => {
+    if (editorMode === 'closed' || !accessToken || !activeProject?.id || !formEnv) return;
+    let cancelled = false;
+    setLoadingModalFolders(true);
+    api
+      .listVaultFolders(accessToken, activeProject.id, formEnv)
+      .then(res => {
+        if (!cancelled) setModalFolders(res.data || []);
+      })
+      .catch(() => {
+        if (!cancelled) setModalFolders([]);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingModalFolders(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [editorMode, formEnv, accessToken, activeProject?.id]);
+
+  const modalTopFolders = useMemo(() => {
+    const tops = new Set<string>();
+    for (const f of modalFolders) {
+      const seg = f.path.split('/')[0];
+      if (seg) tops.add(seg);
+    }
+    if (formEnv === activeEnv) {
+      for (const f of foldersInEnv) {
+        const seg = f.split('/')[0];
+        if (seg) tops.add(seg);
+      }
+    }
+    return Array.from(tops).sort((a, b) => a.localeCompare(b));
+  }, [modalFolders, formEnv, activeEnv, foldersInEnv]);
+
+  const modalSubfolders = useMemo(() => {
+    if (!formTopFolder || formTopFolder === '__CUSTOM__') return [];
+    const prefix = `${formTopFolder}/`;
+    const subs = new Set<string>();
+    for (const f of modalFolders) {
+      if (f.path.startsWith(prefix)) subs.add(f.path.slice(prefix.length));
+    }
+    if (formEnv === activeEnv) {
+      for (const p of foldersInEnv) {
+        if (p.startsWith(prefix)) subs.add(p.slice(prefix.length));
+      }
+    }
+    return Array.from(subs).sort((a, b) => a.localeCompare(b));
+  }, [formTopFolder, modalFolders, formEnv, activeEnv, foldersInEnv]);
+
+  const resolvedFormFolder = useMemo(() => {
+    if (formTopFolder === '__CUSTOM__') {
+      return formFolder
+        .trim()
+        .replace(/\\/g, '/')
+        .split('/')
+        .map(s => s.trim())
+        .filter(Boolean)
+        .join('/');
+    }
+    if (!formTopFolder) return '';
+    return formSubFolder ? `${formTopFolder}/${formSubFolder}` : formTopFolder;
+  }, [formTopFolder, formSubFolder, formFolder]);
+
+  const filteredTypeCatalog = useMemo(() => {
+    if (formTypeCategory === 'ALL') return CREDENTIAL_TYPE_CATALOG;
+    return CREDENTIAL_TYPE_CATALOG.filter(t => t.category === formTypeCategory);
+  }, [formTypeCategory]);
+
   const activeTypeDef = useMemo(() => getCredentialTypeDef(formType), [formType]);
+
+  function applyFolderSelectionState(targetPath: string) {
+    const clean = targetPath.trim().replace(/^\/+|\/+$/g, '');
+    setFormFolder(clean);
+    if (!clean) {
+      setFormTopFolder('');
+      setFormSubFolder('');
+      return;
+    }
+    const idx = clean.indexOf('/');
+    if (idx === -1) {
+      setFormTopFolder(clean);
+      setFormSubFolder('');
+    } else {
+      setFormTopFolder(clean.slice(0, idx));
+      setFormSubFolder(clean.slice(idx + 1));
+    }
+  }
 
   function openCreateModal() {
     setEditorMode('create');
     setEditingSecret(null);
+    setFormTypeCategory('ALL');
     setFormType('ENV_VAR');
+    setFormEnv(activeEnv);
     setFormName('');
-    setFormFolder(activeFolder !== '__ALL__' ? activeFolder : '');
+    applyFolderSelectionState(activeFolder !== '__ALL__' ? activeFolder : '');
     setFormDescription('');
     setFormFields({});
     setMaskedInputs({});
@@ -778,9 +873,11 @@ export default function VaultExplorerPage() {
       const detail = await api.getVaultCredentialValue(accessToken, activeProject.id, item.id);
       setEditorMode('edit');
       setEditingSecret(item);
+      setFormTypeCategory('ALL');
       setFormType(detail.credentialType || 'ENV_VAR');
+      setFormEnv(detail.environment || activeEnv);
       setFormName(detail.name);
-      setFormFolder(detail.folderPath || '');
+      applyFolderSelectionState(detail.folderPath || '');
       setFormDescription(detail.description || '');
       setMaskedInputs({});
       if (detail.payload) {
@@ -840,23 +937,26 @@ export default function VaultExplorerPage() {
       setSaving(true);
       try {
         for (const pair of validPairs) {
-          await api.createVaultCredential(accessToken, activeProject.id, activeEnv, {
+          await api.createVaultCredential(accessToken, activeProject.id, formEnv, {
             name: pair.key,
             credentialType: 'ENV_VAR',
-            folderPath: formFolder.trim(),
+            folderPath: resolvedFormFolder,
             description: formDescription.trim() || undefined,
             value: pair.value,
           });
         }
+        const envDisplay = envDetails.find(ed => ed.slug === formEnv)?.name || formEnv;
+        const locLabel = resolvedFormFolder ? `${envDisplay} / ${resolvedFormFolder}` : envDisplay;
         addToast(
           validPairs.length === 1
-            ? `Credential "${validPairs[0].key}" stored in ${activeEnv}`
-            : `Stored ${validPairs.length} environment variables in ${activeEnv}`,
+            ? `Credential "${validPairs[0].key}" stored in ${locLabel}`
+            : `Stored ${validPairs.length} environment variables in ${locLabel}`,
         );
         setEditorMode('closed');
+        setActiveEnv(formEnv);
+        setActiveFolder(resolvedFormFolder || '__ALL__');
+        await refreshStructure();
         await loadCredentials();
-        const s = await api.getVaultSummary(accessToken, activeProject.id);
-        setSummary(s);
       } catch (err: unknown) {
         addToast((err as Error).message, 'error');
       } finally {
@@ -885,29 +985,33 @@ export default function VaultExplorerPage() {
 
     setSaving(true);
     try {
+      const envDisplay = envDetails.find(ed => ed.slug === formEnv)?.name || formEnv;
+      const locLabel = resolvedFormFolder ? `${envDisplay} / ${resolvedFormFolder}` : envDisplay;
       if (editorMode === 'create') {
-        await api.createVaultCredential(accessToken, activeProject.id, activeEnv, {
+        await api.createVaultCredential(accessToken, activeProject.id, formEnv, {
           name: formName.trim(),
           credentialType: formType,
-          folderPath: formFolder.trim(),
+          folderPath: resolvedFormFolder,
           description: formDescription.trim() || undefined,
           ...(isSimpleEnv ? { value: valueStr } : { payload: payloadObj }),
         });
-        addToast(`Credential "${formName}" stored in ${activeEnv}`);
+        addToast(`Credential "${formName}" stored in ${locLabel}`);
       } else if (editorMode === 'edit' && editingSecret) {
         await api.updateVaultCredential(accessToken, activeProject.id, editingSecret.id, {
           credentialType: formType,
-          folderPath: formFolder.trim(),
+          environment: formEnv,
+          folderPath: resolvedFormFolder,
           description: formDescription.trim(),
           ...(isSimpleEnv ? { value: valueStr } : { payload: payloadObj }),
         });
-        addToast(`Credential "${editingSecret.name}" updated`);
+        addToast(`Credential "${editingSecret.name}" updated (${locLabel})`);
       }
 
       setEditorMode('closed');
+      setActiveEnv(formEnv);
+      setActiveFolder(resolvedFormFolder || '__ALL__');
+      await refreshStructure();
       await loadCredentials();
-      const s = await api.getVaultSummary(accessToken, activeProject.id);
-      setSummary(s);
     } catch (err: unknown) {
       addToast((err as Error).message, 'error');
     } finally {
@@ -2191,7 +2295,9 @@ export default function VaultExplorerPage() {
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '1rem', marginBottom: 'var(--space-md)' }}>
               <div>
                 <h3 style={{ marginBottom: 4 }}>
-                  {editorMode === 'create' ? `➕ Add Credential (${activeEnv})` : `✏️ Edit ${editingSecret?.name}`}
+                  {editorMode === 'create'
+                    ? `➕ Add Credential (${getEnvIcon(formEnv, envDetails.find(e => e.slug === formEnv)?.icon)} ${envDetails.find(e => e.slug === formEnv)?.name || formEnv})`
+                    : `✏️ Edit ${editingSecret?.name}`}
                 </h3>
                 <p style={{ fontSize: '0.8rem', color: 'var(--outline)', margin: 0 }}>
                   Encrypted in RAM with a unique AES-256-GCM DEK wrapped by the master KEK.
@@ -2204,22 +2310,49 @@ export default function VaultExplorerPage() {
 
             <form onSubmit={handleSaveCredential} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-md)' }}>
               <div>
-                <label className="form-label">Credential Type</label>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(132px, 1fr))', gap: '0.4rem' }}>
-                  {CREDENTIAL_TYPE_CATALOG.map(t => (
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.4rem', marginBottom: 6 }}>
+                  <label className="form-label" style={{ margin: 0 }}>
+                    Credential Type ({CREDENTIAL_TYPE_CATALOG.length} supported)
+                  </label>
+                  <div style={{ display: 'flex', gap: '0.25rem', flexWrap: 'wrap' }}>
+                    {['ALL', 'Cloud', 'Database', 'DevOps', 'Access', 'App'].map(cat => (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => setFormTypeCategory(cat)}
+                        style={{
+                          padding: '0.15rem 0.5rem',
+                          borderRadius: 999,
+                          border: formTypeCategory === cat ? '1px solid var(--primary)' : '1px solid var(--border-subtle)',
+                          background: formTypeCategory === cat ? 'rgba(45, 212, 191, 0.16)' : 'transparent',
+                          color: formTypeCategory === cat ? 'var(--primary)' : 'var(--outline)',
+                          fontSize: '0.68rem',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {cat === 'ALL' ? `All (${CREDENTIAL_TYPE_CATALOG.length})` : cat}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(128px, 1fr))', gap: '0.38rem', maxHeight: 168, overflowY: 'auto', paddingRight: 2 }}>
+                  {filteredTypeCatalog.map(t => (
                     <button
                       key={t.id}
                       type="button"
                       onClick={() => setFormType(t.id)}
                       style={{
-                        padding: '0.45rem 0.55rem',
+                        padding: '0.4rem 0.5rem',
                         borderRadius: 'var(--radius-md)',
                         border: formType === t.id ? `1px solid ${t.color}` : '1px solid var(--border-subtle)',
                         background: formType === t.id ? 'rgba(45, 212, 191, 0.12)' : 'var(--surface-container-low)',
                         color: formType === t.id ? '#fff' : 'var(--on-surface-variant)',
-                        fontSize: '0.75rem',
+                        fontSize: '0.73rem',
                         textAlign: 'left',
                         cursor: 'pointer',
+                        whiteSpace: 'nowrap',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
                       }}
                     >
                       {t.emoji} {t.shortLabel}
@@ -2228,17 +2361,108 @@ export default function VaultExplorerPage() {
                 </div>
               </div>
 
-              {editorMode === 'create' && formType === 'ENV_VAR' ? (
-                <>
+              {/* Target Location: Environment -> Folder -> Subfolder */}
+              <div style={{ padding: '0.75rem', borderRadius: 'var(--radius-md)', background: 'var(--surface-container-low)', border: '1px solid var(--border-subtle)', display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))', gap: '0.55rem' }}>
                   <div>
-                    <label className="form-label">Folder / Server Path</label>
+                    <label className="form-label">Environment *</label>
+                    <select
+                      className="form-input"
+                      value={formEnv}
+                      onChange={e => {
+                        setFormEnv(e.target.value);
+                        setFormTopFolder('');
+                        setFormSubFolder('');
+                        setFormFolder('');
+                      }}
+                    >
+                      {environments.map(slug => {
+                        const meta = envDetails.find(ed => ed.slug === slug);
+                        return (
+                          <option key={slug} value={slug}>
+                            {getEnvIcon(slug, meta?.icon)} {meta?.name || slug}
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="form-label">Folder</label>
+                    <select
+                      className="form-input"
+                      value={formTopFolder}
+                      onChange={e => {
+                        const nextTop = e.target.value;
+                        setFormTopFolder(nextTop);
+                        setFormSubFolder('');
+                        if (nextTop !== '__CUSTOM__') {
+                          setFormFolder(nextTop);
+                        }
+                      }}
+                      disabled={loadingModalFolders}
+                    >
+                      <option value="">/ (Environment Root)</option>
+                      {modalTopFolders.map(tf => (
+                        <option key={tf} value={tf}>
+                          📁 {tf}
+                        </option>
+                      ))}
+                      {formTopFolder && formTopFolder !== '__CUSTOM__' && !modalTopFolders.includes(formTopFolder) && (
+                        <option value={formTopFolder}>📁 {formTopFolder}</option>
+                      )}
+                      <option value="__CUSTOM__">✍️ Custom / New path…</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="form-label">Subfolder</label>
+                    <select
+                      className="form-input"
+                      value={formSubFolder}
+                      onChange={e => setFormSubFolder(e.target.value)}
+                      disabled={!formTopFolder || formTopFolder === '__CUSTOM__' || (modalSubfolders.length === 0 && !formSubFolder)}
+                    >
+                      {!formTopFolder || formTopFolder === '__CUSTOM__' ? (
+                        <option value="">Select folder first</option>
+                      ) : modalSubfolders.length === 0 && !formSubFolder ? (
+                        <option value="">No nested subfolders</option>
+                      ) : (
+                        <>
+                          <option value="">(Save directly in {formTopFolder})</option>
+                          {modalSubfolders.map(sf => (
+                            <option key={sf} value={sf}>
+                              └ 📂 {sf}
+                            </option>
+                          ))}
+                          {formSubFolder && !modalSubfolders.includes(formSubFolder) && (
+                            <option value={formSubFolder}>└ 📂 {formSubFolder}</option>
+                          )}
+                        </>
+                      )}
+                    </select>
+                  </div>
+                </div>
+
+                {formTopFolder === '__CUSTOM__' && (
+                  <div>
+                    <label className="form-label">Custom Folder / Subfolder Path</label>
                     <input
                       className="form-input"
-                      placeholder="e.g. server-9/db or app"
+                      placeholder="e.g. server-9/db or aws/prod/rds"
                       value={formFolder}
                       onChange={e => setFormFolder(e.target.value)}
                     />
                   </div>
+                )}
+
+                <div style={{ fontSize: '0.72rem', fontFamily: 'var(--font-mono)', color: 'var(--primary)' }}>
+                  Target path: {getEnvIcon(formEnv, envDetails.find(e => e.slug === formEnv)?.icon)}{' '}
+                  {envDetails.find(e => e.slug === formEnv)?.name || formEnv}
+                  {resolvedFormFolder ? ` / ${resolvedFormFolder}` : ' / (Root)'}
+                </div>
+              </div>
+
+              {editorMode === 'create' && formType === 'ENV_VAR' ? (
+                <>
                   <div>
                     <label className="form-label">Description (optional)</label>
                     <textarea
@@ -2327,27 +2551,16 @@ export default function VaultExplorerPage() {
                 </>
               ) : (
                 <>
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 'var(--space-sm)' }}>
-                    <div>
-                      <label className="form-label">Credential Name *</label>
-                      <input
-                        className="form-input"
-                        placeholder="e.g. DATABASE_URL or readonly-user"
-                        value={formName}
-                        onChange={e => setFormName(e.target.value)}
-                        disabled={editorMode === 'edit'}
-                        required
-                      />
-                    </div>
-                    <div>
-                      <label className="form-label">Folder / Server Path</label>
-                      <input
-                        className="form-input"
-                        placeholder="e.g. server-9/db or aws/prod"
-                        value={formFolder}
-                        onChange={e => setFormFolder(e.target.value)}
-                      />
-                    </div>
+                  <div>
+                    <label className="form-label">Credential Name *</label>
+                    <input
+                      className="form-input"
+                      placeholder="e.g. DATABASE_URL or readonly-user"
+                      value={formName}
+                      onChange={e => setFormName(e.target.value)}
+                      disabled={editorMode === 'edit'}
+                      required
+                    />
                   </div>
 
                   <div>

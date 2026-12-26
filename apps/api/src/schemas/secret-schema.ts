@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { folderPathSchema } from './common-schema';
+import { environmentSchema, folderPathSchema } from './common-schema';
 
 export const CREDENTIAL_TYPES = [
   'ENV_VAR',
@@ -9,15 +9,33 @@ export const CREDENTIAL_TYPES = [
   'AWS',
   'GCP',
   'AZURE',
+  'CLOUDFLARE',
+  'DIGITALOCEAN',
+  'HASHICORP_VAULT',
   'POSTGRES',
   'MYSQL',
   'MONGODB',
   'REDIS',
+  'MSSQL',
+  'ORACLE',
+  'ELASTICSEARCH',
+  'KAFKA',
+  'RABBITMQ',
+  'MINIO_S3',
   'GRAFANA',
   'KUBERNETES',
   'DOCKER_REGISTRY',
   'TLS_CERT',
+  'GITHUB',
+  'GITLAB',
+  'TERRAFORM',
+  'JENKINS',
+  'SMTP',
+  'SLACK_WEBHOOK',
+  'VPN_WIREGUARD',
+  'SNMP_NETWORK',
   'OAUTH',
+  'LICENSE_KEY',
   'GENERIC',
 ] as const;
 
@@ -59,6 +77,7 @@ export const UpdateSecretSchema = z
     value: z.string().max(16384, 'Secret value is too large').optional(),
     payload: z.record(z.any()).optional(),
     credentialType: credentialTypeSchema.optional(),
+    environment: environmentSchema.optional(),
     folderPath: folderPathSchema.optional(),
     description: z.string().trim().max(500).optional(),
     metadata: z

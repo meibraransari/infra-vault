@@ -29,6 +29,7 @@ export interface UpdateCredentialInput {
   value?: string;
   payload?: Record<string, unknown>;
   credentialType?: string;
+  environment?: string;
   folderPath?: string;
   description?: string;
   metadata?: Record<string, any>;
@@ -448,6 +449,9 @@ export class SecretService {
     };
 
     if (input.credentialType !== undefined) updateData.credentialType = input.credentialType;
+    if (input.environment !== undefined) {
+      updateData.environment = input.environment.trim().toLowerCase();
+    }
     if (input.folderPath !== undefined) {
       updateData.folderPath = input.folderPath.replace(/^\/+|\/+$/g, '').replace(/\/+/g, '/');
     }

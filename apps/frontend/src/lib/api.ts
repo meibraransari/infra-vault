@@ -948,6 +948,7 @@ export async function updateVaultCredential(
     value?: string;
     payload?: Record<string, unknown>;
     credentialType?: string;
+    environment?: string;
     folderPath?: string;
     description?: string;
     metadata?: Record<string, unknown>;

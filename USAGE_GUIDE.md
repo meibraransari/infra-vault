@@ -1,0 +1,249 @@
+# 📖 Infra Vault — Complete A-to-Z Usage Guide
+
+Welcome to the official end-to-end **Infra Vault** operations manual (`https://github.com/meibraransari/infra-vault`). This guide walks through every workflow across the Web Console (`:8082`), REST Control Plane (`:8081`), and Memory-Only Runtime CLI (`scripts/iv-run.sh`).
+
+---
+
+## 📚 Table of Contents
+
+1. [🚀 First-Run Deployment & Authentication](#-1-first-run-deployment--authentication)
+2. [📊 Navigation, Dashboards & UI Controls](#-2-navigation-dashboards--ui-controls)
+3. [🏢 Organizations, Workspaces & Projects](#-3-organizations-workspaces--projects)
+4. [🔐 Vault Explorer: Environments, Nested Folders & 35 Credential Types](#-4-vault-explorer-environments-nested-folders--35-credential-types)
+5. [🔄 Credential Versioning, Diff Matrix & Vault Trash Bin](#-5-credential-versioning-diff-matrix--vault-trash-bin)
+6. [🔗 Multi-Level Time-Bound Sharing (6 Tiers) & Burn Links](#-6-multi-level-time-bound-sharing-6-tiers--burn-links)
+7. [🛡️ RBAC Role Manager, Users & JIT Temporary Elevation](#-7-rbac-role-manager-users--jit-temporary-elevation)
+8. [🤖 Machine Passports, IP Binding & Memory-Only Runtime CLI](#-8-machine-passports-ip-binding--memory-only-runtime-cli)
+9. [📜 Forensic Audit Logs & HMAC Chain Verification](#-9-forensic-audit-logs--hmac-chain-verification)
+10. [🔔 Multi-Channel Security Alerts (Slack, Google Chat & SIEM)](#-10-multi-channel-security-alerts-slack-google-chat--siem)
+11. [⚙️ Database System Settings, Global IP Rules, Demo Seeder & Danger Zone](#-11-database-system-settings-global-ip-rules-demo-seeder--danger-zone)
+12. [👤 Operator Profile, Avatars & Recovery Codes](#-12-operator-profile-avatars--recovery-codes)
+13. [🖥️ Live System Info & Troubleshooting](#-13-live-system-info--troubleshooting)
+
+---
+
+## 🚀 1. First-Run Deployment & Authentication
+
+### A. Starting the Stack (Local, LAN & Offline/Air-Gapped)
+- **Automated LAN + Local Setup:**
+  ```bash
+  bash scripts/start-lan.sh
+  ```
+  Automatically detects your host LAN IPv4 address, generates cryptographic secrets if `.env` is missing, configures `API_URL` and `CORS_ORIGINS`, builds the 4 containers (**PostgreSQL 18**, **Redis 8.12**, **API**, **Frontend**), applies all **7 Prisma SQL migrations**, and waits until all healthchecks report healthy.
+- **Standard Docker Compose (from `.env.example`):**
+  ```bash
+  cp .env.example .env
+  bash scripts/generate-secrets.sh   # Paste generated secrets into .env
+  docker compose up -d --build --wait
+  ```
+- **100% Air-Gapped / Offline Runtime:** All frontend JS, CSS, SVG/PNG graphics, Swagger UI (`swagger-ui-dist`), and WOFF2 fonts (`@fontsource/space-grotesk`, `@fontsource/inter`, `@fontsource/roboto-mono`) are compiled inside the Docker images — browsers make **zero** external requests to Google Fonts or public CDNs.
+
+### B. Initial Owner Registration (First-Run Lock)
+1. Open **`http://<LAN_IP>:8082`** (non-scrolling split-screen login page).
+2. Because no users exist yet, the **First-Run Setup** card is active on the right panel:
+   - Enter your **Email**, **Password** *(enforces `MIN_PASSWORD_LENGTH`)*, and click **Send Verification OTP**.
+   - Check the API logs (`docker logs infra_vault_api` when `PRINT_OTP_IN_LOG=true` during initial signup) or your SMTP inbox for the 6-digit OTP code.
+   - Click **Complete Initial Setup**.
+3. Infra Vault automatically provisions **Organization A** and **Project A** (with `Development`, `Quality`, `Staging`, `Production` environments), generates **8 single-use Recovery Codes** (click **Download `.txt`** to save `infravault-recovery-codes.txt`), and **permanently locks public self-registration**.
+
+### C. Signing In, OTP Behavior, Lockouts & Session Lifecycle
+- **Password + OTP / Recovery Code Sign-In:**
+  - In **Development** (`NODE_ENV=development`), login OTPs print in API logs when `PRINT_OTP_IN_LOG=true` and `OTP_CONSOLE_FALLBACK=true`.
+  - In **Production** (`NODE_ENV=production`), runtime login OTPs are delivered **strictly via configured SMTP email** (never logged to stdout).
+  - If SMTP is unavailable or you lose mailbox access, click **Use Backup Recovery Code** and enter one of your saved `XXXX-XXXX` recovery codes.
+- **Brute-Force Protection:** Repeated failed logins trigger Redis lockouts (`MAX_FAILED_LOGIN_ATTEMPTS` / `LOCKOUT_MINUTES`), recording a `LOGIN_LOCKED` event in Audit Logs and Alerts.
+- **Idle Warning Modal & True Logout:** After `SESSION_IDLE_TIMEOUT_MINUTES` of inactivity, a **60-second countdown modal** lets you click **Stay Signed In** or **Sign Out Now**. Signing out invokes `POST /api/v1/auth/logout`, revoking your JWT `jti` immediately in Redis and rotating refresh tokens.
+
+---
+
+## 📊 2. Navigation, Dashboards & UI Controls
+
+- **🏠 Brand Home Link:** Clicking the top-left **Infra Vault Control Plane** logo refreshes and navigates directly to **`/dashboard`**.
+- **⚡ Quick Jump (`Ctrl+K` / `Cmd+K`):** Opens the global Command Palette from anywhere to jump instantly between pages.
+- **📐 Collapsible Left Sidebar:** Collapse or expand the left rail using the chevron icon; mobile viewports open a responsive drawer.
+- **📈 Executive Dashboard (`/dashboard`):** Shows cross-organization KPIs, **14-day Activity Trend Chart**, **Credential Breakdown Pie Chart**, **Lifecycle Environment Bar Chart**, **Alert Channels**, and recent security events.
+- **📊 Per-Page Dashboards (`?tab=dashboard`):** Every core page (**Org & Project**, **Vault Explorer**, **Shared With Me**, **Manage Orgs**, **Access & Roles**, **Audit Logs**, **Alerts**, **Runtime CLI**, and **Profile**) includes an interactive header tab switcher between **Workspace** and **Dashboard** analytics.
+- **⊞ Card View & ☰ Row View:** Use the top-right view toggle on supported pages to switch between multi-column cards and dense tables (persisted per page).
+- **🐙 Top-Right Links:** Swagger docs shortcut (when enabled in System Settings), active user avatar chip, and GitHub repository icon link.
+
+---
+
+## 🏢 3. Organizations, Workspaces & Projects
+
+### A. Guided Workspace Selector (`/workspace`)
+Follow the numbered **① ② ③** step workflow:
+1. **① Select Organization** using the single-line dropdown or directory cards/rows.
+2. **② Select Project** scoped inside that organization.
+3. **③ Open Vault** to jump directly into encrypted secrets for that workspace.
+
+### B. Organization & Project Lifecycle (`/projects`)
+- **Create / Edit Organizations:** Customize organization name, description, **Emoji Icon**, or upload a custom logo (`PNG`/`JPG`/`WebP`/`SVG` rendered via `OrgAvatar`).
+- **Create / Rename / Delete Projects:** Configure project `description`, default environments (`development, quality, staging, production`), and rich metadata (`ownerTeam`, `stack`, `region`, `criticality` [`LOW`/`MEDIUM`/`HIGH`/`CRITICAL`], `repoUrl`).
+- **Direct Org & Project Sharing:** Admins/Owners can click **🔗 Share Org** or **🔗 Share Project** directly on cards to grant time-bound `TENANT` or `PROJECT` access without opening `/shares`.
+
+---
+
+## 🔐 4. Vault Explorer: Environments, Nested Folders & 35 Credential Types
+
+Open **`Vault Explorer`** (`/vault`) and follow the top numbered **① Select Environment → ② Select or Create Folder → ③ Add or Manage Credentials** guide:
+
+### A. Infrastructure Tree & Environment Manager
+- **Resizable Top Tree Panel:** Switch projects cleanly, inspect credential counts per environment, or add custom environments (`+ Add Env`).
+- **Environment Actions (`👁️ Details`, `✏️ Edit`, `🗑️ Delete`):** Configure environment display name, **slug** *(cascades cleanly across all folders, secrets, and folder shares)*, **Emoji Icon**, **Color tag**, **Protection Lock** *(prevents accidental deletion unless forced)*, and cluster metadata (`region`, `cluster`, `deploymentUrl`, `ownerTeam`).
+
+### B. Nested Server Folders & Sub-Folders
+- Create Linux/Windows-style nested paths under any environment (`server-9`, `server-9/db`, `server-9/db/replica`, `aws/prod/rds`).
+- Click **View Folder** to inspect server metadata (`serverHost`, `serviceType`, `ownerTeam`, `notes`), **Rename / Move** to relocate a folder tree across all child secrets and folder shares cleanly, **+ Subfolder** to nest deeper, or **🔗 Share Folder** to share that folder/sub-folder directly.
+
+### C. Adding & Decrypting 35 Typed Credentials
+Click **`+ Add Credential`** to open the scrollable **35-Type Category Picker** (**Cloud**, **Database**, **DevOps**, **Access**, **App**):
+1. Choose **Environment**, **Folder**, and **Subfolder** dropdowns (with live target path preview).
+2. Enter a unique **Credential Name**, optional resizable **Description**, and type-specific fields:
+   - **`ENV_VAR`:** Multi-row `KEY=VALUE` batch editor with **`🎲` password generator**, inline **`📥 Import .env`** file/paste parser, and **`📤 Export .env`** download.
+   - **`SSH_KEY`:** Click **`Generate Ed25519 Keypair`** to generate a cryptographic SSH public/private keypair in API RAM without touching disk, plus **Download `.txt` Key** support.
+   - **Cloud / DB / DevOps / Access / App (35 total):** AWS IAM, GCP, Azure, Cloudflare, DigitalOcean, HCP Vault, PostgreSQL, MySQL, MongoDB, Redis, SQL Server, Oracle DB, Elasticsearch, Kafka, RabbitMQ, MinIO/S3, Grafana, Kubernetes, Registry, TLS Cert, GitHub, GitLab, Terraform, Jenkins, VPN/WireGuard, Network/SNMPv3, Password, API Key, SMTP, Slack/Hook, OAuth/OIDC, License, and Generic.
+3. Click **Encrypt & Save** — encrypted in RAM using AES-256-GCM envelope encryption (unique DEK wrapped by `ENCRYPTION_MASTER_KEY`).
+4. **Decrypt & Use:** Click **Reveal** on any credential row/card to view plaintext fields in RAM, copy values with **configurable clipboard auto-clear** (`CLIPBOARD_CLEAR_SECONDS`), copy generated `psql`/`ssh`/`export` CLI snippets, or resolve **`${OTHER_KEY}`** variable references dynamically (`Resolve References`).
+
+---
+
+## 🔄 5. Credential Versioning, Diff Matrix & Vault Trash Bin
+
+- **Sequential Version History (`v1 → v2 → v3`):**
+  - Every **Edit** (`Update`) creates a new version (`SecretVersion`) with an optional **Change Note** and automatically sets it as **Active**.
+  - Click **History** (or the `vN Active` badge) to open the forensic version timeline, **Inspect** any past version's decrypted payload in RAM, or click **Reactivate** to promote an older version back to active status cleanly.
+- **Compare Envs (`Environment Diff Matrix`):**
+  - Click **⚖️ Compare Envs** to compare credential existence and drift across `Development`, `Quality`, `Staging`, `Production`, or custom environments side by side — and click **+ Add to Env** to promote missing keys into another environment.
+- **🗑️ Vault Trash & Restore Bin:**
+  - Deleting a credential performs a soft delete (`isDeleted=true`) into **Trash** (`/vault` Trash button).
+  - Switch between **Card View** and **Row View** inside Trash to **♻️ Restore** a deleted credential back to its folder (auto-resolving name collisions cleanly) or **🔥 Purge Permanently** (with audit logging).
+
+---
+
+## 🔗 6. Multi-Level Time-Bound Sharing (6 Tiers) & Burn Links
+
+Open **`Shared With Me`** (`/shares`) to view and manage **all shared credentials across every person, user, organization, project, folder, and sub-folder in one unified view**:
+
+### A. Understanding the 6 Sharing Levels
+| Tier | Level | Scope Covered | Where to Grant |
+| :---: | :--- | :--- | :--- |
+| **1** | **🏢 Tenant (Organization)** | All projects, environments & credentials inside Org | `/projects` → **🔗 Share Org**, or `/shares` → **+ Grant Share** |
+| **2** | **📁 Project** | All environments & folders inside Project | `/projects` → **🔗 Share Project**, or `/shares` → **+ Grant Share** |
+| **3** | **🌿 Environment** | All folders & credentials inside one Environment | `/shares` → **+ Grant Share** |
+| **4** | **📂 Folder** | Selected folder AND all nested sub-folders (`server-9/*`) | `/vault` → **🔗 Share Folder**, or `/shares` |
+| **5** | **🗂️ Sub-Folder** | Strictly the selected nested path & children (`server-9/db/*`) | `/vault` → **🔗 Share Folder**, or `/shares` |
+| **6** | **🔑 Single Credential** | One exact credential (`Org › Project › Env › Folder › Key`) | `/vault` Row/Card → **🔗 Share**, or `/shares` |
+
+> ✅ **Zero Privilege Escalation:** Recipients **do not** become Organization or Project members when receiving any share above; they access **only** the granted scope until `expiresAt` or manual revocation. Any credential covered by an active share automatically shows **`🔗`** inside Vault Explorer.
+
+### B. Managing, Filtering, Editing & Consuming Shares (`/shares`)
+- **Unified Search & Level Filter:** Filter shares by **`All Sharing Levels`** or any individual level, and search by credential name, shared-by/recipient email, organization, project, environment, or folder path (`server-9/db`).
+- **Inline `READ & WRITE` Editing:** When opening any credential via a `WRITE` Credential, Folder, Sub-Folder, Environment, Project, or Tenant share, you can edit plaintext values or structured JSON fields right inside the Reveal modal and click **Update / Save Structured Changes** — creating a new active `SecretVersion` and logging `SHARE_UPDATE` / `FOLDER_SHARE_WRITE` / `SCOPE_SHARE_WRITE`.
+- **Extend / Edit Outgoing Shares:** In **`📤 Granted by Organization`**, click **✏️ Extend / Edit** on any active Scope, Folder/Sub-Folder, or Single Credential share to update `READ`/`WRITE` permission, extend `expiresAt` via `CalendarPicker`, or update the note — or click **Revoke** to cut access immediately.
+- **🔥 Burn-After-Reading External Drops (`/share/[token]`):** Create one-time or `maxViews`-limited external URLs (with optional bcrypt-hashed **PIN protection**) from any credential's **Share** modal, and inspect/revoke all org-wide links under `/shares` → **🔥 External Burn Links**.
+
+---
+
+## 🛡️ 7. RBAC Role Manager, Users & JIT Temporary Elevation
+
+Open **`Access & Roles`** (`/access`):
+
+1. **👥 Organization Members:** Provision new user accounts (optionally setting a temporary password with forced change on first login), assign Built-In or Custom Roles, reset passwords, or remove members.
+2. **🎭 Role Manager (`15` Granular Permissions):**
+   - **🏛️ Built-In Roles (`OWNER`, `ADMIN`, `AUDITOR`, `USER`):** Click **View** to inspect all 15 permissions across **Projects**, **Vault**, **Sharing**, **Audit**, and **Administration**; click **Edit** to customize display name, color, description, or permission overrides per organization (`builtin_role_override`), or **Reset to Default**.
+   - **✨ Custom Roles (`custom_role`):** Create roles such as *SRE On-Call* or *CI Auditor* selecting any combination of the 15 permissions.
+3. **📁 Per-Project Roles:** Assign `ADMIN`, `EDITOR`, or `VIEWER` overrides scoped to individual projects.
+4. **🙋 Just-In-Time (JIT) Elevation (`/access?tab=jit`):**
+   - **Step 1 (Request):** Any member submits `{ Project, Requested Role, Duration Hours, Reason }`, generating a shareable **JIT Review URL**.
+   - **Step 2 (Approve / Deny):** An org Admin approves or denies; approval sets `ProjectMember.jit_expires_at` and produces a direct **JIT Vault Access URL**.
+   - **Step 3 (Auto-Expiry):** Every protected API request enforces `jit_expires_at` live and automatically downgrades/cleans expired JIT grants (`JIT_EXPIRE` audit log).
+
+---
+
+## 🤖 8. Machine Passports, IP Binding & Memory-Only Runtime CLI
+
+Open **`Access & Roles` → `Machine Passports`** (`/access`) and **`Runtime CLI`** (`/runtime-cli`):
+
+1. **Create a Machine Passport (`bv_...`):**
+   - Select one or more scopes using the **Scopes Dropdown (`SmoothMultiSelect`)** (e.g., `*:read`, `production:read`, `staging:write`, or custom env slugs).
+   - *(Optional)* Bind **Allowed IPs / CIDR Subnets** (e.g., `10.24.0.0/16, 192.168.1.50`) — editable anytime via **Edit IPs**. Any call from an unauthorized IP is blocked with `403` and logged as `PASSPORT_IP_DENIED`.
+   - Copy the one-time `bv_...` token immediately.
+2. **Option A — REST API Login (`POST /api/v1/auth/passport-login`):**
+   ```bash
+   curl -X POST http://192.168.1.11:8081/api/v1/auth/passport-login \
+     -H "Content-Type: application/json" \
+     -d '{"token":"bv_xxxxxxxx","expiresIn":"1h"}'
+   ```
+   Returns a short-lived `Bearer` JWT bound to the passport's scopes and IP allowlist.
+3. **Option B — Atomic Runtime Bundle (`POST .../runtime-bundle`) & `scripts/iv-run.sh`:**
+   ```bash
+   bash scripts/iv-run.sh \
+     --url http://192.168.1.11:8081 \
+     --project <PROJECT_ID> \
+     --env production \
+     --token bv_xxxxxxxx \
+     --api-login \
+     -- node server.js
+   ```
+   Decrypted keys are injected strictly into child process memory (`process.env`) without writing `.env` files to disk or triggering N+1 rate limits.
+
+---
+
+## 📜 9. Forensic Audit Logs & HMAC Chain Verification
+
+Open **`Audit Logs`** (`/audit`):
+- **Server-Side Pagination & Filters:** Filter across `25/50/100` rows per page by **Action** (`CREATE`, `ACCESS_VALUE`, `UPDATE`, `VERSION_ACTIVATE`, `SHARE_*`, `FOLDER_SHARE_*`, `SCOPE_SHARE_*`, `AUDIT_VERIFY`, `AUDIT_EXPORT`, `WEBHOOK_PING`, `SMTP_TEST`, `LOGIN_LOCKED`, `LOGOUT`, etc.), **Project**, **Actor Type**, **Resource Type**, or **Date Range** (`CalendarPicker`).
+- **Inline Forensic Drawer:** Click **Inspect** on any entry (or toggle Card/Row View) to examine **Event ID**, **Local & UTC Timestamps**, **Actor ID/Email**, **HMAC-SHA256 Hash**, **Metadata Fields**, and **Copy Raw JSON**.
+- **Verify Cryptographic Integrity:** Click **Verify HMAC Chain** (`GET .../audit/verify`) to recompute canonical SHA-256 HMAC links from the genesis entry and verify zero tampering (`AUDIT_VERIFY` logged).
+- **Export Compliance Reports:** Click **Export CSV** or **Export JSON** (`AUDIT_EXPORT` logged).
+
+---
+
+## 🔔 10. Multi-Channel Security Alerts (Slack, Google Chat & SIEM)
+
+Open **`Alerts`** (`/alerts`):
+1. Choose **Channel Type**:
+   - **💬 Slack Incoming Webhook** *(sends Block Kit alert cards)*
+   - **🗨️ Google Chat Webhook** *(sends formatted space cards)*
+   - **🔌 Custom Webhook / SIEM** *(dispatches HMAC-SHA256 signed JSON with `X-InfraVault-Signature` header)*
+2. Pick **Subscribed Events** via grouped `SmoothMultiSelect` or **Quick Presets** (`All Events (*)`, `Edit / Update / Delete`, `Auth & IP Security`, `Sharing & JIT`).
+3. **SSRF & Redirect Guard:** Outbound alerts resolve target hostnames via DNS and reject private/link-local/loopback/metadata IPs (`127.0.0.1`, `169.254.169.254`, `10.x`, `192.168.x`) plus block HTTP redirects (`redirect: 'error'`) unless `ALLOW_INTERNAL_WEBHOOK_URLS=true` is explicitly enabled in System Settings.
+4. Click **🔔 Ping** to send a live test alert and view HTTP status diagnostics (`WEBHOOK_PING` logged).
+
+---
+
+## ⚙️ 11. Database System Settings, Global IP Rules, Demo Seeder & Danger Zone
+
+Open **`Settings`** (`/settings` — changes save to PostgreSQL `system_setting` and **hot-reload immediately in RAM without container restarts**):
+
+- **5 Categorized Setting Cards (`25` total keys):**
+  1. **🧭 General & Runtime:** `APP_NAME`, `APP_BASE_URL`, `CORS_ORIGINS`, `ENABLE_CONSOLE_LOG`, `LOG_LEVEL`.
+  2. **📘 Swagger OpenAPI UI:** Toggle `ENABLE_SWAGGER` (`/api-docs` & `/docs`) on/off live.
+  3. **📧 SMTP Mail & OTP Policy:** `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS` *(AES-256-GCM encrypted at rest + `Reveal` button)*, `SMTP_FROM`, `OTP_CONSOLE_FALLBACK` + live **Verify SMTP** button.
+  4. **🔒 Auth, Lockout & Security Policy:** `ALLOW_PASSWORD_LOGIN`, `MIN_PASSWORD_LENGTH`, `MAX_FAILED_LOGIN_ATTEMPTS`, `LOCKOUT_MINUTES`, `SESSION_IDLE_TIMEOUT_MINUTES`, `OTP_EXPIRY_MINUTES`, `CLIPBOARD_CLEAR_SECONDS`, `AUDIT_RETENTION_DAYS`, `MAX_EXTERNAL_SHARE_HOURS`.
+  5. **🌐 Network & IP / Subnet Restrictions:** Enable **`ENABLE_GLOBAL_IP_RESTRICTION`** and specify **`GLOBAL_ALLOWED_IPS`** (IPv4/IPv6/CIDR ranges, e.g. `192.168.1.0/24, 10.0.0.0/8`) with live client IP detection + toggle `ALLOW_INTERNAL_WEBHOOK_URLS`.
+- **🎭 Load Dummy Demo Data (`OWNER` Superadmin Only):** Seeds **5 Organizations, 15 Projects, custom environments, nested folders, 210+ typed credentials, active multi-level shares, JIT requests, Machine Passports, and Alert webhooks** for demonstrations.
+- **☢️ Clean All Data — Danger Zone (`OWNER` Superadmin Only):** Requires a **2-step confirmation** (checkbox + typing `DELETE ALL DATA`) before wiping all data cleanly (with an option for full factory reset).
+
+---
+
+## 👤 12. Operator Profile, Avatars & Recovery Codes
+
+Open your avatar chip in the top-right bar or navigate to **`/profile`**:
+- Customize your **Avatar** (upload image up to 300KB, paste URL, or select an Emoji/Initials badge — synced across TopBar, Sidebar, and Organization Members).
+- Update **Display Name**, **Job Title**, **Department**, **Phone**, **Timezone**, and **Bio**.
+- Rotate your **Account Password** (enforcing `MIN_PASSWORD_LENGTH`) or **Regenerate & Download `.txt` Emergency Recovery Codes**.
+
+---
+
+## 🖥️ 13. Live System Info & Troubleshooting
+
+Open **`System Info`** (`/system-info`) to inspect live API uptime/memory, PostgreSQL 18 engine version & latency, Redis 8 latency, table counts, encryption status, and active password/lockout/idle security policies.
+
+### Common Troubleshooting
+| Symptom | Cause & Fix |
+| :--- | :--- |
+| **Forgot OTP in local dev** | Ensure `NODE_ENV=development` and `PRINT_OTP_IN_LOG=true`, then check `docker logs infra_vault_api --tail 30`. |
+| **LAN access blocked by CORS** | Add your LAN origin (`http://<LAN_IP>:8082`) under **Settings → `CORS_ORIGINS`** or re-run `bash scripts/start-lan.sh`. |
+| **Swagger `/api-docs` returns `404`** | Enable **Swagger OpenAPI Documentation UI** under **Settings → Swagger** (`ENABLE_SWAGGER=true`). |
+| **Clean database reset needed** | Run `docker compose down -v && docker compose up -d --build` and verify `All migrations have been successfully applied.` in `docker logs infra_vault_api`. |

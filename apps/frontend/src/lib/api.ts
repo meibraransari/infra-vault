@@ -122,6 +122,7 @@ export interface VaultEnvironmentItem {
   name: string;
   slug: string;
   description?: string | null;
+  icon?: string;
   color: string;
   isProtected: boolean;
   metadata?: {
@@ -771,6 +772,7 @@ export async function createVaultEnvironment(
   input: {
     name: string;
     description?: string;
+    icon?: string;
     color?: string;
     isProtected?: boolean;
     metadata?: VaultEnvironmentItem['metadata'];
@@ -790,6 +792,7 @@ export async function updateVaultEnvironment(
   input: {
     name?: string;
     description?: string | null;
+    icon?: string;
     color?: string;
     isProtected?: boolean;
     metadata?: VaultEnvironmentItem['metadata'];

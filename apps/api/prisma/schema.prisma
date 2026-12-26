@@ -112,6 +112,7 @@ model VaultEnvironment {
   name        String
   slug        String
   description String?
+  icon        String        @default("🌿")
   color       String        @default("#2dd4bf")
   isProtected Boolean       @default(false) @map("is_protected")
   metadata    Json?

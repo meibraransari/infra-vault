@@ -160,6 +160,7 @@ export const environmentMetadataSchema = z.object({
 export const createVaultEnvironmentSchema = z.object({
   name: z.string().trim().min(1, 'Environment name is required').max(64).refine(v => /[a-z0-9]/i.test(v), 'Environment name must contain at least one letter or digit'),
   description: z.string().trim().max(300).optional(),
+  icon: z.string().trim().min(1).max(16).optional(),
   color: z.string().trim().regex(/^#[0-9a-fA-F]{6}$/).optional(),
   isProtected: z.boolean().optional(),
   metadata: environmentMetadataSchema.optional(),
@@ -168,6 +169,7 @@ export const createVaultEnvironmentSchema = z.object({
 export const updateVaultEnvironmentSchema = z.object({
   name: z.string().trim().min(1, 'Environment name is required').max(64).refine(v => /[a-z0-9]/i.test(v), 'Environment name must contain at least one letter or digit').optional(),
   description: z.string().trim().max(300).nullable().optional(),
+  icon: z.string().trim().min(1).max(16).optional(),
   color: z.string().trim().regex(/^#[0-9a-fA-F]{6}$/).optional(),
   isProtected: z.boolean().optional(),
   metadata: environmentMetadataSchema.optional(),

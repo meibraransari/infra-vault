@@ -8,6 +8,19 @@ import * as api from '@/lib/api';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 
+const ENV_ICON_PRESETS = ['🛠️', '🧪', '🚀', '🛡️', '🌐', '☁️', '⚡', '🔥', '💻', '📦', '🔒', '🌿'];
+
+function getEnvIcon(slug: string, explicit?: string | null): string {
+  if (explicit && explicit.trim()) return explicit.trim();
+  const s = slug.trim().toLowerCase();
+  if (s === 'development' || s === 'dev') return '🛠️';
+  if (s === 'quality' || s === 'qa') return '🧪';
+  if (s === 'staging' || s === 'preview') return '🚀';
+  if (s === 'production' || s === 'prod') return '🛡️';
+  if (s === 'sandbox' || s === 'local') return '💻';
+  return '🌿';
+}
+
 interface FolderTreeNode {
   name: string;
   path: string;
@@ -164,6 +177,7 @@ export default function VaultExplorerPage() {
   const [deletingEnv, setDeletingEnv] = useState(false);
   const [envFormName, setEnvFormName] = useState('');
   const [envFormDesc, setEnvFormDesc] = useState('');
+  const [envFormIcon, setEnvFormIcon] = useState('🌿');
   const [envFormColor, setEnvFormColor] = useState('#2dd4bf');
   const [envFormProtected, setEnvFormProtected] = useState(false);
   const [envFormRegion, setEnvFormRegion] = useState('');
@@ -478,6 +492,7 @@ export default function VaultExplorerPage() {
     setEditEnvModal(env);
     setEnvFormName(env.name);
     setEnvFormDesc(env.description || '');
+    setEnvFormIcon(getEnvIcon(env.slug, env.icon));
     setEnvFormColor(env.color || '#2dd4bf');
     setEnvFormProtected(Boolean(env.isProtected));
     setEnvFormRegion(env.metadata?.region || '');
@@ -532,6 +547,7 @@ export default function VaultExplorerPage() {
       const res = await api.updateVaultEnvironment(accessToken, activeProject.id, editEnvModal.slug, {
         name: envFormName.trim(),
         description: envFormDesc.trim() || null,
+        icon: envFormIcon.trim() || getEnvIcon(editEnvModal.slug),
         color: envFormColor,
         isProtected: envFormProtected,
         metadata: {
@@ -1477,9 +1493,14 @@ export default function VaultExplorerPage() {
                     <th>Credential</th>
                     <th>Folder</th>
                     <th>Type</th>
-                    {diffMatrix.environments.map(e => (
-                      <th key={e}>🌿 {e}</th>
-                    ))}
+                    {diffMatrix.environments.map(e => {
+                      const meta = envDetails.find(ed => ed.slug === e);
+                      return (
+                        <th key={e}>
+                          {getEnvIcon(e, meta?.icon)} {meta?.name || e}
+                        </th>
+                      );
+                    })}
                   </tr>
                 </thead>
                 <tbody>
@@ -1551,9 +1572,26 @@ export default function VaultExplorerPage() {
                     gap: '0.45rem',
                   }}
                 >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-                      <span style={{ width: 10, height: 10, borderRadius: '50%', background: env.color, display: 'inline-block' }} />
+                      <span style={{ width: 10, height: 10, borderRadius: '50%', background: env.color, display: 'inline-block', flexShrink: 0 }} />
+                      <span
+                        aria-hidden="true"
+                        style={{
+                          width: 26,
+                          height: 26,
+                          borderRadius: 'var(--radius-sm)',
+                          background: 'var(--surface-container-high)',
+                          border: `1px solid ${env.color}55`,
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          fontSize: '0.9rem',
+                          flexShrink: 0,
+                        }}
+                      >
+                        {getEnvIcon(env.slug, env.icon)}
+                      </span>
                       <strong style={{ fontFamily: 'var(--font-mono)', fontSize: '0.88rem' }}>{env.name}</strong>
                       {env.isProtected && <span className="badge badge-primary" style={{ fontSize: '0.66rem' }}>🔒 Protected</span>}
                       <span style={{ fontSize: '0.74rem', color: 'var(--outline)' }}>
@@ -1590,7 +1628,9 @@ export default function VaultExplorerPage() {
           <div className="card">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 'var(--space-md)', gap: '0.5rem', flexWrap: 'wrap' }}>
               <div>
-                <h3 style={{ margin: 0, fontSize: '1rem' }}>📂 Folders in 🌿 {activeEnv} ({folderDetails.length})</h3>
+                <h3 style={{ margin: 0, fontSize: '1rem' }}>
+                  📂 Folders in {getEnvIcon(activeEnv, envDetails.find(e => e.slug === activeEnv)?.icon)} {envDetails.find(e => e.slug === activeEnv)?.name || activeEnv} ({folderDetails.length})
+                </h3>
                 <p style={{ margin: '0.15rem 0 0', fontSize: '0.76rem', color: 'var(--outline)' }}>
                   Create folders, inspect server metadata, rename paths across credentials/shares, or remove.
                 </p>
@@ -1605,9 +1645,14 @@ export default function VaultExplorerPage() {
                   }}
                   style={{ width: 'auto', padding: '0.28rem 0.5rem', fontSize: '0.78rem' }}
                 >
-                  {environments.map(e => (
-                    <option key={e} value={e}>🌿 {e}</option>
-                  ))}
+                  {environments.map(e => {
+                    const meta = envDetails.find(ed => ed.slug === e);
+                    return (
+                      <option key={e} value={e}>
+                        {getEnvIcon(e, meta?.icon)} {meta?.name || e}
+                      </option>
+                    );
+                  })}
                 </select>
                 <button type="button" className="btn btn-primary" style={{ padding: '0.28rem 0.7rem', fontSize: '0.76rem' }} onClick={() => openCreateFolderModal('')}>
                   + New Folder
@@ -1745,7 +1790,7 @@ export default function VaultExplorerPage() {
                                   }}
                                 >
                                   <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                    🌿 {envMeta?.name || env} {envMeta?.isProtected ? '🔒' : ''}
+                                    {getEnvIcon(env, envMeta?.icon)} {envMeta?.name || env} {envMeta?.isProtected ? '🔒' : ''}
                                   </span>
                                   <span style={{ opacity: 0.75 }}>{count}</span>
                                 </button>
@@ -1940,7 +1985,7 @@ export default function VaultExplorerPage() {
                       onClick={() => setActiveFolder('__ALL__')}
                       style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', color: activeFolder === '__ALL__' ? '#fff' : 'var(--on-surface-variant)', fontWeight: 600, fontSize: '0.9rem' }}
                     >
-                      🌿 {envDetails.find(e => e.slug === activeEnv)?.name || activeEnv}
+                      {getEnvIcon(activeEnv, envDetails.find(e => e.slug === activeEnv)?.icon)} {envDetails.find(e => e.slug === activeEnv)?.name || activeEnv}
                     </button>
                     {activeFolder !== '__ALL__' &&
                       activeFolder.split('/').map((seg, idx, arr) => {
@@ -2801,7 +2846,7 @@ export default function VaultExplorerPage() {
           <div className="modal" style={{ maxWidth: 520 }} onClick={e => e.stopPropagation()}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', marginBottom: 4 }}>
               <span style={{ width: 14, height: 14, borderRadius: '50%', background: viewEnvModal.color, display: 'inline-block' }} />
-              <h3 style={{ margin: 0 }}>🌿 Environment: {viewEnvModal.name}</h3>
+              <h3 style={{ margin: 0 }}>{getEnvIcon(viewEnvModal.slug, viewEnvModal.icon)} Environment: {viewEnvModal.name}</h3>
               {viewEnvModal.isProtected && <span className="badge badge-primary">🔒 Protected</span>}
             </div>
             <div style={{ fontFamily: 'var(--font-mono)', fontSize: '0.72rem', color: 'var(--outline)', marginBottom: 'var(--space-md)' }}>
@@ -2859,6 +2904,37 @@ export default function VaultExplorerPage() {
                 <div>
                   <label className="form-label" style={{ whiteSpace: 'nowrap' }}>Badge Color</label>
                   <input className="form-input" type="color" value={envFormColor} onChange={e => setEnvFormColor(e.target.value)} style={{ width: '100%', height: 40, padding: '4px 6px', cursor: 'pointer' }} />
+                </div>
+              </div>
+              <div>
+                <label className="form-label">Icon / Emoji</label>
+                <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                  {ENV_ICON_PRESETS.map(emoji => (
+                    <button
+                      key={emoji}
+                      type="button"
+                      onClick={() => setEnvFormIcon(emoji)}
+                      style={{
+                        width: 32,
+                        height: 32,
+                        borderRadius: 'var(--radius-sm)',
+                        border: envFormIcon === emoji ? '1px solid var(--primary)' : '1px solid var(--border-subtle)',
+                        background: envFormIcon === emoji ? 'rgba(45, 212, 191, 0.18)' : 'var(--surface-container-low)',
+                        cursor: 'pointer',
+                        fontSize: '0.95rem',
+                      }}
+                    >
+                      {emoji}
+                    </button>
+                  ))}
+                  <input
+                    className="form-input"
+                    value={envFormIcon}
+                    onChange={e => setEnvFormIcon(e.target.value)}
+                    maxLength={8}
+                    aria-label="Custom environment icon"
+                    style={{ width: 64, height: 32, textAlign: 'center', fontSize: '0.95rem', padding: '0 6px' }}
+                  />
                 </div>
               </div>
               <div>

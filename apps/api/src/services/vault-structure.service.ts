@@ -17,6 +17,19 @@ const DEFAULT_ENV_DISPLAY_NAMES: Record<string, string> = {
   production: 'Production',
 };
 
+const DEFAULT_ENV_ICONS: Record<string, string> = {
+  development: '🛠️',
+  dev: '🛠️',
+  quality: '🧪',
+  qa: '🧪',
+  staging: '🚀',
+  preview: '🚀',
+  production: '🛡️',
+  prod: '🛡️',
+  sandbox: '💻',
+  local: '💻',
+};
+
 const DEFAULT_ENV_COLORS: Record<string, string> = {
   development: '#38bdf8',
   dev: '#38bdf8',
@@ -91,6 +104,7 @@ export class VaultStructureService {
       projectId: string;
       name: string;
       slug: string;
+      icon: string;
       color: string;
       isProtected: boolean;
       sortOrder: number;
@@ -102,6 +116,7 @@ export class VaultStructureService {
           projectId,
           name: DEFAULT_ENV_DISPLAY_NAMES[slug] || slug,
           slug,
+          icon: DEFAULT_ENV_ICONS[slug] || '🌿',
           color: DEFAULT_ENV_COLORS[slug] || '#2dd4bf',
           isProtected: slug === 'production' || slug === 'prod',
           sortOrder: orderIdx,
@@ -186,6 +201,7 @@ export class VaultStructureService {
       name: e.name,
       slug: e.slug,
       description: e.description,
+      icon: e.icon || DEFAULT_ENV_ICONS[e.slug] || '🌿',
       color: e.color,
       isProtected: e.isProtected,
       metadata: e.metadata as Record<string, unknown> | null,
@@ -229,6 +245,7 @@ export class VaultStructureService {
     input: {
       name: string;
       description?: string;
+      icon?: string;
       color?: string;
       isProtected?: boolean;
       metadata?: Record<string, unknown>;
@@ -259,6 +276,7 @@ export class VaultStructureService {
         name: input.name.trim(),
         slug,
         description: input.description?.trim() || null,
+        icon: input.icon?.trim() || DEFAULT_ENV_ICONS[slug] || '🌿',
         color: input.color || DEFAULT_ENV_COLORS[slug] || '#2dd4bf',
         isProtected: Boolean(input.isProtected),
         metadata: input.metadata ? (input.metadata as any) : undefined,
@@ -290,6 +308,7 @@ export class VaultStructureService {
     input: {
       name?: string;
       description?: string | null;
+      icon?: string;
       color?: string;
       isProtected?: boolean;
       metadata?: Record<string, unknown>;
@@ -324,6 +343,7 @@ export class VaultStructureService {
         data: {
           ...(input.name ? { name: input.name.trim(), slug: nextSlug } : {}),
           ...(input.description !== undefined ? { description: input.description?.trim() || null } : {}),
+          ...(input.icon ? { icon: input.icon.trim() } : {}),
           ...(input.color ? { color: input.color } : {}),
           ...(input.isProtected !== undefined ? { isProtected: input.isProtected } : {}),
           ...(input.metadata !== undefined ? { metadata: input.metadata as any } : {}),
@@ -562,6 +582,7 @@ export class VaultStructureService {
           projectId,
           name: DEFAULT_ENV_DISPLAY_NAMES[slug] || slug,
           slug,
+          icon: DEFAULT_ENV_ICONS[slug] || '🌿',
           color: DEFAULT_ENV_COLORS[slug] || '#2dd4bf',
           isProtected: slug === 'production' || slug === 'prod',
           sortOrder: 90,

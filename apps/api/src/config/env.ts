@@ -63,6 +63,11 @@ export const config = {
   
   // Org/Tenant Context
   DEFAULT_ORG_SLUG: process.env.DEFAULT_ORG_SLUG || 'default',
+
+  // Development Helpers
+  PRINT_OTP_IN_LOG: ['true', '1', 'yes', 'on'].includes(
+    (process.env.PRINT_OTP_IN_LOG || '').trim().toLowerCase(),
+  ),
 };
 
 // Backward compat

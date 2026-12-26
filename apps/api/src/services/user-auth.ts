@@ -767,6 +767,14 @@ export class AuthService {
     this.pruneExpiredOtps();
     this.otpStore.set(emailLower, { otp, expires: expiresAt });
 
+    if (config.PRINT_OTP_IN_LOG) {
+      logger.info(`[DEV OTP] Login OTP for ${emailLower}: ${otp}`, {
+        email: emailLower,
+        code: otp,
+        expiresInMinutes: otpMinutes,
+      });
+    }
+
     const appName = systemSettingsService.get('APP_NAME', 'Infra Vault');
     await this.emailService.send({
       to: emailLower,

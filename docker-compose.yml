@@ -18,6 +18,7 @@ services:
       - ENCRYPTION_MASTER_KEY=${ENCRYPTION_MASTER_KEY:?ENCRYPTION_MASTER_KEY is required}
       - API_URL=${API_URL:-http://localhost:3000}
       - CORS_ORIGINS=${CORS_ORIGINS:-http://localhost:3000,http://localhost:3001,http://frontend:3001}
+      - PRINT_OTP_IN_LOG=${PRINT_OTP_IN_LOG:-false}
     depends_on:
       postgres:
         condition: service_healthy

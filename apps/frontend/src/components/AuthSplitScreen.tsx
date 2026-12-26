@@ -217,6 +217,45 @@ export default function AuthSplitScreen() {
                     </code>
                   ))}
                 </div>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    style={{ flex: 1, padding: '0.55rem 0.75rem', fontSize: '0.78rem' }}
+                    onClick={() => {
+                      const content = [
+                        'Infra Vault - Emergency Recovery Codes',
+                        `Account: ${email}`,
+                        `Generated: ${new Date().toISOString()}`,
+                        '',
+                        'Keep these codes in a safe offline place. Each code can be used once:',
+                        ...recoveryCodes.map((c, i) => `${i + 1}. ${c}`),
+                        '',
+                      ].join('\n');
+                      const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement('a');
+                      a.href = url;
+                      a.download = 'infravault-recovery-codes.txt';
+                      a.click();
+                      URL.revokeObjectURL(url);
+                      addToast('Downloaded infravault-recovery-codes.txt');
+                    }}
+                  >
+                    📥 Download .txt
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    style={{ flex: 1, padding: '0.55rem 0.75rem', fontSize: '0.78rem' }}
+                    onClick={() => {
+                      navigator.clipboard?.writeText(recoveryCodes.join('\n')).catch(() => {});
+                      addToast('Copied recovery codes to clipboard');
+                    }}
+                  >
+                    📋 Copy All
+                  </button>
+                </div>
                 <button
                   type="button"
                   className="btn btn-primary"

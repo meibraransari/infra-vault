@@ -67,7 +67,7 @@ const SYSTEM_GROUP_HEADERS: Record<
 const MASKED_SENTINEL = '__MASKED__';
 
 export default function SettingsPage() {
-  const { accessToken, activeOrganization, clearMustChangePassword } = useAuth();
+  const { accessToken, user, activeOrganization, clearMustChangePassword } = useAuth();
   const { addToast } = useToast();
 
   // Active card selection & search filter
@@ -842,8 +842,49 @@ export default function SettingsPage() {
 
             {newRecoveryCodes && (
               <div style={{ marginTop: 'var(--space-md)', padding: '0.75rem', borderRadius: 'var(--radius-md)', background: 'var(--surface-container-low)', border: '1px solid var(--border-strong)' }}>
-                <div style={{ fontSize: '0.75rem', color: 'var(--tertiary)', fontWeight: 600, marginBottom: 6 }}>
-                  New Backup Recovery Codes (save offline):
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 8, flexWrap: 'wrap' }}>
+                  <div style={{ fontSize: '0.75rem', color: 'var(--tertiary)', fontWeight: 600 }}>
+                    New Backup Recovery Codes (save offline):
+                  </div>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      style={{ padding: '0.2rem 0.5rem', fontSize: '0.72rem' }}
+                      onClick={() => {
+                        const content = [
+                          'Infra Vault - Emergency Recovery Codes',
+                          `Account: ${user?.email || 'operator'}`,
+                          `Generated: ${new Date().toISOString()}`,
+                          '',
+                          'Keep these codes in a safe offline place. Each code can be used once:',
+                          ...newRecoveryCodes.map((c, i) => `${i + 1}. ${c}`),
+                          '',
+                        ].join('\n');
+                        const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement('a');
+                        a.href = url;
+                        a.download = 'infravault-recovery-codes.txt';
+                        a.click();
+                        URL.revokeObjectURL(url);
+                        addToast('Downloaded infravault-recovery-codes.txt');
+                      }}
+                    >
+                      📥 Download .txt
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      style={{ padding: '0.2rem 0.5rem', fontSize: '0.72rem' }}
+                      onClick={() => {
+                        navigator.clipboard?.writeText(newRecoveryCodes.join('\n')).catch(() => {});
+                        addToast('Copied recovery codes to clipboard');
+                      }}
+                    >
+                      📋 Copy All
+                    </button>
+                  </div>
                 </div>
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
                   {newRecoveryCodes.map(c => (

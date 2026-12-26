@@ -1,0 +1,446 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ==========================================
+// ENUMS
+// ==========================================
+enum Role {
+  USER
+  ADMIN
+  OWNER
+  AUDITOR
+  SERVICE
+}
+
+enum ProjectRole {
+  ADMIN
+  EDITOR
+  VIEWER
+}
+
+enum SharePermission {
+  READ
+  WRITE
+}
+
+enum AccessRequestStatus {
+  PENDING
+  APPROVED
+  DENIED
+}
+
+// ==========================================
+// ORGANIZATIONS (Tenant Isolation Boundary)
+// ==========================================
+model Tenant {
+  id          String   @id @default(uuid())
+  name        String
+  slug        String   @unique
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  // Organization-level settings (region, MFA policy, guardrails, etc.)
+  description String?
+  icon        String   @default("🏢")
+  imageUrl    String?  @map("image_url")
+  settings    Json
+
+  // Relations
+  memberships        UserTenant[]
+  customRoles        CustomRole[]
+  projects           Project[]
+  secrets            Secret[]
+  auditLogs          AuditLog[]
+  machineIdentities  MachineIdentity[]
+  credentialShares   CredentialShare[]
+  folderShares       FolderShare[]
+  externalShareLinks ExternalShareLink[]
+  accessRequests     AccessRequest[]
+  webhooks           WebhookEndpoint[]
+
+  @@index([slug])
+}
+
+// ==========================================
+// PROJECTS (Inside an Organization)
+// ==========================================
+model Project {
+  id                  String   @id @default(uuid())
+  name                String
+  slug                String
+  description         String?
+  environmentDefaults String[] @default(["dev", "preview", "prod"])
+  metadata            Json?
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  tenantId            String   @map("tenant_id")
+  tenant              Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  memberships         ProjectMember[]
+  secrets             Secret[]
+  machineIdentities   MachineIdentity[]
+  credentialShares    CredentialShare[]
+  folderShares        FolderShare[]
+  externalShareLinks  ExternalShareLink[]
+  accessRequests      AccessRequest[]
+  auditLogs           AuditLog[]
+
+  @@unique([tenantId, slug])
+  @@index([tenantId])
+}
+
+// ==========================================
+// USERS (Human Access)
+// ==========================================
+model User {
+  id                 String   @id @default(uuid())
+  email              String   @unique
+  password           String
+  mustChangePassword Boolean  @default(false) @map("must_change_password")
+  recoveryCodes      String[]
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  memberships             UserTenant[]
+  projectMemberships      ProjectMember[]
+  secrets                 Secret[]
+  receivedShares          CredentialShare[]   @relation("ReceivedCredentialShares")
+  grantedShares           CredentialShare[]   @relation("GrantedCredentialShares")
+  receivedFolderShares    FolderShare[]       @relation("ReceivedFolderShares")
+  grantedFolderShares     FolderShare[]       @relation("GrantedFolderShares")
+  createdExternalLinks    ExternalShareLink[]
+  requestedAccess         AccessRequest[]     @relation("RequestedAccessUser")
+  reviewedAccess          AccessRequest[]     @relation("ReviewedAccessUser")
+}
+
+// ==========================================
+// ORGANIZATION MEMBERSHIPS (Per-Org Roles)
+// ==========================================
+model UserTenant {
+  id           String      @id @default(uuid())
+  userId       String      @map("user_id")
+  tenantId     String      @map("tenant_id")
+  role         Role        @default(USER)
+  customRoleId String?     @map("custom_role_id")
+  createdAt    DateTime    @default(now())
+
+  user         User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tenant       Tenant      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  customRole   CustomRole? @relation(fields: [customRoleId], references: [id], onDelete: SetNull)
+
+  @@unique([userId, tenantId])
+  @@index([tenantId])
+  @@index([userId])
+  @@index([customRoleId])
+}
+
+// ==========================================
+// CUSTOM ROLES (Organization RBAC Role Manager)
+// ==========================================
+model CustomRole {
+  id          String       @id @default(uuid())
+  tenantId    String       @map("tenant_id")
+  tenant      Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  name        String
+  slug        String
+  description String?
+  baseRole    Role         @default(USER) @map("base_role")
+  permissions String[]     @default([])
+  color       String       @default("#2dd4bf")
+  createdAt   DateTime     @default(now()) @map("created_at")
+  updatedAt   DateTime     @updatedAt @map("updated_at")
+
+  memberships UserTenant[]
+
+  @@unique([tenantId, slug])
+  @@index([tenantId])
+  @@map("custom_role")
+}
+
+// ==========================================
+// PROJECT MEMBERSHIPS (Per-Project Roles)
+// ==========================================
+model ProjectMember {
+  id        String      @id @default(uuid())
+  userId    String      @map("user_id")
+  projectId String      @map("project_id")
+  role      ProjectRole @default(VIEWER)
+  createdAt DateTime    @default(now())
+  updatedAt DateTime    @updatedAt
+
+  user      User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  project   Project     @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, projectId])
+  @@index([projectId])
+  @@index([userId])
+}
+
+// ==========================================
+// MACHINE IDENTITIES (JSON Passports)
+// ==========================================
+model MachineIdentity {
+  id          String    @id @default(uuid())
+  name        String
+  scopes      String[]
+  tokenHash   String    @unique
+  isActive    Boolean   @default(true)
+  expiresAt   DateTime?
+  createdAt   DateTime  @default(now())
+  lastUsedAt  DateTime?
+  revokedAt   DateTime?
+  revokedBy   String?
+
+  tenantId    String    @map("tenant_id")
+  tenant      Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  projectId   String?   @map("project_id")
+  project     Project?  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId])
+  @@index([projectId])
+  @@index([tokenHash])
+}
+
+// ==========================================
+// CREDENTIALS / SECRETS (AES-256-GCM Envelope Encrypted)
+// ==========================================
+model Secret {
+  id             String    @id @default(uuid())
+  name           String
+  credentialType String    @default("ENV_VAR") @map("credential_type")
+  folderPath     String    @default("") @map("folder_path")
+  description    String?
+  encryptedData  String
+  encryptedDek   String
+  algorithm      String    @default("AES-256-GCM")
+  iv             String
+  authTag        String
+  dekIv          String    @default("")
+  dekAuthTag     String    @default("")
+  version        Int       @default(1)
+  environment    String    @map("environment")
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+  isDeleted      Boolean   @default(false)
+  deletedAt      DateTime?
+  metadata       Json?
+
+  tenantId       String    @map("tenant_id")
+  tenant         Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  projectId      String?   @map("project_id")
+  project        Project?  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  ownerId        String?
+  owner          User?     @relation(fields: [ownerId], references: [id], onDelete: SetNull)
+
+  shares         CredentialShare[]
+  versions       SecretVersion[]
+  externalLinks  ExternalShareLink[]
+
+  @@unique([tenantId, projectId, environment, folderPath, name])
+  @@index([tenantId, projectId, environment])
+  @@index([tenantId, environment])
+}
+
+// ==========================================
+// CREDENTIAL VERSION HISTORY (Rollback Support)
+// ==========================================
+model SecretVersion {
+  id              String   @id @default(uuid())
+  secretId        String   @map("secret_id")
+  secret          Secret   @relation(fields: [secretId], references: [id], onDelete: Cascade)
+  version         Int
+  credentialType  String   @default("ENV_VAR") @map("credential_type")
+  encryptedData   String
+  encryptedDek    String
+  algorithm       String   @default("AES-256-GCM")
+  iv              String
+  authTag         String
+  dekIv           String   @default("")
+  dekAuthTag      String   @default("")
+  createdByUserId String?  @map("created_by_user_id")
+  changeNote      String?  @map("change_note")
+  createdAt       DateTime @default(now())
+
+  @@unique([secretId, version])
+  @@index([secretId, createdAt])
+}
+
+// ==========================================
+// MICRO-LEVEL CREDENTIAL SHARES (Time-Bound)
+// ==========================================
+model CredentialShare {
+  id               String          @id @default(uuid())
+  secretId         String          @map("secret_id")
+  secret           Secret          @relation(fields: [secretId], references: [id], onDelete: Cascade)
+  tenantId         String          @map("tenant_id")
+  tenant           Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  projectId        String?         @map("project_id")
+  project          Project?        @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  sharedWithUserId String          @map("shared_with_user_id")
+  sharedWithUser   User            @relation("ReceivedCredentialShares", fields: [sharedWithUserId], references: [id], onDelete: Cascade)
+  sharedByUserId   String          @map("shared_by_user_id")
+  sharedByUser     User            @relation("GrantedCredentialShares", fields: [sharedByUserId], references: [id], onDelete: Cascade)
+  permission       SharePermission @default(READ)
+  expiresAt        DateTime
+  revokedAt        DateTime?
+  revokedBy        String?
+  note             String?
+  lastAccessedAt   DateTime?
+  createdAt        DateTime        @default(now())
+  updatedAt        DateTime        @updatedAt
+
+  @@unique([secretId, sharedWithUserId])
+  @@index([sharedWithUserId, expiresAt])
+  @@index([tenantId, projectId])
+}
+
+// ==========================================
+// FOLDER-LEVEL MICRO SHARES (Time-Bound)
+// ==========================================
+model FolderShare {
+  id               String          @id @default(uuid())
+  tenantId         String          @map("tenant_id")
+  tenant           Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  projectId        String          @map("project_id")
+  project          Project         @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  environment      String
+  folderPath       String          @map("folder_path")
+  sharedWithUserId String          @map("shared_with_user_id")
+  sharedWithUser   User            @relation("ReceivedFolderShares", fields: [sharedWithUserId], references: [id], onDelete: Cascade)
+  sharedByUserId   String          @map("shared_by_user_id")
+  sharedByUser     User            @relation("GrantedFolderShares", fields: [sharedByUserId], references: [id], onDelete: Cascade)
+  permission       SharePermission @default(READ)
+  expiresAt        DateTime
+  revokedAt        DateTime?
+  revokedBy        String?
+  note             String?
+  createdAt        DateTime        @default(now())
+  updatedAt        DateTime        @updatedAt
+
+  @@unique([tenantId, projectId, environment, folderPath, sharedWithUserId])
+  @@index([sharedWithUserId, expiresAt])
+}
+
+// ==========================================
+// EXTERNAL BURN-AFTER-READING SHARE LINKS
+// ==========================================
+model ExternalShareLink {
+  id              String    @id @default(uuid())
+  secretId        String    @map("secret_id")
+  secret          Secret    @relation(fields: [secretId], references: [id], onDelete: Cascade)
+  tenantId        String    @map("tenant_id")
+  tenant          Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  projectId       String?   @map("project_id")
+  project         Project?  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  createdByUserId String    @map("created_by_user_id")
+  createdByUser   User      @relation(fields: [createdByUserId], references: [id], onDelete: Cascade)
+  tokenHash       String    @unique @map("token_hash")
+  pinHash         String?   @map("pin_hash")
+  maxViews        Int       @default(1) @map("max_views")
+  viewCount       Int       @default(0) @map("view_count")
+  expiresAt       DateTime
+  revokedAt       DateTime?
+  note            String?
+  createdAt       DateTime  @default(now())
+
+  @@index([tenantId, projectId])
+}
+
+// ==========================================
+// JUST-IN-TIME (JIT) ACCESS REQUESTS
+// ==========================================
+model AccessRequest {
+  id              String              @id @default(uuid())
+  tenantId        String              @map("tenant_id")
+  tenant          Tenant              @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  projectId       String              @map("project_id")
+  project         Project             @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  requesterUserId String              @map("requester_user_id")
+  requesterUser   User                @relation("RequestedAccessUser", fields: [requesterUserId], references: [id], onDelete: Cascade)
+  requestedRole   ProjectRole         @default(EDITOR) @map("requested_role")
+  durationHours   Int                 @default(4) @map("duration_hours")
+  reason          String
+  status          AccessRequestStatus @default(PENDING)
+  reviewedById    String?             @map("reviewed_by_id")
+  reviewedBy      User?               @relation("ReviewedAccessUser", fields: [reviewedById], references: [id], onDelete: SetNull)
+  reviewedAt      DateTime?
+  expiresAt       DateTime?
+  createdAt       DateTime            @default(now())
+
+  @@index([tenantId, status])
+  @@index([projectId, status])
+}
+
+// ==========================================
+// WEBHOOK ALERTS (Security & Audit Events)
+// ==========================================
+model WebhookEndpoint {
+  id             String    @id @default(uuid())
+  tenantId       String    @map("tenant_id")
+  tenant         Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  name           String
+  url            String
+  events         String[]
+  signingSecret  String    @map("signing_secret")
+  isActive       Boolean   @default(true)
+  lastTriggeredAt DateTime? @map("last_triggered_at")
+  lastStatus     Int?      @map("last_status")
+  createdAt      DateTime  @default(now())
+
+  @@index([tenantId, isActive])
+}
+
+// ==========================================
+// AUDIT LOGS (Immutable & HMAC-Chained)
+// ==========================================
+model AuditLog {
+  id           String   @id @default(uuid())
+  actorId      String?
+  actorType    String
+  action       String
+  resourceType String
+  resourceId   String
+  metadata     Json?
+  hmacHash     String?
+  createdAt    DateTime @default(now())
+
+  tenantId     String?  @map("tenant_id")
+  tenant       Tenant?  @relation(fields: [tenantId], references: [id], onDelete: SetNull)
+
+  projectId    String?  @map("project_id")
+  project      Project? @relation(fields: [projectId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, createdAt])
+  @@index([projectId, createdAt])
+}
+
+// ==========================================
+// SYSTEM SETTINGS (Hot-Reloaded PostgreSQL Config)
+// ==========================================
+model SystemSetting {
+  key         String   @id
+  category    String
+  label       String
+  description String?
+  value       String
+  valueType   String   @default("string") @map("value_type")
+  isSecret    Boolean  @default(false) @map("is_secret")
+  options     String[] @default([])
+  sortOrder   Int      @default(0) @map("sort_order")
+  updatedBy   String?  @map("updated_by")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  @@index([category, sortOrder])
+  @@map("system_setting")
+}

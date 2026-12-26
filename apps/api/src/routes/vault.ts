@@ -1,0 +1,258 @@
+import { Router } from 'express';
+import { authenticate } from '../middlewares/auth';
+import { rbacMiddleware } from '../middlewares/rbac';
+import { rateLimitMiddleware } from '../middlewares/rate-limit';
+import {
+  bulkImportEnv,
+  createVaultCredential,
+  deleteVaultCredential,
+  generateSshKeypairTool,
+  getVaultCredentialValue,
+  getVaultDiffMatrix,
+  getVaultSummary,
+  listVaultCredentials,
+  listVaultSecretVersions,
+  rollbackVaultSecretVersion,
+  updateVaultCredential,
+} from '../controllers/secrets.controller';
+import {
+  createCredentialShare,
+  createExternalLink,
+  createFolderShare,
+  listCredentialShares,
+  listExternalLinks,
+} from '../controllers/shares.controller';
+
+const router = Router();
+
+/**
+ * @openapi
+ * /api/v1/vault/tools/generate-ssh:
+ *   post:
+ *     tags: [Vault]
+ *     summary: Generate an Ed25519 SSH keypair in RAM
+ *     responses:
+ *       200: { description: Ephemeral Ed25519 public/private keypair }
+ */
+router.post('/tools/generate-ssh', authenticate, generateSshKeypairTool as any);
+
+/**
+ * @openapi
+ * /api/v1/vault/{projectId}/summary:
+ *   get:
+ *     tags: [Vault]
+ *     summary: Get project vault environments, folders, and credential counts
+ *     parameters:
+ *       - in: path
+ *         name: projectId
+ *         required: true
+ *         schema: { type: string, format: uuid }
+ *     responses:
+ *       200: { description: Vault summary }
+ */
+router.get('/:projectId/summary', authenticate, getVaultSummary as any);
+
+/**
+ * @openapi
+ * /api/v1/vault/{projectId}/diff:
+ *   get:
+ *     tags: [Vault]
+ *     summary: Compare credential matrix across environments
+ *     parameters:
+ *       - in: path
+ *         name: projectId
+ *         required: true
+ *         schema: { type: string, format: uuid }
+ *       - in: query
+ *         name: envs
+ *         schema: { type: string, example: "dev,preview,prod" }
+ *     responses:
+ *       200: { description: Environment diff matrix }
+ */
+router.get('/:projectId/diff', authenticate, getVaultDiffMatrix as any);
+
+/**
+ * @openapi
+ * /api/v1/vault/{projectId}/environments/{environment}/secrets:
+ *   get:
+ *     tags: [Vault]
+ *     summary: List credentials in a project environment
+ *     parameters:
+ *       - in: path
+ *         name: projectId
+ *         required: true
+ *         schema: { type: string, format: uuid }
+ *       - in: path
+ *         name: environment
+ *         required: true
+ *         schema: { type: string }
+ *     responses:
+ *       200: { description: Credential metadata list }
+ */
+router.get(
+  '/:projectId/environments/:environment/secrets',
+  authenticate,
+  rateLimitMiddleware(120, '60s') as any,
+  listVaultCredentials as any,
+);
+
+/**
+ * @openapi
+ * /api/v1/vault/{projectId}/environments/{environment}/secrets:
+ *   post:
+ *     tags: [Vault]
+ *     summary: Create an encrypted credential in a project environment
+ *     parameters:
+ *       - in: path
+ *         name: projectId
+ *         required: true
+ *         schema: { type: string, format: uuid }
+ *       - in: path
+ *         name: environment
+ *         required: true
+ *         schema: { type: string }
+ *     responses:
+ *       201: { description: Created credential metadata }
+ */
+router.post(
+  '/:projectId/environments/:environment/secrets',
+  authenticate,
+  rateLimitMiddleware(30, '60s') as any,
+  createVaultCredential as any,
+);
+
+router.post(
+  '/:projectId/environments/:environment/import',
+  authenticate,
+  rateLimitMiddleware(20, '60s') as any,
+  bulkImportEnv as any,
+);
+
+/**
+ * @openapi
+ * /api/v1/vault/{projectId}/secrets/{secretId}/value:
+ *   get:
+ *     tags: [Vault]
+ *     summary: Decrypt a project credential value (optionally resolving ${KEY} references)
+ *     parameters:
+ *       - in: path
+ *         name: projectId
+ *         required: true
+ *         schema: { type: string, format: uuid }
+ *       - in: path
+ *         name: secretId
+ *         required: true
+ *         schema: { type: string, format: uuid }
+ *       - in: query
+ *         name: resolve
+ *         schema: { type: string, enum: ["true", "false"] }
+ *     responses:
+ *       200: { description: Decrypted credential }
+ */
+router.get(
+  '/:projectId/secrets/:secretId/value',
+  authenticate,
+  rateLimitMiddleware(60, '60s') as any,
+  getVaultCredentialValue as any,
+);
+
+router.put(
+  '/:projectId/secrets/:secretId',
+  authenticate,
+  rateLimitMiddleware(30, '60s') as any,
+  updateVaultCredential as any,
+);
+
+router.delete(
+  '/:projectId/secrets/:secretId',
+  authenticate,
+  rateLimitMiddleware(30, '60s') as any,
+  deleteVaultCredential as any,
+);
+
+/**
+ * @openapi
+ * /api/v1/vault/{projectId}/secrets/{secretId}/versions:
+ *   get:
+ *     tags: [Vault]
+ *     summary: List version snapshots of a credential
+ *     parameters:
+ *       - in: path
+ *         name: projectId
+ *         required: true
+ *         schema: { type: string, format: uuid }
+ *       - in: path
+ *         name: secretId
+ *         required: true
+ *         schema: { type: string, format: uuid }
+ *     responses:
+ *       200: { description: Version history }
+ */
+router.get(
+  '/:projectId/secrets/:secretId/versions',
+  authenticate,
+  listVaultSecretVersions as any,
+);
+
+/**
+ * @openapi
+ * /api/v1/vault/{projectId}/secrets/{secretId}/versions/{version}/rollback:
+ *   post:
+ *     tags: [Vault]
+ *     summary: Roll back a credential to a prior version
+ *     parameters:
+ *       - in: path
+ *         name: projectId
+ *         required: true
+ *         schema: { type: string, format: uuid }
+ *       - in: path
+ *         name: secretId
+ *         required: true
+ *         schema: { type: string, format: uuid }
+ *       - in: path
+ *         name: version
+ *         required: true
+ *         schema: { type: integer }
+ *     responses:
+ *       200: { description: Rolled-back credential metadata }
+ */
+router.post(
+  '/:projectId/secrets/:secretId/versions/:version/rollback',
+  authenticate,
+  rollbackVaultSecretVersion as any,
+);
+
+router.get(
+  '/:projectId/secrets/:secretId/shares',
+  authenticate,
+  listCredentialShares as any,
+);
+
+router.post(
+  '/:projectId/secrets/:secretId/shares',
+  authenticate,
+  rateLimitMiddleware(30, '60s') as any,
+  createCredentialShare as any,
+);
+
+router.get(
+  '/:projectId/secrets/:secretId/external-links',
+  authenticate,
+  listExternalLinks as any,
+);
+
+router.post(
+  '/:projectId/secrets/:secretId/external-links',
+  authenticate,
+  rateLimitMiddleware(20, '60s') as any,
+  createExternalLink as any,
+);
+
+router.post(
+  '/:projectId/folders/shares',
+  authenticate,
+  rateLimitMiddleware(20, '60s') as any,
+  createFolderShare as any,
+);
+
+export default router;

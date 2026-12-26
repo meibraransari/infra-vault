@@ -1,0 +1,189 @@
+import { Router } from 'express';
+import { authenticate } from '../middlewares/auth';
+import { rbacMiddleware } from '../middlewares/rbac';
+import { rateLimitMiddleware } from '../middlewares/rate-limit';
+import {
+  addOrgMember,
+  createOrganization,
+  deleteOrganization,
+  getOrganizationDetails,
+  getTenantSettings,
+  listOrgMembers,
+  listOrganizations,
+  listTenantSecrets,
+  removeOrgMember,
+  resetOrgMemberPassword,
+  updateOrgMemberRole,
+  updateOrganization,
+  updateTenantSettings,
+} from '../controllers/organizations.controller';
+import {
+  createOrgProject,
+  deleteOrgProject,
+  getOrgProjectDetails,
+  listOrgProjects,
+  listProjectMembers,
+  removeProjectMember,
+  updateOrgProject,
+  updateProjectMemberRole,
+  upsertProjectMember,
+} from '../controllers/projects.controller';
+import { exportOrgAudit, listProjectAudit, verifyOrgAuditChain } from '../controllers/audit.controller';
+import {
+  createCustomRole,
+  deleteCustomRole,
+  listOrgRoles,
+  updateCustomRole,
+} from '../controllers/roles.controller';
+import {
+  createAccessRequest,
+  listAccessRequests,
+  reviewAccessRequest,
+} from '../controllers/access-requests.controller';
+import {
+  createWebhook,
+  deleteWebhook,
+  listWebhooks,
+  pingWebhook,
+} from '../controllers/webhooks.controller';
+
+const router = Router();
+
+// ─── Organization Endpoints (/api/v1/organizations/...) ───────────────────
+/**
+ * @openapi
+ * /api/v1/organizations:
+ *   get:
+ *     tags: [Organizations]
+ *     summary: List organizations the caller belongs to
+ *     responses:
+ *       200: { description: List of organizations }
+ *   post:
+ *     tags: [Organizations]
+ *     summary: Create a new organization
+ *     responses:
+ *       201: { description: Created organization }
+ */
+router.get('/organizations', authenticate, listOrganizations as any);
+router.post('/organizations', authenticate, rateLimitMiddleware(20, '300s') as any, createOrganization as any);
+router.get('/organizations/:tenantId', authenticate, rbacMiddleware('viewer') as any, getOrganizationDetails as any);
+router.patch('/organizations/:tenantId', authenticate, rbacMiddleware('admin', 'manage_tenant') as any, updateOrganization as any);
+router.delete('/organizations/:tenantId', authenticate, rbacMiddleware('owner') as any, deleteOrganization as any);
+
+router.get('/organizations/:tenantId/members', authenticate, rbacMiddleware('viewer') as any, listOrgMembers as any);
+router.post('/organizations/:tenantId/members', authenticate, rbacMiddleware('admin', 'invite_users') as any, addOrgMember as any);
+router.patch('/organizations/:tenantId/members/:userId', authenticate, rbacMiddleware('admin', 'invite_users') as any, updateOrgMemberRole as any);
+router.post('/organizations/:tenantId/members/:userId/reset-password', authenticate, rbacMiddleware('admin', 'invite_users') as any, resetOrgMemberPassword as any);
+router.delete('/organizations/:tenantId/members/:userId', authenticate, rbacMiddleware('admin', 'invite_users') as any, removeOrgMember as any);
+
+// Custom Role Manager
+router.get('/organizations/:tenantId/roles', authenticate, rbacMiddleware('viewer') as any, listOrgRoles as any);
+router.post('/organizations/:tenantId/roles', authenticate, rbacMiddleware('admin', 'manage_roles') as any, createCustomRole as any);
+router.patch('/organizations/:tenantId/roles/:roleId', authenticate, rbacMiddleware('admin', 'manage_roles') as any, updateCustomRole as any);
+router.delete('/organizations/:tenantId/roles/:roleId', authenticate, rbacMiddleware('admin', 'manage_roles') as any, deleteCustomRole as any);
+
+/**
+ * @openapi
+ * /api/v1/organizations/{tenantId}/projects:
+ *   get:
+ *     tags: [Projects]
+ *     summary: List projects within an organization
+ *     parameters:
+ *       - in: path
+ *         name: tenantId
+ *         required: true
+ *         schema: { type: string, format: uuid }
+ *     responses:
+ *       200: { description: List of projects }
+ *   post:
+ *     tags: [Projects]
+ *     summary: Create a project inside an organization
+ *     parameters:
+ *       - in: path
+ *         name: tenantId
+ *         required: true
+ *         schema: { type: string, format: uuid }
+ *     responses:
+ *       201: { description: Created project }
+ */
+router.get('/organizations/:tenantId/projects', authenticate, rbacMiddleware('viewer') as any, listOrgProjects as any);
+router.post('/organizations/:tenantId/projects', authenticate, rbacMiddleware('admin', 'manage_projects') as any, createOrgProject as any);
+router.get('/organizations/:tenantId/projects/:projectId', authenticate, rbacMiddleware('viewer') as any, getOrgProjectDetails as any);
+router.patch('/organizations/:tenantId/projects/:projectId', authenticate, rbacMiddleware('admin', 'manage_projects') as any, updateOrgProject as any);
+router.delete('/organizations/:tenantId/projects/:projectId', authenticate, rbacMiddleware('admin', 'manage_projects') as any, deleteOrgProject as any);
+
+router.get('/organizations/:tenantId/projects/:projectId/members', authenticate, rbacMiddleware('viewer') as any, listProjectMembers as any);
+router.post('/organizations/:tenantId/projects/:projectId/members', authenticate, rbacMiddleware('admin', 'manage_projects') as any, upsertProjectMember as any);
+router.patch('/organizations/:tenantId/projects/:projectId/members/:userId', authenticate, rbacMiddleware('admin', 'manage_projects') as any, updateProjectMemberRole as any);
+router.delete('/organizations/:tenantId/projects/:projectId/members/:userId', authenticate, rbacMiddleware('admin', 'manage_projects') as any, removeProjectMember as any);
+
+/**
+ * @openapi
+ * /api/v1/organizations/{tenantId}/audit:
+ *   get:
+ *     tags: [Audit]
+ *     summary: Query tamper-evident audit logs
+ *     parameters:
+ *       - in: path
+ *         name: tenantId
+ *         required: true
+ *         schema: { type: string, format: uuid }
+ *     responses:
+ *       200: { description: Audit entries }
+ */
+router.get('/organizations/:tenantId/audit', authenticate, rbacMiddleware('auditor', 'read_audit') as any, listProjectAudit as any);
+
+/**
+ * @openapi
+ * /api/v1/organizations/{tenantId}/audit/verify:
+ *   get:
+ *     tags: [Audit]
+ *     summary: Verify HMAC chain integrity across audit entries
+ *     parameters:
+ *       - in: path
+ *         name: tenantId
+ *         required: true
+ *         schema: { type: string, format: uuid }
+ *     responses:
+ *       200: { description: Verification summary }
+ */
+router.get('/organizations/:tenantId/audit/verify', authenticate, rbacMiddleware('auditor', 'verify_audit') as any, verifyOrgAuditChain as any);
+
+/**
+ * @openapi
+ * /api/v1/organizations/{tenantId}/audit/export:
+ *   get:
+ *     tags: [Audit]
+ *     summary: Export audit logs in CSV or JSON format
+ *     parameters:
+ *       - in: path
+ *         name: tenantId
+ *         required: true
+ *         schema: { type: string, format: uuid }
+ *       - in: query
+ *         name: format
+ *         schema: { type: string, enum: ["csv", "json"] }
+ *     responses:
+ *       200: { description: Exported audit stream }
+ */
+router.get('/organizations/:tenantId/audit/export', authenticate, rbacMiddleware('auditor', 'verify_audit') as any, exportOrgAudit as any);
+router.get('/organizations/:tenantId/settings', authenticate, rbacMiddleware('viewer') as any, getTenantSettings as any);
+router.put('/organizations/:tenantId/settings', authenticate, rbacMiddleware('admin', 'manage_tenant') as any, updateTenantSettings as any);
+
+// JIT Access Requests
+router.get('/organizations/:tenantId/access-requests', authenticate, rbacMiddleware('viewer') as any, listAccessRequests as any);
+router.post('/organizations/:tenantId/projects/:projectId/access-requests', authenticate, rbacMiddleware('viewer') as any, createAccessRequest as any);
+router.post('/organizations/:tenantId/access-requests/:requestId/review', authenticate, rbacMiddleware('admin', 'invite_users') as any, reviewAccessRequest as any);
+
+// Webhooks
+router.get('/organizations/:tenantId/webhooks', authenticate, rbacMiddleware('admin', 'manage_webhooks') as any, listWebhooks as any);
+router.post('/organizations/:tenantId/webhooks', authenticate, rbacMiddleware('admin', 'manage_webhooks') as any, createWebhook as any);
+router.delete('/organizations/:tenantId/webhooks/:webhookId', authenticate, rbacMiddleware('admin', 'manage_webhooks') as any, deleteWebhook as any);
+router.post('/organizations/:tenantId/webhooks/:webhookId/ping', authenticate, rbacMiddleware('admin', 'manage_webhooks') as any, pingWebhook as any);
+
+// ─── Legacy Tenant Routes (/api/v1/:tenantId/...) ─────────────────────────
+router.put('/:tenantId/settings', authenticate, rbacMiddleware('admin') as any, updateTenantSettings as any);
+router.get('/:tenantId/settings', authenticate, rbacMiddleware('viewer') as any, getTenantSettings as any);
+router.get('/:tenantId/secrets', authenticate, rbacMiddleware('viewer') as any, listTenantSecrets as any);
+
+export default router;

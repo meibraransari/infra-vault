@@ -1,0 +1,226 @@
+import { z } from 'zod';
+
+export const tenantIdSchema = z.string().uuid('tenantId must be a valid UUID');
+export const uuidSchema = z.string().uuid('ID must be a valid UUID');
+
+export const environmentSchema = z
+  .string()
+  .trim()
+  .min(1, 'environment is required')
+  .max(64, 'environment is too long')
+  .regex(/^[a-z0-9][a-z0-9-_]*$/i, 'environment must contain only letters, numbers, hyphens, or underscores');
+
+export const secretNameSchema = z
+  .string()
+  .trim()
+  .min(1, 'secretName is required')
+  .max(128, 'secretName is too long')
+  .regex(/^[A-Z0-9._:-]+$/i, 'secretName contains invalid characters');
+
+export const folderPathSchema = z
+  .string()
+  .trim()
+  .max(160, 'folderPath is too long')
+  .transform(val => val.replace(/^\/+|\/+$/g, '').replace(/\/+/g, '/'))
+  .refine(
+    val => val === '' || /^[a-zA-Z0-9._-]+(\/[a-zA-Z0-9._-]+)*$/.test(val),
+    'folderPath must be slash-separated segments like "server-9/db"',
+  );
+
+export const identityIdSchema = z.string().uuid('identityId must be a valid UUID');
+
+export const emailSchema = z.string().trim().email('email must be valid');
+
+export const registerRequestSchema = z.object({
+  email: emailSchema,
+  password: z.string().min(8, 'password must be at least 8 characters'),
+  tenantName: z.string().trim().min(2).max(80).optional(),
+  organizationName: z.string().trim().min(2).max(80).optional(),
+});
+
+export const otpSendRequestSchema = z.object({
+  email: emailSchema,
+});
+
+export const loginRequestSchema = z
+  .object({
+    email: emailSchema,
+    otp: z.string().trim().min(6).max(64).optional(),
+    password: z.string().min(1).max(256).optional(),
+  })
+  .refine(data => Boolean(data.otp || data.password), {
+    message: 'Either password or otp is required',
+  });
+
+export const refreshRequestSchema = z.object({
+  refreshToken: z.string().trim().min(20),
+});
+
+export const switchTenantRequestSchema = z.object({
+  tenantId: tenantIdSchema,
+});
+
+export const inviteUserRequestSchema = z.object({
+  email: emailSchema,
+  role: z.enum(['USER', 'ADMIN', 'OWNER', 'AUDITOR']).optional(),
+  customRoleId: z.string().uuid().nullable().optional(),
+  password: z.string().min(8).max(128).optional(),
+});
+
+export const updateOrgMemberRoleSchema = z.object({
+  role: z.enum(['USER', 'ADMIN', 'OWNER', 'AUDITOR']),
+  customRoleId: z.string().uuid().nullable().optional(),
+});
+
+export const createCustomRoleSchema = z.object({
+  name: z.string().trim().min(2, 'Role name must be at least 2 characters').max(64),
+  description: z.string().trim().max(240).optional(),
+  baseRole: z.enum(['USER', 'AUDITOR', 'ADMIN']).default('USER'),
+  color: z.string().trim().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+  permissions: z.array(z.string().trim().min(1)).min(1, 'Select at least one permission'),
+});
+
+export const updateCustomRoleSchema = z.object({
+  name: z.string().trim().min(2, 'Role name must be at least 2 characters').max(64).optional(),
+  description: z.string().trim().max(240).nullable().optional(),
+  baseRole: z.enum(['USER', 'AUDITOR', 'ADMIN']).optional(),
+  color: z.string().trim().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+  permissions: z.array(z.string().trim().min(1)).min(1).optional(),
+});
+
+const orgIconSchema = z.string().trim().min(1).max(16);
+const orgImageUrlSchema = z
+  .string()
+  .trim()
+  .max(350000, 'Organization image must be under 350 KB')
+  .refine(
+    val => val === '' || /^https?:\/\/.+/i.test(val) || /^data:image\/(png|jpeg|jpg|webp|svg\+xml);base64,[A-Za-z0-9+/=]+$/.test(val),
+    'imageUrl must be an http(s) URL or PNG/JPEG/WEBP/SVG base64 data URI',
+  );
+
+export const createOrganizationSchema = z.object({
+  name: z.string().trim().min(2, 'name must be at least 2 characters').max(80),
+  description: z.string().trim().max(300).optional(),
+  icon: orgIconSchema.optional(),
+  imageUrl: orgImageUrlSchema.optional(),
+  defaultProjectName: z.string().trim().min(2).max(80).optional(),
+});
+
+export const updateOrganizationSchema = z.object({
+  name: z.string().trim().min(2, 'name must be at least 2 characters').max(80).optional(),
+  description: z.string().trim().max(300).nullable().optional(),
+  icon: orgIconSchema.optional(),
+  imageUrl: orgImageUrlSchema.nullable().optional(),
+});
+
+export const projectMetadataSchema = z.object({
+  ownerTeam: z.string().trim().max(80).optional(),
+  stack: z.string().trim().max(120).optional(),
+  region: z.string().trim().max(64).optional(),
+  repoUrl: z.string().trim().max(240).optional(),
+  criticality: z.enum(['LOW', 'MEDIUM', 'HIGH', 'CRITICAL']).optional(),
+});
+
+export const createProjectSchema = z.object({
+  name: z.string().trim().min(2, 'name must be at least 2 characters').max(80),
+  description: z.string().trim().max(300).optional(),
+  environmentDefaults: z.array(environmentSchema).min(1).max(12).optional(),
+  metadata: projectMetadataSchema.optional(),
+});
+
+export const updateProjectSchema = z.object({
+  name: z.string().trim().min(2, 'name must be at least 2 characters').max(80).optional(),
+  description: z.string().trim().max(300).nullable().optional(),
+  environmentDefaults: z.array(environmentSchema).min(1).max(12).optional(),
+  metadata: projectMetadataSchema.optional(),
+});
+
+export const resetMemberPasswordSchema = z.object({
+  password: z.string().min(8, 'Temporary password must be at least 8 characters').max(128),
+});
+
+export const projectMemberSchema = z.object({
+  email: emailSchema,
+  role: z.enum(['ADMIN', 'EDITOR', 'VIEWER']).default('VIEWER'),
+});
+
+export const updateProjectMemberRoleSchema = z.object({
+  role: z.enum(['ADMIN', 'EDITOR', 'VIEWER']),
+});
+
+export const createShareSchema = z.object({
+  email: emailSchema,
+  permission: z.enum(['READ', 'WRITE']).default('READ'),
+  expiresAt: z
+    .string()
+    .datetime({ message: 'expiresAt must be a valid ISO datetime' })
+    .refine(v => new Date(v).getTime() > Date.now(), 'expiresAt must be in the future'),
+  note: z.string().trim().max(300).optional(),
+});
+
+export const createFolderShareSchema = z.object({
+  environment: environmentSchema,
+  folderPath: folderPathSchema.refine(v => v.length > 0, 'folderPath is required'),
+  email: emailSchema,
+  permission: z.enum(['READ', 'WRITE']).default('READ'),
+  expiresAt: z
+    .string()
+    .datetime({ message: 'expiresAt must be a valid ISO datetime' })
+    .refine(v => new Date(v).getTime() > Date.now(), 'expiresAt must be in the future'),
+  note: z.string().trim().max(300).optional(),
+});
+
+export const createExternalLinkSchema = z.object({
+  expiresAt: z
+    .string()
+    .datetime({ message: 'expiresAt must be a valid ISO datetime' })
+    .refine(v => new Date(v).getTime() > Date.now(), 'expiresAt must be in the future'),
+  maxViews: z.number().int().min(1).max(25).default(1),
+  pin: z.string().trim().min(4).max(32).optional(),
+  note: z.string().trim().max(300).optional(),
+});
+
+export const revealExternalLinkSchema = z.object({
+  pin: z.string().trim().max(32).optional(),
+});
+
+export const changePasswordSchema = z.object({
+  currentPassword: z.string().min(1, 'currentPassword is required'),
+  newPassword: z.string().min(8, 'newPassword must be at least 8 characters').max(128),
+});
+
+export const createAccessRequestSchema = z.object({
+  requestedRole: z.enum(['VIEWER', 'EDITOR', 'ADMIN']).default('EDITOR'),
+  durationHours: z.number().int().min(1).max(168).default(4),
+  reason: z.string().trim().min(4, 'Provide a brief reason').max(400),
+});
+
+export const reviewAccessRequestSchema = z.object({
+  decision: z.enum(['APPROVED', 'DENIED']),
+});
+
+export const createWebhookSchema = z.object({
+  name: z.string().trim().min(2).max(80),
+  url: z.string().trim().url('url must be a valid URL'),
+  events: z.array(z.string().trim().min(1)).min(1).max(20),
+});
+
+export const tenantSettingsSchema = z
+  .object({
+    defaultRegion: z.string().trim().min(2).max(50).optional(),
+    mfaRequired: z.boolean().optional(),
+    sessionTimeoutMinutes: z.number().int().min(5).max(1440).optional(),
+    allowMachineIdentities: z.boolean().optional(),
+    auditRetentionDays: z.number().int().min(1).max(3650).optional(),
+    secretGuardrails: z
+      .object({
+        requireOwnerMetadata: z.boolean().optional(),
+        requireRotationDaysMetadata: z.boolean().optional(),
+        requireClassificationMetadata: z.boolean().optional(),
+        enforceProdCreateConfirmation: z.boolean().optional(),
+        enforceProdRotateConfirmation: z.boolean().optional(),
+        enforceProdDeleteTypedConfirmation: z.boolean().optional(),
+      })
+      .optional(),
+  })
+  .strict();

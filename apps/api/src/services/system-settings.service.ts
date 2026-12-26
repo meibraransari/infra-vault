@@ -1,0 +1,487 @@
+/**
+ * System Settings Service — PostgreSQL (`system_setting`) backed runtime settings
+ * with in-memory hot reload (zero container restart required).
+ */
+
+import nodemailer from 'nodemailer';
+import prisma from '../lib/prisma';
+import { config } from '../config/env';
+import { encryptionService } from './encryption';
+import { logger, setDynamicLogLevel } from '../utils/logger';
+import { safeLogAuditEvent } from './audit.service';
+
+export type SettingValueType = 'string' | 'number' | 'boolean' | 'secret' | 'select';
+export type SettingCategory = 'general' | 'swagger' | 'smtp' | 'security';
+
+export interface SystemSettingDefinition {
+  key: string;
+  category: SettingCategory;
+  label: string;
+  description: string;
+  valueType: SettingValueType;
+  isSecret?: boolean;
+  options?: string[];
+  sortOrder: number;
+  defaultValue: () => string;
+}
+
+export const MASKED_SECRET_VALUE = '__MASKED__';
+const ENC_PREFIX = 'enc:';
+
+export const SYSTEM_SETTING_DEFINITIONS: SystemSettingDefinition[] = [
+  // ─── General & Hub Configuration ────────────────────────────────────────
+  {
+    key: 'APP_NAME',
+    category: 'general',
+    label: 'Platform Display Name',
+    description: 'Human-readable platform name displayed in headers, emails, and health payloads.',
+    valueType: 'string',
+    sortOrder: 10,
+    defaultValue: () => process.env.APP_NAME || config.APP_NAME || 'Infra Vault',
+  },
+  {
+    key: 'APP_BASE_URL',
+    category: 'general',
+    label: 'API / Hub Base URL',
+    description: 'Public URL of the Infra Vault API service used for links and OpenAPI server listings.',
+    valueType: 'string',
+    sortOrder: 20,
+    defaultValue: () => process.env.API_URL || 'http://localhost:3000',
+  },
+  {
+    key: 'CORS_ORIGINS',
+    category: 'general',
+    label: 'Allowed CORS Origins',
+    description: 'Comma-separated browser origins permitted to call the API (applied immediately in RAM).',
+    valueType: 'string',
+    sortOrder: 30,
+    defaultValue: () => process.env.CORS_ORIGINS || 'http://localhost:3000,http://localhost:3001',
+  },
+  {
+    key: 'ENABLE_CONSOLE_LOG',
+    category: 'general',
+    label: 'Console HTTP Request Logging',
+    description: 'Log incoming HTTP method, path, status, and latency to stdout console.',
+    valueType: 'boolean',
+    sortOrder: 40,
+    defaultValue: () => 'true',
+  },
+  {
+    key: 'LOG_LEVEL',
+    category: 'general',
+    label: 'Console Log Level',
+    description: 'Stdout logger verbosity threshold applied live in memory.',
+    valueType: 'select',
+    options: ['DEBUG', 'INFO', 'WARN', 'ERROR'],
+    sortOrder: 50,
+    defaultValue: () => 'INFO',
+  },
+
+  // ─── Swagger / OpenAPI Documentation UI ─────────────────────────────────
+  {
+    key: 'ENABLE_SWAGGER',
+    category: 'swagger',
+    label: 'Swagger OpenAPI Documentation UI',
+    description: 'Enable interactive API documentation at /api-docs, /docs, and /api-docs/swagger.json (toggle off to harden production).',
+    valueType: 'boolean',
+    sortOrder: 100,
+    defaultValue: () => 'true',
+  },
+
+  // ─── Email Delivery (SMTP) ──────────────────────────────────────────────
+  {
+    key: 'SMTP_HOST',
+    category: 'smtp',
+    label: 'SMTP Server Host',
+    description: 'Hostname or IP of your SMTP relay (e.g. smtp.gmail.com, smtp.sendgrid.net, email-smtp.us-east-1.amazonaws.com).',
+    valueType: 'string',
+    sortOrder: 200,
+    defaultValue: () => '',
+  },
+  {
+    key: 'SMTP_PORT',
+    category: 'smtp',
+    label: 'SMTP Port',
+    description: 'SMTP TCP port (587 for STARTTLS, 465 for implicit TLS, 25/2525 for internal relays).',
+    valueType: 'number',
+    sortOrder: 210,
+    defaultValue: () => '587',
+  },
+  {
+    key: 'SMTP_SECURE',
+    category: 'smtp',
+    label: 'Force TLS / SMTPS (Port 465)',
+    description: 'Use implicit TLS on connect. Recommended OFF for STARTTLS on port 587 and ON for port 465.',
+    valueType: 'boolean',
+    sortOrder: 220,
+    defaultValue: () => 'false',
+  },
+  {
+    key: 'SMTP_USER',
+    category: 'smtp',
+    label: 'SMTP Username',
+    description: 'Authentication username for the SMTP server.',
+    valueType: 'string',
+    sortOrder: 230,
+    defaultValue: () => '',
+  },
+  {
+    key: 'SMTP_PASS',
+    category: 'smtp',
+    label: 'SMTP Password / App Token',
+    description: 'Encrypted at rest with AES-256-GCM inside system_setting.',
+    valueType: 'secret',
+    isSecret: true,
+    sortOrder: 240,
+    defaultValue: () => '',
+  },
+  {
+    key: 'SMTP_FROM',
+    category: 'smtp',
+    label: 'Sender From Address',
+    description: 'From header used when dispatching login OTP codes and alerts.',
+    valueType: 'string',
+    sortOrder: 250,
+    defaultValue: () => 'noreply@infravault.local',
+  },
+  {
+    key: 'OTP_CONSOLE_FALLBACK',
+    category: 'smtp',
+    label: 'OTP Console Log Fallback',
+    description: 'Print generated login OTP codes in container logs when SMTP Host is blank.',
+    valueType: 'boolean',
+    sortOrder: 260,
+    defaultValue: () => 'true',
+  },
+
+  // ─── Security, Auth & Retention ─────────────────────────────────────────
+  {
+    key: 'ALLOW_PASSWORD_LOGIN',
+    category: 'security',
+    label: 'Allow Password Authentication',
+    description: 'Permit email + password sign-in alongside OTP and backup recovery codes.',
+    valueType: 'boolean',
+    sortOrder: 300,
+    defaultValue: () => 'true',
+  },
+  {
+    key: 'OTP_EXPIRY_MINUTES',
+    category: 'security',
+    label: 'OTP Code Lifetime (Minutes)',
+    description: 'Validity window before a generated email OTP expires.',
+    valueType: 'number',
+    sortOrder: 310,
+    defaultValue: () => '5',
+  },
+  {
+    key: 'CLIPBOARD_CLEAR_SECONDS',
+    category: 'security',
+    label: 'Clipboard Auto-Clear (Seconds)',
+    description: 'Seconds before copied secrets are wiped from the browser clipboard (0 disables auto-clear).',
+    valueType: 'number',
+    sortOrder: 320,
+    defaultValue: () => '30',
+  },
+  {
+    key: 'AUDIT_RETENTION_DAYS',
+    category: 'security',
+    label: 'Audit Retention Policy (Days)',
+    description: 'Target retention window for immutable HMAC-chained audit logs.',
+    valueType: 'number',
+    sortOrder: 330,
+    defaultValue: () => '365',
+  },
+  {
+    key: 'MAX_EXTERNAL_SHARE_HOURS',
+    category: 'security',
+    label: 'Max External Share TTL (Hours)',
+    description: 'Upper lifetime limit allowed when generating burn-after-reading links.',
+    valueType: 'number',
+    sortOrder: 340,
+    defaultValue: () => '168',
+  },
+];
+
+const DEFINITION_MAP = new Map(SYSTEM_SETTING_DEFINITIONS.map(d => [d.key, d]));
+
+function encryptStoredSecret(plain: string): string {
+  if (!plain) return '';
+  const enc = encryptionService.encrypt(plain);
+  return ENC_PREFIX + JSON.stringify(enc);
+}
+
+function decryptStoredValue(raw: string, isSecret: boolean): string {
+  if (!raw) return '';
+  if (!isSecret || !raw.startsWith(ENC_PREFIX)) return raw;
+  try {
+    const parsed = JSON.parse(raw.slice(ENC_PREFIX.length));
+    const res = encryptionService.decrypt(
+      parsed.encryptedData,
+      parsed.encryptedDek,
+      parsed.iv,
+      parsed.authTag,
+      parsed.dekIv,
+      parsed.dekAuthTag,
+    );
+    return res.keyValid ? res.decryptedData : '';
+  } catch {
+    return '';
+  }
+}
+
+class SystemSettingsService {
+  private cache = new Map<string, string>();
+  private initialized = false;
+
+  constructor() {
+    // Seed RAM defaults immediately so synchronous reads work even before init() resolves
+    for (const def of SYSTEM_SETTING_DEFINITIONS) {
+      this.cache.set(def.key, def.defaultValue());
+    }
+  }
+
+  async init(): Promise<void> {
+    try {
+      const existingRows = await prisma.systemSetting.findMany({
+        select: { key: true },
+      });
+      const existingKeys = new Set(existingRows.map(r => r.key));
+
+      const missing = SYSTEM_SETTING_DEFINITIONS.filter(d => !existingKeys.has(d.key));
+      if (missing.length > 0) {
+        await prisma.systemSetting.createMany({
+          data: missing.map(def => {
+            const defaultPlain = def.defaultValue();
+            return {
+              key: def.key,
+              category: def.category,
+              label: def.label,
+              description: def.description,
+              value: def.isSecret ? encryptStoredSecret(defaultPlain) : defaultPlain,
+              valueType: def.valueType,
+              isSecret: Boolean(def.isSecret),
+              options: def.options || [],
+              sortOrder: def.sortOrder,
+            };
+          }),
+          skipDuplicates: true,
+        });
+      }
+
+      await this.reloadFromDb();
+      this.initialized = true;
+      logger.info('[SystemSettings] Loaded settings from system_setting table', {
+        count: this.cache.size,
+        swaggerEnabled: this.getBoolean('ENABLE_SWAGGER', true),
+      });
+    } catch (err) {
+      logger.warn('[SystemSettings] Using env defaults (database unavailable during boot)', {
+        error: err instanceof Error ? err.message : 'unknown',
+      });
+    }
+  }
+
+  async reloadFromDb(): Promise<void> {
+    const rows = await prisma.systemSetting.findMany();
+    for (const row of rows) {
+      const def = DEFINITION_MAP.get(row.key);
+      const isSecret = row.isSecret || Boolean(def?.isSecret);
+      const plain = decryptStoredValue(row.value, isSecret);
+      this.cache.set(row.key, plain);
+    }
+    setDynamicLogLevel(this.get('LOG_LEVEL', 'INFO'));
+  }
+
+  get(key: string, fallback = ''): string {
+    const val = this.cache.get(key);
+    return val !== undefined ? val : fallback;
+  }
+
+  getBoolean(key: string, fallback = false): boolean {
+    const val = this.cache.get(key);
+    if (val === undefined || val === '') return fallback;
+    return val.toLowerCase() === 'true' || val === '1';
+  }
+
+  getNumber(key: string, fallback = 0): number {
+    const val = Number(this.cache.get(key));
+    return Number.isFinite(val) ? val : fallback;
+  }
+
+  isInitialized(): boolean {
+    return this.initialized;
+  }
+
+  async listForAdmin() {
+    if (!this.initialized) {
+      await this.init();
+    }
+    const rows = await prisma.systemSetting.findMany({
+      orderBy: [{ sortOrder: 'asc' }, { key: 'asc' }],
+    });
+
+    return rows.map(row => {
+      const plain = decryptStoredValue(row.value, row.isSecret);
+      return {
+        key: row.key,
+        category: row.category,
+        label: row.label,
+        description: row.description,
+        valueType: row.valueType,
+        isSecret: row.isSecret,
+        options: row.options,
+        sortOrder: row.sortOrder,
+        hasValue: plain.length > 0,
+        value: row.isSecret ? (plain.length > 0 ? MASKED_SECRET_VALUE : '') : plain,
+        updatedBy: row.updatedBy,
+        updatedAt: row.updatedAt,
+      };
+    });
+  }
+
+  async revealSecret(key: string, actorId: string, tenantId?: string): Promise<string | null> {
+    const def = DEFINITION_MAP.get(key);
+    if (!def || !def.isSecret) return null;
+
+    if (!this.initialized) {
+      await this.init();
+    }
+    const row = await prisma.systemSetting.findUnique({ where: { key } });
+    const plain = row ? decryptStoredValue(row.value, true) : this.get(key, '');
+
+    await safeLogAuditEvent({
+      tenantId: tenantId || null,
+      actorId,
+      actorType: 'USER',
+      action: 'SYSTEM_SETTING_REVEAL',
+      resourceType: 'SYSTEM_SETTING',
+      resourceId: key,
+      metadata: { key },
+    });
+
+    return plain;
+  }
+
+  async updateSettings(
+    updates: Record<string, unknown>,
+    actorId: string,
+    tenantId?: string,
+  ): Promise<{ updatedKeys: string[] }> {
+    if (!this.initialized) {
+      await this.init();
+    }
+
+    const updatedKeys: string[] = [];
+
+    for (const [key, rawVal] of Object.entries(updates)) {
+      const def = DEFINITION_MAP.get(key);
+      if (!def) continue;
+
+      let strVal = typeof rawVal === 'boolean' ? String(rawVal) : String(rawVal ?? '').trim();
+
+      if (def.valueType === 'boolean') {
+        strVal = rawVal === true || strVal.toLowerCase() === 'true' || strVal === '1' ? 'true' : 'false';
+      } else if (def.valueType === 'number') {
+        const parsed = Number(strVal);
+        if (!Number.isFinite(parsed) || parsed < 0) {
+          throw new Error(`Invalid numeric value for ${key}`);
+        }
+        strVal = String(Math.floor(parsed));
+      } else if (def.valueType === 'select' && def.options && def.options.length > 0) {
+        if (!def.options.includes(strVal)) {
+          throw new Error(`Invalid option for ${key}: expected one of ${def.options.join(', ')}`);
+        }
+      }
+
+      if (def.isSecret && strVal === MASKED_SECRET_VALUE) {
+        continue;
+      }
+
+      const dbValue = def.isSecret ? encryptStoredSecret(strVal) : strVal;
+
+      await prisma.systemSetting.upsert({
+        where: { key },
+        update: {
+          value: dbValue,
+          updatedBy: actorId,
+        },
+        create: {
+          key: def.key,
+          category: def.category,
+          label: def.label,
+          description: def.description,
+          value: dbValue,
+          valueType: def.valueType,
+          isSecret: Boolean(def.isSecret),
+          options: def.options || [],
+          sortOrder: def.sortOrder,
+          updatedBy: actorId,
+        },
+      });
+
+      this.cache.set(key, strVal);
+      updatedKeys.push(key);
+    }
+
+    setDynamicLogLevel(this.get('LOG_LEVEL', 'INFO'));
+
+    if (updatedKeys.length > 0) {
+      await safeLogAuditEvent({
+        tenantId: tenantId || null,
+        actorId,
+        actorType: 'USER',
+        action: 'SYSTEM_SETTINGS_UPDATE',
+        resourceType: 'SYSTEM_SETTING',
+        resourceId: 'global',
+        metadata: { updatedKeys },
+      });
+    }
+
+    return { updatedKeys };
+  }
+
+  getPublicConfig() {
+    return {
+      appName: this.get('APP_NAME', 'Infra Vault'),
+      appBaseUrl: this.get('APP_BASE_URL', ''),
+      enableSwagger: this.getBoolean('ENABLE_SWAGGER', true),
+      allowPasswordLogin: this.getBoolean('ALLOW_PASSWORD_LOGIN', true),
+      clipboardClearSeconds: this.getNumber('CLIPBOARD_CLEAR_SECONDS', 30),
+    };
+  }
+
+  async testSmtp(recipientEmail?: string): Promise<{ ok: boolean; message: string }> {
+    const host = this.get('SMTP_HOST', '').trim();
+    if (!host) {
+      return { ok: false, message: 'SMTP_HOST is not configured.' };
+    }
+    const port = this.getNumber('SMTP_PORT', 587);
+    const secure = this.getBoolean('SMTP_SECURE', port === 465);
+    const user = this.get('SMTP_USER', '').trim();
+    const pass = this.get('SMTP_PASS', '');
+    const from = this.get('SMTP_FROM', 'noreply@infravault.local').trim();
+
+    const transporter = nodemailer.createTransport({
+      host,
+      port,
+      secure,
+      ...(user && pass ? { auth: { user, pass } } : {}),
+    });
+
+    await transporter.verify();
+
+    if (recipientEmail) {
+      await transporter.sendMail({
+        from,
+        to: recipientEmail,
+        subject: `${this.get('APP_NAME', 'Infra Vault')} SMTP Test`,
+        text: 'Your Infra Vault SMTP configuration is verified and working.',
+      });
+      return { ok: true, message: `SMTP verified and test email sent to ${recipientEmail}.` };
+    }
+
+    return { ok: true, message: `SMTP connection verified against ${host}:${port}.` };
+  }
+}
+
+export const systemSettingsService = new SystemSettingsService();

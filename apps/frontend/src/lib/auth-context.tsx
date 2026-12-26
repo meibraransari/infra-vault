@@ -1,0 +1,361 @@
+'use client';
+
+import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import * as api from '@/lib/api';
+
+interface User {
+  id: string;
+  email: string;
+  role: string;
+  customRoleId?: string | null;
+  customRoleName?: string | null;
+  permissions?: string[];
+  tenantId: string;
+  mustChangePassword?: boolean;
+}
+
+interface AuthState {
+  user: User | null;
+  organizations: api.OrganizationSummary[];
+  activeProjectId: string | null;
+  accessToken: string | null;
+  refreshToken: string | null;
+  isLoading: boolean;
+  isAuthenticated: boolean;
+}
+
+interface AuthContextValue extends AuthState {
+  activeOrganization: api.OrganizationSummary | null;
+  activeProject: api.ProjectSummary | null;
+  projects: api.ProjectSummary[];
+  login: (email: string, credentials: { password?: string; otp?: string }) => Promise<{
+    success: boolean;
+    message: string;
+  }>;
+  register: (email: string, password: string, organizationName?: string) => Promise<{
+    success: boolean;
+    message: string;
+    recoveryCodes?: string[];
+  }>;
+  logout: () => void;
+  switchOrganization: (orgId: string, nextProjectId?: string | null) => Promise<void>;
+  selectProject: (projectId: string | null) => void;
+  refreshOrganizations: () => Promise<api.OrganizationSummary[]>;
+  clearMustChangePassword: () => void;
+  hasPermission: (permission: string) => boolean;
+}
+
+const AuthContext = createContext<AuthContextValue | null>(null);
+
+const AUTH_STORAGE_KEY = 'infra_vault_auth';
+const LEGACY_KEYS = ['bastion_vault_auth', 'kvx_auth'];
+
+function readAuthFromStorage(): string | null {
+  if (typeof window === 'undefined') return null;
+  const current = localStorage.getItem(AUTH_STORAGE_KEY);
+  if (current) return current;
+  for (const key of LEGACY_KEYS) {
+    localStorage.removeItem(key);
+  }
+  return null;
+}
+
+const EMPTY_AUTH_STATE: AuthState = {
+  user: null,
+  organizations: [],
+  activeProjectId: null,
+  accessToken: null,
+  refreshToken: null,
+  isLoading: false,
+  isAuthenticated: false,
+};
+
+export function AuthProvider({ children }: { children: React.ReactNode }) {
+  const [state, setState] = useState<AuthState>({
+    ...EMPTY_AUTH_STATE,
+    isLoading: true,
+  });
+
+  const logout = useCallback(() => {
+    setState({ ...EMPTY_AUTH_STATE });
+    if (typeof window !== 'undefined') {
+      localStorage.removeItem(AUTH_STORAGE_KEY);
+    }
+  }, []);
+
+  // Validate stored localStorage session against PostgreSQL on hydration
+  // so a reset database, deleted account, or revoked membership immediately logs out.
+  useEffect(() => {
+    let cancelled = false;
+
+    async function hydrateAndVerify() {
+      const stored = readAuthFromStorage();
+      if (!stored) {
+        if (!cancelled) setState({ ...EMPTY_AUTH_STATE });
+        return;
+      }
+
+      let parsed: {
+        user?: User | null;
+        organizations?: api.OrganizationSummary[];
+        activeProjectId?: string | null;
+        accessToken?: string | null;
+        refreshToken?: string | null;
+      };
+      try {
+        parsed = JSON.parse(stored);
+      } catch {
+        localStorage.removeItem(AUTH_STORAGE_KEY);
+        if (!cancelled) setState({ ...EMPTY_AUTH_STATE });
+        return;
+      }
+
+      if (!parsed.accessToken) {
+        localStorage.removeItem(AUTH_STORAGE_KEY);
+        if (!cancelled) setState({ ...EMPTY_AUTH_STATE });
+        return;
+      }
+
+      try {
+        const [setup, me] = await Promise.all([
+          api.getSetupStatus(),
+          api.getMe(parsed.accessToken),
+        ]);
+
+        if (!setup.initialized || !me?.id) {
+          localStorage.removeItem(AUTH_STORAGE_KEY);
+          if (!cancelled) setState({ ...EMPTY_AUTH_STATE });
+          return;
+        }
+
+        const liveOrgs = me.organizations || parsed.organizations || [];
+        const liveOrg = liveOrgs.find(o => o.id === me.tenantId) || liveOrgs[0];
+        const validProjectId =
+          parsed.activeProjectId && liveOrg?.projects?.some(p => p.id === parsed.activeProjectId)
+            ? parsed.activeProjectId
+            : null;
+
+        if (!cancelled) {
+          setState({
+            user: {
+              id: me.id,
+              email: me.email,
+              role: me.role,
+              customRoleId: me.customRoleId ?? null,
+              customRoleName: me.customRoleName ?? null,
+              permissions: me.permissions ?? [],
+              tenantId: me.tenantId,
+              mustChangePassword: me.mustChangePassword,
+            },
+            organizations: liveOrgs,
+            activeProjectId: validProjectId,
+            accessToken: parsed.accessToken,
+            refreshToken: parsed.refreshToken || null,
+            isLoading: false,
+            isAuthenticated: true,
+          });
+        }
+      } catch {
+        // Attempt token refresh only if DB user still exists; otherwise clear stale session
+        if (parsed.refreshToken) {
+          try {
+            const refreshed = await api.refreshToken(parsed.refreshToken);
+            if (refreshed.success && refreshed.accessToken) {
+              const me = await api.getMe(refreshed.accessToken);
+              const liveOrgs = me.organizations || [];
+              if (!cancelled) {
+                setState({
+                  user: {
+                    id: me.id,
+                    email: me.email,
+                    role: me.role,
+                    customRoleId: me.customRoleId ?? null,
+                    customRoleName: me.customRoleName ?? null,
+                    permissions: me.permissions ?? [],
+                    tenantId: me.tenantId,
+                    mustChangePassword: me.mustChangePassword,
+                  },
+                  organizations: liveOrgs,
+                  activeProjectId: null,
+                  accessToken: refreshed.accessToken,
+                  refreshToken: refreshed.refreshToken || parsed.refreshToken,
+                  isLoading: false,
+                  isAuthenticated: true,
+                });
+                return;
+              }
+            }
+          } catch {
+            // Fall through to clean logout
+          }
+        }
+        localStorage.removeItem(AUTH_STORAGE_KEY);
+        if (!cancelled) setState({ ...EMPTY_AUTH_STATE });
+      }
+    }
+
+    void hydrateAndVerify();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Automatically log out immediately when any API request returns 401
+  useEffect(() => {
+    const onUnauthorized = () => {
+      logout();
+    };
+    window.addEventListener('infravault:unauthorized', onUnauthorized);
+    return () => window.removeEventListener('infravault:unauthorized', onUnauthorized);
+  }, [logout]);
+
+  useEffect(() => {
+    if (!state.isLoading) {
+      if (state.accessToken) {
+        localStorage.setItem(
+          AUTH_STORAGE_KEY,
+          JSON.stringify({
+            user: state.user,
+            organizations: state.organizations,
+            activeProjectId: state.activeProjectId,
+            accessToken: state.accessToken,
+            refreshToken: state.refreshToken,
+          }),
+        );
+      } else {
+        localStorage.removeItem(AUTH_STORAGE_KEY);
+      }
+    }
+  }, [
+    state.user,
+    state.organizations,
+    state.activeProjectId,
+    state.accessToken,
+    state.refreshToken,
+    state.isLoading,
+  ]);
+
+  const loginFn = useCallback(
+    async (email: string, credentials: { password?: string; otp?: string }) => {
+      const result = await api.login(email, credentials);
+      if (result.success && result.accessToken && result.user) {
+        const orgs = result.tenants || [];
+        setState({
+          user: result.user,
+          organizations: orgs,
+          activeProjectId: null,
+          accessToken: result.accessToken,
+          refreshToken: result.refreshToken || null,
+          isLoading: false,
+          isAuthenticated: true,
+        });
+      }
+      return { success: result.success, message: result.message };
+    },
+    [],
+  );
+
+  const registerFn = useCallback(async (email: string, password: string, organizationName?: string) => {
+    const result = await api.register(email, password, organizationName);
+    return {
+      success: result.success,
+      message: result.message,
+      recoveryCodes: result.recoveryCodes,
+    };
+  }, []);
+
+  const refreshOrganizations = useCallback(async () => {
+    if (!state.accessToken) return [];
+    const res = await api.listOrganizations(state.accessToken);
+    const orgs = res.data || [];
+    setState(prev => ({
+      ...prev,
+      organizations: orgs,
+    }));
+    return orgs;
+  }, [state.accessToken]);
+
+  const switchOrganization = useCallback(
+    async (orgId: string, nextProjectId: string | null = null) => {
+      if (!state.accessToken) return;
+      const result = await api.switchTenant(state.accessToken, orgId);
+      if (result.success && result.accessToken) {
+        const orgsRes = await api.listOrganizations(result.accessToken);
+        const orgs = orgsRes.data || [];
+        const targetOrg = orgs.find(o => o.id === orgId) || result.organization;
+        setState(prev => ({
+          ...prev,
+          accessToken: result.accessToken!,
+          refreshToken: result.refreshToken || prev.refreshToken,
+          organizations: orgs.length > 0 ? orgs : prev.organizations,
+          activeProjectId: nextProjectId,
+          user: prev.user
+            ? {
+                ...prev.user,
+                tenantId: orgId,
+                role: targetOrg?.role?.toLowerCase() || prev.user.role,
+                customRoleId: targetOrg?.customRoleId ?? null,
+                customRoleName: targetOrg?.customRoleName ?? null,
+                permissions: targetOrg?.permissions ?? prev.user.permissions,
+              }
+            : null,
+        }));
+      }
+    },
+    [state.accessToken],
+  );
+
+  const selectProject = useCallback((projectId: string | null) => {
+    setState(prev => ({
+      ...prev,
+      activeProjectId: projectId,
+    }));
+  }, []);
+
+  const clearMustChangePassword = useCallback(() => {
+    setState(prev => ({
+      ...prev,
+      user: prev.user ? { ...prev.user, mustChangePassword: false } : null,
+    }));
+  }, []);
+
+  const activeOrganization =
+    state.organizations.find(o => o.id === state.user?.tenantId) || state.organizations[0] || null;
+  const projects = activeOrganization?.projects || [];
+  const activeProject = projects.find(p => p.id === state.activeProjectId) || null;
+
+  const hasPermission = useCallback(
+    (perm: string) => {
+      if (state.user?.role === 'owner' || state.user?.role === 'admin') return true;
+      return Boolean(state.user?.permissions?.includes(perm));
+    },
+    [state.user],
+  );
+
+  return (
+    <AuthContext.Provider
+      value={{
+        ...state,
+        activeOrganization,
+        activeProject,
+        projects,
+        login: loginFn,
+        register: registerFn,
+        logout,
+        switchOrganization,
+        selectProject,
+        refreshOrganizations,
+        clearMustChangePassword,
+        hasPermission,
+      }}
+    >
+      {children}
+    </AuthContext.Provider>
+  );
+}
+
+export function useAuth() {
+  const ctx = useContext(AuthContext);
+  if (!ctx) throw new Error('useAuth must be used within AuthProvider');
+  return ctx;
+}

@@ -1,0 +1,1059 @@
+/**
+ * Auth Service — Multi-Organization Authentication & Workspace Provisioning
+ *
+ * Security Rules:
+ * 1. Passwords hashed with bcrypt (12 rounds)
+ * 2. JWTs include tenantId (Organization) + role from UserTenant for downstream RLS
+ * 3. Refresh tokens are signed JWTs
+ * 4. Supports Password login as well as OTP + Backup Recovery Codes
+ * 5. All authentication events are recorded in the HMAC-chained AuditLog
+ */
+
+import jwt from 'jsonwebtoken';
+import bcrypt from 'bcryptjs';
+import nodemailer from 'nodemailer';
+import { randomInt, randomBytes } from 'crypto';
+import prisma from '../lib/prisma';
+import { config } from '../config/env';
+import { BUILTIN_ROLE_PERMISSIONS } from '../config/permissions';
+import { logger } from '../utils/logger';
+import { safeLogAuditEvent } from './audit.service';
+import { systemSettingsService } from './system-settings.service';
+
+// ─── Types ───────────────────────────────────────────────────────────────────
+
+export interface UserCredentials {
+  email: string;
+  password: string;
+}
+
+export interface JWTPayload {
+  sub: string;
+  email: string;
+  role: string;
+  tenantId: string;
+  permissions: string[];
+  exp?: number;
+  iat?: number;
+}
+
+export interface AuthResponse {
+  accessToken: string;
+  refreshToken: string;
+  expiresIn: number;
+}
+
+export interface OTPService {
+  sendOTP(email: string): Promise<{ success: boolean; message: string; expiresAt?: Date }>;
+  verifyOTP(email: string, otp: string): Promise<boolean>;
+}
+
+// ─── Email Service (SMTP via nodemailer when configured, else console fallback) ──
+
+export class EmailService {
+  async send(data: { to: string; subject: string; text: string; html: string }) {
+    const smtpHost = systemSettingsService.get('SMTP_HOST', '').trim();
+    if (smtpHost) {
+      const port = systemSettingsService.getNumber('SMTP_PORT', 587);
+      const secure = systemSettingsService.getBoolean('SMTP_SECURE', port === 465);
+      const user = systemSettingsService.get('SMTP_USER', '').trim();
+      const pass = systemSettingsService.get('SMTP_PASS', '');
+      const from = systemSettingsService.get('SMTP_FROM', 'noreply@infravault.local').trim();
+
+      const transporter = nodemailer.createTransport({
+        host: smtpHost,
+        port,
+        secure,
+        ...(user && pass ? { auth: { user, pass } } : {}),
+      });
+
+      await transporter.sendMail({
+        from,
+        to: data.to,
+        subject: data.subject,
+        text: data.text,
+        html: data.html,
+      });
+      logger.info('[EmailService] SMTP email sent', { to: data.to, host: smtpHost });
+      return;
+    }
+
+    logger.info('[EmailService] OTP email dispatched', { to: data.to });
+    const consoleFallback = systemSettingsService.getBoolean('OTP_CONSOLE_FALLBACK', true);
+    if (consoleFallback) {
+      const match = data.text.match(/OTP is: (\d{6})/);
+      const code = match ? match[1] : 'unknown';
+      // Logged under "code" when OTP_CONSOLE_FALLBACK=true in system_setting
+      logger.info('[EmailService] OTP console fallback (no SMTP configured)', { to: data.to, code });
+    }
+  }
+}
+
+// ─── Permission Matrix ──────────────────────────────────────────────────────
+
+const ROLE_PERMISSIONS: Record<string, string[]> = BUILTIN_ROLE_PERMISSIONS;
+
+function mapOrgRoleToJwtRole(orgRole: string): string {
+  const upper = orgRole.toUpperCase();
+  if (upper === 'OWNER') return 'owner';
+  if (upper === 'ADMIN') return 'admin';
+  if (upper === 'AUDITOR') return 'auditor';
+  return 'viewer';
+}
+
+function slugifyName(name: string, fallback: string): string {
+  return (
+    name
+      .toLowerCase()
+      .trim()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 48) || fallback
+  );
+}
+
+// ─── Auth Service ────────────────────────────────────────────────────────────
+
+export class AuthService {
+  private jwtSecret: string;
+  private refreshSecret: string;
+  private emailService: EmailService;
+  private otpStore: Map<string, { otp: string; expires: Date }> = new Map();
+
+  constructor() {
+    this.jwtSecret = config.JWT_SECRET;
+    this.refreshSecret = config.JWT_REFRESH_SECRET;
+    this.emailService = new EmailService();
+  }
+
+  /**
+   * Check whether initial admin registration has been completed.
+   */
+  async isInitialized(): Promise<boolean> {
+    const count = await prisma.user.count();
+    return count > 0;
+  }
+
+  /**
+   * Register the initial operator account (only allowed when no users exist yet).
+   * Additional users are provisioned by an organization admin via Access & Roles.
+   */
+  async register(user: {
+    email: string;
+    password: string;
+    tenantName?: string;
+    organizationName?: string;
+  }): Promise<{
+    success: boolean;
+    alreadyInitialized?: boolean;
+    message: string;
+    userId: string;
+    tenantId?: string;
+    projectId?: string;
+    recoveryCodes?: string[];
+  }> {
+    const existingCount = await prisma.user.count();
+    if (existingCount > 0) {
+      return {
+        success: false,
+        alreadyInitialized: true,
+        message: 'Initial registration is already complete. Contact an administrator to provision your account.',
+        userId: '',
+      };
+    }
+
+    const email = user.email.toLowerCase().trim();
+
+    const existing = await prisma.user.findUnique({ where: { email } });
+    if (existing) {
+      return {
+        success: false,
+        message: 'A user with this email already exists',
+        userId: '',
+      };
+    }
+
+    const hashedPassword = await bcrypt.hash(user.password, 12);
+
+    const rawRecoveryCodes = Array.from({ length: 8 }, () =>
+      randomBytes(4).toString('hex').toUpperCase(),
+    );
+    const hashedRecoveryCodes = await Promise.all(
+      rawRecoveryCodes.map(code => bcrypt.hash(code, 10)),
+    );
+
+    const orgLabel = (user.organizationName || user.tenantName || '').trim() || 'Infra Vault';
+    const orgSlugBase = slugifyName(orgLabel, 'infra-vault');
+    const uniqueSlug = `${orgSlugBase}-${Date.now().toString(36)}`;
+
+    const tenant = await prisma.tenant.create({
+      data: {
+        name: orgLabel,
+        slug: uniqueSlug,
+        settings: { defaultRegion: 'us-east-1' },
+      },
+    });
+
+    const newUser = await prisma.user.create({
+      data: {
+        email,
+        password: hashedPassword,
+        recoveryCodes: hashedRecoveryCodes,
+      },
+    });
+
+    await prisma.userTenant.create({
+      data: {
+        userId: newUser.id,
+        tenantId: tenant.id,
+        role: 'OWNER',
+      },
+    });
+
+    const defaultProject = await prisma.project.create({
+      data: {
+        name: 'Core Infrastructure',
+        slug: 'core-infrastructure',
+        description: 'Default infrastructure project',
+        environmentDefaults: ['dev', 'preview', 'prod'],
+        tenantId: tenant.id,
+      },
+    });
+
+    await prisma.projectMember.create({
+      data: {
+        userId: newUser.id,
+        projectId: defaultProject.id,
+        role: 'ADMIN',
+      },
+    });
+
+    await safeLogAuditEvent({
+      tenantId: tenant.id,
+      projectId: defaultProject.id,
+      actorId: newUser.id,
+      actorType: 'USER',
+      action: 'REGISTER',
+      resourceType: 'USER',
+      resourceId: newUser.id,
+      metadata: { email, organizationName: tenant.name },
+    });
+
+    logger.audit('User registered', { userId: newUser.id, tenantId: tenant.id });
+
+    return {
+      success: true,
+      message: 'User registered successfully. Save your recovery codes — they will NOT be shown again.',
+      userId: newUser.id,
+      tenantId: tenant.id,
+      projectId: defaultProject.id,
+      recoveryCodes: rawRecoveryCodes,
+    };
+  }
+
+  /**
+   * Fetch all organizations and accessible projects for a user.
+   */
+  async getUserOrganizations(userId: string) {
+    const memberships = await prisma.userTenant.findMany({
+      where: { userId },
+      select: {
+        role: true,
+        customRole: {
+          select: { id: true, name: true, baseRole: true, permissions: true },
+        },
+        tenant: {
+          select: {
+            id: true,
+            name: true,
+            slug: true,
+            description: true,
+            icon: true,
+            imageUrl: true,
+            createdAt: true,
+            updatedAt: true,
+            projects: {
+              select: {
+                id: true,
+                name: true,
+                slug: true,
+                description: true,
+                environmentDefaults: true,
+                metadata: true,
+                createdAt: true,
+                updatedAt: true,
+                _count: {
+                  select: {
+                    secrets: { where: { isDeleted: false } },
+                    memberships: true,
+                  },
+                },
+                memberships: {
+                  where: { userId },
+                  select: { role: true },
+                },
+              },
+              orderBy: { createdAt: 'asc' },
+            },
+          },
+        },
+      },
+      orderBy: { createdAt: 'asc' },
+    });
+
+    return memberships.map(m => {
+      const customPerms = m.customRole?.permissions || [];
+      const effectiveOrgRole = m.customRole ? m.customRole.baseRole : m.role;
+      const isOrgAdmin =
+        effectiveOrgRole === 'OWNER' ||
+        effectiveOrgRole === 'ADMIN' ||
+        effectiveOrgRole === 'AUDITOR' ||
+        customPerms.includes('access_all_projects') ||
+        customPerms.includes('manage_projects');
+      const visibleProjects = m.tenant.projects
+        .filter(p => isOrgAdmin || p.memberships.length > 0)
+        .map(p => ({
+          id: p.id,
+          name: p.name,
+          slug: p.slug,
+          description: p.description,
+          environmentDefaults: p.environmentDefaults,
+          metadata: p.metadata,
+          secretCount: p._count.secrets,
+          memberCount: p._count.memberships,
+          role:
+            effectiveOrgRole === 'OWNER' || effectiveOrgRole === 'ADMIN' || customPerms.includes('manage_projects')
+              ? 'ADMIN'
+              : p.memberships[0]?.role || 'VIEWER',
+          createdAt: p.createdAt,
+          updatedAt: p.updatedAt,
+        }));
+
+      return {
+        id: m.tenant.id,
+        name: m.tenant.name,
+        slug: m.tenant.slug,
+        description: m.tenant.description,
+        icon: m.tenant.icon,
+        imageUrl: m.tenant.imageUrl,
+        role: effectiveOrgRole,
+        customRoleId: m.customRole?.id || null,
+        customRoleName: m.customRole?.name || null,
+        permissions: m.customRole ? customPerms : (ROLE_PERMISSIONS[m.role] || ROLE_PERMISSIONS.USER),
+        createdAt: m.tenant.createdAt,
+        updatedAt: m.tenant.updatedAt,
+        projects: visibleProjects,
+      };
+    });
+  }
+
+  /**
+   * Login with Email + Password OR Email + OTP / Recovery Code.
+   */
+  async login(
+    email: string,
+    otpOrCredentials: string | { otp?: string; password?: string },
+  ): Promise<{
+    success: boolean;
+    accessToken?: string;
+    refreshToken?: string;
+    message: string;
+    user?: {
+      id: string;
+      email: string;
+      role: string;
+      customRoleId?: string | null;
+      customRoleName?: string | null;
+      permissions?: string[];
+      tenantId: string;
+      mustChangePassword?: boolean;
+    };
+    tenants?: Awaited<ReturnType<AuthService['getUserOrganizations']>>;
+  }> {
+    const emailLower = email.toLowerCase().trim();
+    const creds = typeof otpOrCredentials === 'string' ? { otp: otpOrCredentials } : otpOrCredentials;
+
+    const user = await prisma.user.findUnique({
+      where: { email: emailLower },
+      select: {
+        id: true,
+        email: true,
+        password: true,
+        mustChangePassword: true,
+        memberships: {
+          select: {
+            tenantId: true,
+            role: true,
+            tenant: { select: { id: true, name: true, slug: true } },
+          },
+          orderBy: { createdAt: 'asc' },
+        },
+      },
+    });
+
+    if (!user) {
+      return { success: false, message: 'Invalid credentials or user not found.' };
+    }
+
+    let verified = false;
+    let authMethod: 'PASSWORD' | 'OTP_OR_RECOVERY' = 'OTP_OR_RECOVERY';
+
+    if (creds.password) {
+      if (!systemSettingsService.getBoolean('ALLOW_PASSWORD_LOGIN', true)) {
+        return { success: false, message: 'Password login is disabled by System Settings. Use OTP or a recovery code.' };
+      }
+      authMethod = 'PASSWORD';
+      verified = await bcrypt.compare(creds.password, user.password);
+    } else if (creds.otp) {
+      authMethod = 'OTP_OR_RECOVERY';
+      verified = await this.verifyOTPOrRecoveryCode(emailLower, creds.otp);
+    }
+
+    if (!verified) {
+      const primaryTenantId = user.memberships[0]?.tenantId || null;
+      await safeLogAuditEvent({
+        tenantId: primaryTenantId,
+        actorId: user.id,
+        actorType: 'USER',
+        action: 'LOGIN_FAILED',
+        resourceType: 'AUTH',
+        resourceId: emailLower,
+        metadata: { method: authMethod },
+      });
+      return {
+        success: false,
+        message: authMethod === 'PASSWORD'
+          ? 'Invalid email or password.'
+          : 'Invalid or expired OTP. Request a new one or use a recovery code.',
+      };
+    }
+
+    // Ensure user has at least one organization (or allow micro-share-only users)
+    let orgs = await this.getUserOrganizations(user.id);
+    if (orgs.length === 0) {
+      // Auto-provision personal workspace for share-only/invited users if they have no org
+      const slugBase = slugifyName(emailLower.split('@')[0], 'workspace');
+      const personalOrg = await prisma.tenant.create({
+        data: {
+          name: `${emailLower.split('@')[0]} Workspace`,
+          slug: `${slugBase}-${Date.now().toString(36)}`,
+          settings: { defaultRegion: 'us-east-1' },
+        },
+      });
+      await prisma.userTenant.create({
+        data: { userId: user.id, tenantId: personalOrg.id, role: 'OWNER' },
+      });
+      orgs = await this.getUserOrganizations(user.id);
+    }
+
+    const primaryOrg = orgs[0];
+    const orgRole = primaryOrg.role;
+    const jwtRole = mapOrgRoleToJwtRole(orgRole);
+    const permissions = primaryOrg.permissions || ROLE_PERMISSIONS[orgRole] || ROLE_PERMISSIONS.USER;
+
+    const accessToken = this.generateAccessToken({
+      userId: user.id,
+      email: user.email,
+      role: jwtRole,
+      tenantId: primaryOrg.id,
+      permissions,
+    });
+
+    const refreshToken = this.generateRefreshToken(user.id, primaryOrg.id);
+
+    await safeLogAuditEvent({
+      tenantId: primaryOrg.id,
+      actorId: user.id,
+      actorType: 'USER',
+      action: 'LOGIN',
+      resourceType: 'AUTH',
+      resourceId: user.id,
+      metadata: { method: authMethod, email: user.email },
+    });
+
+    logger.audit('User logged in', { userId: user.id, tenantId: primaryOrg.id, method: authMethod });
+
+    return {
+      success: true,
+      accessToken,
+      refreshToken,
+      message: 'Login successful',
+      user: {
+        id: user.id,
+        email: user.email,
+        role: orgRole.toLowerCase(),
+        customRoleId: primaryOrg.customRoleId || null,
+        customRoleName: primaryOrg.customRoleName || null,
+        permissions,
+        tenantId: primaryOrg.id,
+        mustChangePassword: user.mustChangePassword,
+      },
+      tenants: orgs,
+    };
+  }
+
+  /**
+   * Create a new Organization for the authenticated user.
+   */
+  async createOrganization(
+    userId: string,
+    name: string,
+    defaultProjectName?: string,
+    opts?: { description?: string; icon?: string; imageUrl?: string },
+  ) {
+    const base = slugifyName(name, 'org');
+    const org = await prisma.tenant.create({
+      data: {
+        name: name.trim(),
+        slug: `${base}-${randomBytes(3).toString('hex')}`,
+        description: opts?.description?.trim() || null,
+        icon: opts?.icon?.trim() || '🏢',
+        imageUrl: opts?.imageUrl?.trim() || null,
+        settings: { defaultRegion: 'us-east-1' },
+      },
+    });
+
+    await prisma.userTenant.create({
+      data: {
+        userId,
+        tenantId: org.id,
+        role: 'OWNER',
+      },
+    });
+
+    const projName = defaultProjectName?.trim() || 'Core Infrastructure';
+    const project = await prisma.project.create({
+      data: {
+        name: projName,
+        slug: `${slugifyName(projName, 'project')}-${randomBytes(2).toString('hex')}`,
+        description: 'Default project',
+        environmentDefaults: ['dev', 'preview', 'prod'],
+        tenantId: org.id,
+      },
+    });
+
+    await prisma.projectMember.create({
+      data: {
+        userId,
+        projectId: project.id,
+        role: 'ADMIN',
+      },
+    });
+
+    await safeLogAuditEvent({
+      tenantId: org.id,
+      projectId: project.id,
+      actorId: userId,
+      actorType: 'USER',
+      action: 'ORG_CREATE',
+      resourceType: 'ORGANIZATION',
+      resourceId: org.id,
+      metadata: { name: org.name, defaultProject: project.name },
+    });
+
+    return {
+      id: org.id,
+      name: org.name,
+      slug: org.slug,
+      description: org.description,
+      icon: org.icon,
+      imageUrl: org.imageUrl,
+      role: 'OWNER',
+      projects: [
+        {
+          id: project.id,
+          name: project.name,
+          slug: project.slug,
+          description: project.description,
+          environmentDefaults: project.environmentDefaults,
+          metadata: project.metadata,
+          secretCount: 0,
+          memberCount: 1,
+          role: 'ADMIN',
+        },
+      ],
+    };
+  }
+
+  /**
+   * Switch active organization context — issue a new JWT scoped to the target organization.
+   */
+  async switchTenant(userId: string, targetTenantId: string): Promise<{
+    success: boolean;
+    accessToken?: string;
+    refreshToken?: string;
+    message: string;
+    organization?: Awaited<ReturnType<AuthService['getUserOrganizations']>>[number];
+  }> {
+    const membership = await prisma.userTenant.findUnique({
+      where: { userId_tenantId: { userId, tenantId: targetTenantId } },
+      include: {
+        user: { select: { email: true } },
+        customRole: { select: { id: true, name: true, baseRole: true, permissions: true } },
+      },
+    });
+
+    if (!membership) {
+      return { success: false, message: 'You are not a member of this organization.' };
+    }
+
+    const effectiveOrgRole = membership.customRole ? membership.customRole.baseRole : membership.role;
+    const permissions = membership.customRole
+      ? membership.customRole.permissions
+      : ROLE_PERMISSIONS[membership.role] || ROLE_PERMISSIONS.USER;
+
+    const accessToken = this.generateAccessToken({
+      userId,
+      email: membership.user.email,
+      role: mapOrgRoleToJwtRole(effectiveOrgRole),
+      tenantId: targetTenantId,
+      permissions,
+    });
+
+    const refreshToken = this.generateRefreshToken(userId, targetTenantId);
+
+    await safeLogAuditEvent({
+      tenantId: targetTenantId,
+      actorId: userId,
+      actorType: 'USER',
+      action: 'ORG_SWITCH',
+      resourceType: 'ORGANIZATION',
+      resourceId: targetTenantId,
+      metadata: { role: membership.role },
+    });
+
+    const orgs = await this.getUserOrganizations(userId);
+    const organization = orgs.find(o => o.id === targetTenantId);
+
+    logger.audit('Organization switched', { userId, tenantId: targetTenantId });
+
+    return {
+      success: true,
+      accessToken,
+      refreshToken,
+      message: 'Switched organization context successfully',
+      organization,
+    };
+  }
+
+  /**
+   * Invite or provision a user into an organization.
+   */
+  async inviteUserToTenant(
+    inviterUserId: string,
+    tenantId: string,
+    inviteeEmail: string,
+    role: string = 'USER',
+    password?: string,
+    customRoleId?: string | null,
+  ): Promise<{ success: boolean; message: string; userId?: string }> {
+    const emailLower = inviteeEmail.toLowerCase().trim();
+
+    let targetUser = await prisma.user.findUnique({ where: { email: emailLower } });
+
+    if (!targetUser) {
+      if (!password) {
+        return {
+          success: false,
+          message: `No registered user found with email ${emailLower}. Provide a temporary password to create the account or ask them to register first.`,
+        };
+      }
+      const hashedPassword = await bcrypt.hash(password, 12);
+      const rawRecoveryCodes = Array.from({ length: 8 }, () =>
+        randomBytes(4).toString('hex').toUpperCase(),
+      );
+      const hashedRecoveryCodes = await Promise.all(
+        rawRecoveryCodes.map(code => bcrypt.hash(code, 10)),
+      );
+      targetUser = await prisma.user.create({
+        data: {
+          email: emailLower,
+          password: hashedPassword,
+          mustChangePassword: true,
+          recoveryCodes: hashedRecoveryCodes,
+        },
+      });
+    }
+
+    const existingMembership = await prisma.userTenant.findUnique({
+      where: { userId_tenantId: { userId: targetUser.id, tenantId } },
+    });
+
+    if (existingMembership) {
+      return { success: false, message: 'User is already a member of this organization.' };
+    }
+
+    const validRoles = ['USER', 'ADMIN', 'OWNER', 'AUDITOR'];
+    let assignedRole = validRoles.includes(role.toUpperCase()) ? role.toUpperCase() : 'USER';
+    let resolvedCustomRoleId: string | null = null;
+    let resolvedCustomRoleName: string | null = null;
+
+    if (customRoleId) {
+      const cr = await prisma.customRole.findFirst({
+        where: { id: customRoleId, tenantId },
+        select: { id: true, name: true, baseRole: true },
+      });
+      if (!cr) {
+        return { success: false, message: 'Selected custom role was not found in this organization.' };
+      }
+      resolvedCustomRoleId = cr.id;
+      resolvedCustomRoleName = cr.name;
+      assignedRole = cr.baseRole;
+    }
+
+    await prisma.userTenant.create({
+      data: {
+        userId: targetUser.id,
+        tenantId,
+        role: assignedRole as any,
+        customRoleId: resolvedCustomRoleId,
+      },
+    });
+
+    await safeLogAuditEvent({
+      tenantId,
+      actorId: inviterUserId,
+      actorType: 'USER',
+      action: 'MEMBER_INVITE',
+      resourceType: 'ORGANIZATION_MEMBER',
+      resourceId: targetUser.id,
+      metadata: {
+        email: emailLower,
+        role: assignedRole,
+        ...(resolvedCustomRoleName ? { customRoleName: resolvedCustomRoleName } : {}),
+      },
+    });
+
+    logger.audit('User invited to organization', {
+      invitedBy: inviterUserId,
+      inviteeId: targetUser.id,
+      tenantId,
+      role: assignedRole,
+    });
+
+    return {
+      success: true,
+      message: `User ${emailLower} added to organization with role ${assignedRole}.`,
+      userId: targetUser.id,
+    };
+  }
+
+  /**
+   * Send OTP via email.
+   */
+  async sendOTP(email: string): Promise<{
+    success: boolean;
+    message: string;
+    expiresAt: Date;
+  }> {
+    const emailLower = email.toLowerCase().trim();
+
+    const user = await prisma.user.findUnique({
+      where: { email: emailLower },
+      include: { memberships: { take: 1, select: { tenantId: true } } },
+    });
+    if (!user) {
+      return {
+        success: true,
+        message: `If an account exists for ${emailLower}, an OTP has been sent.`,
+        expiresAt: new Date(Date.now() + 5 * 60 * 1000),
+      };
+    }
+
+    const otpMinutes = Math.max(1, systemSettingsService.getNumber('OTP_EXPIRY_MINUTES', 5));
+    const otp = this.generateOTP();
+    const expiresAt = new Date(Date.now() + otpMinutes * 60 * 1000);
+
+    this.pruneExpiredOtps();
+    this.otpStore.set(emailLower, { otp, expires: expiresAt });
+
+    const appName = systemSettingsService.get('APP_NAME', 'Infra Vault');
+    await this.emailService.send({
+      to: emailLower,
+      subject: `Your ${appName} login code`,
+      text: `Your ${appName} OTP is: ${otp}. Valid for ${otpMinutes} minutes.`,
+      html: `<p>Your ${appName} OTP is: <strong>${otp}</strong></p><p>Valid for ${otpMinutes} minutes.</p>`,
+    });
+
+    await safeLogAuditEvent({
+      tenantId: user.memberships[0]?.tenantId || null,
+      actorId: user.id,
+      actorType: 'USER',
+      action: 'OTP_SEND',
+      resourceType: 'AUTH',
+      resourceId: user.id,
+      metadata: { email: emailLower },
+    });
+
+    return {
+      success: true,
+      message: `If an account exists for ${emailLower}, an OTP has been sent.`,
+      expiresAt,
+    };
+  }
+
+  private generateAccessToken(ctx: {
+    userId: string;
+    email: string;
+    role: string;
+    tenantId: string;
+    permissions: string[];
+  }): string {
+    const payload: JWTPayload = {
+      sub: ctx.userId,
+      email: ctx.email,
+      role: ctx.role,
+      tenantId: ctx.tenantId,
+      permissions: ctx.permissions,
+    };
+
+    return jwt.sign(payload, this.jwtSecret, { expiresIn: '2h' });
+  }
+
+  private generateRefreshToken(userId: string, tenantId: string): string {
+    return jwt.sign(
+      { sub: userId, tenantId, type: 'refresh' },
+      this.refreshSecret,
+      { expiresIn: '7d' },
+    );
+  }
+
+  async refreshAccessToken(refreshToken: string): Promise<{
+    success: boolean;
+    accessToken?: string;
+    refreshToken?: string;
+    message?: string;
+  }> {
+    try {
+      const decoded = jwt.verify(refreshToken, this.refreshSecret) as {
+        sub: string;
+        tenantId: string;
+        type: string;
+      };
+
+      if (decoded.type !== 'refresh') {
+        return { success: false, message: 'Invalid token type' };
+      }
+
+      const membership = await prisma.userTenant.findUnique({
+        where: { userId_tenantId: { userId: decoded.sub, tenantId: decoded.tenantId } },
+        include: { user: { select: { id: true, email: true } } },
+      });
+
+      if (!membership) {
+        return { success: false, message: 'User not found or no longer a member of this organization' };
+      }
+
+      const permissions = ROLE_PERMISSIONS[membership.role] || ROLE_PERMISSIONS.USER;
+
+      const newAccessToken = this.generateAccessToken({
+        userId: membership.user.id,
+        email: membership.user.email,
+        role: mapOrgRoleToJwtRole(membership.role),
+        tenantId: decoded.tenantId,
+        permissions,
+      });
+
+      const newRefreshToken = this.generateRefreshToken(membership.user.id, decoded.tenantId);
+
+      return {
+        success: true,
+        accessToken: newAccessToken,
+        refreshToken: newRefreshToken,
+        message: 'Token refreshed successfully',
+      };
+    } catch {
+      return { success: false, message: 'Invalid or expired refresh token' };
+    }
+  }
+
+  private async verifyOTPOrRecoveryCode(email: string, code: string): Promise<boolean> {
+    const userOtp = this.otpStore.get(email);
+    if (userOtp) {
+      if (userOtp.expires.getTime() < Date.now()) {
+        this.otpStore.delete(email);
+        return false;
+      }
+      if (userOtp.otp === code) {
+        this.otpStore.delete(email);
+        return true;
+      }
+    }
+
+    const user = await prisma.user.findUnique({
+      where: { email },
+      select: { id: true, recoveryCodes: true },
+    });
+
+    if (user && user.recoveryCodes.length > 0) {
+      for (let i = 0; i < user.recoveryCodes.length; i++) {
+        const match = await bcrypt.compare(code, user.recoveryCodes[i]);
+        if (match) {
+          const updatedCodes = [...user.recoveryCodes];
+          updatedCodes.splice(i, 1);
+          await prisma.user.update({
+            where: { id: user.id },
+            data: { recoveryCodes: updatedCodes },
+          });
+          logger.audit('Recovery code used', { userId: user.id });
+          return true;
+        }
+      }
+    }
+
+    this.otpStore.delete(email);
+    return false;
+  }
+
+  async changePassword(
+    userId: string,
+    currentPassword: string,
+    newPassword: string,
+    tenantId?: string,
+  ): Promise<{ success: boolean; message: string }> {
+    const user = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true, email: true, password: true },
+    });
+    if (!user) return { success: false, message: 'User not found' };
+
+    const valid = await bcrypt.compare(currentPassword, user.password);
+    if (!valid) return { success: false, message: 'Current password is incorrect' };
+
+    const hashedPassword = await bcrypt.hash(newPassword, 12);
+    await prisma.user.update({
+      where: { id: user.id },
+      data: { password: hashedPassword, mustChangePassword: false },
+    });
+
+    await safeLogAuditEvent({
+      tenantId: tenantId || null,
+      actorId: user.id,
+      actorType: 'USER',
+      action: 'PASSWORD_CHANGE',
+      resourceType: 'USER',
+      resourceId: user.id,
+      metadata: { email: user.email },
+    });
+
+    return { success: true, message: 'Password updated successfully' };
+  }
+
+  async regenerateRecoveryCodes(userId: string, tenantId?: string): Promise<string[]> {
+    const rawRecoveryCodes = Array.from({ length: 8 }, () =>
+      randomBytes(4).toString('hex').toUpperCase(),
+    );
+    const hashedRecoveryCodes = await Promise.all(
+      rawRecoveryCodes.map(code => bcrypt.hash(code, 10)),
+    );
+
+    await prisma.user.update({
+      where: { id: userId },
+      data: { recoveryCodes: hashedRecoveryCodes },
+    });
+
+    await safeLogAuditEvent({
+      tenantId: tenantId || null,
+      actorId: userId,
+      actorType: 'USER',
+      action: 'RECOVERY_CODES_REGENERATE',
+      resourceType: 'USER',
+      resourceId: userId,
+      metadata: {},
+    });
+
+    return rawRecoveryCodes;
+  }
+
+  async resetUserPasswordByAdmin(
+    actorId: string,
+    tenantId: string,
+    targetUserId: string,
+    tempPassword: string,
+  ): Promise<{ success: boolean; message: string }> {
+    const targetUser = await prisma.user.findUnique({
+      where: { id: targetUserId },
+      select: { id: true, email: true },
+    });
+    if (!targetUser) {
+      return { success: false, message: 'User not found' };
+    }
+
+    const hashedPassword = await bcrypt.hash(tempPassword, 12);
+    await prisma.user.update({
+      where: { id: targetUserId },
+      data: {
+        password: hashedPassword,
+        mustChangePassword: true,
+      },
+    });
+
+    await safeLogAuditEvent({
+      tenantId,
+      actorId,
+      actorType: 'USER',
+      action: 'MEMBER_PASSWORD_RESET',
+      resourceType: 'ORGANIZATION_MEMBER',
+      resourceId: targetUserId,
+      metadata: { email: targetUser.email },
+    });
+
+    return {
+      success: true,
+      message: `Temporary password set for ${targetUser.email}. They must change it on next login.`,
+    };
+  }
+
+  async verifyCredentials(
+    email: string,
+    password: string,
+  ): Promise<{ valid: boolean; userId?: string }> {
+    const user = await prisma.user.findUnique({
+      where: { email: email.toLowerCase().trim() },
+      select: { id: true, password: true },
+    });
+
+    if (!user) {
+      return { valid: false };
+    }
+
+    const isValid = await bcrypt.compare(password, user.password);
+    return { valid: isValid, userId: isValid ? user.id : undefined };
+  }
+
+  private generateOTP(): string {
+    return randomInt(100000, 999999).toString();
+  }
+
+  private pruneExpiredOtps(): void {
+    const now = Date.now();
+    for (const [email, value] of this.otpStore.entries()) {
+      if (value.expires.getTime() <= now) {
+        this.otpStore.delete(email);
+      }
+    }
+  }
+
+  validateToken(token: string): JWTPayload | null {
+    try {
+      return jwt.verify(token, this.jwtSecret, {
+        clockTolerance: 300,
+      }) as JWTPayload;
+    } catch {
+      return null;
+    }
+  }
+
+  async verifyOTP(email: string, otp: string): Promise<boolean> {
+    const userOtp = this.otpStore.get(email.toLowerCase());
+    if (!userOtp || userOtp.expires.getTime() < Date.now()) return false;
+    if (userOtp.otp === otp) {
+      this.otpStore.delete(email.toLowerCase());
+      return true;
+    }
+    return false;
+  }
+}
+
+export const authService = new AuthService();
+export const otpService: OTPService = authService;

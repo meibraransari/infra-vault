@@ -1,0 +1,997 @@
+'use client';
+
+import AppPageHeader from '@/components/AppPageHeader';
+import { useAuth } from '@/lib/auth-context';
+import { useToast } from '@/lib/toast-context';
+import * as api from '@/lib/api';
+import { useEffect, useState } from 'react';
+
+export default function AccessManagementPage() {
+  const { accessToken, activeOrganization, activeProject, projects, user, hasPermission } = useAuth();
+  const { addToast } = useToast();
+
+  const [tab, setTab] = useState<'org' | 'roles' | 'project' | 'jit' | 'passports'>('org');
+
+  // Organization members
+  const [orgMembers, setOrgMembers] = useState<api.OrgMember[]>([]);
+  const [inviteEmail, setInviteEmail] = useState('');
+  const [inviteRoleSelection, setInviteRoleSelection] = useState('builtin:USER');
+  const [invitePassword, setInvitePassword] = useState('');
+  const [inviting, setInviting] = useState(false);
+
+  // Role Manager (Built-in + Custom Roles)
+  const [builtinRoles, setBuiltinRoles] = useState<api.RoleDefinition[]>([]);
+  const [customRoles, setCustomRoles] = useState<api.RoleDefinition[]>([]);
+  const [permissionCatalog, setPermissionCatalog] = useState<api.PermissionCatalogItem[]>([]);
+  const [roleModalOpen, setRoleModalOpen] = useState(false);
+  const [editingRole, setEditingRole] = useState<api.RoleDefinition | null>(null);
+  const [roleName, setRoleName] = useState('');
+  const [roleDesc, setRoleDesc] = useState('');
+  const [roleBase, setRoleBase] = useState<'USER' | 'AUDITOR' | 'ADMIN'>('USER');
+  const [roleColor, setRoleColor] = useState('#2dd4bf');
+  const [rolePermissions, setRolePermissions] = useState<string[]>(['read_secrets']);
+  const [savingRole, setSavingRole] = useState(false);
+
+  // Project members
+  const [projMembers, setProjMembers] = useState<api.ProjectMember[]>([]);
+  const [projEmail, setProjEmail] = useState('');
+  const [projRole, setProjRole] = useState<'ADMIN' | 'EDITOR' | 'VIEWER'>('VIEWER');
+  const [assigningProj, setAssigningProj] = useState(false);
+
+  // JIT Access Requests
+  const [accessRequests, setAccessRequests] = useState<api.AccessRequestItem[]>([]);
+  const [jitProjectId, setJitProjectId] = useState('');
+  const [jitRole, setJitRole] = useState<'VIEWER' | 'EDITOR' | 'ADMIN'>('EDITOR');
+  const [jitHours, setJitHours] = useState(4);
+  const [jitReason, setJitReason] = useState('');
+  const [submittingJit, setSubmittingJit] = useState(false);
+
+  // Admin temporary password reset modal
+  const [resetTarget, setResetTarget] = useState<api.OrgMember | null>(null);
+  const [resetTempPass, setResetTempPass] = useState('');
+  const [resettingPass, setResettingPass] = useState(false);
+
+  // Machine Identities
+  const [passports, setPassports] = useState<api.MachineIdentity[]>([]);
+  const [passportName, setPassportName] = useState('');
+  const [passportScopes, setPassportScopes] = useState('dev:read,prod:read');
+  const [createdPassport, setCreatedPassport] = useState<{
+    token: string;
+    name: string;
+    scopes: string[];
+    apiUrl: string;
+  } | null>(null);
+
+  const isOwner = user?.role === 'owner';
+  const isOrgAdmin = user?.role === 'owner' || user?.role === 'admin' || hasPermission('invite_users');
+  const canManageRoles = user?.role === 'owner' || user?.role === 'admin' || hasPermission('manage_roles');
+
+  async function loadAll() {
+    if (!accessToken || !activeOrganization?.id) return;
+    api.listOrgMembers(accessToken, activeOrganization.id).then(r => setOrgMembers(r.data || [])).catch(() => setOrgMembers([]));
+    api
+      .listOrgRoles(accessToken, activeOrganization.id)
+      .then(r => {
+        setBuiltinRoles(r.builtinRoles || []);
+        setCustomRoles(r.customRoles || []);
+        setPermissionCatalog(r.permissionCatalog || []);
+      })
+      .catch(() => {
+        setBuiltinRoles([]);
+        setCustomRoles([]);
+      });
+    api.listPassports(accessToken, activeOrganization.id).then(r => setPassports(r.data || [])).catch(() => setPassports([]));
+    api.listAccessRequests(accessToken, activeOrganization.id).then(r => setAccessRequests(r.data || [])).catch(() => setAccessRequests([]));
+    if (activeProject?.id) {
+      api
+        .listProjectMembers(accessToken, activeOrganization.id, activeProject.id)
+        .then(r => setProjMembers(r.data || []))
+        .catch(() => setProjMembers([]));
+    } else {
+      setProjMembers([]);
+    }
+  }
+
+  useEffect(() => {
+    if (activeProject?.id && !jitProjectId) setJitProjectId(activeProject.id);
+    loadAll();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [accessToken, activeOrganization?.id, activeProject?.id]);
+
+  function openCreateRoleModal() {
+    setEditingRole(null);
+    setRoleName('');
+    setRoleDesc('');
+    setRoleBase('USER');
+    setRoleColor('#2dd4bf');
+    setRolePermissions(['read_secrets', 'access_all_projects']);
+    setRoleModalOpen(true);
+  }
+
+  function openEditRoleModal(role: api.RoleDefinition) {
+    setEditingRole(role);
+    setRoleName(role.name);
+    setRoleDesc(role.description || '');
+    setRoleBase((role.baseRole === 'ADMIN' || role.baseRole === 'AUDITOR' ? role.baseRole : 'USER'));
+    setRoleColor(role.color || '#2dd4bf');
+    setRolePermissions(role.permissions || []);
+    setRoleModalOpen(true);
+  }
+
+  function toggleRolePermission(key: string) {
+    setRolePermissions(prev =>
+      prev.includes(key) ? prev.filter(p => p !== key) : [...prev, key],
+    );
+  }
+
+  async function handleSaveCustomRole(e: React.FormEvent) {
+    e.preventDefault();
+    if (!accessToken || !activeOrganization?.id || !roleName.trim() || rolePermissions.length === 0) return;
+    setSavingRole(true);
+    try {
+      if (editingRole) {
+        await api.updateCustomRole(accessToken, activeOrganization.id, editingRole.id, {
+          name: roleName.trim(),
+          description: roleDesc.trim() || null,
+          baseRole: roleBase,
+          color: roleColor,
+          permissions: rolePermissions,
+        });
+        addToast(`Updated custom role "${roleName.trim()}"`);
+      } else {
+        await api.createCustomRole(accessToken, activeOrganization.id, {
+          name: roleName.trim(),
+          description: roleDesc.trim() || undefined,
+          baseRole: roleBase,
+          color: roleColor,
+          permissions: rolePermissions,
+        });
+        addToast(`Created custom role "${roleName.trim()}"`);
+      }
+      setRoleModalOpen(false);
+      await loadAll();
+    } catch (err: unknown) {
+      addToast((err as Error).message, 'error');
+    } finally {
+      setSavingRole(false);
+    }
+  }
+
+  async function handleDeleteCustomRole(role: api.RoleDefinition) {
+    if (!accessToken || !activeOrganization?.id) return;
+    if (!confirm(`Delete custom role "${role.name}"? Assigned members will fall back to USER.`)) return;
+    try {
+      await api.deleteCustomRole(accessToken, activeOrganization.id, role.id);
+      addToast(`Deleted custom role "${role.name}"`);
+      await loadAll();
+    } catch (err: unknown) {
+      addToast((err as Error).message, 'error');
+    }
+  }
+
+  async function handleInviteOrgMember(e: React.FormEvent) {
+    e.preventDefault();
+    if (!accessToken || !activeOrganization?.id || !inviteEmail.trim()) return;
+    const isCustom = inviteRoleSelection.startsWith('custom:');
+    const customRoleId = isCustom ? inviteRoleSelection.slice(7) : null;
+    const roleVal = isCustom ? 'USER' : inviteRoleSelection.replace('builtin:', '');
+    setInviting(true);
+    try {
+      const res = await api.addOrgMember(
+        accessToken,
+        activeOrganization.id,
+        inviteEmail.trim(),
+        roleVal,
+        invitePassword.trim() || undefined,
+        customRoleId,
+      );
+      addToast(res.message);
+      setInviteEmail('');
+      setInvitePassword('');
+      await loadAll();
+    } catch (err: unknown) {
+      addToast((err as Error).message, 'error');
+    } finally {
+      setInviting(false);
+    }
+  }
+
+  async function handleOrgRoleChange(userId: string, selection: string) {
+    if (!accessToken || !activeOrganization?.id) return;
+    const isCustom = selection.startsWith('custom:');
+    const customRoleId = isCustom ? selection.slice(7) : null;
+    const roleVal = isCustom ? 'USER' : selection.replace('builtin:', '');
+    try {
+      await api.updateOrgMemberRole(accessToken, activeOrganization.id, userId, roleVal, customRoleId);
+      addToast('Organization role updated');
+      await loadAll();
+    } catch (err: unknown) {
+      addToast((err as Error).message, 'error');
+    }
+  }
+
+  async function handleRemoveOrgMember(userId: string, email: string) {
+    if (!accessToken || !activeOrganization?.id) return;
+    if (!confirm(`Remove ${email} from ${activeOrganization.name}?`)) return;
+    try {
+      await api.removeOrgMember(accessToken, activeOrganization.id, userId);
+      addToast('Member removed');
+      await loadAll();
+    } catch (err: unknown) {
+      addToast((err as Error).message, 'error');
+    }
+  }
+
+  async function handleAssignProjectMember(e: React.FormEvent) {
+    e.preventDefault();
+    if (!accessToken || !activeOrganization?.id || !activeProject?.id || !projEmail.trim()) return;
+    setAssigningProj(true);
+    try {
+      await api.upsertProjectMember(accessToken, activeOrganization.id, activeProject.id, projEmail.trim(), projRole);
+      addToast(`Assigned ${projEmail.trim()} to ${activeProject.name} (${projRole})`);
+      setProjEmail('');
+      await loadAll();
+    } catch (err: unknown) {
+      addToast((err as Error).message, 'error');
+    } finally {
+      setAssigningProj(false);
+    }
+  }
+
+  async function handleRemoveProjectMember(userId: string) {
+    if (!accessToken || !activeOrganization?.id || !activeProject?.id) return;
+    try {
+      await api.removeProjectMember(accessToken, activeOrganization.id, activeProject.id, userId);
+      addToast('Removed from project');
+      await loadAll();
+    } catch (err: unknown) {
+      addToast((err as Error).message, 'error');
+    }
+  }
+
+  async function handleUpdateProjectMemberRole(userId: string, role: 'ADMIN' | 'EDITOR' | 'VIEWER') {
+    if (!accessToken || !activeOrganization?.id || !activeProject?.id) return;
+    try {
+      await api.updateProjectMemberRole(accessToken, activeOrganization.id, activeProject.id, userId, role);
+      addToast(`Updated project role to ${role}`);
+      await loadAll();
+    } catch (err: unknown) {
+      addToast((err as Error).message, 'error');
+    }
+  }
+
+  async function handleResetMemberPassword(e: React.FormEvent) {
+    e.preventDefault();
+    if (!accessToken || !activeOrganization?.id || !resetTarget || resetTempPass.length < 8) return;
+    setResettingPass(true);
+    try {
+      const res = await api.resetOrgMemberPassword(accessToken, activeOrganization.id, resetTarget.userId, resetTempPass);
+      addToast(res.message);
+      setResetTarget(null);
+      setResetTempPass('');
+    } catch (err: unknown) {
+      addToast((err as Error).message, 'error');
+    } finally {
+      setResettingPass(false);
+    }
+  }
+
+  async function handleCreateJitRequest(e: React.FormEvent) {
+    e.preventDefault();
+    const targetProj = jitProjectId || activeProject?.id || projects[0]?.id;
+    if (!accessToken || !activeOrganization?.id || !targetProj || !jitReason.trim()) return;
+    setSubmittingJit(true);
+    try {
+      await api.createAccessRequest(accessToken, activeOrganization.id, targetProj, {
+        requestedRole: jitRole,
+        durationHours: jitHours,
+        reason: jitReason.trim(),
+      });
+      addToast('JIT access request submitted');
+      setJitReason('');
+      await loadAll();
+    } catch (err: unknown) {
+      addToast((err as Error).message, 'error');
+    } finally {
+      setSubmittingJit(false);
+    }
+  }
+
+  async function handleReviewJit(requestId: string, decision: 'APPROVED' | 'DENIED') {
+    if (!accessToken || !activeOrganization?.id) return;
+    try {
+      await api.reviewAccessRequest(accessToken, activeOrganization.id, requestId, decision);
+      addToast(`Access request ${decision.toLowerCase()}`);
+      await loadAll();
+    } catch (err: unknown) {
+      addToast((err as Error).message, 'error');
+    }
+  }
+
+  async function handleCreatePassport(e: React.FormEvent) {
+    e.preventDefault();
+    if (!accessToken || !activeOrganization?.id || !passportName.trim()) return;
+    try {
+      const scopes = passportScopes.split(',').map(s => s.trim()).filter(Boolean);
+      const res = await api.createPassport(accessToken, activeOrganization.id, passportName.trim(), scopes);
+      setCreatedPassport(res.passport);
+      setPassportName('');
+      addToast('Machine Identity created');
+      await loadAll();
+    } catch (err: unknown) {
+      addToast((err as Error).message, 'error');
+    }
+  }
+
+  async function handleRevokePassport(identityId: string) {
+    if (!accessToken || !activeOrganization?.id) return;
+    if (!confirm('Revoke this Machine Identity?')) return;
+    try {
+      await api.revokePassport(accessToken, activeOrganization.id, identityId);
+      addToast('Machine Identity revoked');
+      await loadAll();
+    } catch (err: unknown) {
+      addToast((err as Error).message, 'error');
+    }
+  }
+
+  const pendingJitCount = accessRequests.filter(r => r.status === 'PENDING').length;
+
+  return (
+    <>
+      <AppPageHeader
+        kicker="Access Control & RBAC"
+        title="🛡️ Users, Roles, JIT & Passports"
+        description="Manage organization members, per-project roles, Just-In-Time access approvals, and machine identity passports."
+      />
+
+      <div style={{ display: 'flex', gap: '0.5rem', marginBottom: 'var(--space-lg)', flexWrap: 'wrap' }}>
+        <button type="button" className={`btn ${tab === 'org' ? 'btn-primary' : 'btn-ghost'}`} onClick={() => setTab('org')}>
+          🏢 Organization Members ({orgMembers.length})
+        </button>
+        <button type="button" className={`btn ${tab === 'roles' ? 'btn-primary' : 'btn-ghost'}`} onClick={() => setTab('roles')}>
+          🎭 Role Manager ({builtinRoles.length + customRoles.length})
+        </button>
+        <button type="button" className={`btn ${tab === 'project' ? 'btn-primary' : 'btn-ghost'}`} onClick={() => setTab('project')}>
+          📁 Project Roles ({projMembers.length})
+        </button>
+        <button type="button" className={`btn ${tab === 'jit' ? 'btn-primary' : 'btn-ghost'}`} onClick={() => setTab('jit')}>
+          🙋 JIT Requests ({pendingJitCount} pending)
+        </button>
+        <button type="button" className={`btn ${tab === 'passports' ? 'btn-primary' : 'btn-ghost'}`} onClick={() => setTab('passports')}>
+          🤖 Machine Passports ({passports.filter(p => p.isActive).length})
+        </button>
+      </div>
+
+      {tab === 'roles' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-lg)' }}>
+          <div className="card" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 'var(--space-md)', flexWrap: 'wrap' }}>
+            <div>
+              <h3 style={{ margin: 0, fontSize: '1rem' }}>🎭 Role Manager — Built-In &amp; Custom RBAC Roles</h3>
+              <p style={{ margin: '0.25rem 0 0', fontSize: '0.8rem', color: 'var(--outline)' }}>
+                Create custom permission sets (e.g. DevOps Lead, SRE On-Call, Security Reviewer) and assign them to members across {activeOrganization?.name}.
+              </p>
+            </div>
+            {canManageRoles && (
+              <button type="button" className="btn btn-primary" onClick={openCreateRoleModal}>
+                + Create Custom Role
+              </button>
+            )}
+          </div>
+
+          {/* Custom Roles */}
+          <div className="card">
+            <h4 style={{ margin: '0 0 var(--space-md)', fontSize: '0.94rem' }}>✨ Custom Roles ({customRoles.length})</h4>
+            {customRoles.length === 0 ? (
+              <p style={{ margin: 0, fontSize: '0.82rem', color: 'var(--outline)' }}>
+                No custom roles defined yet. Click &ldquo;+ Create Custom Role&rdquo; to tailor granular permissions.
+              </p>
+            ) : (
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(310px, 1fr))', gap: 'var(--space-md)' }}>
+                {customRoles.map(role => (
+                  <div
+                    key={role.id}
+                    style={{
+                      padding: 'var(--space-md)',
+                      borderRadius: 'var(--radius-md)',
+                      background: 'var(--surface-container-low)',
+                      border: `1px solid ${role.color}55`,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '0.5rem',
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.5rem' }}>
+                      <div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+                          <span style={{ width: 10, height: 10, borderRadius: '50%', background: role.color, display: 'inline-block' }} />
+                          <strong style={{ fontSize: '0.94rem' }}>{role.name}</strong>
+                        </div>
+                        <div style={{ fontSize: '0.72rem', color: 'var(--outline)', marginTop: 2 }}>
+                          Base tier: {role.baseRole} · {role.memberCount} member(s)
+                        </div>
+                      </div>
+                      {canManageRoles && (
+                        <div style={{ display: 'flex', gap: '0.3rem' }}>
+                          <button type="button" className="btn btn-ghost" style={{ padding: '0.2rem 0.55rem', fontSize: '0.72rem' }} onClick={() => openEditRoleModal(role)}>
+                            ✏️ Edit
+                          </button>
+                          <button type="button" className="btn btn-ghost" style={{ padding: '0.2rem 0.55rem', fontSize: '0.72rem', color: 'var(--error)' }} onClick={() => void handleDeleteCustomRole(role)}>
+                            🗑️
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                    {role.description && (
+                      <div style={{ fontSize: '0.78rem', color: 'var(--on-surface-variant)' }}>{role.description}</div>
+                    )}
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.3rem', marginTop: 2 }}>
+                      {role.permissions.map(p => (
+                        <span key={p} className="badge" style={{ fontSize: '0.66rem', fontFamily: 'var(--font-mono)' }}>{p}</span>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Built-in System Roles Reference */}
+          <div className="card">
+            <h4 style={{ margin: '0 0 var(--space-md)', fontSize: '0.94rem' }}>🏛️ Built-In Organization Roles ({builtinRoles.length})</h4>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(290px, 1fr))', gap: 'var(--space-md)' }}>
+              {builtinRoles.map(role => (
+                <div
+                  key={role.id}
+                  style={{
+                    padding: 'var(--space-md)',
+                    borderRadius: 'var(--radius-md)',
+                    background: 'var(--surface-container-low)',
+                    border: '1px solid var(--border-subtle)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '0.45rem',
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+                      <span style={{ width: 10, height: 10, borderRadius: '50%', background: role.color, display: 'inline-block' }} />
+                      <strong>{role.name}</strong>
+                    </div>
+                    <span className="badge" style={{ fontSize: '0.68rem' }}>{role.memberCount} member(s)</span>
+                  </div>
+                  <div style={{ fontSize: '0.78rem', color: 'var(--on-surface-variant)' }}>{role.description}</div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.28rem' }}>
+                    {role.permissions.slice(0, 8).map(p => (
+                      <span key={p} className="badge" style={{ fontSize: '0.64rem', fontFamily: 'var(--font-mono)' }}>{p}</span>
+                    ))}
+                    {role.permissions.length > 8 && (
+                      <span className="badge" style={{ fontSize: '0.64rem' }}>+{role.permissions.length - 8} more</span>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {tab === 'org' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-lg)' }}>
+          <div className="card" style={{ padding: '0.85rem var(--space-lg)', background: 'var(--surface-container-low)' }}>
+            <div style={{ fontSize: '0.78rem', color: 'var(--on-surface-variant)', display: 'flex', gap: '1rem', flexWrap: 'wrap' }}>
+              <span><strong>OWNER:</strong> Full org lifecycle, delete org, manage OWNERs, system settings, audit &amp; shares</span>
+              <span><strong>ADMIN:</strong> Manage members, projects, shares &amp; webhooks</span>
+              <span><strong>AUDITOR:</strong> Read-only audit verification &amp; export (cannot modify/share secrets)</span>
+              <span><strong>USER:</strong> Scoped to assigned Project roles or micro-shared credentials only</span>
+            </div>
+          </div>
+
+          <div className="card">
+            <h3 style={{ fontSize: '1rem', marginBottom: 'var(--space-md)' }}>
+              Add or Provision User into {activeOrganization?.name}
+            </h3>
+            <form onSubmit={handleInviteOrgMember} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 'var(--space-sm)', alignItems: 'end' }}>
+              <div>
+                <label className="form-label">User Email *</label>
+                <input className="form-input" type="email" placeholder="user9@company.com" value={inviteEmail} onChange={e => setInviteEmail(e.target.value)} required />
+              </div>
+              <div>
+                <label className="form-label">Organization Role *</label>
+                <select className="form-input" value={inviteRoleSelection} onChange={e => setInviteRoleSelection(e.target.value)}>
+                  <optgroup label="Built-In Roles">
+                    <option value="builtin:USER">USER (Project-scoped)</option>
+                    <option value="builtin:AUDITOR">AUDITOR (Read Audit &amp; Meta)</option>
+                    <option value="builtin:ADMIN">ADMIN (Manage Org)</option>
+                    {isOwner && <option value="builtin:OWNER">OWNER (Full Control)</option>}
+                  </optgroup>
+                  {customRoles.length > 0 && (
+                    <optgroup label="Custom Roles">
+                      {customRoles.map(cr => (
+                        <option key={cr.id} value={`custom:${cr.id}`}>
+                          🎭 {cr.name} ({cr.permissions.length} perms)
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                </select>
+              </div>
+              <div>
+                <label className="form-label">Initial Password (if new user)</label>
+                <input className="form-input" type="password" placeholder="Min 8 chars (optional)" value={invitePassword} onChange={e => setInvitePassword(e.target.value)} />
+              </div>
+              <button type="submit" className="btn btn-primary" disabled={inviting}>
+                {inviting ? 'Adding…' : '+ Add / Create User'}
+              </button>
+            </form>
+          </div>
+
+          <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>User Email</th>
+                  <th>Organization Role</th>
+                  <th>Joined</th>
+                  <th style={{ textAlign: 'right' }}>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {orgMembers.map(m => {
+                  const isSelf = m.userId === user?.id;
+                  const targetIsOwner = m.role === 'OWNER';
+                  const canEditRole = isOrgAdmin && !isSelf && (!targetIsOwner || isOwner);
+                  const canResetPass = isOrgAdmin && !isSelf && (!targetIsOwner || isOwner);
+                  const canRemove = isOrgAdmin && !isSelf && (!targetIsOwner || isOwner);
+
+                  return (
+                    <tr key={m.membershipId}>
+                      <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.82rem' }}>
+                        {m.email}
+                        {isSelf && <span className="badge" style={{ marginLeft: 6, fontSize: '0.66rem' }}>You</span>}
+                        {m.customRoleName && (
+                          <span
+                            className="badge"
+                            style={{
+                              marginLeft: 6,
+                              fontSize: '0.66rem',
+                              borderColor: `${m.customRoleColor || '#2dd4bf'}66`,
+                              color: m.customRoleColor || 'var(--primary)',
+                            }}
+                          >
+                            🎭 {m.customRoleName}
+                          </span>
+                        )}
+                      </td>
+                      <td>
+                        <select
+                          className="form-input"
+                          value={m.customRoleId ? `custom:${m.customRoleId}` : `builtin:${m.role}`}
+                          disabled={!canEditRole}
+                          onChange={e => void handleOrgRoleChange(m.userId, e.target.value)}
+                          style={{ width: 'auto', padding: '0.25rem 0.5rem', fontSize: '0.78rem' }}
+                        >
+                          <optgroup label="Built-In Roles">
+                            {(targetIsOwner || isOwner) && <option value="builtin:OWNER">OWNER</option>}
+                            <option value="builtin:ADMIN">ADMIN</option>
+                            <option value="builtin:AUDITOR">AUDITOR</option>
+                            <option value="builtin:USER">USER</option>
+                          </optgroup>
+                          {customRoles.length > 0 && (
+                            <optgroup label="Custom Roles">
+                              {customRoles.map(cr => (
+                                <option key={cr.id} value={`custom:${cr.id}`}>
+                                  🎭 {cr.name}
+                                </option>
+                              ))}
+                            </optgroup>
+                          )}
+                        </select>
+                      </td>
+                      <td style={{ fontSize: '0.78rem', color: 'var(--outline)' }}>
+                        {new Date(m.joinedAt).toLocaleDateString()}
+                      </td>
+                      <td style={{ textAlign: 'right', display: 'flex', justifyContent: 'flex-end', gap: '0.35rem' }}>
+                        {canResetPass && (
+                          <button
+                            type="button"
+                            className="btn btn-ghost"
+                            style={{ padding: '0.25rem 0.6rem', fontSize: '0.74rem' }}
+                            onClick={() => {
+                              setResetTarget(m);
+                              setResetTempPass('');
+                            }}
+                          >
+                            🔑 Reset Password
+                          </button>
+                        )}
+                        {canRemove && (
+                          <button type="button" className="btn btn-ghost" style={{ padding: '0.25rem 0.6rem', fontSize: '0.74rem', color: 'var(--error)' }} onClick={() => handleRemoveOrgMember(m.userId, m.email)}>
+                            Remove
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {tab === 'project' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-lg)' }}>
+          {!activeProject ? (
+            <div className="card">Select a Project from the top bar or Workspace Picker first.</div>
+          ) : (
+            <>
+              <div className="card">
+                <h3 style={{ fontSize: '1rem', marginBottom: 'var(--space-md)' }}>
+                  Assign Project Role for 📁 {activeProject.name}
+                </h3>
+                <form onSubmit={handleAssignProjectMember} style={{ display: 'flex', gap: 'var(--space-sm)', flexWrap: 'wrap', alignItems: 'flex-end' }}>
+                  <div style={{ flex: '1 1 220px' }}>
+                    <label className="form-label">User Email *</label>
+                    <input className="form-input" type="email" placeholder="developer@company.com" value={projEmail} onChange={e => setProjEmail(e.target.value)} required />
+                  </div>
+                  <div style={{ minWidth: 180 }}>
+                    <label className="form-label">Project Role</label>
+                    <select className="form-input" value={projRole} onChange={e => setProjRole(e.target.value as 'ADMIN' | 'EDITOR' | 'VIEWER')}>
+                      <option value="VIEWER">VIEWER (Read Secrets)</option>
+                      <option value="EDITOR">EDITOR (Create / Edit)</option>
+                      <option value="ADMIN">ADMIN (Full + Delete)</option>
+                    </select>
+                  </div>
+                  <button type="submit" className="btn btn-primary" disabled={assigningProj}>
+                    {assigningProj ? 'Saving…' : 'Assign Role'}
+                  </button>
+                </form>
+              </div>
+
+              <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Member Email</th>
+                      <th>Project Role</th>
+                      <th style={{ textAlign: 'right' }}>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {projMembers.map(pm => (
+                      <tr key={pm.id}>
+                        <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.82rem' }}>{pm.email}</td>
+                        <td>
+                          <select
+                            className="form-input"
+                            value={pm.role}
+                            disabled={!isOrgAdmin}
+                            onChange={e => void handleUpdateProjectMemberRole(pm.userId, e.target.value as 'ADMIN' | 'EDITOR' | 'VIEWER')}
+                            style={{ width: 'auto', padding: '0.25rem 0.5rem', fontSize: '0.78rem' }}
+                          >
+                            <option value="VIEWER">VIEWER (Read Secrets)</option>
+                            <option value="EDITOR">EDITOR (Write Secrets)</option>
+                            <option value="ADMIN">ADMIN (Manage + Share)</option>
+                          </select>
+                        </td>
+                        <td style={{ textAlign: 'right' }}>
+                          {isOrgAdmin && (
+                            <button type="button" className="btn btn-ghost" style={{ padding: '0.25rem 0.6rem', fontSize: '0.74rem', color: 'var(--error)' }} onClick={() => handleRemoveProjectMember(pm.userId)}>
+                              Remove
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {tab === 'jit' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-lg)' }}>
+          <div className="card">
+            <h3 style={{ fontSize: '1rem', marginBottom: 'var(--space-md)' }}>Request Temporary Project Access (JIT)</h3>
+            <form onSubmit={handleCreateJitRequest} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 'var(--space-sm)', alignItems: 'end' }}>
+              <div>
+                <label className="form-label">Project</label>
+                <select className="form-input" value={jitProjectId || activeProject?.id || ''} onChange={e => setJitProjectId(e.target.value)}>
+                  {projects.map(p => (
+                    <option key={p.id} value={p.id}>{p.name}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="form-label">Requested Role</label>
+                <select className="form-input" value={jitRole} onChange={e => setJitRole(e.target.value as 'VIEWER' | 'EDITOR' | 'ADMIN')}>
+                  <option value="VIEWER">VIEWER</option>
+                  <option value="EDITOR">EDITOR</option>
+                  <option value="ADMIN">ADMIN</option>
+                </select>
+              </div>
+              <div>
+                <label className="form-label">Duration (hours)</label>
+                <input className="form-input" type="number" min={1} max={168} value={jitHours} onChange={e => setJitHours(Number(e.target.value) || 4)} />
+              </div>
+              <div style={{ gridColumn: '1 / -1', display: 'flex', gap: 'var(--space-sm)', alignItems: 'flex-end' }}>
+                <div style={{ flex: 1 }}>
+                  <label className="form-label">Reason / Incident Ticket *</label>
+                  <input className="form-input" placeholder="Need prod DB access for INC-402 hotfix" value={jitReason} onChange={e => setJitReason(e.target.value)} required />
+                </div>
+                <button type="submit" className="btn btn-primary" disabled={submittingJit}>
+                  {submittingJit ? 'Submitting…' : 'Submit Request'}
+                </button>
+              </div>
+            </form>
+          </div>
+
+          <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Requester</th>
+                  <th>Project / Role</th>
+                  <th>Reason</th>
+                  <th>Status</th>
+                  <th style={{ textAlign: 'right' }}>Review</th>
+                </tr>
+              </thead>
+              <tbody>
+                {accessRequests.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} style={{ textAlign: 'center', color: 'var(--outline)' }}>No JIT requests yet.</td>
+                  </tr>
+                ) : (
+                  accessRequests.map(req => (
+                    <tr key={req.id}>
+                      <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.78rem' }}>{req.requesterUser.email}</td>
+                      <td>
+                        <div style={{ fontWeight: 600 }}>📁 {req.project.name}</div>
+                        <div style={{ fontSize: '0.72rem', color: 'var(--outline)' }}>{req.requestedRole} · {req.durationHours}h</div>
+                      </td>
+                      <td style={{ fontSize: '0.8rem' }}>{req.reason}</td>
+                      <td>
+                        <span className={`badge ${req.status === 'APPROVED' ? 'badge-success' : req.status === 'DENIED' ? 'badge-error' : 'badge-warning'}`}>
+                          {req.status}
+                        </span>
+                      </td>
+                      <td style={{ textAlign: 'right' }}>
+                        {req.status === 'PENDING' && isOrgAdmin && (
+                          <div style={{ display: 'inline-flex', gap: '0.35rem' }}>
+                            <button type="button" className="btn btn-primary" style={{ padding: '0.25rem 0.6rem', fontSize: '0.72rem' }} onClick={() => handleReviewJit(req.id, 'APPROVED')}>
+                              Approve
+                            </button>
+                            <button type="button" className="btn btn-ghost" style={{ padding: '0.25rem 0.6rem', fontSize: '0.72rem', color: 'var(--error)' }} onClick={() => handleReviewJit(req.id, 'DENIED')}>
+                              Deny
+                            </button>
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {tab === 'passports' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-lg)' }}>
+          <div className="card">
+            <h3 style={{ fontSize: '1rem', marginBottom: 'var(--space-md)' }}>Create Machine Identity Passport</h3>
+            <form onSubmit={handleCreatePassport} style={{ display: 'flex', gap: 'var(--space-sm)', flexWrap: 'wrap', alignItems: 'flex-end' }}>
+              <div style={{ flex: '1 1 200px' }}>
+                <label className="form-label">Service Name *</label>
+                <input className="form-input" placeholder="k8s-prod-worker" value={passportName} onChange={e => setPassportName(e.target.value)} required />
+              </div>
+              <div style={{ flex: '1 1 220px' }}>
+                <label className="form-label">Scopes (comma-separated)</label>
+                <input className="form-input" value={passportScopes} onChange={e => setPassportScopes(e.target.value)} />
+              </div>
+              <button type="submit" className="btn btn-primary">Generate Passport</button>
+            </form>
+          </div>
+
+          <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Identity</th>
+                  <th>Scopes</th>
+                  <th>Status</th>
+                  <th style={{ textAlign: 'right' }}>Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {passports.map(p => (
+                  <tr key={p.id}>
+                    <td style={{ fontWeight: 600 }}>{p.name}</td>
+                    <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.76rem' }}>{p.scopes.join(', ')}</td>
+                    <td>
+                      <span className={`status-led ${p.isActive ? 'active' : 'revoked'}`}>
+                        {p.isActive ? 'Active' : 'Revoked'}
+                      </span>
+                    </td>
+                    <td style={{ textAlign: 'right' }}>
+                      {p.isActive && (
+                        <button type="button" className="btn btn-ghost" style={{ padding: '0.25rem 0.6rem', fontSize: '0.74rem', color: 'var(--error)' }} onClick={() => handleRevokePassport(p.id)}>
+                          Revoke
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {createdPassport && (
+        <div className="modal-overlay" onClick={() => setCreatedPassport(null)}>
+          <div className="modal" style={{ maxWidth: 540 }} onClick={e => e.stopPropagation()}>
+            <h3 style={{ marginBottom: 6 }}>🔑 Passport Token (Shown Once)</h3>
+            <p style={{ fontSize: '0.8rem', color: 'var(--outline)', marginBottom: 'var(--space-md)' }}>
+              Store this in your workload secret manager and pass it via <code>X-Passport-Token</code>.
+            </p>
+            <pre style={{ padding: '0.75rem', borderRadius: 'var(--radius-md)', background: 'var(--surface-container-low)', fontFamily: 'var(--font-mono)', fontSize: '0.78rem', color: 'var(--primary-fixed)', wordBreak: 'break-all', whiteSpace: 'pre-wrap' }}>
+              {createdPassport.token}
+            </pre>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', marginTop: 'var(--space-md)' }}>
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={() => {
+                  navigator.clipboard.writeText(createdPassport.token);
+                  addToast('Passport copied');
+                }}
+              >
+                Copy Token
+              </button>
+              <button type="button" className="btn btn-primary" onClick={() => setCreatedPassport(null)}>
+                Done
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {resetTarget && (
+        <div className="modal-overlay" onClick={() => setResetTarget(null)}>
+          <div className="modal" style={{ maxWidth: 460 }} onClick={e => e.stopPropagation()}>
+            <h3 style={{ marginBottom: 6 }}>🔑 Reset Temporary Password</h3>
+            <p style={{ fontSize: '0.8rem', color: 'var(--outline)', marginBottom: 'var(--space-md)' }}>
+              Set a temporary password for <code>{resetTarget.email}</code>. They will be forced to change it on next login.
+            </p>
+            <form onSubmit={handleResetMemberPassword} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-sm)' }}>
+              <div>
+                <label className="form-label">New Temporary Password (min 8 chars)</label>
+                <input
+                  className="form-input"
+                  type="password"
+                  minLength={8}
+                  value={resetTempPass}
+                  onChange={e => setResetTempPass(e.target.value)}
+                  required
+                />
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', marginTop: 'var(--space-md)' }}>
+                <button type="button" className="btn btn-ghost" onClick={() => setResetTarget(null)}>Cancel</button>
+                <button type="submit" className="btn btn-primary" disabled={resettingPass}>
+                  {resettingPass ? 'Resetting…' : 'Set Temp Password'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {roleModalOpen && (
+        <div className="modal-overlay" onClick={() => setRoleModalOpen(false)}>
+          <div className="modal" style={{ maxWidth: 660, maxHeight: '88vh', overflowY: 'auto' }} onClick={e => e.stopPropagation()}>
+            <h3 style={{ marginBottom: 6 }}>{editingRole ? `✏️ Edit Custom Role: ${editingRole.name}` : '🎭 Create Custom Role'}</h3>
+            <p style={{ fontSize: '0.8rem', color: 'var(--outline)', marginBottom: 'var(--space-md)' }}>
+              Define granular permissions across projects, vault credentials, sharing, audit logs, and administration.
+            </p>
+            <form onSubmit={handleSaveCustomRole} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-sm)' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: '1.5fr 1fr 90px', gap: '0.5rem' }}>
+                <div>
+                  <label className="form-label">Role Name *</label>
+                  <input className="form-input" placeholder="e.g. DevOps Lead" value={roleName} onChange={e => setRoleName(e.target.value)} required />
+                </div>
+                <div>
+                  <label className="form-label">Base Role Tier</label>
+                  <select className="form-input" value={roleBase} onChange={e => setRoleBase(e.target.value as 'USER' | 'AUDITOR' | 'ADMIN')}>
+                    <option value="USER">USER</option>
+                    <option value="AUDITOR">AUDITOR</option>
+                    <option value="ADMIN">ADMIN</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="form-label">Color</label>
+                  <input className="form-input" type="color" value={roleColor} onChange={e => setRoleColor(e.target.value)} style={{ height: 38, padding: 4 }} />
+                </div>
+              </div>
+
+              <div>
+                <label className="form-label">Description</label>
+                <input className="form-input" placeholder="What this role owns and can manage" value={roleDesc} onChange={e => setRoleDesc(e.target.value)} />
+              </div>
+
+              <div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                  <label className="form-label" style={{ margin: 0 }}>Granular Permissions ({rolePermissions.length} selected)</label>
+                  <div style={{ display: 'flex', gap: '0.35rem' }}>
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      style={{ fontSize: '0.7rem', padding: '0.15rem 0.5rem' }}
+                      onClick={() => setRolePermissions(permissionCatalog.map(p => p.key))}
+                    >
+                      Select All
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      style={{ fontSize: '0.7rem', padding: '0.15rem 0.5rem' }}
+                      onClick={() => setRolePermissions(['read_secrets'])}
+                    >
+                      Minimal
+                    </button>
+                  </div>
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '0.45rem' }}>
+                  {permissionCatalog.map(perm => {
+                    const checked = rolePermissions.includes(perm.key);
+                    return (
+                      <label
+                        key={perm.key}
+                        style={{
+                          display: 'flex',
+                          gap: '0.5rem',
+                          alignItems: 'flex-start',
+                          padding: '0.45rem 0.6rem',
+                          borderRadius: 8,
+                          border: checked ? '1px solid rgba(45, 212, 191, 0.45)' : '1px solid var(--border-subtle)',
+                          background: checked ? 'rgba(45, 212, 191, 0.08)' : 'var(--surface-container-low)',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleRolePermission(perm.key)}
+                          style={{ marginTop: 3 }}
+                        />
+                        <div>
+                          <div style={{ fontSize: '0.78rem', fontWeight: 600 }}>
+                            {perm.label}{' '}
+                            <span style={{ fontSize: '0.65rem', color: 'var(--outline)', fontWeight: 400 }}>({perm.group})</span>
+                          </div>
+                          <div style={{ fontSize: '0.7rem', color: 'var(--on-surface-variant)' }}>{perm.description}</div>
+                        </div>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', marginTop: 'var(--space-md)' }}>
+                <button type="button" className="btn btn-ghost" onClick={() => setRoleModalOpen(false)}>Cancel</button>
+                <button type="submit" className="btn btn-primary" disabled={savingRole || rolePermissions.length === 0}>
+                  {savingRole ? 'Saving…' : editingRole ? 'Save Role Changes' : 'Create Custom Role'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}

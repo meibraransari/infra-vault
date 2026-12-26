@@ -1,0 +1,27 @@
+{
+  "name": "infra-vault-monorepo",
+  "version": "2.0.0",
+  "description": "Infra Vault — Enterprise Infrastructure & DevOps Secrets Management Platform",
+  "main": "apps/api/src/index.ts",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/meibraransari/infra-vault"
+  },
+  "scripts": {
+    "dev": "cd apps/api && npm run dev",
+    "build": "cd apps/api && npm run build",
+    "test": "cd apps/api && npm run test",
+    "lint": "cd apps/api && npm run lint",
+    "format": "prettier --write \"**/*.{ts,json,md}\""
+  },
+  "keywords": [
+    "secrets-management",
+    "infra-vault",
+    "devops",
+    "infrastructure-security"
+  ],
+  "license": "MIT",
+  "devDependencies": {
+    "typescript": "^5.3.3"
+  }
+}

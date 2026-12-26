@@ -1,0 +1,1219 @@
+/** Infra Vault API client — type-safe HTTP client for the control plane */
+
+export function getApiBase(): string {
+  const configured = process.env.NEXT_PUBLIC_API_URL?.trim();
+  if (configured && configured.toLowerCase() !== 'auto') {
+    return configured.replace(/\/+$/, '');
+  }
+
+  if (typeof window !== 'undefined') {
+    const apiPort = process.env.NEXT_PUBLIC_API_PORT || '3000';
+    return `${window.location.protocol}//${window.location.hostname}:${apiPort}`;
+  }
+
+  return (
+    process.env.INTERNAL_API_URL?.replace(/\/+$/, '') ||
+    `http://127.0.0.1:${process.env.NEXT_PUBLIC_API_PORT || '3000'}`
+  );
+}
+
+interface FetchOptions {
+  method?: string;
+  body?: unknown;
+  token?: string;
+}
+
+async function apiFetch<T>(path: string, opts: FetchOptions = {}): Promise<T> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
+
+  if (opts.token) {
+    headers['Authorization'] = `Bearer ${opts.token}`;
+  }
+
+  const res = await fetch(`${getApiBase()}${path}`, {
+    method: opts.method || 'GET',
+    headers,
+    body: opts.body ? JSON.stringify(opts.body) : undefined,
+  });
+
+  const data = await res.json();
+
+  if (res.status === 401 && opts.token && typeof window !== 'undefined' && !path.startsWith('/auth/login')) {
+    window.dispatchEvent(new CustomEvent('infravault:unauthorized'));
+  }
+
+  if (!res.ok) {
+    throw new Error(data.error || `Request failed: ${res.status}`);
+  }
+
+  return data as T;
+}
+
+// ─── Types ─────────────────────────────────────────────────────────────────
+
+export interface ProjectMetadata {
+  ownerTeam?: string;
+  stack?: string;
+  region?: string;
+  repoUrl?: string;
+  criticality?: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL' | string;
+}
+
+export interface ProjectSummary {
+  id: string;
+  name: string;
+  slug: string;
+  description?: string | null;
+  environmentDefaults?: string[];
+  metadata?: ProjectMetadata | null;
+  tenantId?: string;
+  role: string;
+  secretCount?: number;
+  memberCount?: number;
+  shareCount?: number;
+  members?: Array<{ id: string; userId: string; email: string; role: string }>;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface OrganizationSummary {
+  id: string;
+  name: string;
+  slug?: string;
+  description?: string | null;
+  icon?: string;
+  imageUrl?: string | null;
+  role: string;
+  customRoleId?: string | null;
+  customRoleName?: string | null;
+  permissions?: string[];
+  createdAt?: string;
+  updatedAt?: string;
+  counts?: {
+    projects: number;
+    memberships: number;
+    secrets: number;
+    credentialShares: number;
+    folderShares: number;
+  };
+  projects?: ProjectSummary[];
+}
+
+export interface SecretMeta {
+  id: string;
+  name: string;
+  credentialType: string;
+  folderPath: string;
+  description?: string | null;
+  projectId?: string | null;
+  version: number;
+  environment: string;
+  metadata?: Record<string, unknown> | null;
+  sharedCount?: number;
+  isShared?: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface VaultSummary {
+  project: ProjectSummary;
+  environments: string[];
+  folders: string[];
+  envCounts: Record<string, number>;
+  typeCounts: Record<string, number>;
+  totalCredentials: number;
+}
+
+export interface CredentialShareItem {
+  id: string;
+  permission: 'READ' | 'WRITE';
+  expiresAt: string;
+  revokedAt: string | null;
+  note?: string | null;
+  lastAccessedAt?: string | null;
+  createdAt: string;
+  sharedWithUser: { id: string; email: string };
+  sharedByUser: { id: string; email: string };
+  project?: { id: string; name: string } | null;
+  secret?: {
+    id: string;
+    name: string;
+    credentialType: string;
+    folderPath: string;
+    environment: string;
+  };
+}
+
+export interface ReceivedShareItem {
+  shareId: string;
+  permission: 'READ' | 'WRITE';
+  expiresAt: string;
+  note?: string | null;
+  lastAccessedAt?: string | null;
+  sharedAt: string;
+  sharedBy: { id: string; email: string };
+  organization: { id: string; name: string; slug: string };
+  project: { id: string; name: string; slug: string } | null;
+  credential: {
+    id: string;
+    name: string;
+    credentialType: string;
+    folderPath: string;
+    environment: string;
+    description?: string | null;
+    version: number;
+    updatedAt: string;
+  };
+}
+
+export interface OrgMember {
+  membershipId: string;
+  userId: string;
+  email: string;
+  role: string;
+  customRoleId?: string | null;
+  customRoleName?: string | null;
+  customRoleColor?: string | null;
+  permissions?: string[] | null;
+  joinedAt: string;
+}
+
+export interface PermissionCatalogItem {
+  key: string;
+  group: string;
+  label: string;
+  description: string;
+}
+
+export interface RoleDefinition {
+  id: string;
+  name: string;
+  slug: string;
+  description?: string | null;
+  baseRole: string;
+  color: string;
+  permissions: string[];
+  isSystem: boolean;
+  memberCount: number;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface SystemInfoResponse {
+  timestamp: string;
+  overallStatus: 'HEALTHY' | 'DEGRADED';
+  services: {
+    api: {
+      status: 'HEALTHY' | 'DEGRADED';
+      name: string;
+      version: string;
+      nodeVersion: string;
+      platform: string;
+      environment: string;
+      uptimeSeconds: number;
+      memoryMb: { rss: number; heapUsed: number; heapTotal: number };
+      baseUrl: string;
+    };
+    database: {
+      status: 'HEALTHY' | 'DEGRADED';
+      engine: string;
+      latencyMs: number | null;
+      counts: {
+        organizations: number;
+        projects: number;
+        users: number;
+        secrets: number;
+        customRoles: number;
+        auditLogs: number;
+        systemSettings: number;
+      };
+    };
+    redis: {
+      status: 'HEALTHY' | 'DEGRADED';
+      latencyMs: number | null;
+    };
+    security: {
+      encryptionAlgorithm: string;
+      kekConfigured: boolean;
+      hmacAuditChain: boolean;
+      swaggerEnabled: boolean;
+      allowPasswordLogin: boolean;
+      smtpConfigured: boolean;
+      otpConsoleFallback: boolean;
+      logLevel: string;
+    };
+  };
+}
+
+export interface ProjectMember {
+  id: string;
+  userId: string;
+  email: string;
+  role: 'ADMIN' | 'EDITOR' | 'VIEWER';
+  createdAt?: string;
+}
+
+export interface SecretVersionItem {
+  id: string;
+  version: number;
+  credentialType: string;
+  createdByUserId: string | null;
+  createdByEmail?: string | null;
+  changeNote?: string | null;
+  createdAt: string;
+}
+
+export interface DiffMatrixResponse {
+  environments: string[];
+  rows: Array<{
+    name: string;
+    folderPath: string;
+    credentialType: string;
+    cells: Record<string, { id: string; version: number; updatedAt: string } | null>;
+  }>;
+}
+
+export interface FolderShareItem {
+  id: string;
+  environment: string;
+  folderPath: string;
+  permission: 'READ' | 'WRITE';
+  expiresAt: string;
+  revokedAt: string | null;
+  note?: string | null;
+  createdAt: string;
+  project?: { id: string; name: string } | null;
+  sharedWithUser: { id: string; email: string };
+  sharedByUser: { id: string; email: string };
+}
+
+export interface ReceivedFolderShareItem {
+  folderShareId: string;
+  permission: 'READ' | 'WRITE';
+  expiresAt: string;
+  note?: string | null;
+  sharedAt: string;
+  sharedBy: { id: string; email: string };
+  organization: { id: string; name: string };
+  project: { id: string; name: string };
+  environment: string;
+  folderPath: string;
+  credentials: SecretMeta[];
+}
+
+export interface ExternalShareLinkItem {
+  id: string;
+  maxViews: number;
+  viewCount: number;
+  expiresAt: string;
+  revokedAt: string | null;
+  note?: string | null;
+  pinProtected: boolean;
+  createdAt: string;
+}
+
+export interface AccessRequestItem {
+  id: string;
+  requestedRole: 'VIEWER' | 'EDITOR' | 'ADMIN';
+  durationHours: number;
+  reason: string;
+  status: 'PENDING' | 'APPROVED' | 'DENIED';
+  expiresAt: string | null;
+  reviewedAt: string | null;
+  createdAt: string;
+  project: { id: string; name: string };
+  requesterUser: { id: string; email: string };
+  reviewedBy?: { id: string; email: string } | null;
+}
+
+export interface WebhookItem {
+  id: string;
+  name: string;
+  url: string;
+  events: string[];
+  isActive: boolean;
+  lastTriggeredAt?: string | null;
+  lastStatus?: number | null;
+  createdAt: string;
+}
+
+export interface AuditEntry {
+  id: string;
+  actorId: string | null;
+  actorEmail?: string | null;
+  actorType: string;
+  action: string;
+  resourceType: string;
+  resourceId: string;
+  projectId?: string | null;
+  project?: { id: string; name: string } | null;
+  metadata: Record<string, unknown> | null;
+  hmacHash: string | null;
+  createdAt: string;
+}
+
+export interface MachineIdentity {
+  id: string;
+  name: string;
+  scopes: string[];
+  isActive: boolean;
+  expiresAt: string | null;
+  createdAt: string;
+  lastUsedAt: string | null;
+  revokedAt: string | null;
+  revokedBy: string | null;
+}
+
+export interface SecretGuardrailsSettings {
+  requireOwnerMetadata?: boolean;
+  requireRotationDaysMetadata?: boolean;
+  requireClassificationMetadata?: boolean;
+  enforceProdCreateConfirmation?: boolean;
+  enforceProdRotateConfirmation?: boolean;
+  enforceProdDeleteTypedConfirmation?: boolean;
+}
+
+export interface ProjectSettings {
+  defaultRegion?: string;
+  mfaRequired?: boolean;
+  sessionTimeoutMinutes?: number;
+  allowMachineIdentities?: boolean;
+  auditRetentionDays?: number;
+  secretGuardrails?: SecretGuardrailsSettings;
+}
+
+// ─── Auth ──────────────────────────────────────────────────────────────────
+
+export async function getSetupStatus() {
+  return apiFetch<{ initialized: boolean }>('/api/v1/auth/setup-status');
+}
+
+export async function register(email: string, password: string, organizationName?: string) {
+  return apiFetch<{
+    success: boolean;
+    message: string;
+    userId: string;
+    tenantId?: string;
+    projectId?: string;
+    recoveryCodes?: string[];
+  }>('/api/v1/auth/register', {
+    method: 'POST',
+    body: { email, password, organizationName, tenantName: organizationName },
+  });
+}
+
+export async function sendOtp(email: string) {
+  return apiFetch<{ message: string }>('/api/v1/auth/otp/send', {
+    method: 'POST',
+    body: { email },
+  });
+}
+
+export async function login(email: string, credentials: { password?: string; otp?: string }) {
+  return apiFetch<{
+    success: boolean;
+    accessToken?: string;
+    refreshToken?: string;
+    message: string;
+    user?: {
+      id: string;
+      email: string;
+      role: string;
+      customRoleId?: string | null;
+      customRoleName?: string | null;
+      permissions?: string[];
+      tenantId: string;
+      mustChangePassword?: boolean;
+    };
+    tenants?: OrganizationSummary[];
+  }>('/api/v1/auth/login', {
+    method: 'POST',
+    body: { email, ...credentials },
+  });
+}
+
+export async function refreshToken(refreshTokenStr: string) {
+  return apiFetch<{
+    success: boolean;
+    accessToken?: string;
+    refreshToken?: string;
+  }>('/api/v1/auth/refresh', {
+    method: 'POST',
+    body: { refreshToken: refreshTokenStr },
+  });
+}
+
+export async function getMe(token: string) {
+  return apiFetch<{
+    id: string;
+    email: string;
+    role: string;
+    orgRole?: string;
+    customRoleId?: string | null;
+    customRoleName?: string | null;
+    tenantId: string;
+    permissions?: string[];
+    mustChangePassword?: boolean;
+    organizations?: OrganizationSummary[];
+  }>('/api/v1/auth/me', { token });
+}
+
+export async function changePassword(token: string, currentPassword: string, newPassword: string) {
+  return apiFetch<{ success: boolean; message: string }>('/api/v1/auth/change-password', {
+    method: 'POST',
+    body: { currentPassword, newPassword },
+    token,
+  });
+}
+
+export async function regenerateRecoveryCodes(token: string) {
+  return apiFetch<{ recoveryCodes: string[] }>('/api/v1/auth/recovery-codes/regenerate', {
+    method: 'POST',
+    token,
+  });
+}
+
+export async function switchTenant(token: string, tenantId: string) {
+  return apiFetch<{
+    success: boolean;
+    accessToken?: string;
+    refreshToken?: string;
+    message: string;
+    organization?: OrganizationSummary;
+  }>('/api/v1/auth/switch-tenant', {
+    method: 'POST',
+    body: { tenantId },
+    token,
+  });
+}
+
+// ─── Organizations & Projects ──────────────────────────────────────────────
+
+export async function listOrganizations(token: string) {
+  return apiFetch<{ data: OrganizationSummary[] }>('/api/v1/organizations', { token });
+}
+
+export async function getOrganizationDetails(token: string, orgId: string) {
+  return apiFetch<{ organization: OrganizationSummary }>(`/api/v1/organizations/${orgId}`, { token });
+}
+
+export async function createOrganization(
+  token: string,
+  name: string,
+  defaultProjectName?: string,
+  opts?: { description?: string; icon?: string; imageUrl?: string },
+) {
+  return apiFetch<{ organization: OrganizationSummary }>('/api/v1/organizations', {
+    method: 'POST',
+    body: { name, defaultProjectName, ...(opts || {}) },
+    token,
+  });
+}
+
+export async function updateOrganization(
+  token: string,
+  orgId: string,
+  input: { name?: string; description?: string | null; icon?: string; imageUrl?: string | null },
+) {
+  return apiFetch<{ organization: OrganizationSummary }>(`/api/v1/organizations/${orgId}`, {
+    method: 'PATCH',
+    body: input,
+    token,
+  });
+}
+
+export async function deleteOrganization(token: string, orgId: string) {
+  return apiFetch<{ success: boolean }>(`/api/v1/organizations/${orgId}`, {
+    method: 'DELETE',
+    token,
+  });
+}
+
+export async function listOrgProjects(token: string, orgId: string) {
+  return apiFetch<{ data: ProjectSummary[] }>(`/api/v1/organizations/${orgId}/projects`, { token });
+}
+
+export async function getOrgProjectDetails(token: string, orgId: string, projectId: string) {
+  return apiFetch<{ project: ProjectSummary }>(`/api/v1/organizations/${orgId}/projects/${projectId}`, { token });
+}
+
+export async function createOrgProject(
+  token: string,
+  orgId: string,
+  name: string,
+  description?: string,
+  environmentDefaults?: string[],
+  metadata?: ProjectMetadata,
+) {
+  return apiFetch<{ project: ProjectSummary }>(`/api/v1/organizations/${orgId}/projects`, {
+    method: 'POST',
+    body: { name, description, environmentDefaults, metadata },
+    token,
+  });
+}
+
+export async function updateOrgProject(
+  token: string,
+  orgId: string,
+  projectId: string,
+  data: { name?: string; description?: string | null; environmentDefaults?: string[]; metadata?: ProjectMetadata },
+) {
+  return apiFetch<{ project: ProjectSummary }>(`/api/v1/organizations/${orgId}/projects/${projectId}`, {
+    method: 'PATCH',
+    body: data,
+    token,
+  });
+}
+
+export async function deleteOrgProject(token: string, orgId: string, projectId: string) {
+  return apiFetch<{ success: boolean }>(`/api/v1/organizations/${orgId}/projects/${projectId}`, {
+    method: 'DELETE',
+    token,
+  });
+}
+
+// ─── Members & Roles ───────────────────────────────────────────────────────
+
+export async function listOrgMembers(token: string, orgId: string) {
+  return apiFetch<{ data: OrgMember[] }>(`/api/v1/organizations/${orgId}/members`, { token });
+}
+
+export async function addOrgMember(
+  token: string,
+  orgId: string,
+  email: string,
+  role: string,
+  password?: string,
+  customRoleId?: string | null,
+) {
+  return apiFetch<{ success: boolean; message: string; userId?: string }>(
+    `/api/v1/organizations/${orgId}/members`,
+    {
+      method: 'POST',
+      body: { email, role, ...(password ? { password } : {}), ...(customRoleId ? { customRoleId } : {}) },
+      token,
+    },
+  );
+}
+
+export async function updateOrgMemberRole(
+  token: string,
+  orgId: string,
+  userId: string,
+  role: string,
+  customRoleId?: string | null,
+) {
+  return apiFetch<{ success: boolean; role: string; customRoleId?: string | null }>(
+    `/api/v1/organizations/${orgId}/members/${userId}`,
+    { method: 'PATCH', body: { role, customRoleId: customRoleId ?? null }, token },
+  );
+}
+
+export async function listOrgRoles(token: string, orgId: string) {
+  return apiFetch<{
+    builtinRoles: RoleDefinition[];
+    customRoles: RoleDefinition[];
+    permissionCatalog: PermissionCatalogItem[];
+  }>(`/api/v1/organizations/${orgId}/roles`, { token });
+}
+
+export async function createCustomRole(
+  token: string,
+  orgId: string,
+  input: { name: string; description?: string; baseRole: string; color?: string; permissions: string[] },
+) {
+  return apiFetch<{ role: RoleDefinition }>(`/api/v1/organizations/${orgId}/roles`, {
+    method: 'POST',
+    body: input,
+    token,
+  });
+}
+
+export async function updateCustomRole(
+  token: string,
+  orgId: string,
+  roleId: string,
+  input: { name?: string; description?: string | null; baseRole?: string; color?: string; permissions?: string[] },
+) {
+  return apiFetch<{ role: RoleDefinition }>(`/api/v1/organizations/${orgId}/roles/${roleId}`, {
+    method: 'PATCH',
+    body: input,
+    token,
+  });
+}
+
+export async function deleteCustomRole(token: string, orgId: string, roleId: string) {
+  return apiFetch<{ success: boolean }>(`/api/v1/organizations/${orgId}/roles/${roleId}`, {
+    method: 'DELETE',
+    token,
+  });
+}
+
+export async function removeOrgMember(token: string, orgId: string, userId: string) {
+  return apiFetch<{ success: boolean }>(
+    `/api/v1/organizations/${orgId}/members/${userId}`,
+    { method: 'DELETE', token },
+  );
+}
+
+export async function resetOrgMemberPassword(token: string, orgId: string, userId: string, password: string) {
+  return apiFetch<{ success: boolean; message: string }>(
+    `/api/v1/organizations/${orgId}/members/${userId}/reset-password`,
+    { method: 'POST', body: { password }, token },
+  );
+}
+
+export async function updateProjectMemberRole(
+  token: string,
+  orgId: string,
+  projectId: string,
+  userId: string,
+  role: 'ADMIN' | 'EDITOR' | 'VIEWER',
+) {
+  return apiFetch<{ success: boolean; role: string }>(
+    `/api/v1/organizations/${orgId}/projects/${projectId}/members/${userId}`,
+    { method: 'PATCH', body: { role }, token },
+  );
+}
+
+export async function listProjectMembers(token: string, orgId: string, projectId: string) {
+  return apiFetch<{ data: ProjectMember[] }>(
+    `/api/v1/organizations/${orgId}/projects/${projectId}/members`,
+    { token },
+  );
+}
+
+export async function upsertProjectMember(
+  token: string,
+  orgId: string,
+  projectId: string,
+  email: string,
+  role: 'ADMIN' | 'EDITOR' | 'VIEWER',
+) {
+  return apiFetch<{ member: ProjectMember }>(
+    `/api/v1/organizations/${orgId}/projects/${projectId}/members`,
+    { method: 'POST', body: { email, role }, token },
+  );
+}
+
+export async function removeProjectMember(token: string, orgId: string, projectId: string, userId: string) {
+  return apiFetch<{ success: boolean }>(
+    `/api/v1/organizations/${orgId}/projects/${projectId}/members/${userId}`,
+    { method: 'DELETE', token },
+  );
+}
+
+// ─── Vault Credentials (Project -> Env -> Folder -> Credential) ─────────────
+
+export async function getVaultSummary(token: string, projectId: string) {
+  return apiFetch<VaultSummary>(`/api/v1/vault/${projectId}/summary`, { token });
+}
+
+export async function listVaultCredentials(
+  token: string,
+  projectId: string,
+  environment: string,
+  folderPath?: string,
+) {
+  const qs = folderPath !== undefined ? `?folderPath=${encodeURIComponent(folderPath)}` : '';
+  return apiFetch<{ data: SecretMeta[] }>(
+    `/api/v1/vault/${projectId}/environments/${encodeURIComponent(environment)}/secrets${qs}`,
+    { token },
+  );
+}
+
+export async function createVaultCredential(
+  token: string,
+  projectId: string,
+  environment: string,
+  input: {
+    name: string;
+    value?: string;
+    payload?: Record<string, unknown>;
+    credentialType: string;
+    folderPath?: string;
+    description?: string;
+    metadata?: Record<string, string>;
+  },
+) {
+  return apiFetch<{ secret: SecretMeta }>(
+    `/api/v1/vault/${projectId}/environments/${encodeURIComponent(environment)}/secrets`,
+    { method: 'POST', body: input, token },
+  );
+}
+
+export async function getVaultCredentialValue(
+  token: string,
+  projectId: string,
+  secretId: string,
+  resolveReferences = false,
+) {
+  const qs = resolveReferences ? '?resolve=true' : '';
+  return apiFetch<{
+    id: string;
+    name: string;
+    credentialType: string;
+    folderPath: string;
+    description?: string;
+    environment: string;
+    version: number;
+    value: string;
+    payload: Record<string, unknown> | null;
+    metadata?: Record<string, unknown>;
+  }>(`/api/v1/vault/${projectId}/secrets/${secretId}/value${qs}`, { token });
+}
+
+export async function listSecretVersions(token: string, projectId: string, secretId: string) {
+  return apiFetch<{ data: SecretVersionItem[] }>(`/api/v1/vault/${projectId}/secrets/${secretId}/versions`, { token });
+}
+
+export async function rollbackSecretVersion(token: string, projectId: string, secretId: string, version: number) {
+  return apiFetch<{ secret: SecretMeta }>(`/api/v1/vault/${projectId}/secrets/${secretId}/versions/${version}/rollback`, {
+    method: 'POST',
+    token,
+  });
+}
+
+export async function getVaultDiffMatrix(token: string, projectId: string, envs?: string[]) {
+  const qs = envs && envs.length > 0 ? `?envs=${encodeURIComponent(envs.join(','))}` : '';
+  return apiFetch<DiffMatrixResponse>(`/api/v1/vault/${projectId}/diff${qs}`, { token });
+}
+
+export async function generateSshKeypair(token: string) {
+  return apiFetch<{ algorithm: string; publicKey: string; privateKey: string }>('/api/v1/vault/tools/generate-ssh', {
+    method: 'POST',
+    token,
+  });
+}
+
+export async function updateVaultCredential(
+  token: string,
+  projectId: string,
+  secretId: string,
+  input: {
+    value?: string;
+    payload?: Record<string, unknown>;
+    credentialType?: string;
+    folderPath?: string;
+    description?: string;
+    metadata?: Record<string, unknown>;
+  },
+) {
+  return apiFetch<{ secret: SecretMeta }>(`/api/v1/vault/${projectId}/secrets/${secretId}`, {
+    method: 'PUT',
+    body: input,
+    token,
+  });
+}
+
+export async function deleteVaultCredential(token: string, projectId: string, secretId: string) {
+  return apiFetch<{ success: boolean }>(`/api/v1/vault/${projectId}/secrets/${secretId}`, {
+    method: 'DELETE',
+    token,
+  });
+}
+
+export async function bulkImportEnv(
+  token: string,
+  projectId: string,
+  environment: string,
+  entries: Array<{ name: string; value: string; credentialType?: string }>,
+  folderPath?: string,
+) {
+  return apiFetch<{ createdCount: number; skippedCount: number; errors: string[] }>(
+    `/api/v1/vault/${projectId}/environments/${encodeURIComponent(environment)}/import`,
+    { method: 'POST', body: { entries, folderPath }, token },
+  );
+}
+
+// ─── Micro-Level Credential Sharing ────────────────────────────────────────
+
+export async function createCredentialShare(
+  token: string,
+  projectId: string,
+  secretId: string,
+  input: { email: string; permission: 'READ' | 'WRITE'; expiresAt: string; note?: string },
+) {
+  return apiFetch<{ share: CredentialShareItem }>(
+    `/api/v1/vault/${projectId}/secrets/${secretId}/shares`,
+    { method: 'POST', body: input, token },
+  );
+}
+
+export async function listCredentialShares(token: string, projectId: string, secretId: string) {
+  return apiFetch<{ data: CredentialShareItem[] }>(
+    `/api/v1/vault/${projectId}/secrets/${secretId}/shares`,
+    { token },
+  );
+}
+
+export async function listGrantedShares(token: string, projectId?: string) {
+  const qs = projectId ? `?projectId=${encodeURIComponent(projectId)}` : '';
+  return apiFetch<{ data: CredentialShareItem[] }>(`/api/v1/shares/granted${qs}`, { token });
+}
+
+export async function revokeCredentialShare(token: string, shareId: string) {
+  return apiFetch<{ success: boolean }>(`/api/v1/shares/${shareId}`, {
+    method: 'DELETE',
+    token,
+  });
+}
+
+export async function listReceivedShares(token: string) {
+  return apiFetch<{ data: ReceivedShareItem[] }>('/api/v1/shares/received', { token });
+}
+
+export async function getReceivedShareValue(token: string, shareId: string) {
+  return apiFetch<{
+    shareId: string;
+    permission: 'READ' | 'WRITE';
+    expiresAt: string;
+    credentialType: string;
+    name: string;
+    folderPath: string;
+    environment: string;
+    value: string;
+    payload: Record<string, unknown> | null;
+  }>(`/api/v1/shares/received/${shareId}/value`, { token });
+}
+
+export async function updateReceivedShareValue(
+  token: string,
+  shareId: string,
+  input: { value?: string; payload?: Record<string, unknown> },
+) {
+  return apiFetch<{ success: boolean }>(`/api/v1/shares/received/${shareId}/value`, {
+    method: 'PUT',
+    body: input,
+    token,
+  });
+}
+
+// ─── Folder Shares & External Burn-After-Reading Links ─────────────────────
+
+export async function createFolderShare(
+  token: string,
+  projectId: string,
+  input: { environment: string; folderPath: string; email: string; permission: 'READ' | 'WRITE'; expiresAt: string; note?: string },
+) {
+  return apiFetch<{ share: FolderShareItem }>(`/api/v1/vault/${projectId}/folders/shares`, {
+    method: 'POST',
+    body: input,
+    token,
+  });
+}
+
+export async function listGrantedFolderShares(token: string, projectId?: string) {
+  const qs = projectId ? `?projectId=${encodeURIComponent(projectId)}` : '';
+  return apiFetch<{ data: FolderShareItem[] }>(`/api/v1/shares/folders/granted${qs}`, { token });
+}
+
+export async function revokeFolderShare(token: string, folderShareId: string) {
+  return apiFetch<{ success: boolean }>(`/api/v1/shares/folders/${folderShareId}`, {
+    method: 'DELETE',
+    token,
+  });
+}
+
+export async function listReceivedFolderShares(token: string) {
+  return apiFetch<{ data: ReceivedFolderShareItem[] }>('/api/v1/shares/folders/received', { token });
+}
+
+export async function getFolderShareSecretValue(token: string, folderShareId: string, secretId: string) {
+  return apiFetch<{
+    folderShareId: string;
+    permission: 'READ' | 'WRITE';
+    expiresAt: string;
+    credentialType: string;
+    name: string;
+    folderPath: string;
+    environment: string;
+    value: string;
+    payload: Record<string, unknown> | null;
+  }>(`/api/v1/shares/folders/received/${folderShareId}/secrets/${secretId}/value`, { token });
+}
+
+export async function createExternalLink(
+  token: string,
+  projectId: string,
+  secretId: string,
+  input: { expiresAt: string; maxViews: number; pin?: string; note?: string },
+) {
+  return apiFetch<{
+    link: { id: string; token: string; maxViews: number; expiresAt: string; pinProtected: boolean; note?: string | null };
+  }>(`/api/v1/vault/${projectId}/secrets/${secretId}/external-links`, {
+    method: 'POST',
+    body: input,
+    token,
+  });
+}
+
+export async function listExternalLinks(token: string, projectId: string, secretId: string) {
+  return apiFetch<{ data: ExternalShareLinkItem[] }>(`/api/v1/vault/${projectId}/secrets/${secretId}/external-links`, {
+    token,
+  });
+}
+
+export async function revokeExternalLink(token: string, linkId: string) {
+  return apiFetch<{ success: boolean }>(`/api/v1/shares/external/${linkId}`, {
+    method: 'DELETE',
+    token,
+  });
+}
+
+export async function getPublicShareMeta(token: string) {
+  return apiFetch<{
+    credentialName: string;
+    credentialType: string;
+    environment: string;
+    requiresPin: boolean;
+    remainingViews: number;
+    maxViews: number;
+    expiresAt: string;
+    note?: string | null;
+  }>(`/api/v1/public/share/${encodeURIComponent(token)}`);
+}
+
+export async function revealPublicShare(token: string, pin?: string) {
+  return apiFetch<{
+    credentialName: string;
+    credentialType: string;
+    environment: string;
+    remainingViews: number;
+    expiresAt: string;
+    value: string;
+    payload: Record<string, unknown> | null;
+  }>(`/api/v1/public/share/${encodeURIComponent(token)}/reveal`, {
+    method: 'POST',
+    body: pin ? { pin } : {},
+  });
+}
+
+// ─── JIT Access Requests & Webhooks ────────────────────────────────────────
+
+export async function listAccessRequests(token: string, orgId: string) {
+  return apiFetch<{ data: AccessRequestItem[] }>(`/api/v1/organizations/${orgId}/access-requests`, { token });
+}
+
+export async function createAccessRequest(
+  token: string,
+  orgId: string,
+  projectId: string,
+  input: { requestedRole: 'VIEWER' | 'EDITOR' | 'ADMIN'; durationHours: number; reason: string },
+) {
+  return apiFetch<{ request: AccessRequestItem }>(`/api/v1/organizations/${orgId}/projects/${projectId}/access-requests`, {
+    method: 'POST',
+    body: input,
+    token,
+  });
+}
+
+export async function reviewAccessRequest(
+  token: string,
+  orgId: string,
+  requestId: string,
+  decision: 'APPROVED' | 'DENIED',
+) {
+  return apiFetch<{ request: AccessRequestItem }>(`/api/v1/organizations/${orgId}/access-requests/${requestId}/review`, {
+    method: 'POST',
+    body: { decision },
+    token,
+  });
+}
+
+export async function listWebhooks(token: string, orgId: string) {
+  return apiFetch<{ data: WebhookItem[] }>(`/api/v1/organizations/${orgId}/webhooks`, { token });
+}
+
+export async function createWebhook(
+  token: string,
+  orgId: string,
+  input: { name: string; url: string; events: string[] },
+) {
+  return apiFetch<{ webhook: WebhookItem & { signingSecret: string } }>(`/api/v1/organizations/${orgId}/webhooks`, {
+    method: 'POST',
+    body: input,
+    token,
+  });
+}
+
+export async function deleteWebhook(token: string, orgId: string, webhookId: string) {
+  return apiFetch<{ success: boolean }>(`/api/v1/organizations/${orgId}/webhooks/${webhookId}`, {
+    method: 'DELETE',
+    token,
+  });
+}
+
+export async function pingWebhook(token: string, orgId: string, webhookId: string) {
+  return apiFetch<{ status: number; ok: boolean }>(`/api/v1/organizations/${orgId}/webhooks/${webhookId}/ping`, {
+    method: 'POST',
+    token,
+  });
+}
+
+export async function verifyOrgAuditChain(token: string, orgId: string) {
+  return apiFetch<{ valid: boolean; totalChecked: number; brokenAtId?: string; verifiedAt: string }>(
+    `/api/v1/organizations/${orgId}/audit/verify`,
+    { token },
+  );
+}
+
+export async function downloadAuditExport(token: string, orgId: string, format: 'csv' | 'json') {
+  const res = await fetch(`${getApiBase()}/api/v1/organizations/${orgId}/audit/export?format=${format}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) throw new Error('Failed to export audit logs');
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `infra-vault-audit.${format}`;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+// ─── Machine Identities ───────────────────────────────────────────────────
+
+export async function listPassports(token: string, tenantId: string) {
+  return apiFetch<{ data: MachineIdentity[] }>(`/api/v1/identities/${tenantId}/passports`, { token });
+}
+
+export async function createPassport(
+  token: string,
+  tenantId: string,
+  name: string,
+  scopes: string[],
+  expiresAt?: string,
+) {
+  return apiFetch<{
+    message: string;
+    passport: {
+      token: string;
+      tenantId: string;
+      identityId: string;
+      name: string;
+      scopes: string[];
+      apiUrl: string;
+      expiresAt: string | null;
+    };
+  }>(`/api/v1/identities/${tenantId}/passports`, {
+    method: 'POST',
+    body: { name, scopes, expiresAt },
+    token,
+  });
+}
+
+export async function revokePassport(token: string, tenantId: string, identityId: string) {
+  return apiFetch<{ success: boolean }>(`/api/v1/identities/${tenantId}/passports/${identityId}`, {
+    method: 'DELETE',
+    token,
+  });
+}
+
+// ─── Audit & Org Settings ─────────────────────────────────────────────────
+
+export async function listOrgAudit(
+  token: string,
+  orgId: string,
+  limit = 100,
+  filters?: { projectId?: string; action?: string; actorType?: string; resourceType?: string; from?: string; to?: string },
+) {
+  const params = new URLSearchParams();
+  params.set('limit', String(limit));
+  if (filters?.projectId) params.set('projectId', filters.projectId);
+  if (filters?.action) params.set('action', filters.action);
+  if (filters?.actorType) params.set('actorType', filters.actorType);
+  if (filters?.resourceType) params.set('resourceType', filters.resourceType);
+  if (filters?.from) params.set('from', filters.from);
+  if (filters?.to) params.set('to', filters.to);
+
+  return apiFetch<{
+    data: AuditEntry[];
+    chainStatus: 'present' | 'empty';
+  }>(`/api/v1/organizations/${orgId}/audit?${params.toString()}`, { token });
+}
+
+export async function listOrgSecrets(token: string, orgId: string) {
+  return apiFetch<{ secrets: SecretMeta[] }>(`/api/v1/tenants/${orgId}/secrets`, { token });
+}
+
+export async function getOrgSettings(token: string, orgId: string) {
+  return apiFetch<{ settings: ProjectSettings }>(`/api/v1/organizations/${orgId}/settings`, { token });
+}
+
+export async function updateOrgSettings(token: string, orgId: string, settings: ProjectSettings) {
+  return apiFetch<{ success: boolean }>(`/api/v1/organizations/${orgId}/settings`, {
+    method: 'PUT',
+    body: settings,
+    token,
+  });
+}
+
+export interface SystemSettingItem {
+  key: string;
+  category: 'general' | 'swagger' | 'smtp' | 'security' | string;
+  label: string;
+  description?: string | null;
+  valueType: 'string' | 'number' | 'boolean' | 'secret' | 'select' | string;
+  isSecret: boolean;
+  options: string[];
+  sortOrder: number;
+  hasValue: boolean;
+  value: string;
+  updatedBy?: string | null;
+  updatedAt?: string;
+}
+
+export async function getPublicSystemSettings() {
+  return apiFetch<{
+    appName: string;
+    appBaseUrl: string;
+    enableSwagger: boolean;
+    allowPasswordLogin: boolean;
+    clipboardClearSeconds: number;
+  }>('/api/v1/system-settings/public');
+}
+
+export async function listSystemSettings(token: string) {
+  return apiFetch<{ data: SystemSettingItem[] }>('/api/v1/system-settings', { token });
+}
+
+export async function updateSystemSettings(token: string, settings: Record<string, string>) {
+  return apiFetch<{ success: boolean; updatedKeys: string[]; data: SystemSettingItem[] }>(
+    '/api/v1/system-settings',
+    {
+      method: 'PUT',
+      body: { settings },
+      token,
+    },
+  );
+}
+
+export async function revealSystemSetting(token: string, key: string) {
+  return apiFetch<{ key: string; value: string }>(
+    `/api/v1/system-settings/${encodeURIComponent(key)}/reveal`,
+    {
+      method: 'POST',
+      body: {},
+      token,
+    },
+  );
+}
+
+export async function testSystemSmtp(token: string, to?: string) {
+  return apiFetch<{ ok: boolean; message: string }>('/api/v1/system-settings/test-smtp', {
+    method: 'POST',
+    body: to ? { to } : {},
+    token,
+  });
+}
+
+export async function getSystemInfo(token: string) {
+  return apiFetch<SystemInfoResponse>('/api/v1/system-settings/info', { token });
+}
+
+export async function healthCheck() {
+  return apiFetch<{ status: string; version: string; timestamp?: string; service?: string; redis?: string; swaggerEnabled?: boolean }>('/health');
+}

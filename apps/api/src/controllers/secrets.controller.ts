@@ -1,0 +1,785 @@
+/**
+ * Secrets & Vault Credentials Controller
+ *
+ * Rules:
+ * 1. Memory-Only: Decrypted secrets/credentials exist ONLY in RAM, never logged
+ * 2. Strict Scoping: Enforces Organization -> Project -> Environment -> Folder boundaries
+ * 3. No Leakage: Ciphertext and plaintext omitted from list endpoints
+ * 4. Dual Auth: Supports both JWT (human) and Passport (machine) actors
+ * 5. Complete Audit Trail: Records LIST, CREATE, ACCESS_VALUE, UPDATE, ROTATE, DELETE, BULK_IMPORT
+ */
+
+import { Request, Response } from 'express';
+import { generateKeyPairSync } from 'crypto';
+import { SecretService } from '../services/secret-service';
+import { cacheService } from '../services/cache.service';
+import { ZodSchema } from '../schemas/secret-schema';
+import { environmentSchema, secretNameSchema, tenantIdSchema, uuidSchema } from '../schemas/common-schema';
+import { getAuthContext } from '../utils/request';
+import { assertProjectAccess } from '../utils/project-access';
+import { logger } from '../utils/logger';
+import prisma from '../lib/prisma';
+
+const secretService = new SecretService();
+
+// ─── Vault Project-Scoped Endpoints (/api/v1/vault/:projectId/...) ─────────
+
+/** GET /api/v1/vault/:projectId/summary */
+export async function getVaultSummary(req: Request, res: Response): Promise<void> {
+  const authCtx = getAuthContext(req);
+  const projCheck = uuidSchema.safeParse(req.params.projectId);
+  if (!projCheck.success) {
+    res.status(400).json({ error: 'Invalid projectId' });
+    return;
+  }
+
+  const access = await assertProjectAccess(authCtx, projCheck.data, 'VIEWER');
+  if (!access.allowed) {
+    res.status(access.status).json({ error: access.error });
+    return;
+  }
+
+  try {
+    const project = await prisma.project.findUnique({
+      where: { id: access.projectId },
+      select: { id: true, name: true, slug: true, description: true, environmentDefaults: true },
+    });
+
+    const secrets = await prisma.secret.findMany({
+      where: { tenantId: access.tenantId, projectId: access.projectId, isDeleted: false },
+      select: { environment: true, folderPath: true, credentialType: true },
+    });
+
+    const envSet = new Set<string>(project?.environmentDefaults || ['dev', 'preview', 'prod']);
+    const folderSet = new Set<string>();
+    const envCounts: Record<string, number> = {};
+    const typeCounts: Record<string, number> = {};
+
+    for (const s of secrets) {
+      envSet.add(s.environment);
+      if (s.folderPath) folderSet.add(s.folderPath);
+      envCounts[s.environment] = (envCounts[s.environment] || 0) + 1;
+      typeCounts[s.credentialType] = (typeCounts[s.credentialType] || 0) + 1;
+    }
+
+    res.json({
+      project,
+      environments: Array.from(envSet),
+      folders: Array.from(folderSet).sort(),
+      envCounts,
+      typeCounts,
+      totalCredentials: secrets.length,
+    });
+  } catch {
+    res.status(500).json({ error: 'Failed to load vault summary' });
+  }
+}
+
+/** GET /api/v1/vault/:projectId/environments/:environment/secrets */
+export async function listVaultCredentials(req: Request, res: Response): Promise<void> {
+  const authCtx = getAuthContext(req);
+  const projCheck = uuidSchema.safeParse(req.params.projectId);
+  const envCheck = environmentSchema.safeParse(req.params.environment);
+  if (!projCheck.success || !envCheck.success) {
+    res.status(400).json({ error: 'Invalid projectId or environment' });
+    return;
+  }
+
+  const access = await assertProjectAccess(authCtx, projCheck.data, 'VIEWER');
+  if (!access.allowed) {
+    res.status(access.status).json({ error: access.error });
+    return;
+  }
+
+  const folderPath = typeof req.query.folderPath === 'string' ? req.query.folderPath : undefined;
+
+  try {
+    const items = await secretService.getSecrets(
+      access.tenantId,
+      envCheck.data,
+      undefined,
+      access.projectId,
+      folderPath,
+    );
+
+    await secretService.logAudit(
+      access.tenantId,
+      authCtx.actorId,
+      'LIST',
+      'BATCH',
+      { environment: envCheck.data, projectId: access.projectId, count: items.length },
+      authCtx.actorType,
+      'SECRET',
+      access.projectId,
+    );
+
+    res.json({ data: items });
+  } catch {
+    res.status(500).json({ error: 'Failed to list credentials' });
+  }
+}
+
+/** POST /api/v1/vault/:projectId/environments/:environment/secrets */
+export async function createVaultCredential(req: Request, res: Response): Promise<void> {
+  const authCtx = getAuthContext(req);
+  const projCheck = uuidSchema.safeParse(req.params.projectId);
+  const envCheck = environmentSchema.safeParse(req.params.environment);
+  if (!projCheck.success || !envCheck.success) {
+    res.status(400).json({ error: 'Invalid projectId or environment' });
+    return;
+  }
+
+  const access = await assertProjectAccess(authCtx, projCheck.data, 'EDITOR');
+  if (!access.allowed) {
+    res.status(access.status).json({ error: access.error });
+    return;
+  }
+
+  try {
+    const validated = ZodSchema.secret.create(req.body);
+    const created = await secretService.createSecret(access.tenantId, envCheck.data, {
+      name: validated.name,
+      value: validated.value,
+      payload: validated.payload,
+      credentialType: validated.credentialType,
+      folderPath: validated.folderPath,
+      description: validated.description,
+      metadata: validated.metadata,
+      ownerId: authCtx.actorType === 'USER' ? authCtx.actorId : undefined,
+      projectId: access.projectId,
+    });
+
+    await secretService.logAudit(
+      access.tenantId,
+      authCtx.actorId,
+      'CREATE',
+      created.name,
+      {
+        environment: envCheck.data,
+        credentialType: created.credentialType,
+        folderPath: created.folderPath,
+        secretId: created.id,
+      },
+      authCtx.actorType,
+      'SECRET',
+      access.projectId,
+    );
+
+    await cacheService.deleteByPrefix(`secrets:${access.tenantId}:`);
+    await cacheService.deleteByPrefix(`tenant-secrets:${access.tenantId}:`);
+
+    res.status(201).json({
+      secret: {
+        id: created.id,
+        name: created.name,
+        credentialType: created.credentialType,
+        folderPath: created.folderPath,
+        description: created.description,
+        version: created.version,
+        environment: created.environment,
+        projectId: created.projectId,
+        createdAt: created.createdAt,
+        updatedAt: created.updatedAt,
+        sharedCount: 0,
+        isShared: false,
+      },
+    });
+  } catch (err: any) {
+    if (err.name === 'ZodError') {
+      res.status(400).json({ error: 'Validation failed', details: err.errors });
+      return;
+    }
+    if (err.code === 'P2002') {
+      res.status(409).json({ error: 'A credential with this name already exists in this folder and environment' });
+      return;
+    }
+    logger.error('[Vault:Create] Error', { code: err.code || err.name || 'unknown' });
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+}
+
+/** GET /api/v1/vault/:projectId/secrets/:secretId/value */
+export async function getVaultCredentialValue(req: Request, res: Response): Promise<void> {
+  const authCtx = getAuthContext(req);
+  const projCheck = uuidSchema.safeParse(req.params.projectId);
+  const secCheck = uuidSchema.safeParse(req.params.secretId);
+  if (!projCheck.success || !secCheck.success) {
+    res.status(400).json({ error: 'Invalid projectId or secretId' });
+    return;
+  }
+
+  const access = await assertProjectAccess(authCtx, projCheck.data, 'VIEWER');
+  if (!access.allowed) {
+    res.status(access.status).json({ error: access.error });
+    return;
+  }
+
+  try {
+    const detail = await secretService.getDecryptedSecretDetailById(
+      access.tenantId,
+      secCheck.data,
+      access.projectId,
+    );
+
+    let resolvedValue = detail.value;
+    if (req.query.resolve === 'true' && typeof detail.value === 'string' && !detail.payload) {
+      resolvedValue = await secretService.resolveReferences(
+        access.tenantId,
+        access.projectId,
+        detail.environment,
+        detail.value,
+      );
+    }
+
+    await secretService.logAudit(
+      access.tenantId,
+      authCtx.actorId,
+      'ACCESS_VALUE',
+      detail.name,
+      {
+        secretId: detail.id,
+        environment: detail.environment,
+        folderPath: detail.folderPath,
+        credentialType: detail.credentialType,
+      },
+      authCtx.actorType,
+      'SECRET',
+      access.projectId,
+    );
+
+    res.setHeader('Cache-Control', 'no-store, max-age=0');
+    res.setHeader('Pragma', 'no-cache');
+    res.json({ ...detail, value: resolvedValue });
+  } catch (err: any) {
+    if (err.message === 'Secret not found') {
+      res.status(404).json({ error: 'Credential not found' });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to decrypt credential' });
+  }
+}
+
+/** PUT /api/v1/vault/:projectId/secrets/:secretId */
+export async function updateVaultCredential(req: Request, res: Response): Promise<void> {
+  const authCtx = getAuthContext(req);
+  const projCheck = uuidSchema.safeParse(req.params.projectId);
+  const secCheck = uuidSchema.safeParse(req.params.secretId);
+  if (!projCheck.success || !secCheck.success) {
+    res.status(400).json({ error: 'Invalid projectId or secretId' });
+    return;
+  }
+
+  const access = await assertProjectAccess(authCtx, projCheck.data, 'EDITOR');
+  if (!access.allowed) {
+    res.status(access.status).json({ error: access.error });
+    return;
+  }
+
+  try {
+    const validated = ZodSchema.secret.update(req.body);
+    const updated = await secretService.updateSecretById(
+      access.tenantId,
+      secCheck.data,
+      validated,
+      access.projectId,
+      authCtx.actorId,
+    );
+
+    await secretService.logAudit(
+      access.tenantId,
+      authCtx.actorId,
+      'UPDATE',
+      updated.name,
+      {
+        secretId: updated.id,
+        environment: updated.environment,
+        folderPath: updated.folderPath,
+        newVersion: updated.version,
+      },
+      authCtx.actorType,
+      'SECRET',
+      access.projectId,
+    );
+
+    await cacheService.deleteByPrefix(`secrets:${access.tenantId}:`);
+    await cacheService.deleteByPrefix(`tenant-secrets:${access.tenantId}:`);
+
+    res.json({ secret: updated });
+  } catch (err: any) {
+    if (err.name === 'ZodError') {
+      res.status(400).json({ error: 'Validation failed', details: err.errors });
+      return;
+    }
+    if (err.message === 'Secret not found') {
+      res.status(404).json({ error: 'Credential not found' });
+      return;
+    }
+    if (err.code === 'P2002') {
+      res.status(409).json({ error: 'Target folder already has a credential with that name' });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to update credential' });
+  }
+}
+
+/** DELETE /api/v1/vault/:projectId/secrets/:secretId */
+export async function deleteVaultCredential(req: Request, res: Response): Promise<void> {
+  const authCtx = getAuthContext(req);
+  const projCheck = uuidSchema.safeParse(req.params.projectId);
+  const secCheck = uuidSchema.safeParse(req.params.secretId);
+  if (!projCheck.success || !secCheck.success) {
+    res.status(400).json({ error: 'Invalid projectId or secretId' });
+    return;
+  }
+
+  const access = await assertProjectAccess(authCtx, projCheck.data, 'ADMIN');
+  if (!access.allowed) {
+    res.status(access.status).json({ error: access.error });
+    return;
+  }
+
+  try {
+    const existing = await secretService.getSecretById(access.tenantId, secCheck.data, access.projectId);
+    await secretService.softDeleteSecretById(access.tenantId, secCheck.data, access.projectId);
+
+    await secretService.logAudit(
+      access.tenantId,
+      authCtx.actorId,
+      'DELETE',
+      existing.name,
+      { secretId: existing.id, environment: existing.environment, folderPath: existing.folderPath },
+      authCtx.actorType,
+      'SECRET',
+      access.projectId,
+    );
+
+    await cacheService.deleteByPrefix(`secrets:${access.tenantId}:`);
+    await cacheService.deleteByPrefix(`tenant-secrets:${access.tenantId}:`);
+
+    res.json({ success: true });
+  } catch (err: any) {
+    if (err.message === 'Secret not found') {
+      res.status(404).json({ error: 'Credential not found' });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to delete credential' });
+  }
+}
+
+/** GET /api/v1/vault/:projectId/secrets/:secretId/versions */
+export async function listVaultSecretVersions(req: Request, res: Response): Promise<void> {
+  const authCtx = getAuthContext(req);
+  const projCheck = uuidSchema.safeParse(req.params.projectId);
+  const secCheck = uuidSchema.safeParse(req.params.secretId);
+  if (!projCheck.success || !secCheck.success) {
+    res.status(400).json({ error: 'Invalid projectId or secretId' });
+    return;
+  }
+
+  const access = await assertProjectAccess(authCtx, projCheck.data, 'VIEWER');
+  if (!access.allowed) {
+    res.status(access.status).json({ error: access.error });
+    return;
+  }
+
+  try {
+    const versions = await secretService.listSecretVersions(access.tenantId, secCheck.data, access.projectId);
+    res.json({ data: versions });
+  } catch (err: any) {
+    if (err.message === 'Secret not found') {
+      res.status(404).json({ error: 'Credential not found' });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to list versions' });
+  }
+}
+
+/** POST /api/v1/vault/:projectId/secrets/:secretId/versions/:version/rollback */
+export async function rollbackVaultSecretVersion(req: Request, res: Response): Promise<void> {
+  const authCtx = getAuthContext(req);
+  const projCheck = uuidSchema.safeParse(req.params.projectId);
+  const secCheck = uuidSchema.safeParse(req.params.secretId);
+  const versionNum = Number(req.params.version);
+  if (!projCheck.success || !secCheck.success || !Number.isInteger(versionNum) || versionNum < 1) {
+    res.status(400).json({ error: 'Invalid projectId, secretId, or version' });
+    return;
+  }
+
+  const access = await assertProjectAccess(authCtx, projCheck.data, 'EDITOR');
+  if (!access.allowed) {
+    res.status(access.status).json({ error: access.error });
+    return;
+  }
+
+  try {
+    const updated = await secretService.rollbackSecretVersion(
+      access.tenantId,
+      secCheck.data,
+      versionNum,
+      access.projectId,
+      authCtx.actorId,
+    );
+
+    await secretService.logAudit(
+      access.tenantId,
+      authCtx.actorId,
+      'ROLLBACK',
+      updated.name,
+      { secretId: updated.id, rolledBackTo: versionNum, newVersion: updated.version },
+      authCtx.actorType,
+      'SECRET',
+      access.projectId,
+    );
+
+    await cacheService.deleteByPrefix(`secrets:${access.tenantId}:`);
+    await cacheService.deleteByPrefix(`tenant-secrets:${access.tenantId}:`);
+
+    res.json({ secret: updated });
+  } catch (err: any) {
+    if (err.message === 'Secret not found' || err.message === 'Target version not found') {
+      res.status(404).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to rollback credential' });
+  }
+}
+
+/** GET /api/v1/vault/:projectId/diff */
+export async function getVaultDiffMatrix(req: Request, res: Response): Promise<void> {
+  const authCtx = getAuthContext(req);
+  const projCheck = uuidSchema.safeParse(req.params.projectId);
+  if (!projCheck.success) {
+    res.status(400).json({ error: 'Invalid projectId' });
+    return;
+  }
+
+  const access = await assertProjectAccess(authCtx, projCheck.data, 'VIEWER');
+  if (!access.allowed) {
+    res.status(access.status).json({ error: access.error });
+    return;
+  }
+
+  const envsParam = typeof req.query.envs === 'string'
+    ? req.query.envs.split(',').map(s => s.trim()).filter(Boolean)
+    : undefined;
+
+  try {
+    const diff = await secretService.getDiffMatrix(access.tenantId, access.projectId, envsParam);
+    res.json(diff);
+  } catch {
+    res.status(500).json({ error: 'Failed to compute environment diff' });
+  }
+}
+
+/** POST /api/v1/vault/tools/generate-ssh */
+export function generateSshKeypairTool(_req: Request, res: Response): void {
+  try {
+    const { publicKey, privateKey } = generateKeyPairSync('ed25519', {
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    });
+    res.setHeader('Cache-Control', 'no-store, max-age=0');
+    res.json({ algorithm: 'ED25519', publicKey, privateKey });
+  } catch {
+    res.status(500).json({ error: 'Failed to generate SSH keypair' });
+  }
+}
+
+/** POST /api/v1/vault/:projectId/environments/:environment/import */
+export async function bulkImportEnv(req: Request, res: Response): Promise<void> {
+  const authCtx = getAuthContext(req);
+  const projCheck = uuidSchema.safeParse(req.params.projectId);
+  const envCheck = environmentSchema.safeParse(req.params.environment);
+  if (!projCheck.success || !envCheck.success) {
+    res.status(400).json({ error: 'Invalid projectId or environment' });
+    return;
+  }
+
+  const access = await assertProjectAccess(authCtx, projCheck.data, 'EDITOR');
+  if (!access.allowed) {
+    res.status(access.status).json({ error: access.error });
+    return;
+  }
+
+  const entries = Array.isArray(req.body?.entries) ? req.body.entries : [];
+  const folderPath = typeof req.body?.folderPath === 'string' ? req.body.folderPath : '';
+  if (entries.length === 0 || entries.length > 100) {
+    res.status(400).json({ error: 'Provide between 1 and 100 entries' });
+    return;
+  }
+
+  let createdCount = 0;
+  let skippedCount = 0;
+  const errors: string[] = [];
+
+  for (const item of entries) {
+    try {
+      const validated = ZodSchema.secret.create({
+        name: item.name,
+        value: item.value,
+        credentialType: item.credentialType || 'ENV_VAR',
+        folderPath,
+        metadata: item.metadata || {},
+      });
+      await secretService.createSecret(access.tenantId, envCheck.data, {
+        name: validated.name,
+        value: validated.value,
+        credentialType: validated.credentialType,
+        folderPath: validated.folderPath,
+        metadata: validated.metadata,
+        ownerId: authCtx.actorType === 'USER' ? authCtx.actorId : undefined,
+        projectId: access.projectId,
+      });
+      createdCount++;
+    } catch (err: any) {
+      skippedCount++;
+      if (err?.code !== 'P2002') {
+        errors.push(`${item?.name || 'unknown'}: ${err?.message || 'invalid'}`);
+      }
+    }
+  }
+
+  await secretService.logAudit(
+    access.tenantId,
+    authCtx.actorId,
+    'BULK_IMPORT',
+    envCheck.data,
+    { environment: envCheck.data, folderPath, createdCount, skippedCount },
+    authCtx.actorType,
+    'SECRET',
+    access.projectId,
+  );
+
+  res.status(201).json({ createdCount, skippedCount, errors });
+}
+
+// ─── Legacy /api/v1/secrets/:tenantId/envs/:environment/... Endpoints ───────
+
+/** POST /:tenantId/envs/:environment/secrets */
+export async function createSecret(req: Request, res: Response): Promise<void> {
+  try {
+    const { tenantId, environment } = req.params;
+    const tenantCheck = tenantIdSchema.safeParse(tenantId);
+    const envCheck = environmentSchema.safeParse(environment);
+    if (!tenantCheck.success || !envCheck.success) {
+      res.status(400).json({ error: 'Invalid tenantId or environment' });
+      return;
+    }
+
+    const validatedData = ZodSchema.secret.create(req.body);
+    const authCtx = getAuthContext(req);
+
+    const secret = await secretService.createSecret(tenantCheck.data, envCheck.data, {
+      name: validatedData.name,
+      value: validatedData.value,
+      payload: validatedData.payload,
+      credentialType: validatedData.credentialType,
+      folderPath: validatedData.folderPath,
+      description: validatedData.description,
+      metadata: validatedData.metadata,
+      ownerId: authCtx.actorType === 'USER' ? authCtx.actorId : undefined,
+    });
+
+    await secretService.logAudit(
+      tenantCheck.data,
+      authCtx.actorId,
+      'CREATE',
+      secret.name,
+      { environment: envCheck.data, secretName: secret.name },
+      authCtx.actorType,
+      'SECRET',
+      secret.projectId,
+    );
+    await cacheService.deleteByPrefix(`secrets:${tenantCheck.data}:`);
+    await cacheService.deleteByPrefix(`tenant-secrets:${tenantCheck.data}:`);
+
+    logger.audit('Secret created', { tenantId, environment, name: secret.name });
+
+    res.status(201).json({
+      secret: {
+        id: secret.id,
+        name: secret.name,
+        credentialType: secret.credentialType,
+        folderPath: secret.folderPath,
+        version: secret.version,
+        environment,
+        createdAt: secret.createdAt,
+      },
+    });
+  } catch (err: any) {
+    if (err.name === 'ZodError') {
+      res.status(400).json({ error: 'Validation failed', details: err.errors });
+      return;
+    }
+    if (err.code === 'P2002') {
+      res.status(409).json({ error: 'Secret name already exists in this environment' });
+      return;
+    }
+    logger.error('[Secrets:Create] Error', { code: err.code || err.name || 'unknown' });
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+}
+
+/** GET /:tenantId/envs/:environment/secrets */
+export async function listSecrets(req: Request, res: Response): Promise<void> {
+  try {
+    const { tenantId, environment } = req.params;
+    const authCtx = getAuthContext(req);
+    const tenantCheck = tenantIdSchema.safeParse(tenantId);
+    const envCheck = environmentSchema.safeParse(environment);
+    if (!tenantCheck.success || !envCheck.success) {
+      res.status(400).json({ error: 'Invalid tenantId or environment' });
+      return;
+    }
+
+    const cacheKey = `secrets:${tenantCheck.data}:${envCheck.data}:list`;
+    const cached = await cacheService.getJSON<{ data: Array<Record<string, unknown>> }>(cacheKey);
+    if (cached) {
+      res.json(cached);
+      return;
+    }
+
+    const secrets = await secretService.getSecrets(tenantCheck.data, envCheck.data);
+
+    await secretService.logAudit(
+      tenantCheck.data,
+      authCtx.actorId,
+      'LIST',
+      'BATCH',
+      { environment: envCheck.data, count: secrets.length },
+      authCtx.actorType,
+    );
+
+    const payload = { data: secrets };
+    await cacheService.setJSON(cacheKey, payload, 30);
+
+    res.json(payload);
+  } catch (err: any) {
+    logger.error('[Secrets:List] Error', { code: err.code || err.name || 'unknown' });
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+}
+
+/** GET /:tenantId/envs/:environment/secrets/:secretName/value */
+export async function getSecretValue(req: Request, res: Response): Promise<void> {
+  try {
+    const { tenantId, environment, secretName } = req.params;
+    const authCtx = getAuthContext(req);
+    const tenantCheck = tenantIdSchema.safeParse(tenantId);
+    const envCheck = environmentSchema.safeParse(environment);
+    const nameCheck = secretNameSchema.safeParse(secretName);
+    if (!tenantCheck.success || !envCheck.success || !nameCheck.success) {
+      res.status(400).json({ error: 'Invalid path parameters' });
+      return;
+    }
+
+    const plaintextValue = await secretService.getDecryptedSecret(
+      tenantCheck.data,
+      envCheck.data,
+      nameCheck.data,
+    );
+
+    await secretService.logAudit(
+      tenantCheck.data,
+      authCtx.actorId,
+      'ACCESS_VALUE',
+      nameCheck.data,
+      { accessedVia: authCtx.actorType === 'MACHINE_IDENTITY' ? 'CLI/Passport' : 'API', environment: envCheck.data },
+      authCtx.actorType,
+    );
+
+    logger.audit('Secret value accessed', { tenantId, environment, secretName, actor: authCtx.actorType });
+
+    res.setHeader('Cache-Control', 'no-store, max-age=0');
+    res.setHeader('Pragma', 'no-cache');
+    res.json({ value: plaintextValue });
+  } catch (err: any) {
+    if (err.message === 'Secret not found' || err.message === 'Secret has been deleted') {
+      res.status(404).json({ error: 'Secret not found' });
+      return;
+    }
+    logger.error('[Secrets:GetValue] Secure retrieval failed');
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+}
+
+/** PUT /:tenantId/envs/:environment/secrets/:secretName/rotate */
+export async function rotateSecret(req: Request, res: Response): Promise<void> {
+  try {
+    const { tenantId, environment, secretName } = req.params;
+    const { newValue } = req.body || {};
+    const authCtx = getAuthContext(req);
+    const tenantCheck = tenantIdSchema.safeParse(tenantId);
+    const envCheck = environmentSchema.safeParse(environment);
+    const nameCheck = secretNameSchema.safeParse(secretName);
+    if (!tenantCheck.success || !envCheck.success || !nameCheck.success) {
+      res.status(400).json({ error: 'Invalid path parameters' });
+      return;
+    }
+
+    const result = newValue
+      ? await secretService.rotateSecretWithValue(tenantCheck.data, envCheck.data, nameCheck.data, newValue)
+      : await secretService.rotateSecret(tenantCheck.data, envCheck.data, nameCheck.data);
+
+    await secretService.logAudit(
+      tenantCheck.data,
+      authCtx.actorId,
+      'ROTATE',
+      nameCheck.data,
+      { environment: envCheck.data, newVersion: result.version },
+      authCtx.actorType,
+    );
+    await cacheService.deleteByPrefix(`secrets:${tenantCheck.data}:`);
+    await cacheService.deleteByPrefix(`tenant-secrets:${tenantCheck.data}:`);
+
+    logger.audit('Secret rotated', { tenantId, environment, secretName, version: result.version });
+
+    res.json(result);
+  } catch (err: any) {
+    if (err.message === 'Secret not found') {
+      res.status(404).json({ error: 'Secret not found' });
+      return;
+    }
+    logger.error('[Secrets:Rotate] Error', { code: err.code || err.name || 'unknown' });
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+}
+
+/** DELETE /:tenantId/envs/:environment/secrets/:secretName */
+export async function deleteSecret(req: Request, res: Response): Promise<void> {
+  try {
+    const { tenantId, environment, secretName } = req.params;
+    const authCtx = getAuthContext(req);
+    const tenantCheck = tenantIdSchema.safeParse(tenantId);
+    const envCheck = environmentSchema.safeParse(environment);
+    const nameCheck = secretNameSchema.safeParse(secretName);
+    if (!tenantCheck.success || !envCheck.success || !nameCheck.success) {
+      res.status(400).json({ error: 'Invalid path parameters' });
+      return;
+    }
+
+    await secretService.logAudit(
+      tenantCheck.data,
+      authCtx.actorId,
+      'DELETE',
+      nameCheck.data,
+      { environment: envCheck.data, reason: 'User initiated deletion' },
+      authCtx.actorType,
+    );
+
+    await secretService.softDeleteSecret(tenantCheck.data, envCheck.data, nameCheck.data);
+    await cacheService.deleteByPrefix(`secrets:${tenantCheck.data}:`);
+    await cacheService.deleteByPrefix(`tenant-secrets:${tenantCheck.data}:`);
+
+    logger.audit('Secret deleted', { tenantId, environment, secretName });
+
+    res.json({ success: true, message: 'Secret soft-deleted' });
+  } catch (err: any) {
+    if (err.message === 'Secret not found') {
+      res.status(404).json({ error: 'Secret not found' });
+      return;
+    }
+    logger.error('[Secrets:Delete] Error', { code: err.code || err.name || 'unknown' });
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+}

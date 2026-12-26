@@ -1,0 +1,504 @@
+'use client';
+
+import AppPageHeader from '@/components/AppPageHeader';
+import { useAuth } from '@/lib/auth-context';
+import { useToast } from '@/lib/toast-context';
+import { getCredentialTypeDef } from '@/lib/credential-types';
+import * as api from '@/lib/api';
+import { useEffect, useState } from 'react';
+
+function formatTimeRemaining(iso: string): string {
+  const diff = new Date(iso).getTime() - Date.now();
+  if (diff <= 0) return 'Expired';
+  const mins = Math.floor(diff / 60000);
+  if (mins < 60) return `${mins}m left`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h ${mins % 60}m left`;
+  const days = Math.floor(hrs / 24);
+  return `${days}d ${hrs % 24}h left`;
+}
+
+export default function SharesPage() {
+  const { accessToken, activeOrganization } = useAuth();
+  const { addToast } = useToast();
+
+  const [tab, setTab] = useState<'received' | 'folders' | 'granted'>('received');
+  const [received, setReceived] = useState<api.ReceivedShareItem[]>([]);
+  const [receivedFolders, setReceivedFolders] = useState<api.ReceivedFolderShareItem[]>([]);
+  const [granted, setGranted] = useState<api.CredentialShareItem[]>([]);
+  const [grantedFolders, setGrantedFolders] = useState<api.FolderShareItem[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  const [revealed, setRevealed] = useState<{
+    shareId?: string;
+    permission: 'READ' | 'WRITE';
+    expiresAt: string;
+    credentialType: string;
+    name: string;
+    folderPath: string;
+    environment: string;
+    value: string;
+    payload: Record<string, unknown> | null;
+  } | null>(null);
+
+  const [editValue, setEditValue] = useState('');
+  const [updating, setUpdating] = useState(false);
+
+  async function loadShares() {
+    if (!accessToken) return;
+    setLoading(true);
+    try {
+      const [rec, recF] = await Promise.all([
+        api.listReceivedShares(accessToken),
+        api.listReceivedFolderShares(accessToken),
+      ]);
+      setReceived(rec.data || []);
+      setReceivedFolders(recF.data || []);
+    } catch {
+      setReceived([]);
+      setReceivedFolders([]);
+    }
+
+    try {
+      const [gr, grF] = await Promise.all([
+        api.listGrantedShares(accessToken),
+        api.listGrantedFolderShares(accessToken),
+      ]);
+      setGranted(gr.data || []);
+      setGrantedFolders(grF.data || []);
+    } catch {
+      setGranted([]);
+      setGrantedFolders([]);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    loadShares();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [accessToken, activeOrganization?.id]);
+
+  async function handleReveal(shareId: string) {
+    if (!accessToken) return;
+    try {
+      const res = await api.getReceivedShareValue(accessToken, shareId);
+      setRevealed(res);
+      setEditValue(res.value || '');
+    } catch (err: unknown) {
+      addToast((err as Error).message, 'error');
+    }
+  }
+
+  async function handleRevealFolderSecret(folderShareId: string, secretId: string) {
+    if (!accessToken) return;
+    try {
+      const res = await api.getFolderShareSecretValue(accessToken, folderShareId, secretId);
+      setRevealed({
+        permission: res.permission,
+        expiresAt: res.expiresAt,
+        credentialType: res.credentialType,
+        name: res.name,
+        folderPath: res.folderPath,
+        environment: res.environment,
+        value: res.value,
+        payload: res.payload,
+      });
+    } catch (err: unknown) {
+      addToast((err as Error).message, 'error');
+    }
+  }
+
+  async function handleUpdateShared() {
+    if (!accessToken || !revealed?.shareId || !editValue.trim()) return;
+    setUpdating(true);
+    try {
+      await api.updateReceivedShareValue(accessToken, revealed.shareId, { value: editValue });
+      addToast('Shared credential updated');
+      setRevealed(null);
+      await loadShares();
+    } catch (err: unknown) {
+      addToast((err as Error).message, 'error');
+    } finally {
+      setUpdating(false);
+    }
+  }
+
+  async function handleRevoke(shareId: string) {
+    if (!accessToken) return;
+    try {
+      await api.revokeCredentialShare(accessToken, shareId);
+      addToast('Share revoked immediately');
+      await loadShares();
+    } catch (err: unknown) {
+      addToast((err as Error).message, 'error');
+    }
+  }
+
+  async function handleRevokeFolder(folderShareId: string) {
+    if (!accessToken) return;
+    try {
+      await api.revokeFolderShare(accessToken, folderShareId);
+      addToast('Folder share revoked immediately');
+      await loadShares();
+    } catch (err: unknown) {
+      addToast((err as Error).message, 'error');
+    }
+  }
+
+  return (
+    <>
+      <AppPageHeader
+        kicker="Micro-Level Access"
+        title="🔗 Shared Credentials & Folders"
+        description="Granular, time-bound credential and folder sharing across organizations and projects. Recipients see only the specific shared item."
+      />
+
+      <div style={{ display: 'flex', gap: '0.5rem', marginBottom: 'var(--space-lg)', flexWrap: 'wrap' }}>
+        <button
+          type="button"
+          className={`btn ${tab === 'received' ? 'btn-primary' : 'btn-ghost'}`}
+          onClick={() => setTab('received')}
+        >
+          📥 Shared With Me ({received.length})
+        </button>
+        <button
+          type="button"
+          className={`btn ${tab === 'folders' ? 'btn-primary' : 'btn-ghost'}`}
+          onClick={() => setTab('folders')}
+        >
+          📂 Shared Folders ({receivedFolders.length})
+        </button>
+        <button
+          type="button"
+          className={`btn ${tab === 'granted' ? 'btn-primary' : 'btn-ghost'}`}
+          onClick={() => setTab('granted')}
+        >
+          📤 Granted by Organization ({granted.length + grantedFolders.length})
+        </button>
+      </div>
+
+      {tab === 'received' && (
+        <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
+          {loading ? (
+            <div style={{ padding: 'var(--space-xl)', textAlign: 'center', color: 'var(--outline)' }}>
+              Loading shared credentials…
+            </div>
+          ) : received.length === 0 ? (
+            <div style={{ padding: 'var(--space-xl)', textAlign: 'center' }}>
+              <div style={{ fontSize: '2rem', marginBottom: 8 }}>🔗</div>
+              <div style={{ fontWeight: 600 }}>No active micro-shared credentials</div>
+              <p style={{ fontSize: '0.82rem', color: 'var(--outline)', marginTop: 4 }}>
+                When another administrator shares a specific credential with your account, it appears here with its exact path and expiry.
+              </p>
+            </div>
+          ) : (
+            <div style={{ overflowX: 'auto' }}>
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Shared Credential</th>
+                    <th>Origin Path (Org › Project › Env › Folder)</th>
+                    <th>Permission</th>
+                    <th>Expires</th>
+                    <th>Shared By</th>
+                    <th style={{ textAlign: 'right' }}>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {received.map(item => {
+                    const typeDef = getCredentialTypeDef(item.credential.credentialType);
+                    return (
+                      <tr key={item.shareId}>
+                        <td>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                            <span title="Shared credential">🔗</span>
+                            <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 600, color: '#fff' }}>
+                              {item.credential.name}
+                            </span>
+                            <span className="badge" style={{ color: typeDef.color, background: 'var(--surface-container-high)' }}>
+                              {typeDef.emoji} {typeDef.shortLabel}
+                            </span>
+                          </div>
+                          {item.note && (
+                            <div style={{ fontSize: '0.73rem', color: 'var(--outline)', marginTop: 3 }}>
+                              {item.note}
+                            </div>
+                          )}
+                        </td>
+                        <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.76rem', color: 'var(--primary)' }}>
+                          🏢 {item.organization.name} › 📁 {item.project?.name || 'Default'} › 🌿 {item.credential.environment}
+                          {item.credential.folderPath ? ` › 📂 ${item.credential.folderPath}` : ''}
+                        </td>
+                        <td>
+                          <span className="badge badge-primary">
+                            {item.permission === 'READ' ? '👁️ READ ONLY' : '✏️ READ & WRITE'}
+                          </span>
+                        </td>
+                        <td>
+                          <div style={{ fontSize: '0.78rem', color: 'var(--tertiary)', fontWeight: 600 }}>
+                            {formatTimeRemaining(item.expiresAt)}
+                          </div>
+                          <div style={{ fontSize: '0.7rem', color: 'var(--outline)' }}>
+                            {new Date(item.expiresAt).toLocaleString()}
+                          </div>
+                        </td>
+                        <td style={{ fontSize: '0.78rem' }}>{item.sharedBy.email}</td>
+                        <td style={{ textAlign: 'right' }}>
+                          <button type="button" className="btn btn-primary" style={{ padding: '0.32rem 0.7rem', fontSize: '0.76rem' }} onClick={() => handleReveal(item.shareId)}>
+                            👁️ Access
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {tab === 'folders' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-md)' }}>
+          {receivedFolders.length === 0 ? (
+            <div className="card" style={{ textAlign: 'center', color: 'var(--outline)' }}>
+              No active folder shares granted to your account.
+            </div>
+          ) : (
+            receivedFolders.map(fs => (
+              <div key={fs.folderShareId} className="card">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem', marginBottom: 'var(--space-md)' }}>
+                  <div>
+                    <div style={{ fontFamily: 'var(--font-mono)', fontWeight: 600, color: 'var(--primary)' }}>
+                      🔗 📂 🏢 {fs.organization.name} › 📁 {fs.project.name} › 🌿 {fs.environment} › {fs.folderPath}/*
+                    </div>
+                    <div style={{ fontSize: '0.74rem', color: 'var(--outline)', marginTop: 2 }}>
+                      Shared by {fs.sharedBy.email} · {formatTimeRemaining(fs.expiresAt)} ({new Date(fs.expiresAt).toLocaleString()})
+                    </div>
+                  </div>
+                  <span className="badge badge-primary">{fs.permission}</span>
+                </div>
+
+                {fs.credentials.length === 0 ? (
+                  <p style={{ fontSize: '0.82rem', color: 'var(--outline)' }}>No credentials currently in this folder.</p>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
+                    {fs.credentials.map(cred => {
+                      const def = getCredentialTypeDef(cred.credentialType);
+                      return (
+                        <div key={cred.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0.5rem 0.75rem', borderRadius: 'var(--radius-md)', background: 'var(--surface-container-low)', border: '1px solid var(--border-subtle)' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                            <span>{def.emoji}</span>
+                            <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 600 }}>{cred.name}</span>
+                            <span style={{ fontSize: '0.72rem', color: 'var(--outline)' }}>{cred.folderPath}</span>
+                          </div>
+                          <button type="button" className="btn btn-primary" style={{ padding: '0.25rem 0.65rem', fontSize: '0.74rem' }} onClick={() => handleRevealFolderSecret(fs.folderShareId, cred.id)}>
+                            👁️ Access
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            ))
+          )}
+        </div>
+      )}
+
+      {tab === 'granted' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-lg)' }}>
+          <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
+            <div style={{ padding: 'var(--space-md) var(--space-lg)', borderBottom: '1px solid var(--border-subtle)', fontWeight: 600, fontSize: '0.9rem' }}>
+              Credential Shares ({granted.length})
+            </div>
+            {granted.length === 0 ? (
+              <div style={{ padding: 'var(--space-lg)', color: 'var(--outline)', fontSize: '0.84rem' }}>
+                No individual credential shares granted in {activeOrganization?.name || 'this organization'}.
+              </div>
+            ) : (
+              <div style={{ overflowX: 'auto' }}>
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Credential</th>
+                      <th>Recipient</th>
+                      <th>Permission</th>
+                      <th>Status / Expiry</th>
+                      <th style={{ textAlign: 'right' }}>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {granted.map(s => {
+                      const isRevoked = !!s.revokedAt;
+                      const isExpired = !isRevoked && new Date(s.expiresAt).getTime() <= Date.now();
+                      return (
+                        <tr key={s.id}>
+                          <td>
+                            <div style={{ fontFamily: 'var(--font-mono)', fontWeight: 600 }}>🔗 {s.secret?.name}</div>
+                            <div style={{ fontSize: '0.72rem', color: 'var(--outline)' }}>
+                              📁 {s.project?.name || 'Default'} › 🌿 {s.secret?.environment}
+                              {s.secret?.folderPath ? ` › 📂 ${s.secret.folderPath}` : ''}
+                            </div>
+                          </td>
+                          <td>{s.sharedWithUser.email}</td>
+                          <td><span className="badge badge-primary">{s.permission}</span></td>
+                          <td>
+                            {isRevoked ? (
+                              <span style={{ color: 'var(--error)', fontSize: '0.78rem' }}>Revoked</span>
+                            ) : isExpired ? (
+                              <span style={{ color: 'var(--tertiary)', fontSize: '0.78rem' }}>Expired</span>
+                            ) : (
+                              <span style={{ color: 'var(--primary)', fontSize: '0.78rem' }}>
+                                Active · {formatTimeRemaining(s.expiresAt)}
+                              </span>
+                            )}
+                          </td>
+                          <td style={{ textAlign: 'right' }}>
+                            {!isRevoked && !isExpired && (
+                              <button type="button" className="btn btn-ghost" style={{ padding: '0.28rem 0.6rem', fontSize: '0.74rem', color: 'var(--error)' }} onClick={() => handleRevoke(s.id)}>
+                                Revoke
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
+            <div style={{ padding: 'var(--space-md) var(--space-lg)', borderBottom: '1px solid var(--border-subtle)', fontWeight: 600, fontSize: '0.9rem' }}>
+              Folder Shares ({grantedFolders.length})
+            </div>
+            {grantedFolders.length === 0 ? (
+              <div style={{ padding: 'var(--space-lg)', color: 'var(--outline)', fontSize: '0.84rem' }}>
+                No folder shares granted in {activeOrganization?.name || 'this organization'}.
+              </div>
+            ) : (
+              <div style={{ overflowX: 'auto' }}>
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Folder</th>
+                      <th>Recipient</th>
+                      <th>Permission</th>
+                      <th>Status / Expiry</th>
+                      <th style={{ textAlign: 'right' }}>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {grantedFolders.map(fs => {
+                      const isRevoked = !!fs.revokedAt;
+                      const isExpired = !isRevoked && new Date(fs.expiresAt).getTime() <= Date.now();
+                      return (
+                        <tr key={fs.id}>
+                          <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.8rem' }}>
+                            📂 {fs.project?.name} › {fs.environment} › {fs.folderPath}/*
+                          </td>
+                          <td>{fs.sharedWithUser.email}</td>
+                          <td><span className="badge badge-primary">{fs.permission}</span></td>
+                          <td>
+                            {isRevoked ? 'Revoked' : isExpired ? 'Expired' : `Active · ${formatTimeRemaining(fs.expiresAt)}`}
+                          </td>
+                          <td style={{ textAlign: 'right' }}>
+                            {!isRevoked && !isExpired && (
+                              <button type="button" className="btn btn-ghost" style={{ padding: '0.28rem 0.6rem', fontSize: '0.74rem', color: 'var(--error)' }} onClick={() => handleRevokeFolder(fs.id)}>
+                                Revoke
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {revealed && (
+        <div className="modal-overlay" onClick={() => setRevealed(null)}>
+          <div className="modal" style={{ maxWidth: 560 }} onClick={e => e.stopPropagation()}>
+            <h3 style={{ marginBottom: 4 }}>
+              🔗 {getCredentialTypeDef(revealed.credentialType).emoji} {revealed.name}
+            </h3>
+            <div style={{ fontSize: '0.75rem', color: 'var(--outline)', marginBottom: 'var(--space-md)' }}>
+              Permission: <strong>{revealed.permission}</strong> · Expires: {new Date(revealed.expiresAt).toLocaleString()}
+            </div>
+
+            {revealed.payload ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                {Object.entries(revealed.payload).map(([k, v]) => (
+                  <div key={k} style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border-subtle)', borderRadius: 'var(--radius-md)', padding: '0.55rem 0.75rem' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                      <span style={{ fontSize: '0.72rem', fontFamily: 'var(--font-mono)', color: 'var(--outline)' }}>{k}</span>
+                      <button
+                        type="button"
+                        className="btn btn-ghost"
+                        style={{ padding: '1px 8px', fontSize: '0.7rem' }}
+                        onClick={() => {
+                          navigator.clipboard.writeText(String(v ?? ''));
+                          addToast(`Copied ${k}`);
+                        }}
+                      >
+                        Copy
+                      </button>
+                    </div>
+                    <pre style={{ marginTop: 4, fontSize: '0.8rem', fontFamily: 'var(--font-mono)', color: 'var(--primary-fixed)', whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
+                      {String(v ?? '')}
+                    </pre>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border-subtle)', borderRadius: 'var(--radius-md)', padding: '0.75rem' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6 }}>
+                  <span style={{ fontSize: '0.72rem', fontFamily: 'var(--font-mono)', color: 'var(--outline)' }}>DECRYPTED VALUE</span>
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    style={{ padding: '1px 8px', fontSize: '0.7rem' }}
+                    onClick={() => {
+                      navigator.clipboard.writeText(revealed.value);
+                      addToast('Copied value');
+                    }}
+                  >
+                    Copy
+                  </button>
+                </div>
+                <pre style={{ fontSize: '0.84rem', fontFamily: 'var(--font-mono)', color: 'var(--primary-fixed)', whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
+                  {revealed.value}
+                </pre>
+              </div>
+            )}
+
+            {revealed.permission === 'WRITE' && revealed.shareId && !revealed.payload && (
+              <div style={{ marginTop: 'var(--space-md)', borderTop: '1px solid var(--border-subtle)', paddingTop: 'var(--space-md)' }}>
+                <label className="form-label">Update Shared Value (WRITE permission)</label>
+                <div style={{ display: 'flex', gap: '0.5rem' }}>
+                  <input className="form-input" value={editValue} onChange={e => setEditValue(e.target.value)} />
+                  <button type="button" className="btn btn-primary" onClick={handleUpdateShared} disabled={updating}>
+                    {updating ? 'Saving…' : 'Update'}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 'var(--space-md)' }}>
+              <button type="button" className="btn btn-ghost" onClick={() => setRevealed(null)}>
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}

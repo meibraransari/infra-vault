@@ -1,0 +1,533 @@
+import { Request, Response } from 'express';
+import { shareService } from '../services/share.service';
+import { getAuthContext } from '../utils/request';
+import { assertProjectAccess } from '../utils/project-access';
+import {
+  createExternalLinkSchema,
+  createFolderShareSchema,
+  createShareSchema,
+  revealExternalLinkSchema,
+  uuidSchema,
+} from '../schemas/common-schema';
+import { ZodSchema } from '../schemas/secret-schema';
+
+/** POST /api/v1/vault/:projectId/secrets/:secretId/shares */
+export async function createCredentialShare(req: Request, res: Response): Promise<void> {
+  const authCtx = getAuthContext(req);
+  if (authCtx.actorType !== 'USER' || !authCtx.tenantId) {
+    res.status(403).json({ error: 'Only human organization admins can share credentials' });
+    return;
+  }
+
+  const projectCheck = uuidSchema.safeParse(req.params.projectId);
+  const secretCheck = uuidSchema.safeParse(req.params.secretId);
+  if (!projectCheck.success || !secretCheck.success) {
+    res.status(400).json({ error: 'Invalid projectId or secretId' });
+    return;
+  }
+
+  const access = await assertProjectAccess(authCtx, projectCheck.data, 'ADMIN');
+  if (!access.allowed) {
+    res.status(access.status).json({ error: access.error });
+    return;
+  }
+
+  const parsed = createShareSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid share payload', details: parsed.error.flatten() });
+    return;
+  }
+
+  try {
+    const share = await shareService.createOrUpdateShare({
+      tenantId: authCtx.tenantId,
+      projectId: projectCheck.data,
+      secretId: secretCheck.data,
+      sharedByUserId: authCtx.actorId,
+      targetEmail: parsed.data.email,
+      permission: parsed.data.permission,
+      expiresAt: new Date(parsed.data.expiresAt),
+      note: parsed.data.note,
+    });
+
+    res.status(201).json({ share });
+  } catch (err: any) {
+    if (err.message === 'Target user not found' || err.message === 'Credential not found') {
+      res.status(404).json({ error: err.message });
+      return;
+    }
+    if (err.message === 'Cannot share a credential with yourself') {
+      res.status(400).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to create credential share' });
+  }
+}
+
+/** GET /api/v1/vault/:projectId/secrets/:secretId/shares */
+export async function listCredentialShares(req: Request, res: Response): Promise<void> {
+  const authCtx = getAuthContext(req);
+  if (!authCtx.tenantId) {
+    res.status(403).json({ error: 'Forbidden' });
+    return;
+  }
+
+  const projectCheck = uuidSchema.safeParse(req.params.projectId);
+  const secretCheck = uuidSchema.safeParse(req.params.secretId);
+  if (!projectCheck.success || !secretCheck.success) {
+    res.status(400).json({ error: 'Invalid projectId or secretId' });
+    return;
+  }
+
+  const access = await assertProjectAccess(authCtx, projectCheck.data, 'ADMIN');
+  if (!access.allowed) {
+    res.status(access.status).json({ error: access.error });
+    return;
+  }
+
+  try {
+    const shares = await shareService.listSharesForSecret(
+      authCtx.tenantId,
+      secretCheck.data,
+      projectCheck.data,
+    );
+    res.json({ data: shares });
+  } catch (err: any) {
+    if (err.message === 'Credential not found') {
+      res.status(404).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to list shares' });
+  }
+}
+
+/** GET /api/v1/shares/granted */
+export async function listGrantedShares(req: Request, res: Response): Promise<void> {
+  const authCtx = getAuthContext(req);
+  if (!authCtx.tenantId) {
+    res.status(403).json({ error: 'Forbidden' });
+    return;
+  }
+
+  const projectIdRaw = typeof req.query.projectId === 'string' ? req.query.projectId : undefined;
+  const projectCheck = projectIdRaw ? uuidSchema.safeParse(projectIdRaw) : null;
+  if (projectCheck && !projectCheck.success) {
+    res.status(400).json({ error: 'Invalid projectId filter' });
+    return;
+  }
+
+  try {
+    const shares = await shareService.listGrantedShares(
+      authCtx.tenantId,
+      projectCheck?.data,
+    );
+    res.json({ data: shares });
+  } catch {
+    res.status(500).json({ error: 'Failed to list granted shares' });
+  }
+}
+
+/** DELETE /api/v1/shares/:shareId */
+export async function revokeCredentialShare(req: Request, res: Response): Promise<void> {
+  const authCtx = getAuthContext(req);
+  if (!authCtx.tenantId) {
+    res.status(403).json({ error: 'Forbidden' });
+    return;
+  }
+
+  const shareCheck = uuidSchema.safeParse(req.params.shareId);
+  if (!shareCheck.success) {
+    res.status(400).json({ error: 'Invalid shareId' });
+    return;
+  }
+
+  try {
+    await shareService.revokeShare(authCtx.tenantId, shareCheck.data, authCtx.actorId);
+    res.json({ success: true });
+  } catch (err: any) {
+    if (err.message === 'Share not found') {
+      res.status(404).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to revoke share' });
+  }
+}
+
+/** GET /api/v1/shares/received */
+export async function listReceivedShares(req: Request, res: Response): Promise<void> {
+  const authCtx = getAuthContext(req);
+  if (authCtx.actorType !== 'USER' || !authCtx.actorId) {
+    res.status(403).json({ error: 'Only human users can view received shares' });
+    return;
+  }
+
+  try {
+    const shares = await shareService.listReceivedShares(authCtx.actorId);
+    res.json({ data: shares });
+  } catch {
+    res.status(500).json({ error: 'Failed to list received shares' });
+  }
+}
+
+/** GET /api/v1/shares/received/:shareId/value */
+export async function getReceivedShareValue(req: Request, res: Response): Promise<void> {
+  const authCtx = getAuthContext(req);
+  if (authCtx.actorType !== 'USER' || !authCtx.actorId) {
+    res.status(403).json({ error: 'Only human users can access received shares' });
+    return;
+  }
+
+  const shareCheck = uuidSchema.safeParse(req.params.shareId);
+  if (!shareCheck.success) {
+    res.status(400).json({ error: 'Invalid shareId' });
+    return;
+  }
+
+  try {
+    const data = await shareService.accessReceivedShareValue(authCtx.actorId, shareCheck.data);
+    res.setHeader('Cache-Control', 'no-store, max-age=0');
+    res.setHeader('Pragma', 'no-cache');
+    res.json(data);
+  } catch (err: any) {
+    if (err.message === 'Shared credential not found') {
+      res.status(404).json({ error: err.message });
+      return;
+    }
+    if (err.message === 'This share has been revoked' || err.message === 'This share has expired') {
+      res.status(403).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to decrypt shared credential' });
+  }
+}
+
+/** PUT /api/v1/shares/received/:shareId/value */
+export async function updateReceivedShareValue(req: Request, res: Response): Promise<void> {
+  const authCtx = getAuthContext(req);
+  if (authCtx.actorType !== 'USER' || !authCtx.actorId) {
+    res.status(403).json({ error: 'Only human users can update shared credentials' });
+    return;
+  }
+
+  const shareCheck = uuidSchema.safeParse(req.params.shareId);
+  if (!shareCheck.success) {
+    res.status(400).json({ error: 'Invalid shareId' });
+    return;
+  }
+
+  try {
+    const validated = ZodSchema.secret.update(req.body);
+    if (!validated.value && !validated.payload) {
+      res.status(400).json({ error: 'Either value or payload is required' });
+      return;
+    }
+    const updated = await shareService.updateReceivedShareValue(authCtx.actorId, shareCheck.data, {
+      value: validated.value,
+      payload: validated.payload,
+    });
+    res.json({ success: true, credential: updated });
+  } catch (err: any) {
+    if (err.name === 'ZodError') {
+      res.status(400).json({ error: 'Validation failed', details: err.errors });
+      return;
+    }
+    if (err.message === 'Shared credential not found') {
+      res.status(404).json({ error: err.message });
+      return;
+    }
+    if (
+      err.message === 'This share has been revoked' ||
+      err.message === 'This share has expired' ||
+      err.message === 'Share is read-only'
+    ) {
+      res.status(403).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to update shared credential' });
+  }
+}
+
+// ─── Folder-Level Micro-Shares ─────────────────────────────────────────────
+
+/** POST /api/v1/vault/:projectId/folders/shares */
+export async function createFolderShare(req: Request, res: Response): Promise<void> {
+  const authCtx = getAuthContext(req);
+  if (authCtx.actorType !== 'USER' || !authCtx.tenantId) {
+    res.status(403).json({ error: 'Only human organization admins can share folders' });
+    return;
+  }
+  const projCheck = uuidSchema.safeParse(req.params.projectId);
+  if (!projCheck.success) {
+    res.status(400).json({ error: 'Invalid projectId' });
+    return;
+  }
+  const access = await assertProjectAccess(authCtx, projCheck.data, 'ADMIN');
+  if (!access.allowed) {
+    res.status(access.status).json({ error: access.error });
+    return;
+  }
+  const parsed = createFolderShareSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid folder share payload', details: parsed.error.flatten() });
+    return;
+  }
+
+  try {
+    const share = await shareService.createOrUpdateFolderShare({
+      tenantId: authCtx.tenantId,
+      projectId: projCheck.data,
+      environment: parsed.data.environment,
+      folderPath: parsed.data.folderPath,
+      sharedByUserId: authCtx.actorId,
+      targetEmail: parsed.data.email,
+      permission: parsed.data.permission,
+      expiresAt: new Date(parsed.data.expiresAt),
+      note: parsed.data.note,
+    });
+    res.status(201).json({ share });
+  } catch (err: any) {
+    if (err.message === 'Target user not found' || err.message === 'Project not found') {
+      res.status(404).json({ error: err.message });
+      return;
+    }
+    if (err.message === 'Cannot share a folder with yourself') {
+      res.status(400).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to create folder share' });
+  }
+}
+
+/** GET /api/v1/shares/folders/granted */
+export async function listGrantedFolderShares(req: Request, res: Response): Promise<void> {
+  const authCtx = getAuthContext(req);
+  if (!authCtx.tenantId) {
+    res.status(403).json({ error: 'Forbidden' });
+    return;
+  }
+  const projectIdRaw = typeof req.query.projectId === 'string' ? req.query.projectId : undefined;
+  const projectCheck = projectIdRaw ? uuidSchema.safeParse(projectIdRaw) : null;
+  if (projectCheck && !projectCheck.success) {
+    res.status(400).json({ error: 'Invalid projectId' });
+    return;
+  }
+
+  try {
+    const data = await shareService.listFolderSharesForOrg(authCtx.tenantId, projectCheck?.data);
+    res.json({ data });
+  } catch {
+    res.status(500).json({ error: 'Failed to list folder shares' });
+  }
+}
+
+/** DELETE /api/v1/shares/folders/:folderShareId */
+export async function revokeFolderShare(req: Request, res: Response): Promise<void> {
+  const authCtx = getAuthContext(req);
+  if (!authCtx.tenantId) {
+    res.status(403).json({ error: 'Forbidden' });
+    return;
+  }
+  const idCheck = uuidSchema.safeParse(req.params.folderShareId);
+  if (!idCheck.success) {
+    res.status(400).json({ error: 'Invalid folderShareId' });
+    return;
+  }
+  try {
+    await shareService.revokeFolderShare(authCtx.tenantId, idCheck.data, authCtx.actorId);
+    res.json({ success: true });
+  } catch (err: any) {
+    if (err.message === 'Folder share not found') {
+      res.status(404).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to revoke folder share' });
+  }
+}
+
+/** GET /api/v1/shares/folders/received */
+export async function listReceivedFolderShares(req: Request, res: Response): Promise<void> {
+  const authCtx = getAuthContext(req);
+  if (authCtx.actorType !== 'USER' || !authCtx.actorId) {
+    res.status(403).json({ error: 'Forbidden' });
+    return;
+  }
+  try {
+    const data = await shareService.listReceivedFolderShares(authCtx.actorId);
+    res.json({ data });
+  } catch {
+    res.status(500).json({ error: 'Failed to list received folder shares' });
+  }
+}
+
+/** GET /api/v1/shares/folders/received/:folderShareId/secrets/:secretId/value */
+export async function getFolderShareSecretValue(req: Request, res: Response): Promise<void> {
+  const authCtx = getAuthContext(req);
+  if (authCtx.actorType !== 'USER' || !authCtx.actorId) {
+    res.status(403).json({ error: 'Forbidden' });
+    return;
+  }
+  const fsCheck = uuidSchema.safeParse(req.params.folderShareId);
+  const secCheck = uuidSchema.safeParse(req.params.secretId);
+  if (!fsCheck.success || !secCheck.success) {
+    res.status(400).json({ error: 'Invalid identifiers' });
+    return;
+  }
+  try {
+    const data = await shareService.accessFolderShareSecretValue(authCtx.actorId, fsCheck.data, secCheck.data);
+    res.setHeader('Cache-Control', 'no-store, max-age=0');
+    res.setHeader('Pragma', 'no-cache');
+    res.json(data);
+  } catch (err: any) {
+    if (err.message.includes('not found')) {
+      res.status(404).json({ error: err.message });
+      return;
+    }
+    if (err.message.includes('revoked') || err.message.includes('expired')) {
+      res.status(403).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to access folder credential' });
+  }
+}
+
+// ─── External One-Time Burn-After-Reading Links ───────────────────────────
+
+/** POST /api/v1/vault/:projectId/secrets/:secretId/external-links */
+export async function createExternalLink(req: Request, res: Response): Promise<void> {
+  const authCtx = getAuthContext(req);
+  if (authCtx.actorType !== 'USER' || !authCtx.tenantId) {
+    res.status(403).json({ error: 'Forbidden' });
+    return;
+  }
+  const projCheck = uuidSchema.safeParse(req.params.projectId);
+  const secCheck = uuidSchema.safeParse(req.params.secretId);
+  if (!projCheck.success || !secCheck.success) {
+    res.status(400).json({ error: 'Invalid projectId or secretId' });
+    return;
+  }
+  const access = await assertProjectAccess(authCtx, projCheck.data, 'ADMIN');
+  if (!access.allowed) {
+    res.status(access.status).json({ error: access.error });
+    return;
+  }
+  const parsed = createExternalLinkSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid external link payload', details: parsed.error.flatten() });
+    return;
+  }
+
+  try {
+    const link = await shareService.createExternalShareLink({
+      tenantId: authCtx.tenantId,
+      projectId: projCheck.data,
+      secretId: secCheck.data,
+      createdByUserId: authCtx.actorId,
+      expiresAt: new Date(parsed.data.expiresAt),
+      maxViews: parsed.data.maxViews,
+      pin: parsed.data.pin,
+      note: parsed.data.note,
+    });
+    res.status(201).json({ link });
+  } catch (err: any) {
+    if (err.message === 'Credential not found') {
+      res.status(404).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to create external share link' });
+  }
+}
+
+/** GET /api/v1/vault/:projectId/secrets/:secretId/external-links */
+export async function listExternalLinks(req: Request, res: Response): Promise<void> {
+  const authCtx = getAuthContext(req);
+  if (!authCtx.tenantId) {
+    res.status(403).json({ error: 'Forbidden' });
+    return;
+  }
+  const projCheck = uuidSchema.safeParse(req.params.projectId);
+  const secCheck = uuidSchema.safeParse(req.params.secretId);
+  if (!projCheck.success || !secCheck.success) {
+    res.status(400).json({ error: 'Invalid projectId or secretId' });
+    return;
+  }
+  const access = await assertProjectAccess(authCtx, projCheck.data, 'ADMIN');
+  if (!access.allowed) {
+    res.status(access.status).json({ error: access.error });
+    return;
+  }
+  try {
+    const data = await shareService.listExternalShareLinks(authCtx.tenantId, secCheck.data, projCheck.data);
+    res.json({ data });
+  } catch {
+    res.status(500).json({ error: 'Failed to list external links' });
+  }
+}
+
+/** DELETE /api/v1/shares/external/:linkId */
+export async function revokeExternalLink(req: Request, res: Response): Promise<void> {
+  const authCtx = getAuthContext(req);
+  if (!authCtx.tenantId) {
+    res.status(403).json({ error: 'Forbidden' });
+    return;
+  }
+  const idCheck = uuidSchema.safeParse(req.params.linkId);
+  if (!idCheck.success) {
+    res.status(400).json({ error: 'Invalid linkId' });
+    return;
+  }
+  try {
+    await shareService.revokeExternalShareLink(authCtx.tenantId, idCheck.data, authCtx.actorId);
+    res.json({ success: true });
+  } catch (err: any) {
+    if (err.message === 'External share link not found') {
+      res.status(404).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to revoke link' });
+  }
+}
+
+/** GET /api/v1/public/share/:token */
+export async function getPublicShareMeta(req: Request, res: Response): Promise<void> {
+  const token = req.params.token;
+  if (!token || !token.startsWith('ext_')) {
+    res.status(404).json({ error: 'Share link not found' });
+    return;
+  }
+  try {
+    const meta = await shareService.getExternalShareMeta(token);
+    res.json(meta);
+  } catch (err: any) {
+    const msg = err?.message || 'Share link unavailable';
+    const status = msg.includes('not found') ? 404 : 410;
+    res.status(status).json({ error: msg });
+  }
+}
+
+/** POST /api/v1/public/share/:token/reveal */
+export async function revealPublicShare(req: Request, res: Response): Promise<void> {
+  const token = req.params.token;
+  if (!token || !token.startsWith('ext_')) {
+    res.status(404).json({ error: 'Share link not found' });
+    return;
+  }
+  const parsed = revealExternalLinkSchema.safeParse(req.body || {});
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid request' });
+    return;
+  }
+  try {
+    const data = await shareService.revealExternalShareLink(token, parsed.data.pin);
+    res.setHeader('Cache-Control', 'no-store, max-age=0');
+    res.setHeader('Pragma', 'no-cache');
+    res.json(data);
+  } catch (err: any) {
+    const msg = err?.message || 'Share link unavailable';
+    if (msg === 'Invalid PIN code') {
+      res.status(403).json({ error: msg });
+      return;
+    }
+    const status = msg.includes('not found') ? 404 : 410;
+    res.status(status).json({ error: msg });
+  }
+}

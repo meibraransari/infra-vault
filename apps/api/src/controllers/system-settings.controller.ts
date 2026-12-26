@@ -1,0 +1,173 @@
+import { Request, Response } from 'express';
+import prisma from '../lib/prisma';
+import { config } from '../config/env';
+import { getRedisClient, isRedisConnected } from '../config/redis';
+import { encryptionService } from '../services/encryption';
+import { systemSettingsService } from '../services/system-settings.service';
+
+/** GET /api/v1/system-settings/public */
+export async function getPublicSystemSettings(_req: Request, res: Response): Promise<void> {
+  res.json(systemSettingsService.getPublicConfig());
+}
+
+/** GET /api/v1/system-settings/info — Full stack service health & version diagnostics */
+export async function getSystemInfo(_req: Request, res: Response): Promise<void> {
+  const mem = process.memoryUsage();
+
+  // Probe PostgreSQL version & aggregate row counts
+  let pgStatus: 'HEALTHY' | 'DEGRADED' = 'DEGRADED';
+  let pgVersion = 'unknown';
+  let pgLatencyMs: number | null = null;
+  let counts = {
+    organizations: 0,
+    projects: 0,
+    users: 0,
+    secrets: 0,
+    customRoles: 0,
+    auditLogs: 0,
+    systemSettings: 0,
+  };
+
+  try {
+    const t0 = Date.now();
+    const verRows = await prisma.$queryRawUnsafe<Array<{ version: string }>>('SELECT version()');
+    pgLatencyMs = Date.now() - t0;
+    pgVersion = verRows?.[0]?.version?.split(',')[0] || 'PostgreSQL';
+    pgStatus = 'HEALTHY';
+
+    const [orgs, projects, users, secrets, customRoles, auditLogs, sysSettings] = await Promise.all([
+      prisma.tenant.count(),
+      prisma.project.count(),
+      prisma.user.count(),
+      prisma.secret.count({ where: { isDeleted: false } }),
+      prisma.customRole.count(),
+      prisma.auditLog.count(),
+      prisma.systemSetting.count(),
+    ]);
+    counts = {
+      organizations: orgs,
+      projects,
+      users,
+      secrets,
+      customRoles,
+      auditLogs,
+      systemSettings: sysSettings,
+    };
+  } catch {
+    pgStatus = 'DEGRADED';
+  }
+
+  // Probe Redis ping & latency
+  let redisStatus: 'HEALTHY' | 'DEGRADED' = isRedisConnected() ? 'HEALTHY' : 'DEGRADED';
+  let redisLatencyMs: number | null = null;
+  try {
+    const client = await getRedisClient();
+    if (client) {
+      const r0 = Date.now();
+      await client.ping();
+      redisLatencyMs = Date.now() - r0;
+      redisStatus = 'HEALTHY';
+    } else {
+      redisStatus = 'DEGRADED';
+    }
+  } catch {
+    redisStatus = 'DEGRADED';
+  }
+
+  res.json({
+    timestamp: new Date().toISOString(),
+    overallStatus: pgStatus === 'HEALTHY' && redisStatus === 'HEALTHY' ? 'HEALTHY' : 'DEGRADED',
+    services: {
+      api: {
+        status: 'HEALTHY',
+        name: systemSettingsService.get('APP_NAME', config.APP_NAME),
+        version: '2.0.0',
+        nodeVersion: process.version,
+        platform: `${process.platform}/${process.arch}`,
+        environment: config.NODE_ENV,
+        uptimeSeconds: Math.floor(process.uptime()),
+        memoryMb: {
+          rss: Math.round(mem.rss / (1024 * 1024)),
+          heapUsed: Math.round(mem.heapUsed / (1024 * 1024)),
+          heapTotal: Math.round(mem.heapTotal / (1024 * 1024)),
+        },
+        baseUrl: systemSettingsService.get('APP_BASE_URL', config.API_URL || ''),
+      },
+      database: {
+        status: pgStatus,
+        engine: pgVersion,
+        latencyMs: pgLatencyMs,
+        counts,
+      },
+      redis: {
+        status: redisStatus,
+        latencyMs: redisLatencyMs,
+      },
+      security: {
+        encryptionAlgorithm: 'AES-256-GCM (Envelope DEK/KEK)',
+        kekConfigured: encryptionService.validateConfig(),
+        hmacAuditChain: Boolean(config.ENCRYPTION_MASTER_KEY),
+        swaggerEnabled: systemSettingsService.getBoolean('ENABLE_SWAGGER', true),
+        allowPasswordLogin: systemSettingsService.getBoolean('ALLOW_PASSWORD_LOGIN', true),
+        smtpConfigured: Boolean(systemSettingsService.get('SMTP_HOST', '').trim()),
+        otpConsoleFallback: systemSettingsService.getBoolean('OTP_CONSOLE_FALLBACK', true),
+        logLevel: systemSettingsService.get('LOG_LEVEL', 'INFO'),
+      },
+    },
+  });
+}
+
+/** GET /api/v1/system-settings */
+export async function listSystemSettings(_req: Request, res: Response): Promise<void> {
+  try {
+    const data = await systemSettingsService.listForAdmin();
+    res.json({ data });
+  } catch {
+    res.status(500).json({ error: 'Failed to load system settings' });
+  }
+}
+
+/** PUT /api/v1/system-settings */
+export async function updateSystemSettings(req: Request, res: Response): Promise<void> {
+  const user = (req as any).user;
+  const payload = req.body?.settings && typeof req.body.settings === 'object' ? req.body.settings : req.body;
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    res.status(400).json({ error: 'Expected { settings: { KEY: value } }' });
+    return;
+  }
+
+  try {
+    const result = await systemSettingsService.updateSettings(payload, user.sub, user.tenantId);
+    const data = await systemSettingsService.listForAdmin();
+    res.json({ success: true, updatedKeys: result.updatedKeys, data });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to update system settings' });
+  }
+}
+
+/** POST /api/v1/system-settings/:key/reveal */
+export async function revealSystemSetting(req: Request, res: Response): Promise<void> {
+  const user = (req as any).user;
+  const key = String(req.params.key || '').trim();
+  const value = await systemSettingsService.revealSecret(key, user.sub, user.tenantId);
+  if (value === null) {
+    res.status(404).json({ error: 'Revealable secret setting not found' });
+    return;
+  }
+  res.setHeader('Cache-Control', 'no-store, max-age=0');
+  res.json({ key, value });
+}
+
+/** POST /api/v1/system-settings/test-smtp */
+export async function testSystemSmtp(req: Request, res: Response): Promise<void> {
+  const recipient = typeof req.body?.to === 'string' && req.body.to.trim() ? req.body.to.trim() : undefined;
+  try {
+    const result = await systemSettingsService.testSmtp(recipient);
+    res.status(result.ok ? 200 : 400).json(result);
+  } catch (err) {
+    res.status(400).json({
+      ok: false,
+      message: err instanceof Error ? err.message : 'SMTP verification failed',
+    });
+  }
+}

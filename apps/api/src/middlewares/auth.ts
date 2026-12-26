@@ -1,0 +1,173 @@
+/**
+ * Authentication Middleware — Dual-Path + Live PostgreSQL Session Validation
+ *
+ * Supports two authentication methods:
+ * 1. Bearer JWT (Authorization header) — verified against DB so wiped/revoked sessions & role updates take effect immediately
+ * 2. X-Passport-Token — for Machine Identities (CLI, services)
+ *
+ * Both paths attach a normalized `req.authContext` object for downstream use.
+ */
+
+import { Request, Response, NextFunction } from 'express';
+import jwt from 'jsonwebtoken';
+import prisma from '../lib/prisma';
+import { machineIdentityService } from '../services/machine-identity.service';
+import { BUILTIN_ROLE_PERMISSIONS } from '../config/permissions';
+import { config } from '../config/env';
+
+export interface AuthContext {
+  actorId: string;
+  actorType: 'USER' | 'MACHINE_IDENTITY';
+  tenantId?: string;
+  email?: string;
+  role?: string;
+  orgRole?: string;
+  customRoleId?: string | null;
+  customRoleName?: string | null;
+  scopes?: string[];
+  permissions?: string[];
+}
+
+function mapOrgRoleToJwtRole(orgRole: string): string {
+  const upper = orgRole.toUpperCase();
+  if (upper === 'OWNER') return 'owner';
+  if (upper === 'ADMIN') return 'admin';
+  if (upper === 'AUDITOR') return 'auditor';
+  return 'viewer';
+}
+
+export const authenticate = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  const authHeader = req.headers.authorization;
+  const passportToken = req.headers['x-passport-token'] as string | undefined;
+
+  // ─── Path 1: Machine Identity (X-Passport-Token) ──────────────────────
+  if (passportToken) {
+    try {
+      const identity = await machineIdentityService.validatePassport(passportToken);
+
+      if (!identity) {
+        return res.status(401).json({ error: 'Unauthorized: Invalid or expired passport' });
+      }
+
+      const authContext: AuthContext = {
+        actorId: identity.identityId,
+        actorType: 'MACHINE_IDENTITY',
+        tenantId: identity.tenantId,
+        scopes: identity.scopes,
+      };
+
+      (req as any).authContext = authContext;
+      (req as any).tenantId = identity.tenantId;
+      (req as any).user = {
+        sub: identity.identityId,
+        role: 'service',
+        scopes: identity.scopes,
+        tenantId: identity.tenantId,
+        actorType: 'MACHINE_IDENTITY',
+      };
+
+      return next();
+    } catch {
+      return res.status(401).json({ error: 'Unauthorized: Passport validation failed' });
+    }
+  }
+
+  // ─── Path 2: Bearer JWT (Authorization header) ────────────────────────
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    return res.status(401).json({ error: 'Unauthorized' });
+  }
+
+  const token = authHeader.split(' ')[1];
+
+  try {
+    const decoded = jwt.verify(
+      token,
+      config.JWT_SECRET,
+    ) as jwt.JwtPayload;
+
+    if (!decoded || !decoded.sub) {
+      return res.status(401).json({ error: 'Unauthorized' });
+    }
+
+    const dbUser = await prisma.user.findUnique({
+      where: { id: decoded.sub },
+      select: { id: true, email: true },
+    });
+
+    if (!dbUser) {
+      return res.status(401).json({ error: 'Session invalidated: user account not found' });
+    }
+
+    let liveRole = (decoded.role as string) || 'viewer';
+    let liveOrgRole = 'USER';
+    let liveCustomRoleId: string | null = null;
+    let liveCustomRoleName: string | null = null;
+    let livePermissions: string[] = Array.isArray(decoded.permissions) ? decoded.permissions : [];
+
+    if (decoded.tenantId) {
+      const membership = await prisma.userTenant.findUnique({
+        where: { userId_tenantId: { userId: dbUser.id, tenantId: String(decoded.tenantId) } },
+        select: {
+          role: true,
+          customRoleId: true,
+          customRole: {
+            select: {
+              id: true,
+              name: true,
+              baseRole: true,
+              permissions: true,
+            },
+          },
+        },
+      });
+
+      if (!membership) {
+        return res.status(401).json({ error: 'Session invalidated: organization membership removed or deleted' });
+      }
+
+      if (membership.customRole) {
+        liveCustomRoleId = membership.customRole.id;
+        liveCustomRoleName = membership.customRole.name;
+        liveOrgRole = membership.role || membership.customRole.baseRole;
+        liveRole = mapOrgRoleToJwtRole(membership.customRole.baseRole);
+        livePermissions = membership.customRole.permissions;
+      } else {
+        liveOrgRole = membership.role;
+        liveRole = mapOrgRoleToJwtRole(membership.role);
+        livePermissions = BUILTIN_ROLE_PERMISSIONS[membership.role] || BUILTIN_ROLE_PERMISSIONS.USER;
+      }
+    }
+
+    const authContext: AuthContext = {
+      actorId: dbUser.id,
+      actorType: 'USER',
+      tenantId: decoded.tenantId,
+      email: dbUser.email,
+      role: liveRole,
+      orgRole: liveOrgRole,
+      customRoleId: liveCustomRoleId,
+      customRoleName: liveCustomRoleName,
+      permissions: livePermissions,
+    };
+
+    (req as any).authContext = authContext;
+    (req as any).user = {
+      ...decoded,
+      email: dbUser.email,
+      role: liveRole,
+      orgRole: liveOrgRole,
+      customRoleId: liveCustomRoleId,
+      customRoleName: liveCustomRoleName,
+      permissions: livePermissions,
+    };
+    (req as any).tenantId = decoded.tenantId;
+
+    next();
+  } catch {
+    return res.status(401).json({ error: 'Invalid token' });
+  }
+};

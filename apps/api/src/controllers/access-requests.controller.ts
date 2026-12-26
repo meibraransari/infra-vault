@@ -1,0 +1,200 @@
+import { Request, Response } from 'express';
+import prisma from '../lib/prisma';
+import { getAuthContext } from '../utils/request';
+import { safeLogAuditEvent } from '../services/audit.service';
+import {
+  createAccessRequestSchema,
+  reviewAccessRequestSchema,
+  tenantIdSchema,
+  uuidSchema,
+} from '../schemas/common-schema';
+
+/** POST /api/v1/organizations/:tenantId/projects/:projectId/access-requests */
+export async function createAccessRequest(req: Request, res: Response): Promise<void> {
+  const authCtx = getAuthContext(req);
+  const orgCheck = tenantIdSchema.safeParse(req.params.tenantId);
+  const projCheck = uuidSchema.safeParse(req.params.projectId);
+  if (!orgCheck.success || !projCheck.success) {
+    res.status(400).json({ error: 'Invalid organization or project ID' });
+    return;
+  }
+  if (authCtx.tenantId && authCtx.tenantId !== orgCheck.data) {
+    res.status(403).json({ error: 'Cross-organization access blocked' });
+    return;
+  }
+
+  const parsed = createAccessRequestSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid access request payload', details: parsed.error.flatten() });
+    return;
+  }
+
+  try {
+    const project = await prisma.project.findFirst({
+      where: { id: projCheck.data, tenantId: orgCheck.data },
+      select: { id: true, name: true },
+    });
+    if (!project) {
+      res.status(404).json({ error: 'Project not found' });
+      return;
+    }
+
+    const request = await prisma.accessRequest.create({
+      data: {
+        tenantId: orgCheck.data,
+        projectId: project.id,
+        requesterUserId: authCtx.actorId,
+        requestedRole: parsed.data.requestedRole,
+        durationHours: parsed.data.durationHours,
+        reason: parsed.data.reason,
+        status: 'PENDING',
+      },
+      include: {
+        requesterUser: { select: { id: true, email: true } },
+        project: { select: { id: true, name: true } },
+      },
+    });
+
+    await safeLogAuditEvent({
+      tenantId: orgCheck.data,
+      projectId: project.id,
+      actorId: authCtx.actorId,
+      actorType: 'USER',
+      action: 'JIT_REQUEST_CREATE',
+      resourceType: 'ACCESS_REQUEST',
+      resourceId: request.id,
+      metadata: {
+        requestedRole: parsed.data.requestedRole,
+        durationHours: parsed.data.durationHours,
+        projectName: project.name,
+      },
+    });
+
+    res.status(201).json({ request });
+  } catch {
+    res.status(500).json({ error: 'Failed to create access request' });
+  }
+}
+
+/** GET /api/v1/organizations/:tenantId/access-requests */
+export async function listAccessRequests(req: Request, res: Response): Promise<void> {
+  const authCtx = getAuthContext(req);
+  const orgCheck = tenantIdSchema.safeParse(req.params.tenantId);
+  if (!orgCheck.success) {
+    res.status(400).json({ error: 'Invalid organization ID' });
+    return;
+  }
+  if (authCtx.tenantId && authCtx.tenantId !== orgCheck.data) {
+    res.status(403).json({ error: 'Cross-organization access blocked' });
+    return;
+  }
+
+  const isAdmin = authCtx.role === 'owner' || authCtx.role === 'admin';
+
+  try {
+    const requests = await prisma.accessRequest.findMany({
+      where: {
+        tenantId: orgCheck.data,
+        ...(isAdmin ? {} : { requesterUserId: authCtx.actorId }),
+      },
+      orderBy: { createdAt: 'desc' },
+      include: {
+        project: { select: { id: true, name: true } },
+        requesterUser: { select: { id: true, email: true } },
+        reviewedBy: { select: { id: true, email: true } },
+      },
+    });
+
+    res.json({ data: requests });
+  } catch {
+    res.status(500).json({ error: 'Failed to list access requests' });
+  }
+}
+
+/** POST /api/v1/organizations/:tenantId/access-requests/:requestId/review */
+export async function reviewAccessRequest(req: Request, res: Response): Promise<void> {
+  const authCtx = getAuthContext(req);
+  const orgCheck = tenantIdSchema.safeParse(req.params.tenantId);
+  const reqCheck = uuidSchema.safeParse(req.params.requestId);
+  if (!orgCheck.success || !reqCheck.success) {
+    res.status(400).json({ error: 'Invalid organization or request ID' });
+    return;
+  }
+  if (authCtx.tenantId && authCtx.tenantId !== orgCheck.data) {
+    res.status(403).json({ error: 'Cross-organization access blocked' });
+    return;
+  }
+
+  const parsed = reviewAccessRequestSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid decision' });
+    return;
+  }
+
+  try {
+    const existing = await prisma.accessRequest.findFirst({
+      where: { id: reqCheck.data, tenantId: orgCheck.data },
+      include: { requesterUser: { select: { email: true } }, project: { select: { name: true } } },
+    });
+    if (!existing) {
+      res.status(404).json({ error: 'Access request not found' });
+      return;
+    }
+    if (existing.status !== 'PENDING') {
+      res.status(400).json({ error: 'Access request has already been reviewed' });
+      return;
+    }
+
+    const expiresAt =
+      parsed.data.decision === 'APPROVED'
+        ? new Date(Date.now() + existing.durationHours * 3600 * 1000)
+        : null;
+
+    const updated = await prisma.accessRequest.update({
+      where: { id: existing.id },
+      data: {
+        status: parsed.data.decision,
+        reviewedById: authCtx.actorId,
+        reviewedAt: new Date(),
+        expiresAt,
+      },
+    });
+
+    if (parsed.data.decision === 'APPROVED') {
+      await prisma.userTenant.upsert({
+        where: { userId_tenantId: { userId: existing.requesterUserId, tenantId: orgCheck.data } },
+        create: { userId: existing.requesterUserId, tenantId: orgCheck.data, role: 'USER' },
+        update: {},
+      });
+      await prisma.projectMember.upsert({
+        where: { userId_projectId: { userId: existing.requesterUserId, projectId: existing.projectId } },
+        create: {
+          userId: existing.requesterUserId,
+          projectId: existing.projectId,
+          role: existing.requestedRole,
+        },
+        update: { role: existing.requestedRole },
+      });
+    }
+
+    await safeLogAuditEvent({
+      tenantId: orgCheck.data,
+      projectId: existing.projectId,
+      actorId: authCtx.actorId,
+      actorType: 'USER',
+      action: parsed.data.decision === 'APPROVED' ? 'JIT_APPROVE' : 'JIT_DENY',
+      resourceType: 'ACCESS_REQUEST',
+      resourceId: existing.id,
+      metadata: {
+        requesterEmail: existing.requesterUser.email,
+        projectName: existing.project.name,
+        requestedRole: existing.requestedRole,
+        durationHours: existing.durationHours,
+      },
+    });
+
+    res.json({ request: updated });
+  } catch {
+    res.status(500).json({ error: 'Failed to review access request' });
+  }
+}

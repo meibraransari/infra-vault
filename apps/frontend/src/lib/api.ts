@@ -403,14 +403,18 @@ export interface AccessRequestItem {
   reviewedBy?: { id: string; email: string } | null;
 }
 
+export type WebhookChannelType = 'SLACK' | 'GOOGLE_CHAT' | 'CUSTOM';
+
 export interface WebhookItem {
   id: string;
   name: string;
+  channelType?: WebhookChannelType | string;
   url: string;
   events: string[];
   isActive: boolean;
   lastTriggeredAt?: string | null;
   lastStatus?: number | null;
+  lastError?: string | null;
   createdAt: string;
 }
 
@@ -1317,10 +1321,23 @@ export async function listWebhooks(token: string, orgId: string) {
 export async function createWebhook(
   token: string,
   orgId: string,
-  input: { name: string; url: string; events: string[] },
+  input: { name: string; url: string; channelType?: WebhookChannelType; events: string[]; isActive?: boolean },
 ) {
   return apiFetch<{ webhook: WebhookItem & { signingSecret: string } }>(`/api/v1/organizations/${orgId}/webhooks`, {
     method: 'POST',
+    body: input,
+    token,
+  });
+}
+
+export async function updateWebhook(
+  token: string,
+  orgId: string,
+  webhookId: string,
+  input: { name?: string; url?: string; channelType?: WebhookChannelType; events?: string[]; isActive?: boolean },
+) {
+  return apiFetch<{ webhook: WebhookItem }>(`/api/v1/organizations/${orgId}/webhooks/${webhookId}`, {
+    method: 'PATCH',
     body: input,
     token,
   });
@@ -1334,10 +1351,13 @@ export async function deleteWebhook(token: string, orgId: string, webhookId: str
 }
 
 export async function pingWebhook(token: string, orgId: string, webhookId: string) {
-  return apiFetch<{ status: number; ok: boolean }>(`/api/v1/organizations/${orgId}/webhooks/${webhookId}/ping`, {
-    method: 'POST',
-    token,
-  });
+  return apiFetch<{ status: number; ok: boolean; error?: string | null }>(
+    `/api/v1/organizations/${orgId}/webhooks/${webhookId}/ping`,
+    {
+      method: 'POST',
+      token,
+    },
+  );
 }
 
 export async function verifyOrgAuditChain(token: string, orgId: string) {

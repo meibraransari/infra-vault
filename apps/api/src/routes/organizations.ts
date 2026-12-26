@@ -47,6 +47,7 @@ import {
   deleteWebhook,
   listWebhooks,
   pingWebhook,
+  updateWebhook,
 } from '../controllers/webhooks.controller';
 
 const router = Router();
@@ -179,9 +180,10 @@ router.get('/organizations/:tenantId/access-requests', authenticate, rbacMiddlew
 router.post('/organizations/:tenantId/projects/:projectId/access-requests', authenticate, rbacMiddleware('viewer') as any, createAccessRequest as any);
 router.post('/organizations/:tenantId/access-requests/:requestId/review', authenticate, rbacMiddleware('admin', 'invite_users') as any, reviewAccessRequest as any);
 
-// Webhooks
+// Webhooks / Alert Channels
 router.get('/organizations/:tenantId/webhooks', authenticate, rbacMiddleware('admin', 'manage_webhooks') as any, listWebhooks as any);
 router.post('/organizations/:tenantId/webhooks', authenticate, rbacMiddleware('admin', 'manage_webhooks') as any, createWebhook as any);
+router.patch('/organizations/:tenantId/webhooks/:webhookId', authenticate, rbacMiddleware('admin', 'manage_webhooks') as any, updateWebhook as any);
 router.delete('/organizations/:tenantId/webhooks/:webhookId', authenticate, rbacMiddleware('admin', 'manage_webhooks') as any, deleteWebhook as any);
 router.post('/organizations/:tenantId/webhooks/:webhookId/ping', authenticate, rbacMiddleware('admin', 'manage_webhooks') as any, pingWebhook as any);
 

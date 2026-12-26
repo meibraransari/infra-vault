@@ -18,7 +18,6 @@ type CardCategoryId =
   | 'security'
   | 'network'
   | 'guardrails'
-  | 'webhooks'
   | 'account';
 
 interface CategoryMeta {
@@ -37,7 +36,6 @@ const SETTING_CARDS: CategoryMeta[] = [
   { id: 'security', icon: '🛡️', title: 'Security & Auth', subtitle: 'Login, OTP TTL & Retention', systemSection: true },
   { id: 'network', icon: '🌐', title: 'Network & IP Access', subtitle: 'Global IP & Subnet Allowlist', systemSection: true },
   { id: 'guardrails', icon: '🔏', title: 'Vault Guardrails', subtitle: 'Org Metadata & Prod Rules' },
-  { id: 'webhooks', icon: '🔔', title: 'Webhooks & SIEM', subtitle: 'HMAC Alert Endpoints' },
   { id: 'account', icon: '🔐', title: 'Password & Recovery', subtitle: 'Operator Auth & Codes' },
 ];
 
@@ -114,13 +112,6 @@ export default function SettingsPage() {
   const [changingPass, setChangingPass] = useState(false);
   const [newRecoveryCodes, setNewRecoveryCodes] = useState<string[] | null>(null);
 
-  // Webhooks
-  const [webhooks, setWebhooks] = useState<api.WebhookItem[]>([]);
-  const [hookName, setHookName] = useState('');
-  const [hookUrl, setHookUrl] = useState('');
-  const [hookEvents, setHookEvents] = useState('LOGIN_FAILED,CREATE,DELETE,SHARE_CREATE,EXTERNAL_LINK_ACCESS');
-  const [createdHookSecret, setCreatedHookSecret] = useState('');
-
   async function loadSystemSettings(token: string) {
     setLoadingSystem(true);
     setSystemRestricted(false);
@@ -158,10 +149,6 @@ export default function SettingsPage() {
       .getOrgSettings(accessToken, activeOrganization.id)
       .then(res => setGuardrails(prev => ({ ...prev, ...(res.settings.secretGuardrails || {}) })))
       .catch(() => {});
-    api
-      .listWebhooks(accessToken, activeOrganization.id)
-      .then(res => setWebhooks(res.data || []))
-      .catch(() => setWebhooks([]));
   }, [accessToken, activeOrganization?.id]);
 
   const dirtyKeys = useMemo(() => {
@@ -280,57 +267,12 @@ export default function SettingsPage() {
     }
   }
 
-  async function handleCreateWebhook(e: React.FormEvent) {
-    e.preventDefault();
-    if (!accessToken || !activeOrganization?.id || !hookName.trim() || !hookUrl.trim()) return;
-    const events = hookEvents.split(',').map(s => s.trim()).filter(Boolean);
-    try {
-      const res = await api.createWebhook(accessToken, activeOrganization.id, {
-        name: hookName.trim(),
-        url: hookUrl.trim(),
-        events: events.length ? events : ['*'],
-      });
-      setCreatedHookSecret(res.webhook.signingSecret);
-      setHookName('');
-      setHookUrl('');
-      addToast('Webhook endpoint added');
-      const list = await api.listWebhooks(accessToken, activeOrganization.id);
-      setWebhooks(list.data || []);
-    } catch (err: unknown) {
-      addToast((err as Error).message, 'error');
-    }
-  }
-
-  async function handlePingWebhook(id: string) {
-    if (!accessToken || !activeOrganization?.id) return;
-    try {
-      const res = await api.pingWebhook(accessToken, activeOrganization.id, id);
-      addToast(`Webhook ping returned HTTP ${res.status}`, res.ok ? 'success' : 'error');
-      const list = await api.listWebhooks(accessToken, activeOrganization.id);
-      setWebhooks(list.data || []);
-    } catch (err: unknown) {
-      addToast((err as Error).message, 'error');
-    }
-  }
-
-  async function handleDeleteWebhook(id: string) {
-    if (!accessToken || !activeOrganization?.id) return;
-    try {
-      await api.deleteWebhook(accessToken, activeOrganization.id, id);
-      addToast('Webhook deleted');
-      setWebhooks(prev => prev.filter(w => w.id !== id));
-    } catch (err: unknown) {
-      addToast((err as Error).message, 'error');
-    }
-  }
-
   function countForCard(id: CardCategoryId): number | null {
-    if (id === 'all') return systemSettings.length + 4;
+    if (id === 'all') return systemSettings.length + 2;
     if (id === 'general' || id === 'swagger' || id === 'smtp' || id === 'security' || id === 'network') {
       return systemSettings.filter(s => s.category === id).length;
     }
     if (id === 'guardrails') return 6;
-    if (id === 'webhooks') return webhooks.length;
     return null;
   }
 
@@ -997,51 +939,6 @@ export default function SettingsPage() {
                 {savingGuardrails ? 'Saving…' : 'Save Organization Policy'}
               </button>
             </div>
-          </div>
-        )}
-
-        {showCard('webhooks') && (
-          <div className="card">
-            <h3 style={{ marginBottom: 'var(--space-md)', fontSize: '1rem' }}>🔔 Security Alert Webhooks</h3>
-            <form onSubmit={handleCreateWebhook} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-sm)', marginBottom: 'var(--space-md)' }}>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1.5fr', gap: '0.5rem' }}>
-                <input className="form-input" placeholder="Slack / SIEM Name" value={hookName} onChange={e => setHookName(e.target.value)} required />
-                <input className="form-input" type="url" placeholder="https://hooks.slack.com/services/..." value={hookUrl} onChange={e => setHookUrl(e.target.value)} required />
-              </div>
-              <input className="form-input" placeholder="Events (* or comma-separated)" value={hookEvents} onChange={e => setHookEvents(e.target.value)} />
-              <div>
-                <button type="submit" className="btn btn-primary">Add Webhook</button>
-              </div>
-            </form>
-
-            {createdHookSecret && (
-              <div style={{ marginBottom: 'var(--space-md)', padding: '0.65rem', borderRadius: 'var(--radius-md)', background: 'var(--surface-container-low)', border: '1px solid rgba(45, 212, 191, 0.35)', fontSize: '0.76rem' }}>
-                HMAC Signing Secret (shown once): <code style={{ color: 'var(--primary)' }}>{createdHookSecret}</code>
-              </div>
-            )}
-
-            {webhooks.length === 0 ? (
-              <p style={{ fontSize: '0.82rem', color: 'var(--outline)' }}>No webhooks configured.</p>
-            ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
-                {webhooks.map(w => (
-                  <div key={w.id} style={{ padding: '0.55rem 0.7rem', borderRadius: 'var(--radius-md)', background: 'var(--surface-container-low)', border: '1px solid var(--border-subtle)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem' }}>
-                    <div style={{ minWidth: 0 }}>
-                      <div style={{ fontWeight: 600, fontSize: '0.82rem' }}>{w.name}</div>
-                      <div style={{ fontSize: '0.7rem', color: 'var(--outline)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {w.url} · {w.lastStatus ? `HTTP ${w.lastStatus}` : 'Never triggered'}
-                      </div>
-                    </div>
-                    <div style={{ display: 'flex', gap: '0.35rem', flexShrink: 0 }}>
-                      <button type="button" className="btn btn-ghost" style={{ padding: '0.2rem 0.55rem', fontSize: '0.72rem' }} onClick={() => handlePingWebhook(w.id)}>
-                        Ping
-                      </button>
-                      <CloseButton onClick={() => handleDeleteWebhook(w.id)} label={`Delete webhook ${w.name}`} />
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
           </div>
         )}
       </div>

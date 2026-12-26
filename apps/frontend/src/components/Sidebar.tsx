@@ -8,6 +8,7 @@ import * as api from '@/lib/api';
 import OrgAvatar from '@/components/OrgAvatar';
 import UserAvatar from '@/components/UserAvatar';
 import {
+  IconBell,
   IconBuilding,
   IconChevronsLeft,
   IconChevronsRight,
@@ -57,6 +58,7 @@ export default function Sidebar({
     { href: '/projects', label: 'Manage Orgs', Icon: IconBuilding },
     { href: '/access', label: 'Access & Roles', Icon: IconShield },
     { href: '/audit', label: 'Audit Logs', Icon: IconScroll },
+    { href: '/alerts', label: 'Alerts', Icon: IconBell },
     { href: '/runtime-cli', label: 'Runtime CLI', Icon: IconTerminal },
     { href: '/system-info', label: 'System Info', Icon: IconCpu },
     { href: '/settings', label: 'Settings', Icon: IconSettings },

@@ -467,17 +467,19 @@ model AccessRequest {
 // WEBHOOK ALERTS (Security & Audit Events)
 // ==========================================
 model WebhookEndpoint {
-  id             String    @id @default(uuid())
-  tenantId       String    @map("tenant_id")
-  tenant         Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  name           String
-  url            String
-  events         String[]
-  signingSecret  String    @map("signing_secret")
-  isActive       Boolean   @default(true)
+  id              String    @id @default(uuid())
+  tenantId        String    @map("tenant_id")
+  tenant          Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  name            String
+  channelType     String    @default("CUSTOM") @map("channel_type")
+  url             String
+  events          String[]
+  signingSecret   String    @map("signing_secret")
+  isActive        Boolean   @default(true)
   lastTriggeredAt DateTime? @map("last_triggered_at")
-  lastStatus     Int?      @map("last_status")
-  createdAt      DateTime  @default(now())
+  lastStatus      Int?      @map("last_status")
+  lastError       String?   @map("last_error")
+  createdAt       DateTime  @default(now())
 
   @@index([tenantId, isActive])
 }

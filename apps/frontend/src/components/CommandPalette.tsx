@@ -20,6 +20,7 @@ const NAV_COMMANDS = [
   { id: 'nav-workspace', label: 'Switch Organization / Project', hint: '/workspace', emoji: '🧭', href: '/workspace' },
   { id: 'nav-access', label: 'Access, Roles & JIT Requests', hint: '/access', emoji: '🛡️', href: '/access' },
   { id: 'nav-audit', label: 'Security Audit Logs', hint: '/audit', emoji: '📜', href: '/audit' },
+  { id: 'nav-alerts', label: 'Alerts & Webhook Channels', hint: '/alerts', emoji: '🔔', href: '/alerts' },
   { id: 'nav-cli', label: 'Runtime CLI & Active Workspace', hint: '/runtime-cli', emoji: '🔑', href: '/runtime-cli' },
   { id: 'nav-sysinfo', label: 'System Info & Service Health', hint: '/system-info', emoji: '🖥️', href: '/system-info' },
   { id: 'nav-settings', label: 'Settings, Security & Webhooks', hint: '/settings', emoji: '⚙️', href: '/settings' },

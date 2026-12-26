@@ -230,14 +230,17 @@ Every API response includes strict zero-trust headers:
 | `POST` | `/api/v1/organizations/:tenantId/projects/:projectId/access-requests` | Bearer (`VIEWER`) | Requests temporary project role `{ requestedRole, durationHours, reason }` |
 | `POST` | `/api/v1/organizations/:tenantId/access-requests/:requestId/review` | Bearer (`ADMIN` / `invite_users`) | Approves or denies request `{ decision: 'APPROVED' \| 'DENIED' }` |
 
-### Security Webhooks
+### 🔔 Multi-Channel Security Alert Webhooks (`/api/v1/organizations/:tenantId/webhooks`)
+
+Supports **Slack Incoming Webhooks** (`SLACK` — Block Kit cards), **Google Chat Webhooks** (`GOOGLE_CHAT` — formatted Space alerts), and **Custom Webhooks / SIEM** (`CUSTOM` — HMAC-SHA256 signed JSON with `X-InfraVault-Signature`). Auto-dispatches asynchronously on matching audit events (`CREATE`, `UPDATE`, `ROTATE`, `ACTIVATE_VERSION`, `DELETE`, `ACCESS_VALUE`, `ENV_*`, `FOLDER_*`, `SHARE_*`, `JIT_*`, `LOGIN_FAILED`, `PASSPORT_IP_DENIED`, `ROLE_*`, `SYSTEM_SETTINGS_UPDATE`, etc.):
 
 | Method | Path | Auth / Permission | Description |
 | :--- | :--- | :--- | :--- |
-| `GET` | `/api/v1/organizations/:tenantId/webhooks` | Bearer (`ADMIN` / `manage_webhooks`) | Lists configured HMAC-signed SIEM / Slack webhook endpoints |
-| `POST` | `/api/v1/organizations/:tenantId/webhooks` | Bearer (`ADMIN` / `manage_webhooks`) | Creates webhook `{ name, url, events[] }` with SSRF validation and returns one-time `signingSecret` |
-| `POST` | `/api/v1/organizations/:tenantId/webhooks/:webhookId/ping` | Bearer (`ADMIN` / `manage_webhooks`) | Sends signed test payload and reports HTTP response status |
-| `DELETE` | `/api/v1/organizations/:tenantId/webhooks/:webhookId` | Bearer (`ADMIN` / `manage_webhooks`) | Deletes webhook endpoint |
+| `GET` | `/api/v1/organizations/:tenantId/webhooks` | Bearer (`ADMIN` / `manage_webhooks`) | Lists configured alert channels (`channelType`, `events`, `isActive`, `lastStatus`, `lastError`, `lastTriggeredAt`) |
+| `POST` | `/api/v1/organizations/:tenantId/webhooks` | Bearer (`ADMIN` / `manage_webhooks`) | Creates alert channel `{ name, url, channelType?: "SLACK" \| "GOOGLE_CHAT" \| "CUSTOM", events[], isActive? }` with SSRF validation and returns one-time `signingSecret` |
+| `PATCH` | `/api/v1/organizations/:tenantId/webhooks/:webhookId` | Bearer (`ADMIN` / `manage_webhooks`) | Updates alert channel `name`, `url`, `channelType`, subscribed `events[]`, or `isActive` state (`WEBHOOK_UPDATE`) |
+| `POST` | `/api/v1/organizations/:tenantId/webhooks/:webhookId/ping` | Bearer (`ADMIN` / `manage_webhooks`) | Sends channel-formatted test alert and records HTTP status / `lastError` |
+| `DELETE` | `/api/v1/organizations/:tenantId/webhooks/:webhookId` | Bearer (`ADMIN` / `manage_webhooks`) | Deletes alert channel (`WEBHOOK_DELETE`) |
 
 ---
 

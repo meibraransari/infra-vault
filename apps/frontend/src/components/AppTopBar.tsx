@@ -29,6 +29,7 @@ const ROUTE_LABELS: Record<string, string> = {
   access: 'Access & Roles',
   identities: 'Access & Roles',
   audit: 'Audit Logs',
+  alerts: 'Alerts',
   'runtime-cli': 'Runtime CLI',
   'system-info': 'System Info',
   settings: 'Settings',

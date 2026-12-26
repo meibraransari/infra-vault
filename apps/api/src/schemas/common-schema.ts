@@ -286,10 +286,22 @@ export const reviewAccessRequestSchema = z.object({
   decision: z.enum(['APPROVED', 'DENIED']),
 });
 
+export const webhookChannelTypeSchema = z.enum(['SLACK', 'GOOGLE_CHAT', 'CUSTOM']);
+
 export const createWebhookSchema = z.object({
   name: z.string().trim().min(2).max(80),
   url: z.string().trim().url('url must be a valid URL'),
-  events: z.array(z.string().trim().min(1)).min(1).max(20),
+  channelType: webhookChannelTypeSchema.optional(),
+  events: z.array(z.string().trim().min(1)).min(1).max(50),
+  isActive: z.boolean().optional(),
+});
+
+export const updateWebhookSchema = z.object({
+  name: z.string().trim().min(2).max(80).optional(),
+  url: z.string().trim().url('url must be a valid URL').optional(),
+  channelType: webhookChannelTypeSchema.optional(),
+  events: z.array(z.string().trim().min(1)).min(1).max(50).optional(),
+  isActive: z.boolean().optional(),
 });
 
 export const tenantSettingsSchema = z

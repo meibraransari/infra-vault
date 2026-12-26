@@ -7,7 +7,7 @@
 #
 # Usage:
 #   bash scripts/iv-run.sh \
-#     --url http://192.168.1.11:3000 \
+#     --url http://192.168.1.11:8081 \
 #     --project <PROJECT_OR_TENANT_ID> \
 #     --env prod \
 #     --token bv_xxxxxxxx \
@@ -16,7 +16,7 @@
 
 set -euo pipefail
 
-API_URL="${INFRA_VAULT_URL:-http://localhost:3000}"
+API_URL="${INFRA_VAULT_URL:-http://localhost:8081}"
 PROJECT_ID="${INFRA_VAULT_PROJECT_ID:-}"
 ENV_NAME="${INFRA_VAULT_ENV:-prod}"
 PASSPORT_TOKEN="${INFRA_VAULT_TOKEN:-}"

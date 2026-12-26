@@ -19,7 +19,7 @@ export const config = {
   // App Settings
   NODE_ENV: process.env.NODE_ENV || 'development',
   HOST: process.env.HOST || '0.0.0.0',
-  PORT: readNumber(process.env.PORT, 3000),
+  PORT: readNumber(process.env.PORT, 8081),
   API_URL: process.env.API_URL || '',
   APP_NAME: 'Infra Vault',
   IS_PRODUCTION: (process.env.NODE_ENV || 'development') === 'production',

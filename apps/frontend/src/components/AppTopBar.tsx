@@ -10,6 +10,7 @@ import {
   IconChevronsLeft,
   IconChevronsRight,
   IconFolder,
+  IconGitHub,
   IconLink,
   IconMenu,
   IconSearch,
@@ -193,6 +194,17 @@ export default function AppTopBar({
           <span>Shared Vault</span>
         </Link>
         <span>{user?.email}</span>
+        <a
+          href="https://github.com/meibraransari/infra-vault"
+          target="_blank"
+          rel="noopener noreferrer"
+          title="Infra Vault on GitHub"
+          aria-label="Infra Vault on GitHub"
+          className="icon-btn"
+          style={{ border: '1px solid var(--border-subtle)', color: 'var(--on-surface)' }}
+        >
+          <IconGitHub size={16} />
+        </a>
       </div>
     </header>
   );

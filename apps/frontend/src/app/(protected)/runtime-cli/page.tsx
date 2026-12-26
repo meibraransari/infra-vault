@@ -33,8 +33,8 @@ export default function RuntimeCliPage() {
 
   const apiUrl =
     typeof window !== 'undefined'
-      ? `http://${window.location.hostname}:3000`
-      : 'http://localhost:3000';
+      ? `http://${window.location.hostname}:8081`
+      : 'http://localhost:8081';
 
   const cliSnippet = `bash scripts/iv-run.sh \\
   --url ${apiUrl} \\

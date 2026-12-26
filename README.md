@@ -78,10 +78,10 @@
 ## Architecture
 
 ```
-Browser (Next.js :3001) / CLI (`scripts/iv-run.sh`)
+Browser (Next.js :8082) / CLI (`scripts/iv-run.sh`)
         │
         ▼ HTTP/JSON + CORS + Helmet
-Express API (:3000)
+Express API (:8081)
   ├── Authenticate Middleware (Live DB User/Membership/CustomRole + Passport Token)
   ├── RBAC + Project Access Guard (Org Role + Custom Role Permissions + Project Role)
   ├── Redis 7 Rate Limiter & Metadata Cache
@@ -120,13 +120,12 @@ docker compose up -d --build
 
 | Service | Local URL | LAN URL (example `192.168.1.11`) |
 | :--- | :--- | :--- |
-| **Web Console (Next.js)** | `http://localhost:3001` | `http://<LAN_IP>:3001` |
-| **Control Plane API** | `http://localhost:3000` | `http://<LAN_IP>:3000` |
-| **Swagger OpenAPI UI** | `http://localhost:3000/api-docs/` (or `/docs`) | `http://<LAN_IP>:3000/api-docs/` |
-| **Health Endpoint** | `http://localhost:3000/health` | `http://<LAN_IP>:3000/health` |
-| **Redis Commander** | `http://localhost:8081` | `http://<LAN_IP>:8081` |
+| **Web Console (Next.js)** | `http://localhost:8082` | `http://<LAN_IP>:8082` |
+| **Control Plane API** | `http://localhost:8081` | `http://<LAN_IP>:8081` |
+| **Swagger OpenAPI UI** | `http://localhost:8081/api-docs/` (or `/docs`) | `http://<LAN_IP>:8081/api-docs/` |
+| **Health Endpoint** | `http://localhost:8081/health` | `http://<LAN_IP>:8081/health` |
 
-> **First-Run Setup:** Open the Web Console (`http://<LAN_IP>:3001`) to register the initial **Owner** account (public self-registration automatically locks once the first user is created).
+> **First-Run Setup:** Open the Web Console (`http://<LAN_IP>:8082`) to register the initial **Owner** account (public self-registration automatically locks once the first user is created).
 
 ---
 
@@ -137,12 +136,11 @@ Only bootstrap infrastructure and cryptographic keys live in `.env`. Runtime app
 | Variable | Required | Description |
 | :--- | :--- | :--- |
 | `NODE_ENV` | Yes | Runtime mode (`production` / `development`) |
-| `API_PORT` | No | Exposed host API port (default `3000`) |
-| `FRONTEND_PORT` | No | Exposed host Frontend port (default `3001`) |
-| `REDIS_COMMANDER_PORT` | No | Exposed Redis Commander UI port (default `8081`) |
-| `API_URL` | Yes | Public API URL (`http://localhost:3000` or `http://<LAN_IP>:3000`) |
+| `API_PORT` | No | Exposed host API port (default `8081`) |
+| `FRONTEND_PORT` | No | Exposed host Frontend port (default `8082`) |
+| `API_URL` | Yes | Public API URL (`http://localhost:8081` or `http://<LAN_IP>:8081`) |
 | `NEXT_PUBLIC_API_URL` | No | Set to `auto` to resolve API host dynamically in browser |
-| `NEXT_PUBLIC_API_PORT` | No | API port used with `NEXT_PUBLIC_API_URL=auto` (default `3000`) |
+| `NEXT_PUBLIC_API_PORT` | No | API port used with `NEXT_PUBLIC_API_URL=auto` (default `8081`) |
 | `CORS_ORIGINS` | Yes | Comma-separated allowed origins (localhost + LAN IP origins) |
 | `POSTGRES_DB` | Yes | PostgreSQL database name (`infravault`) |
 | `POSTGRES_USER` | Yes | PostgreSQL username (`postgres`) |

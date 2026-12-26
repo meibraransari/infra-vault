@@ -40,7 +40,7 @@ Data is isolated by Organization and Project, with optional micro-level time-bou
       },
       ...(process.env.API_URL
         ? [{ url: process.env.API_URL, description: 'Configured API URL' }]
-        : [{ url: 'http://localhost:3000', description: 'Local development' }]),
+        : [{ url: 'http://localhost:8081', description: 'Local development' }]),
     ],
     components: {
       securitySchemes: {

@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import { useParams } from 'next/navigation';
 import * as api from '@/lib/api';
 import { getCredentialTypeDef } from '@/lib/credential-types';
-import { IconCopy, IconShield } from '@/components/kv-icons';
+import { IconCopy, IconGitHub, IconShield } from '@/components/kv-icons';
 
 export default function PublicExternalSharePage() {
   const params = useParams<{ token: string }>();
@@ -74,6 +74,26 @@ export default function PublicExternalSharePage() {
 
   return (
     <div className="auth-page">
+      <a
+        href="https://github.com/meibraransari/infra-vault"
+        target="_blank"
+        rel="noopener noreferrer"
+        title="Infra Vault on GitHub"
+        aria-label="Infra Vault on GitHub"
+        className="icon-btn"
+        style={{
+          position: 'fixed',
+          top: '0.9rem',
+          right: '1.1rem',
+          zIndex: 40,
+          border: '1px solid var(--border-subtle)',
+          background: 'rgba(15, 22, 34, 0.85)',
+          backdropFilter: 'blur(8px)',
+          color: 'var(--on-surface)',
+        }}
+      >
+        <IconGitHub size={17} />
+      </a>
       <div className="auth-card" style={{ maxWidth: 540 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '1.15rem' }}>
           <div className="page-header-icon" aria-hidden style={{ width: 38, height: 38 }}>

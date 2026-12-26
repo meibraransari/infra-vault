@@ -46,7 +46,7 @@ export const SYSTEM_SETTING_DEFINITIONS: SystemSettingDefinition[] = [
     description: 'Public URL of the Infra Vault API service used for links and OpenAPI server listings.',
     valueType: 'string',
     sortOrder: 20,
-    defaultValue: () => process.env.API_URL || 'http://localhost:3000',
+    defaultValue: () => process.env.API_URL || 'http://localhost:8081',
   },
   {
     key: 'CORS_ORIGINS',
@@ -55,7 +55,7 @@ export const SYSTEM_SETTING_DEFINITIONS: SystemSettingDefinition[] = [
     description: 'Comma-separated browser origins permitted to call the API (applied immediately in RAM).',
     valueType: 'string',
     sortOrder: 30,
-    defaultValue: () => process.env.CORS_ORIGINS || 'http://localhost:3000,http://localhost:3001',
+    defaultValue: () => process.env.CORS_ORIGINS || 'http://localhost:8081,http://localhost:8082',
   },
   {
     key: 'ENABLE_CONSOLE_LOG',

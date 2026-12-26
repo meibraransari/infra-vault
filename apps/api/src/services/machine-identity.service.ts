@@ -80,7 +80,7 @@ export class MachineIdentityService {
       identityId: identity.id,
       name: identity.name,
       scopes: identity.scopes,
-      apiUrl: apiUrl || process.env.API_URL || 'http://localhost:3000',
+      apiUrl: apiUrl || process.env.API_URL || 'http://localhost:8081',
       expiresAt: identity.expiresAt?.toISOString() || null,
     };
   }

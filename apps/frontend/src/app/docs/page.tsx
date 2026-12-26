@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import { IconShield } from '@/components/kv-icons';
+import { IconGitHub, IconShield } from '@/components/kv-icons';
 
 export default function DocumentationPage() {
   return (
@@ -15,7 +15,7 @@ export default function DocumentationPage() {
             </span>
             Infra Vault
           </Link>
-          <nav className="flex items-center gap-6 text-sm text-[var(--on-surface-variant)]">
+          <nav className="flex items-center gap-4 text-sm text-[var(--on-surface-variant)]">
             <Link href="/" className="hover:text-[var(--on-surface)]">
               Sign In
             </Link>
@@ -23,6 +23,17 @@ export default function DocumentationPage() {
             <Link href="/workspace" className="rounded-md border border-[rgba(45,212,191,0.35)] bg-[var(--primary-container)] px-4 py-2 text-[var(--on-primary-container)] hover:brightness-110">
               Console
             </Link>
+            <a
+              href="https://github.com/meibraransari/infra-vault"
+              target="_blank"
+              rel="noopener noreferrer"
+              title="Infra Vault on GitHub"
+              aria-label="Infra Vault on GitHub"
+              className="icon-btn"
+              style={{ border: '1px solid var(--border-subtle)', color: 'var(--on-surface)' }}
+            >
+              <IconGitHub size={16} />
+            </a>
           </nav>
         </div>
       </header>

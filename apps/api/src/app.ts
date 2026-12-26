@@ -63,7 +63,7 @@ app.use(compression({
 }));
 
 // ─── CORS CONFIGURATION ──────────────────────────────────────────────────
-const INITIAL_ALLOWED_ORIGINS = (process.env.CORS_ORIGINS || 'http://localhost:3000,http://localhost:3001')
+const INITIAL_ALLOWED_ORIGINS = (process.env.CORS_ORIGINS || 'http://localhost:8081,http://localhost:8082')
   .split(',')
   .map(origin => origin.trim().replace(/\/+$/, ''))
   .filter(Boolean);

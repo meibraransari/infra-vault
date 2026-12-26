@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { useAuth } from '@/lib/auth-context';
 import { useToast } from '@/lib/toast-context';
 import * as api from '@/lib/api';
+import { IconGitHub } from '@/components/kv-icons';
 
 type LoginTab = 'password' | 'otp';
 
@@ -136,9 +137,29 @@ export default function AuthSplitScreen() {
 
   return (
     <div
-      className="h-screen w-full overflow-hidden font-body lg:grid lg:grid-cols-[1.15fr_0.85fr]"
+      className="relative h-screen w-full overflow-hidden font-body lg:grid lg:grid-cols-[1.15fr_0.85fr]"
       style={{ background: '#050b12', color: 'var(--on-surface)' }}
     >
+      <a
+        href="https://github.com/meibraransari/infra-vault"
+        target="_blank"
+        rel="noopener noreferrer"
+        title="Infra Vault on GitHub"
+        aria-label="Infra Vault on GitHub"
+        className="icon-btn"
+        style={{
+          position: 'fixed',
+          top: '0.9rem',
+          right: '1.1rem',
+          zIndex: 40,
+          border: '1px solid var(--border-subtle)',
+          background: 'rgba(15, 22, 34, 0.85)',
+          backdropFilter: 'blur(8px)',
+          color: 'var(--on-surface)',
+        }}
+      >
+        <IconGitHub size={17} />
+      </a>
       {/* Left Side — Infra Vault Visual (fits 100vh with zero scroll) */}
       <section className="relative hidden h-screen flex-col justify-between overflow-hidden border-r border-[var(--border-subtle)] bg-[#071019] p-6 lg:flex xl:p-8">
         <div

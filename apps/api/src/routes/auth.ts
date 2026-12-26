@@ -14,6 +14,7 @@ import {
   register,
   sendOtp,
   login,
+  passportLogin,
   refreshToken,
   getMe,
   regenerateRecoveryCodes,
@@ -90,6 +91,38 @@ router.post('/otp/send', rateLimitMiddleware(5, '300s') as any, sendOtp as any);
  *         description: Invalid credentials or OTP
  */
 router.post('/login', rateLimitMiddleware(10, '300s') as any, login as any);
+
+/**
+ * @openapi
+ * /api/v1/auth/passport-login:
+ *   post:
+ *     tags: [Authentication]
+ *     summary: Machine Passport API Login
+ *     description: >
+ *       Exchanges a Machine Identity Passport (`bv_...` in JSON `token` or `X-Passport-Token` header)
+ *       for a short-lived `Bearer` JWT scoped to the passport's organization and environment permissions.
+ *     security: []
+ *     requestBody:
+ *       required: false
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               token:
+ *                 type: string
+ *                 example: "bv_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+ *               expiresIn:
+ *                 type: string
+ *                 enum: ["15m", "1h", "4h", "12h", "24h"]
+ *                 default: "1h"
+ *     responses:
+ *       200:
+ *         description: Machine API login successful — returns Bearer JWT and active scopes
+ *       401:
+ *         description: Invalid, revoked, or expired passport
+ */
+router.post('/passport-login', rateLimitMiddleware(20, '60s') as any, passportLogin as any);
 
 /**
  * @openapi

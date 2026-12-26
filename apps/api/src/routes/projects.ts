@@ -1,15 +1,15 @@
 import { Router } from 'express';
 import { authenticate } from '../middlewares/auth';
-import { rbacMiddleware, scopeMiddleware } from '../middlewares/rbac';
+import { rbacMiddleware } from '../middlewares/rbac';
 import { rateLimitMiddleware } from '../middlewares/rate-limit';
 import { listProjectAudit } from '../controllers/audit.controller';
 import { createProject, listProjects, updateProject } from '../controllers/projects.controller';
 import { getTenantSettings, listTenantSecrets, updateTenantSettings } from '../controllers/organizations.controller';
 import {
-  createSecret,
+  createVaultCredential,
   deleteSecret,
-  getSecretValue,
-  listSecrets,
+  getProjectCredentialValueByName,
+  listVaultCredentials,
   rotateSecret,
 } from '../controllers/secrets.controller';
 import {
@@ -74,28 +74,22 @@ router.get(
 router.get(
   '/:projectId/environments/:environment/secrets',
   authenticate,
-  mapProjectToTenantParam as any,
-  rbacMiddleware('viewer') as any,
   rateLimitMiddleware(120, '60s') as any,
-  listSecrets as any,
+  listVaultCredentials as any,
 );
 
 router.post(
   '/:projectId/environments/:environment/secrets',
   authenticate,
-  mapProjectToTenantParam as any,
-  rbacMiddleware('admin') as any,
   rateLimitMiddleware(10, '60s') as any,
-  createSecret as any,
+  createVaultCredential as any,
 );
 
 router.get(
   '/:projectId/environments/:environment/secrets/:secretName/value',
   authenticate,
-  mapProjectToTenantParam as any,
-  scopeMiddleware('read') as any,
   rateLimitMiddleware(60, '60s') as any,
-  getSecretValue as any,
+  getProjectCredentialValueByName as any,
 );
 
 router.put(

@@ -12,16 +12,32 @@
 import { Request, Response } from 'express';
 import { generateKeyPairSync } from 'crypto';
 import { SecretService } from '../services/secret-service';
+import { MachineIdentityService } from '../services/machine-identity.service';
 import { vaultStructureService } from '../services/vault-structure.service';
 import { cacheService } from '../services/cache.service';
 import { ZodSchema } from '../schemas/secret-schema';
 import { environmentSchema, secretNameSchema, tenantIdSchema, uuidSchema } from '../schemas/common-schema';
+import { AuthContext } from '../middlewares/auth';
 import { getAuthContext } from '../utils/request';
 import { assertProjectAccess } from '../utils/project-access';
 import { logger } from '../utils/logger';
 import prisma from '../lib/prisma';
 
 const secretService = new SecretService();
+
+function assertMachineScope(
+  authCtx: AuthContext,
+  environment: string,
+  action: 'read' | 'write',
+): { allowed: true } | { allowed: false; error: string } {
+  if (authCtx.actorType !== 'MACHINE_IDENTITY') return { allowed: true };
+  const required = `${environment}:${action}`;
+  const scopes = authCtx.scopes || [];
+  if (!MachineIdentityService.canAccess(scopes, required)) {
+    return { allowed: false, error: `Forbidden: Passport lacks scope '${required}'` };
+  }
+  return { allowed: true };
+}
 
 // ─── Vault Project-Scoped Endpoints (/api/v1/vault/:projectId/...) ─────────
 
@@ -102,6 +118,12 @@ export async function listVaultCredentials(req: Request, res: Response): Promise
 
   const folderPath = typeof req.query.folderPath === 'string' ? req.query.folderPath : undefined;
 
+  const listScopeCheck = assertMachineScope(authCtx, envCheck.data, 'read');
+  if (!listScopeCheck.allowed) {
+    res.status(403).json({ error: listScopeCheck.error });
+    return;
+  }
+
   try {
     const items = await secretService.getSecrets(
       access.tenantId,
@@ -141,6 +163,12 @@ export async function createVaultCredential(req: Request, res: Response): Promis
   const access = await assertProjectAccess(authCtx, projCheck.data, 'EDITOR');
   if (!access.allowed) {
     res.status(access.status).json({ error: access.error });
+    return;
+  }
+
+  const writeScopeCheck = assertMachineScope(authCtx, envCheck.data, 'write');
+  if (!writeScopeCheck.allowed) {
+    res.status(403).json({ error: writeScopeCheck.error });
     return;
   }
 
@@ -224,6 +252,13 @@ export async function getVaultCredentialValue(req: Request, res: Response): Prom
   }
 
   try {
+    const existingMeta = await secretService.getSecretById(access.tenantId, secCheck.data, access.projectId);
+    const readScopeCheck = assertMachineScope(authCtx, existingMeta.environment, 'read');
+    if (!readScopeCheck.allowed) {
+      res.status(403).json({ error: readScopeCheck.error });
+      return;
+    }
+
     const detail = await secretService.getDecryptedSecretDetailById(
       access.tenantId,
       secCheck.data,
@@ -268,6 +303,85 @@ export async function getVaultCredentialValue(req: Request, res: Response): Prom
   }
 }
 
+/** GET /api/v1/projects/:projectId/environments/:environment/secrets/:secretName/value */
+export async function getProjectCredentialValueByName(req: Request, res: Response): Promise<void> {
+  const authCtx = getAuthContext(req);
+  const projCheck = uuidSchema.safeParse(req.params.projectId);
+  const envCheck = environmentSchema.safeParse(req.params.environment);
+  const nameCheck = secretNameSchema.safeParse(req.params.secretName);
+  if (!projCheck.success || !envCheck.success || !nameCheck.success) {
+    res.status(400).json({ error: 'Invalid projectId, environment, or secretName' });
+    return;
+  }
+
+  const access = await assertProjectAccess(authCtx, projCheck.data, 'VIEWER');
+  if (!access.allowed) {
+    res.status(access.status).json({ error: access.error });
+    return;
+  }
+
+  const readScopeCheck = assertMachineScope(authCtx, envCheck.data, 'read');
+  if (!readScopeCheck.allowed) {
+    res.status(403).json({ error: readScopeCheck.error });
+    return;
+  }
+
+  const folderPath = typeof req.query.folderPath === 'string' ? req.query.folderPath : undefined;
+
+  try {
+    const meta = await secretService.getSecret(
+      access.tenantId,
+      envCheck.data,
+      nameCheck.data,
+      access.projectId,
+      folderPath,
+    );
+
+    const detail = await secretService.getDecryptedSecretDetailById(
+      access.tenantId,
+      meta.id,
+      access.projectId,
+    );
+
+    let resolvedValue = detail.value;
+    if (req.query.resolve === 'true' && typeof detail.value === 'string' && !detail.payload) {
+      resolvedValue = await secretService.resolveReferences(
+        access.tenantId,
+        access.projectId,
+        detail.environment,
+        detail.value,
+      );
+    }
+
+    await secretService.logAudit(
+      access.tenantId,
+      authCtx.actorId,
+      'ACCESS_VALUE',
+      detail.name,
+      {
+        accessedVia: authCtx.actorType === 'MACHINE_IDENTITY' ? 'CLI/Passport API' : 'Project API',
+        secretId: detail.id,
+        environment: detail.environment,
+        folderPath: detail.folderPath,
+        credentialType: detail.credentialType,
+      },
+      authCtx.actorType,
+      'SECRET',
+      access.projectId,
+    );
+
+    res.setHeader('Cache-Control', 'no-store, max-age=0');
+    res.setHeader('Pragma', 'no-cache');
+    res.json({ ...detail, value: resolvedValue });
+  } catch (err: any) {
+    if (err.message === 'Secret not found') {
+      res.status(404).json({ error: 'Credential not found' });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to decrypt credential' });
+  }
+}
+
 /** PUT /api/v1/vault/:projectId/secrets/:secretId */
 export async function updateVaultCredential(req: Request, res: Response): Promise<void> {
   const authCtx = getAuthContext(req);
@@ -285,6 +399,13 @@ export async function updateVaultCredential(req: Request, res: Response): Promis
   }
 
   try {
+    const existingMeta = await secretService.getSecretById(access.tenantId, secCheck.data, access.projectId);
+    const writeScopeCheck = assertMachineScope(authCtx, existingMeta.environment, 'write');
+    if (!writeScopeCheck.allowed) {
+      res.status(403).json({ error: writeScopeCheck.error });
+      return;
+    }
+
     const validated = ZodSchema.secret.update(req.body);
     const updated = await secretService.updateSecretById(
       access.tenantId,
@@ -349,6 +470,11 @@ export async function deleteVaultCredential(req: Request, res: Response): Promis
 
   try {
     const existing = await secretService.getSecretById(access.tenantId, secCheck.data, access.projectId);
+    const deleteScopeCheck = assertMachineScope(authCtx, existing.environment, 'write');
+    if (!deleteScopeCheck.allowed) {
+      res.status(403).json({ error: deleteScopeCheck.error });
+      return;
+    }
     await secretService.softDeleteSecretById(access.tenantId, secCheck.data, access.projectId);
 
     await secretService.logAudit(
@@ -569,6 +695,12 @@ export async function bulkImportEnv(req: Request, res: Response): Promise<void> 
   const access = await assertProjectAccess(authCtx, projCheck.data, 'EDITOR');
   if (!access.allowed) {
     res.status(access.status).json({ error: access.error });
+    return;
+  }
+
+  const bulkScopeCheck = assertMachineScope(authCtx, envCheck.data, 'write');
+  if (!bulkScopeCheck.allowed) {
+    res.status(403).json({ error: bulkScopeCheck.error });
     return;
   }
 

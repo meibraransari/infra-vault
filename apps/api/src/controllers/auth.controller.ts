@@ -12,7 +12,11 @@
  */
 
 import { Request, Response } from 'express';
+import jwt from 'jsonwebtoken';
+import { config } from '../config/env';
 import { authService } from '../services/user-auth';
+import { machineIdentityService } from '../services/machine-identity.service';
+import { safeLogAuditEvent } from '../services/audit.service';
 import {
   changePasswordSchema,
   inviteUserRequestSchema,
@@ -88,6 +92,73 @@ export async function login(req: Request, res: Response): Promise<void> {
   }
 
   res.json(result);
+}
+
+/** POST /passport-login — Exchange a Machine Identity Passport (bv_...) for a short-lived Bearer JWT */
+export async function passportLogin(req: Request, res: Response): Promise<void> {
+  const headerToken = typeof req.headers['x-passport-token'] === 'string' ? req.headers['x-passport-token'].trim() : '';
+  const bodyToken = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+  const rawToken = bodyToken || headerToken;
+
+  if (!rawToken) {
+    res.status(400).json({ error: 'Passport token is required (pass body.token or X-Passport-Token header)' });
+    return;
+  }
+
+  const allowedTtls = new Set(['15m', '1h', '4h', '12h', '24h']);
+  const requestedTtl = typeof req.body?.expiresIn === 'string' && allowedTtls.has(req.body.expiresIn.trim())
+    ? req.body.expiresIn.trim()
+    : '1h';
+
+  try {
+    const identity = await machineIdentityService.validatePassport(rawToken);
+    if (!identity) {
+      res.status(401).json({ error: 'Invalid, revoked, or expired Machine Identity Passport' });
+      return;
+    }
+
+    const accessToken = jwt.sign(
+      {
+        sub: identity.identityId,
+        actorType: 'MACHINE_IDENTITY',
+        identityName: identity.name,
+        tenantId: identity.tenantId,
+        scopes: identity.scopes,
+        role: 'service',
+      },
+      config.JWT_SECRET,
+      { expiresIn: requestedTtl as any },
+    );
+
+    await safeLogAuditEvent({
+      tenantId: identity.tenantId,
+      actorId: identity.identityId,
+      actorType: 'MACHINE_IDENTITY',
+      action: 'PASSPORT_LOGIN',
+      resourceType: 'MACHINE_IDENTITY',
+      resourceId: identity.identityId,
+      metadata: {
+        identityName: identity.name,
+        scopes: identity.scopes,
+        expiresIn: requestedTtl,
+      },
+    });
+
+    res.json({
+      success: true,
+      tokenType: 'Bearer',
+      accessToken,
+      expiresIn: requestedTtl,
+      identity: {
+        id: identity.identityId,
+        name: identity.name,
+        tenantId: identity.tenantId,
+        scopes: identity.scopes,
+      },
+    });
+  } catch {
+    res.status(500).json({ error: 'Failed to authenticate machine passport' });
+  }
 }
 
 /** POST /refresh */

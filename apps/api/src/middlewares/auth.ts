@@ -93,6 +93,52 @@ export const authenticate = async (
       return res.status(401).json({ error: 'Unauthorized' });
     }
 
+    // Support Bearer JWTs issued via POST /api/v1/auth/passport-login
+    if (decoded.actorType === 'MACHINE_IDENTITY') {
+      const identity = await prisma.machineIdentity.findUnique({
+        where: { id: String(decoded.sub) },
+        select: {
+          id: true,
+          tenantId: true,
+          name: true,
+          scopes: true,
+          isActive: true,
+          revokedAt: true,
+          expiresAt: true,
+        },
+      });
+
+      if (
+        !identity ||
+        !identity.isActive ||
+        identity.revokedAt ||
+        (identity.expiresAt && identity.expiresAt < new Date()) ||
+        (decoded.tenantId && identity.tenantId !== String(decoded.tenantId))
+      ) {
+        return res.status(401).json({ error: 'Unauthorized: Machine Identity revoked or expired' });
+      }
+
+      const authContext: AuthContext = {
+        actorId: identity.id,
+        actorType: 'MACHINE_IDENTITY',
+        tenantId: identity.tenantId,
+        scopes: identity.scopes,
+      };
+
+      (req as any).authContext = authContext;
+      (req as any).tenantId = identity.tenantId;
+      (req as any).user = {
+        sub: identity.id,
+        role: 'service',
+        scopes: identity.scopes,
+        tenantId: identity.tenantId,
+        actorType: 'MACHINE_IDENTITY',
+        identityName: identity.name,
+      };
+
+      return next();
+    }
+
     const dbUser = await prisma.user.findUnique({
       where: { id: decoded.sub },
       select: { id: true, email: true },

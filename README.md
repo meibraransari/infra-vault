@@ -62,7 +62,7 @@
 - **🎭 Custom Role Manager (`custom_role` table):** Create, edit, and delete bespoke RBAC roles (e.g. *DevOps Lead*, *SRE On-Call*) across 15 granular permission keys.
 - **⚡ Live PostgreSQL Session & Permission Validation:** Every authenticated request verifies user existence, organization membership, `BuiltinRoleOverride`, and `CustomRole` directly against PostgreSQL so role updates, revocations, or DB resets take effect immediately with zero stale ghost sessions.
 - **🙋 Just-In-Time (JIT) Elevation Requests & Direct Access URLs (`/access?tab=jit`):** Interactive 3-step JIT workflow guide right inside the tab (`Request → Approve → Open JIT Vault`), shareable **JIT Review URLs** (`/access?tab=jit&requestId=<id>`) upon request creation, expiry timestamps (`expiresAt`), and clickable/copyable **JIT Vault Access URLs** (`/vault?orgId=<org>&projectId=<proj>&jitRequestId=<id>`) once `APPROVED` that switch organization/project context automatically.
-- **🔑 Machine Identity Passports & Zero-Disk CLI (`/access`, `/runtime-cli`, `scripts/iv-run.sh`):** Provision one-time `bv_...` tokens using a multi-select **Scope Dropdown (`SmoothMultiSelect`)** covering global wildcards (`*:read`, `*:write`, `*:*`), all project/custom environments (`development:read`, `quality:read`, `staging:read`, `production:read`), and quick presets, and inject secrets directly into child process RAM without writing `.env` files to disk.
+- **🔑 Machine Identity Passports, API Login & Zero-Disk CLI (`/access`, `/runtime-cli`, `scripts/iv-run.sh`):** Provision one-time `bv_...` tokens using a multi-select **Scope Dropdown (`SmoothMultiSelect`)** covering global wildcards (`*:read`, `*:write`, `*:*`), all project/custom environments (`development:read`, `quality:read`, `staging:read`, `production:read`), and quick presets. Exchange Machine Passports via **`POST /api/v1/auth/passport-login`** for short-lived `Bearer` JWTs (REST API Login) or pass `X-Passport-Token` / `--api-login` in `scripts/iv-run.sh` to access any of the 35 credential types via API or inject them directly into child process RAM without writing `.env` files to disk.
 - **👤 Admin User Provisioning & Recovery:** Pre-provision users with temporary passwords (`mustChangePassword` enforcement), reset member passwords, and download 8 emergency recovery codes as `.txt` (`infravault-recovery-codes.txt`) during first-run setup.
 
 ### 📜 5. Expandable Audit Trail, System Settings Engine & Telemetry (`/audit`, `/settings`, `/system-info`)
@@ -213,11 +213,17 @@ docker compose logs -f api postgres
 # 🔑 Generate fresh cryptographic secrets
 bash scripts/generate-secrets.sh
 
-# 🚀 Memory-only secret injection into a child process (never writes .env to disk)
+# 🚀 Memory-only secret injection into a child process (via X-Passport-Token or --api-login)
 bash scripts/iv-run.sh \
   --url http://192.168.1.11:8081 \
   --project <PROJECT_ID> \
   --env production \
   --token bv_xxxxxxxx \
+  --api-login \
   -- node server.js
+
+# 🔑 Machine Passport API Login (exchanges bv_... for short-lived Bearer JWT to query any credential)
+curl -X POST http://192.168.1.11:8081/api/v1/auth/passport-login \
+  -H "Content-Type: application/json" \
+  -d '{"token":"bv_xxxxxxxx","expiresIn":"1h"}'
 ```

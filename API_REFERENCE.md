@@ -58,6 +58,7 @@ Every API response includes strict zero-trust headers:
 | `POST` | `/api/v1/auth/register` | Public *(locks after 1st user)* | 5 / 300s | Registers initial Owner, creates default **Organization A** & **Project A** with `development`, `quality`, `staging`, `production`, returns 8 one-time recovery codes |
 | `POST` | `/api/v1/auth/otp/send` | Public | 5 / 300s | Generates 6-digit OTP; sends via SMTP if configured or prints in API logs when `PRINT_OTP_IN_LOG=true` / `OTP_CONSOLE_FALLBACK=true` |
 | `POST` | `/api/v1/auth/login` | Public | 10 / 300s | Sign in via `{ email, password }` or `{ email, otp }` (accepts 6-digit OTP or recovery code); returns `accessToken`, `refreshToken`, `organizations`, `mustChangePassword` |
+| `POST` | `/api/v1/auth/passport-login` | Public *(via Passport token)* | 20 / 60s | Exchanges Machine Identity Passport (`body.token` or `X-Passport-Token`) for a short-lived `Bearer` JWT (`expiresIn`: `15m`–`24h`) scoped to the machine's org & environments |
 | `POST` | `/api/v1/auth/refresh` | Public | 20 / 300s | Exchanges `{ refreshToken }` for a fresh `accessToken` + `refreshToken` using live DB permissions |
 | `GET` | `/api/v1/auth/me` | Bearer | — | Returns authenticated user profile, organizations, visible projects, and live effective permissions |
 | `POST` | `/api/v1/auth/change-password` | Bearer | 10 / 300s | Updates `{ currentPassword, newPassword }` and clears `mustChangePassword` flag |
@@ -249,18 +250,19 @@ Every API response includes strict zero-trust headers:
 | `GET` | `/api/v1/identities/:tenantId/passports/:identityId` | Bearer (`ADMIN` / `manage_identities`) | Fetches single Machine Identity metadata |
 | `DELETE` | `/api/v1/identities/:tenantId/passports/:identityId` | Bearer (`ADMIN` / `manage_identities`) | Instant kill-switch revoking passport |
 
-### Runtime Secret Endpoints (`/api/v1/projects` & `/api/v1/secrets`)
+### Runtime Secret & Credential Endpoints (`/api/v1/projects` & `/api/v1/vault`)
 
-Used by `scripts/iv-run.sh` (`X-Passport-Token`) and SDKs:
+Used by `scripts/iv-run.sh` and external apps via **either** `Authorization: Bearer <passportLoginJwt>` (from `POST /api/v1/auth/passport-login`) **or** `X-Passport-Token: bv_<token>`:
 
 | Method | Path | Auth / Scope | Description |
 | :--- | :--- | :--- | :--- |
-| `GET` | `/api/v1/projects/:projectId/environments/:environment/secrets` | Bearer / Passport (`VIEWER`, 120/60s) | Lists secret names in target project & environment |
-| `GET` | `/api/v1/projects/:projectId/environments/:environment/secrets/:secretName/value` | Bearer / Passport (`read` scope, 60/60s) | Decrypts value directly into caller process RAM (`Cache-Control: no-store`) |
-| `POST` | `/api/v1/projects/:projectId/environments/:environment/secrets` | Bearer (`ADMIN`, 10/60s) | Creates secret via project route |
+| `GET` | `/api/v1/projects/:projectId/environments/:environment/secrets` | Bearer / Passport (`read` scope, 120/60s) | Lists credentials in target project & environment (optional `?folderPath=`) |
+| `GET` | `/api/v1/projects/:projectId/environments/:environment/secrets/:secretName/value` | Bearer / Passport (`read` scope, 60/60s) | Decrypts any credential (`value` + structured `payload`) in target project & environment (`?folderPath=&resolve=true`, `Cache-Control: no-store`) |
+| `GET` | `/api/v1/vault/:projectId/secrets/:secretId/value` | Bearer / Passport (`read` scope, 60/60s) | Decrypts any credential by exact `secretId` (supports all 35 types & `?resolve=true`) |
+| `POST` | `/api/v1/projects/:projectId/environments/:environment/secrets` | Bearer / Passport (`write` scope, 10/60s) | Creates credential in target project & environment |
 | `PUT` | `/api/v1/projects/:projectId/environments/:environment/secrets/:secretName/rotate` | Bearer (`ADMIN`, 30/60s) | Rotates secret DEK or value and increments active version |
 | `DELETE` | `/api/v1/projects/:projectId/environments/:environment/secrets/:secretName` | Bearer (`ADMIN`, 30/60s) | Soft-deletes secret |
-| `GET` | `/api/v1/secrets/:tenantId/envs/:environment/secrets` | Bearer (`VIEWER`, 120/60s) | Legacy tenant-scoped list |
+| `GET` | `/api/v1/secrets/:tenantId/envs/:environment/secrets` | Bearer / Passport (`VIEWER`, 120/60s) | Legacy tenant-scoped list |
 | `GET` | `/api/v1/secrets/:tenantId/envs/:environment/secrets/:secretName/value` | Bearer / Passport (`read` scope, 60/60s) | Legacy tenant-scoped plaintext retrieval |
 
 ---

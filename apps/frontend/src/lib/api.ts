@@ -478,6 +478,24 @@ export async function login(email: string, credentials: { password?: string; otp
   });
 }
 
+export async function passportLogin(passportToken: string, expiresIn: '15m' | '1h' | '4h' | '12h' | '24h' = '1h') {
+  return apiFetch<{
+    success: boolean;
+    tokenType: 'Bearer';
+    accessToken: string;
+    expiresIn: string;
+    identity: {
+      id: string;
+      name: string;
+      tenantId: string;
+      scopes: string[];
+    };
+  }>('/api/v1/auth/passport-login', {
+    method: 'POST',
+    body: { token: passportToken, expiresIn },
+  });
+}
+
 export async function refreshToken(refreshTokenStr: string) {
   return apiFetch<{
     success: boolean;

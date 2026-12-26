@@ -29,6 +29,12 @@ enum SharePermission {
   WRITE
 }
 
+enum ShareScopeLevel {
+  TENANT
+  PROJECT
+  ENVIRONMENT
+}
+
 enum AccessRequestStatus {
   PENDING
   APPROVED
@@ -63,6 +69,7 @@ model Tenant {
   machineIdentities  MachineIdentity[]
   credentialShares   CredentialShare[]
   folderShares       FolderShare[]
+  scopeShares        ScopeShare[]
   externalShareLinks ExternalShareLink[]
   accessRequests     AccessRequest[]
   webhooks           WebhookEndpoint[]
@@ -93,6 +100,7 @@ model Project {
   machineIdentities   MachineIdentity[]
   credentialShares    CredentialShare[]
   folderShares        FolderShare[]
+  scopeShares         ScopeShare[]
   externalShareLinks  ExternalShareLink[]
   accessRequests      AccessRequest[]
   auditLogs           AuditLog[]
@@ -175,6 +183,8 @@ model User {
   grantedShares           CredentialShare[]   @relation("GrantedCredentialShares")
   receivedFolderShares    FolderShare[]       @relation("ReceivedFolderShares")
   grantedFolderShares     FolderShare[]       @relation("GrantedFolderShares")
+  receivedScopeShares     ScopeShare[]        @relation("ReceivedScopeShares")
+  grantedScopeShares      ScopeShare[]        @relation("GrantedScopeShares")
   createdExternalLinks    ExternalShareLink[]
   requestedAccess         AccessRequest[]     @relation("RequestedAccessUser")
   reviewedAccess          AccessRequest[]     @relation("ReviewedAccessUser")
@@ -413,6 +423,35 @@ model FolderShare {
 
   @@unique([tenantId, projectId, environment, folderPath, sharedWithUserId])
   @@index([sharedWithUserId, expiresAt])
+}
+
+// ==========================================
+// TENANT / PROJECT / ENVIRONMENT SCOPE SHARES (Time-Bound)
+// ==========================================
+model ScopeShare {
+  id               String          @id @default(uuid())
+  scopeLevel       ShareScopeLevel @map("scope_level")
+  tenantId         String          @map("tenant_id")
+  tenant           Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  projectId        String?         @map("project_id")
+  project          Project?        @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  environment      String?
+  sharedWithUserId String          @map("shared_with_user_id")
+  sharedWithUser   User            @relation("ReceivedScopeShares", fields: [sharedWithUserId], references: [id], onDelete: Cascade)
+  sharedByUserId   String          @map("shared_by_user_id")
+  sharedByUser     User            @relation("GrantedScopeShares", fields: [sharedByUserId], references: [id], onDelete: Cascade)
+  permission       SharePermission @default(READ)
+  expiresAt        DateTime
+  revokedAt        DateTime?
+  revokedBy        String?
+  note             String?
+  lastAccessedAt   DateTime?       @map("last_accessed_at")
+  createdAt        DateTime        @default(now())
+  updatedAt        DateTime        @updatedAt
+
+  @@index([sharedWithUserId, expiresAt])
+  @@index([tenantId, projectId, scopeLevel])
+  @@map("scope_share")
 }
 
 // ==========================================

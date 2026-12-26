@@ -1,7 +1,7 @@
 import { Request, Response } from 'express';
 import prisma from '../lib/prisma';
 import { getAuthContext } from '../utils/request';
-import { verifyAuditChain } from '../services/audit.service';
+import { safeLogAuditEvent, verifyAuditChain } from '../services/audit.service';
 import { tenantIdSchema, uuidSchema } from '../schemas/common-schema';
 import { logger } from '../utils/logger';
 
@@ -165,6 +165,18 @@ export async function verifyOrgAuditChain(req: Request, res: Response): Promise<
 
   try {
     const result = await verifyAuditChain(orgCheck.data);
+    await safeLogAuditEvent({
+      tenantId: orgCheck.data,
+      actorId: authCtx.actorId,
+      actorType: authCtx.actorType,
+      action: 'AUDIT_VERIFY',
+      resourceType: 'AUDIT_CHAIN',
+      resourceId: orgCheck.data,
+      metadata: {
+        valid: (result as any)?.valid ?? true,
+        checkedCount: (result as any)?.totalChecked ?? (result as any)?.checkedCount ?? null,
+      },
+    });
     res.json(result);
   } catch {
     res.status(500).json({ error: 'Failed to verify audit chain' });
@@ -192,6 +204,16 @@ export async function exportOrgAudit(req: Request, res: Response): Promise<void>
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: 1000,
       include: { project: { select: { name: true } } },
+    });
+
+    await safeLogAuditEvent({
+      tenantId: orgCheck.data,
+      actorId: authCtx.actorId,
+      actorType: authCtx.actorType,
+      action: 'AUDIT_EXPORT',
+      resourceType: 'AUDIT_LOG',
+      resourceId: orgCheck.data,
+      metadata: { format, count: entries.length },
     });
 
     if (format === 'csv') {

@@ -5,8 +5,10 @@ import { assertProjectAccess } from '../utils/project-access';
 import {
   createExternalLinkSchema,
   createFolderShareSchema,
+  createScopeShareSchema,
   createShareSchema,
   revealExternalLinkSchema,
+  updateScopeShareSchema,
   uuidSchema,
 } from '../schemas/common-schema';
 import { ZodSchema } from '../schemas/secret-schema';
@@ -407,6 +409,43 @@ export async function listGrantedFolderShares(req: Request, res: Response): Prom
   }
 }
 
+/** PATCH /api/v1/shares/folders/:folderShareId */
+export async function updateFolderShare(req: Request, res: Response): Promise<void> {
+  const authCtx = getAuthContext(req);
+  if (!authCtx.tenantId) {
+    res.status(403).json({ error: 'Forbidden' });
+    return;
+  }
+  const idCheck = uuidSchema.safeParse(req.params.folderShareId);
+  if (!idCheck.success) {
+    res.status(400).json({ error: 'Invalid folderShareId' });
+    return;
+  }
+  const parsed = updateScopeShareSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid update payload', details: parsed.error.flatten() });
+    return;
+  }
+  try {
+    const share = await shareService.updateFolderShare(authCtx.tenantId, idCheck.data, authCtx.actorId, {
+      permission: parsed.data.permission,
+      expiresAt: parsed.data.expiresAt ? new Date(parsed.data.expiresAt) : undefined,
+      note: parsed.data.note,
+    });
+    res.json({ share });
+  } catch (err: any) {
+    if (err.message === 'Folder share not found') {
+      res.status(404).json({ error: err.message });
+      return;
+    }
+    if (err.message === 'Cannot update a revoked folder share') {
+      res.status(400).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to update folder share' });
+  }
+}
+
 /** DELETE /api/v1/shares/folders/:folderShareId */
 export async function revokeFolderShare(req: Request, res: Response): Promise<void> {
   const authCtx = getAuthContext(req);
@@ -474,6 +513,256 @@ export async function getFolderShareSecretValue(req: Request, res: Response): Pr
       return;
     }
     res.status(500).json({ error: 'Failed to access folder credential' });
+  }
+}
+
+/** PUT /api/v1/shares/folders/received/:folderShareId/secrets/:secretId/value */
+export async function updateFolderShareSecretValue(req: Request, res: Response): Promise<void> {
+  const authCtx = getAuthContext(req);
+  if (authCtx.actorType !== 'USER' || !authCtx.actorId) {
+    res.status(403).json({ error: 'Forbidden' });
+    return;
+  }
+  const fsCheck = uuidSchema.safeParse(req.params.folderShareId);
+  const secCheck = uuidSchema.safeParse(req.params.secretId);
+  if (!fsCheck.success || !secCheck.success) {
+    res.status(400).json({ error: 'Invalid identifiers' });
+    return;
+  }
+  try {
+    const validated = ZodSchema.secret.update(req.body);
+    if (!validated.value && !validated.payload) {
+      res.status(400).json({ error: 'Either value or payload is required' });
+      return;
+    }
+    const credential = await shareService.updateFolderShareSecretValue(authCtx.actorId, fsCheck.data, secCheck.data, {
+      value: validated.value,
+      payload: validated.payload,
+    });
+    res.json({ success: true, credential });
+  } catch (err: any) {
+    if (err.name === 'ZodError') {
+      res.status(400).json({ error: 'Validation failed', details: err.errors });
+      return;
+    }
+    if (err.message.includes('not found')) {
+      res.status(404).json({ error: err.message });
+      return;
+    }
+    if (err.message.includes('revoked') || err.message.includes('expired') || err.message.includes('read-only')) {
+      res.status(403).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to update folder credential' });
+  }
+}
+
+// ─── Tenant / Project / Environment Scope Shares ─────────────────────────
+
+/** POST /api/v1/shares/scopes */
+export async function createScopeShare(req: Request, res: Response): Promise<void> {
+  const authCtx = getAuthContext(req);
+  if (authCtx.actorType !== 'USER' || !authCtx.tenantId) {
+    res.status(403).json({ error: 'Only human organization admins can create scope shares' });
+    return;
+  }
+  const parsed = createScopeShareSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid scope share payload', details: parsed.error.flatten() });
+    return;
+  }
+  try {
+    const share = await shareService.createOrUpdateScopeShare({
+      tenantId: authCtx.tenantId,
+      scopeLevel: parsed.data.scopeLevel,
+      projectId: parsed.data.projectId,
+      environment: parsed.data.environment,
+      sharedByUserId: authCtx.actorId,
+      targetEmail: parsed.data.email,
+      permission: parsed.data.permission,
+      expiresAt: new Date(parsed.data.expiresAt),
+      note: parsed.data.note,
+    });
+    res.status(201).json({ share });
+  } catch (err: any) {
+    if (err.message.includes('not found')) {
+      res.status(404).json({ error: err.message });
+      return;
+    }
+    if (err.message.includes('required') || err.message.includes('Cannot share')) {
+      res.status(400).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to create scope share' });
+  }
+}
+
+/** GET /api/v1/shares/scopes/granted */
+export async function listGrantedScopeShares(req: Request, res: Response): Promise<void> {
+  const authCtx = getAuthContext(req);
+  if (!authCtx.tenantId) {
+    res.status(403).json({ error: 'Forbidden' });
+    return;
+  }
+  const projectIdRaw = typeof req.query.projectId === 'string' ? req.query.projectId : undefined;
+  const projectCheck = projectIdRaw ? uuidSchema.safeParse(projectIdRaw) : null;
+  if (projectCheck && !projectCheck.success) {
+    res.status(400).json({ error: 'Invalid projectId' });
+    return;
+  }
+  try {
+    const data = await shareService.listScopeSharesForOrg(authCtx.tenantId, projectCheck?.data);
+    res.json({ data });
+  } catch {
+    res.status(500).json({ error: 'Failed to list scope shares' });
+  }
+}
+
+/** PATCH /api/v1/shares/scopes/:scopeShareId */
+export async function updateScopeShare(req: Request, res: Response): Promise<void> {
+  const authCtx = getAuthContext(req);
+  if (!authCtx.tenantId) {
+    res.status(403).json({ error: 'Forbidden' });
+    return;
+  }
+  const idCheck = uuidSchema.safeParse(req.params.scopeShareId);
+  if (!idCheck.success) {
+    res.status(400).json({ error: 'Invalid scopeShareId' });
+    return;
+  }
+  const parsed = updateScopeShareSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid update payload', details: parsed.error.flatten() });
+    return;
+  }
+  try {
+    const share = await shareService.updateScopeShare(authCtx.tenantId, idCheck.data, authCtx.actorId, {
+      permission: parsed.data.permission,
+      expiresAt: parsed.data.expiresAt ? new Date(parsed.data.expiresAt) : undefined,
+      note: parsed.data.note,
+    });
+    res.json({ share });
+  } catch (err: any) {
+    if (err.message === 'Scope share not found') {
+      res.status(404).json({ error: err.message });
+      return;
+    }
+    if (err.message === 'Cannot update a revoked scope share') {
+      res.status(400).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to update scope share' });
+  }
+}
+
+/** DELETE /api/v1/shares/scopes/:scopeShareId */
+export async function revokeScopeShare(req: Request, res: Response): Promise<void> {
+  const authCtx = getAuthContext(req);
+  if (!authCtx.tenantId) {
+    res.status(403).json({ error: 'Forbidden' });
+    return;
+  }
+  const idCheck = uuidSchema.safeParse(req.params.scopeShareId);
+  if (!idCheck.success) {
+    res.status(400).json({ error: 'Invalid scopeShareId' });
+    return;
+  }
+  try {
+    await shareService.revokeScopeShare(authCtx.tenantId, idCheck.data, authCtx.actorId);
+    res.json({ success: true });
+  } catch (err: any) {
+    if (err.message === 'Scope share not found') {
+      res.status(404).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to revoke scope share' });
+  }
+}
+
+/** GET /api/v1/shares/scopes/received */
+export async function listReceivedScopeShares(req: Request, res: Response): Promise<void> {
+  const authCtx = getAuthContext(req);
+  if (authCtx.actorType !== 'USER' || !authCtx.actorId) {
+    res.status(403).json({ error: 'Forbidden' });
+    return;
+  }
+  try {
+    const data = await shareService.listReceivedScopeShares(authCtx.actorId);
+    res.json({ data });
+  } catch {
+    res.status(500).json({ error: 'Failed to list received scope shares' });
+  }
+}
+
+/** GET /api/v1/shares/scopes/received/:scopeShareId/secrets/:secretId/value */
+export async function getScopeShareSecretValue(req: Request, res: Response): Promise<void> {
+  const authCtx = getAuthContext(req);
+  if (authCtx.actorType !== 'USER' || !authCtx.actorId) {
+    res.status(403).json({ error: 'Forbidden' });
+    return;
+  }
+  const ssCheck = uuidSchema.safeParse(req.params.scopeShareId);
+  const secCheck = uuidSchema.safeParse(req.params.secretId);
+  if (!ssCheck.success || !secCheck.success) {
+    res.status(400).json({ error: 'Invalid identifiers' });
+    return;
+  }
+  try {
+    const data = await shareService.accessScopeShareSecretValue(authCtx.actorId, ssCheck.data, secCheck.data);
+    res.setHeader('Cache-Control', 'no-store, max-age=0');
+    res.setHeader('Pragma', 'no-cache');
+    res.json(data);
+  } catch (err: any) {
+    if (err.message.includes('not found')) {
+      res.status(404).json({ error: err.message });
+      return;
+    }
+    if (err.message.includes('revoked') || err.message.includes('expired')) {
+      res.status(403).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to access scope credential' });
+  }
+}
+
+/** PUT /api/v1/shares/scopes/received/:scopeShareId/secrets/:secretId/value */
+export async function updateScopeShareSecretValue(req: Request, res: Response): Promise<void> {
+  const authCtx = getAuthContext(req);
+  if (authCtx.actorType !== 'USER' || !authCtx.actorId) {
+    res.status(403).json({ error: 'Forbidden' });
+    return;
+  }
+  const ssCheck = uuidSchema.safeParse(req.params.scopeShareId);
+  const secCheck = uuidSchema.safeParse(req.params.secretId);
+  if (!ssCheck.success || !secCheck.success) {
+    res.status(400).json({ error: 'Invalid identifiers' });
+    return;
+  }
+  try {
+    const validated = ZodSchema.secret.update(req.body);
+    if (!validated.value && !validated.payload) {
+      res.status(400).json({ error: 'Either value or payload is required' });
+      return;
+    }
+    const credential = await shareService.updateScopeShareSecretValue(authCtx.actorId, ssCheck.data, secCheck.data, {
+      value: validated.value,
+      payload: validated.payload,
+    });
+    res.json({ success: true, credential });
+  } catch (err: any) {
+    if (err.name === 'ZodError') {
+      res.status(400).json({ error: 'Validation failed', details: err.errors });
+      return;
+    }
+    if (err.message.includes('not found')) {
+      res.status(404).json({ error: err.message });
+      return;
+    }
+    if (err.message.includes('revoked') || err.message.includes('expired') || err.message.includes('read-only')) {
+      res.status(403).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to update scope credential' });
   }
 }
 

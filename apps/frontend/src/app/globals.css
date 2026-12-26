@@ -1,4 +1,4 @@
-@import url('https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@300;400;500;600;700&family=Inter:wght@300;400;500;600;700&family=Roboto+Mono:wght@300;400;500;700&display=swap');
+/* Bundled locally via @fontsource/* in layout.tsx for 100% offline / air-gapped operation */
 
 @tailwind base;
 @tailwind components;

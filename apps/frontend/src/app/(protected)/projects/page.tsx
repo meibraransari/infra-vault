@@ -1,6 +1,7 @@
 'use client';
 
 import AppPageHeader from '@/components/AppPageHeader';
+import CalendarPicker from '@/components/CalendarPicker';
 import CloseButton from '@/components/CloseButton';
 import { ManageOrgsPageDashboard } from '@/components/dashboards/VaultOrgDashboards';
 import { IconBuilding } from '@/components/kv-icons';
@@ -65,6 +66,22 @@ export default function OrgsAndProjectsPage() {
   const [editProjRepoUrl, setEditProjRepoUrl] = useState('');
   const [editProjCriticality, setEditProjCriticality] = useState('MEDIUM');
   const [savingProj, setSavingProj] = useState(false);
+
+  // Share Organization (TENANT) / Project (PROJECT) modal state
+  const [scopeShareTarget, setScopeShareTarget] = useState<{
+    scopeLevel: 'TENANT' | 'PROJECT';
+    label: string;
+    projectId?: string;
+  } | null>(null);
+  const [scopeEmail, setScopeEmail] = useState('');
+  const [scopePerm, setScopePerm] = useState<'READ' | 'WRITE'>('READ');
+  const [scopeExpiry, setScopeExpiry] = useState(() => {
+    const d = new Date(Date.now() + 24 * 3600 * 1000);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  });
+  const [scopeNote, setScopeNote] = useState('');
+  const [sharingScope, setSharingScope] = useState(false);
 
   async function handleCreateOrg(e: React.FormEvent) {
     e.preventDefault();
@@ -257,6 +274,35 @@ export default function OrgsAndProjectsPage() {
     }
   }
 
+  async function handleCreateScopeShare(e: React.FormEvent) {
+    e.preventDefault();
+    if (!accessToken || !scopeShareTarget || !scopeEmail.trim()) return;
+    const expDate = new Date(scopeExpiry);
+    if (Number.isNaN(expDate.getTime()) || expDate.getTime() <= Date.now()) {
+      addToast('Expiry must be in the future', 'error');
+      return;
+    }
+    setSharingScope(true);
+    try {
+      await api.createScopeShare(accessToken, {
+        scopeLevel: scopeShareTarget.scopeLevel,
+        projectId: scopeShareTarget.projectId,
+        email: scopeEmail.trim(),
+        permission: scopePerm,
+        expiresAt: expDate.toISOString(),
+        note: scopeNote.trim() || undefined,
+      });
+      addToast(`Granted ${scopeShareTarget.scopeLevel.toLowerCase()} share to ${scopeEmail.trim()}`);
+      setScopeShareTarget(null);
+      setScopeEmail('');
+      setScopeNote('');
+    } catch (err: unknown) {
+      addToast((err as Error).message, 'error');
+    } finally {
+      setSharingScope(false);
+    }
+  }
+
   async function handleSwitchOrg(orgId: string) {
     try {
       await switchOrganization(orgId, null);
@@ -377,6 +423,17 @@ export default function OrgsAndProjectsPage() {
                         Edit / Icon
                       </button>
                     )}
+                    {isOrgAdmin && active && (
+                      <button
+                        type="button"
+                        className="vault-scope-btn accent"
+                        onClick={() =>
+                          setScopeShareTarget({ scopeLevel: 'TENANT', label: `🏢 Organization: ${org.name}` })
+                        }
+                      >
+                        🔗 Share Org
+                      </button>
+                    )}
                     {isOwner && organizations.length > 1 && (
                       <button type="button" className="vault-scope-btn danger" onClick={() => void handleDeleteOrg(org)}>
                         Delete
@@ -476,6 +533,21 @@ export default function OrgsAndProjectsPage() {
                     {isOrgAdmin && (
                       <button type="button" className="vault-scope-btn" onClick={() => openEditProject(p)}>
                         Rename / Edit
+                      </button>
+                    )}
+                    {isOrgAdmin && (
+                      <button
+                        type="button"
+                        className="vault-scope-btn accent"
+                        onClick={() =>
+                          setScopeShareTarget({
+                            scopeLevel: 'PROJECT',
+                            label: `📁 Project: ${p.name}`,
+                            projectId: p.id,
+                          })
+                        }
+                      >
+                        🔗 Share Project
                       </button>
                     )}
                     {isOrgAdmin && projects.length > 1 && (
@@ -739,6 +811,54 @@ export default function OrgsAndProjectsPage() {
                 <button type="button" className="btn btn-ghost" onClick={() => setEditProjTarget(null)}>Cancel</button>
                 <button type="submit" className="btn btn-primary" disabled={savingProj}>
                   {savingProj ? 'Saving…' : 'Save Project'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Time-Bound Scope Share (Organization / Tenant or Project level) */}
+      {scopeShareTarget && (
+        <div className="modal-overlay" onClick={() => setScopeShareTarget(null)}>
+          <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 480 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 'var(--space-md)' }}>
+              <h3 style={{ margin: 0 }}>🔗 Share {scopeShareTarget.scopeLevel === 'TENANT' ? 'Organization (Tenant)' : 'Project'}</h3>
+              <CloseButton onClick={() => setScopeShareTarget(null)} />
+            </div>
+            <p style={{ fontSize: '0.8rem', fontFamily: 'var(--font-mono)', color: 'var(--primary)', marginBottom: 'var(--space-md)' }}>
+              {scopeShareTarget.label}
+            </p>
+            <form onSubmit={handleCreateScopeShare} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-sm)' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 165px', gap: '0.5rem' }}>
+                <div>
+                  <label className="form-label">Recipient Email *</label>
+                  <input className="form-input" type="email" placeholder="user9@company.com" value={scopeEmail} onChange={e => setScopeEmail(e.target.value)} required />
+                </div>
+                <div>
+                  <label className="form-label">Permission *</label>
+                  <SmoothSelect
+                    value={scopePerm}
+                    onChange={v => setScopePerm(v as 'READ' | 'WRITE')}
+                    options={[
+                      { value: 'READ', label: '👁️ READ ONLY' },
+                      { value: 'WRITE', label: '✏️ READ & WRITE' },
+                    ]}
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="form-label">Expires At (Date &amp; Time) *</label>
+                <CalendarPicker mode="datetime" minNow allowClear={false} value={scopeExpiry} onChange={setScopeExpiry} />
+              </div>
+              <div>
+                <label className="form-label">Note (Optional)</label>
+                <input className="form-input" placeholder="Auditor / contractor temporary scope" value={scopeNote} onChange={e => setScopeNote(e.target.value)} />
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', marginTop: 'var(--space-sm)' }}>
+                <button type="button" className="btn btn-ghost" onClick={() => setScopeShareTarget(null)}>Cancel</button>
+                <button type="submit" className="btn btn-primary" disabled={sharingScope}>
+                  {sharingScope ? 'Sharing…' : '🔗 Grant Scope Share'}
                 </button>
               </div>
             </form>

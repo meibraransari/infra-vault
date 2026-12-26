@@ -194,21 +194,32 @@ Every API response includes strict zero-trust headers:
 | `GET` | `/api/v1/vault/:projectId/secrets/:secretId/external-links` | Bearer (`VIEWER`) | Lists active/revoked external burn-after-reading links for a credential |
 | `POST` | `/api/v1/vault/:projectId/secrets/:secretId/external-links` | Bearer (`EDITOR` + `share_secrets`, 20/60s) | Creates one-time/view-capped public link `{ maxViews, expiresAt, pin?, note? }` (PIN hashed via bcrypt) |
 
-### Recipient & Org Share Endpoints (`/api/v1/shares`)
+### Recipient & Multi-Level Share Endpoints (`/api/v1/shares`)
+
+Covers **Tenant (`TENANT`)**, **Project (`PROJECT`)**, **Environment (`ENVIRONMENT`)**, **Folder / Sub-Folder**, and **Single Credential** micro-shares (`READ` / `WRITE`, time-bound, zero privilege escalation):
 
 | Method | Path | Auth / Rate Limit | Description |
 | :--- | :--- | :--- | :--- |
 | `GET` | `/api/v1/shares/received` | Bearer (any authenticated user) | Lists active, unexpired individual credentials shared with caller (no org/project membership required) |
 | `GET` | `/api/v1/shares/received/:shareId/value` | Bearer (60/60s) | Decrypts shared credential value (`lastAccessedAt` updated, audit logged `SHARE_ACCESS`) |
-| `PUT` | `/api/v1/shares/received/:shareId/value` | Bearer (30/60s) | Updates shared credential value if share permission is `WRITE` (creates new active version, audit logged `SHARE_UPDATE`) |
-| `GET` | `/api/v1/shares/folders/received` | Bearer | Lists active folder shares granted to caller along with contained credential metadata |
-| `GET` | `/api/v1/shares/folders/received/:folderShareId/secrets/:secretId/value` | Bearer (60/60s) | Decrypts a credential inside a shared folder (audit logged `FOLDER_SHARE_ACCESS`) |
-| `GET` | `/api/v1/shares/granted` | Bearer (`ADMIN` / `share_secrets`) | Lists micro-shares granted in active organization |
+| `PUT` | `/api/v1/shares/received/:shareId/value` | Bearer (30/60s) | Updates shared credential value/payload if share permission is `WRITE` (creates new active version, audit logged `SHARE_UPDATE`) |
+| `GET` | `/api/v1/shares/folders/received` | Bearer | Lists active folder & nested sub-folder shares granted to caller along with contained credential metadata |
+| `GET` | `/api/v1/shares/folders/received/:folderShareId/secrets/:secretId/value` | Bearer (60/60s) | Decrypts a credential inside a shared folder/sub-folder (`FOLDER_SHARE_ACCESS`) |
+| `PUT` | `/api/v1/shares/folders/received/:folderShareId/secrets/:secretId/value` | Bearer (30/60s) | Updates a credential inside a `WRITE` folder/sub-folder share (creates active version, logs `FOLDER_SHARE_WRITE`) |
+| `POST` | `/api/v1/shares/scopes` | Bearer (`ADMIN` / `share_secrets`) | Grants time-bound `TENANT`, `PROJECT`, or `ENVIRONMENT` scope share `{ scopeLevel, projectId?, environment?, email, permission, expiresAt, note? }` (`SCOPE_SHARE_CREATE`) |
+| `GET` | `/api/v1/shares/scopes/received` | Bearer | Lists active Tenant, Project & Environment scope shares received by caller along with scoped credentials |
+| `GET` | `/api/v1/shares/scopes/received/:scopeShareId/secrets/:secretId/value` | Bearer (60/60s) | Decrypts a credential inside a received scope share (`SCOPE_SHARE_ACCESS`) |
+| `PUT` | `/api/v1/shares/scopes/received/:scopeShareId/secrets/:secretId/value` | Bearer (30/60s) | Updates a credential inside a `WRITE` scope share (creates active version, logs `SCOPE_SHARE_WRITE`) |
+| `GET` | `/api/v1/shares/granted` | Bearer (`ADMIN` / `share_secrets`) | Lists single credential micro-shares granted in active organization |
 | `PATCH` | `/api/v1/shares/:shareId` | Bearer (`ADMIN` / `share_secrets`) | Updates active micro-share (`permission`, `expiresAt`, `note`) and logs `SHARE_UPDATE` |
-| `GET` | `/api/v1/shares/folders/granted` | Bearer (`ADMIN` / `share_secrets`) | Lists folder shares granted in active organization |
+| `GET` | `/api/v1/shares/folders/granted` | Bearer (`ADMIN` / `share_secrets`) | Lists folder & sub-folder shares granted in active organization |
+| `PATCH` | `/api/v1/shares/folders/:folderShareId` | Bearer (`ADMIN` / `share_secrets`) | Updates active folder/sub-folder share (`permission`, `expiresAt`, `note`) (`FOLDER_SHARE_UPDATE`) |
+| `GET` | `/api/v1/shares/scopes/granted` | Bearer (`ADMIN` / `share_secrets`) | Lists Tenant, Project & Environment scope shares granted in active organization |
+| `PATCH` | `/api/v1/shares/scopes/:scopeShareId` | Bearer (`ADMIN` / `share_secrets`) | Updates active scope share (`permission`, `expiresAt`, `note`) (`SCOPE_SHARE_UPDATE`) |
 | `GET` | `/api/v1/shares/external/granted` | Bearer (`ADMIN` / `share_secrets`) | Lists all organization external burn-after-reading links (`viewCount`, `maxViews`, `pinProtected`, `expiresAt`, `revokedAt`) |
 | `DELETE` | `/api/v1/shares/:shareId` | Bearer (`ADMIN` / `share_secrets`) | Revokes individual micro-share |
-| `DELETE` | `/api/v1/shares/folders/:folderShareId` | Bearer (`ADMIN` / `share_secrets`) | Revokes folder share |
+| `DELETE` | `/api/v1/shares/folders/:folderShareId` | Bearer (`ADMIN` / `share_secrets`) | Revokes folder / sub-folder share |
+| `DELETE` | `/api/v1/shares/scopes/:scopeShareId` | Bearer (`ADMIN` / `share_secrets`) | Revokes Tenant / Project / Environment scope share |
 | `DELETE` | `/api/v1/shares/external/:linkId` | Bearer (`ADMIN` / `share_secrets`) | Revokes external burn-after-reading share link |
 
 ### Public External Burn-After-Reading Drops (`/api/v1/public`)
@@ -227,8 +238,8 @@ Every API response includes strict zero-trust headers:
 | Method | Path | Auth / Permission | Description |
 | :--- | :--- | :--- | :--- |
 | `GET` | `/api/v1/organizations/:tenantId/audit` | Bearer (`AUDITOR` / `read_audit`) | Queries paginated audit logs (`?page=1&limit=25&projectId=&action=&actorType=&resourceType=&from=&to=`) returning `data`, `pagination`, `hmacHash`, `actorEmail`, and `chainStatus` |
-| `GET` | `/api/v1/organizations/:tenantId/audit/verify` | Bearer (`AUDITOR` / `verify_audit`) | Recomputes canonical SHA-256 HMAC chain from genesis entry to validate zero tampering (`{ valid, totalChecked, brokenAtId?, verifiedAt }`) |
-| `GET` | `/api/v1/organizations/:tenantId/audit/export` | Bearer (`AUDITOR` / `verify_audit`) | Downloads filtered audit logs as `.csv` or `.json` (`?format=csv\|json`) |
+| `GET` | `/api/v1/organizations/:tenantId/audit/verify` | Bearer (`AUDITOR` / `verify_audit`) | Recomputes canonical SHA-256 HMAC chain from genesis entry to validate zero tampering and logs `AUDIT_VERIFY` |
+| `GET` | `/api/v1/organizations/:tenantId/audit/export` | Bearer (`AUDITOR` / `verify_audit`) | Downloads filtered audit logs as `.csv` or `.json` (`?format=csv\|json`) and logs `AUDIT_EXPORT` |
 
 ### Just-In-Time (JIT) Access Requests
 

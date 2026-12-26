@@ -1094,6 +1094,15 @@ export async function listTenantSecrets(req: Request, res: Response): Promise<vo
     const cacheKey = `tenant-secrets:${tenantCheck.data}:all`;
     const cached = await cacheService.getJSON<{ secrets: Array<Record<string, unknown>> }>(cacheKey);
     if (cached) {
+      await safeLogAuditEvent({
+        tenantId: tenantCheck.data,
+        actorId: authCtx.actorId,
+        actorType: authCtx.actorType,
+        action: 'TENANT_SECRET_LIST',
+        resourceType: 'TENANT',
+        resourceId: tenantCheck.data,
+        metadata: { count: cached.secrets.length, cached: true },
+      });
       res.json(cached);
       return;
     }
@@ -1102,6 +1111,16 @@ export async function listTenantSecrets(req: Request, res: Response): Promise<vo
 
     const payload = { secrets };
     await cacheService.setJSON(cacheKey, payload, 30);
+
+    await safeLogAuditEvent({
+      tenantId: tenantCheck.data,
+      actorId: authCtx.actorId,
+      actorType: authCtx.actorType,
+      action: 'TENANT_SECRET_LIST',
+      resourceType: 'TENANT',
+      resourceId: tenantCheck.data,
+      metadata: { count: secrets.length, cached: false },
+    });
 
     res.json(payload);
   } catch {

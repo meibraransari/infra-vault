@@ -380,7 +380,39 @@ export interface ReceivedFolderShareItem {
   project: { id: string; name: string };
   environment: string;
   folderPath: string;
+  isSubfolder?: boolean;
   credentials: SecretMeta[];
+}
+
+export type ShareScopeLevel = 'TENANT' | 'PROJECT' | 'ENVIRONMENT';
+
+export interface ScopeShareItem {
+  id: string;
+  scopeLevel: ShareScopeLevel;
+  environment: string | null;
+  permission: 'READ' | 'WRITE';
+  expiresAt: string;
+  revokedAt: string | null;
+  note?: string | null;
+  lastAccessedAt?: string | null;
+  createdAt: string;
+  project?: { id: string; name: string } | null;
+  sharedWithUser: { id: string; email: string };
+  sharedByUser: { id: string; email: string };
+}
+
+export interface ReceivedScopeShareItem {
+  scopeShareId: string;
+  scopeLevel: ShareScopeLevel;
+  permission: 'READ' | 'WRITE';
+  expiresAt: string;
+  note?: string | null;
+  sharedAt: string;
+  sharedBy: { id: string; email: string };
+  organization: { id: string; name: string; slug: string };
+  project: { id: string; name: string; slug: string } | null;
+  environment: string | null;
+  credentials: Array<SecretMeta & { project?: { id: string; name: string } | null }>;
 }
 
 export interface ExternalShareLinkItem {
@@ -1312,6 +1344,108 @@ export async function getFolderShareSecretValue(token: string, folderShareId: st
     value: string;
     payload: Record<string, unknown> | null;
   }>(`/api/v1/shares/folders/received/${folderShareId}/secrets/${secretId}/value`, { token });
+}
+
+export async function updateFolderShare(
+  token: string,
+  folderShareId: string,
+  input: { permission?: 'READ' | 'WRITE'; expiresAt?: string; note?: string | null },
+) {
+  return apiFetch<{ share: FolderShareItem }>(`/api/v1/shares/folders/${folderShareId}`, {
+    method: 'PATCH',
+    body: input,
+    token,
+  });
+}
+
+export async function updateFolderShareSecretValue(
+  token: string,
+  folderShareId: string,
+  secretId: string,
+  input: { value?: string; payload?: Record<string, unknown> },
+) {
+  return apiFetch<{ success: boolean }>(`/api/v1/shares/folders/received/${folderShareId}/secrets/${secretId}/value`, {
+    method: 'PUT',
+    body: input,
+    token,
+  });
+}
+
+// ─── Tenant / Project / Environment Scope Shares ─────────────────────────
+
+export async function createScopeShare(
+  token: string,
+  input: {
+    scopeLevel: ShareScopeLevel;
+    projectId?: string;
+    environment?: string;
+    email: string;
+    permission: 'READ' | 'WRITE';
+    expiresAt: string;
+    note?: string;
+  },
+) {
+  return apiFetch<{ share: ScopeShareItem }>('/api/v1/shares/scopes', {
+    method: 'POST',
+    body: input,
+    token,
+  });
+}
+
+export async function listGrantedScopeShares(token: string, projectId?: string) {
+  const qs = projectId ? `?projectId=${encodeURIComponent(projectId)}` : '';
+  return apiFetch<{ data: ScopeShareItem[] }>(`/api/v1/shares/scopes/granted${qs}`, { token });
+}
+
+export async function updateScopeShare(
+  token: string,
+  scopeShareId: string,
+  input: { permission?: 'READ' | 'WRITE'; expiresAt?: string; note?: string | null },
+) {
+  return apiFetch<{ share: ScopeShareItem }>(`/api/v1/shares/scopes/${scopeShareId}`, {
+    method: 'PATCH',
+    body: input,
+    token,
+  });
+}
+
+export async function revokeScopeShare(token: string, scopeShareId: string) {
+  return apiFetch<{ success: boolean }>(`/api/v1/shares/scopes/${scopeShareId}`, {
+    method: 'DELETE',
+    token,
+  });
+}
+
+export async function listReceivedScopeShares(token: string) {
+  return apiFetch<{ data: ReceivedScopeShareItem[] }>('/api/v1/shares/scopes/received', { token });
+}
+
+export async function getScopeShareSecretValue(token: string, scopeShareId: string, secretId: string) {
+  return apiFetch<{
+    scopeShareId: string;
+    scopeLevel: ShareScopeLevel;
+    permission: 'READ' | 'WRITE';
+    expiresAt: string;
+    credentialType: string;
+    name: string;
+    folderPath: string;
+    environment: string;
+    value: string;
+    payload: Record<string, unknown> | null;
+  }>(`/api/v1/shares/scopes/received/${scopeShareId}/secrets/${secretId}/value`, { token });
+}
+
+export async function updateScopeShareSecretValue(
+  token: string,
+  scopeShareId: string,
+  secretId: string,
+  input: { value?: string; payload?: Record<string, unknown> },
+) {
+  return apiFetch<{ success: boolean }>(`/api/v1/shares/scopes/received/${scopeShareId}/secrets/${secretId}/value`, {
+    method: 'PUT',
+    body: input,
+    token,
+  });
 }
 
 export async function createExternalLink(

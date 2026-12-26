@@ -389,52 +389,92 @@ export class SecretService {
       });
     }
 
-    const rows = await prisma.secret.findMany({
-      where: {
-        tenantId,
-        ...(environment ? { environment } : {}),
-        ...(projectId ? { projectId } : {}),
-        ...(normalizedFolder !== undefined ? { folderPath: normalizedFolder } : {}),
-        isDeleted: false,
-      },
-      orderBy: [{ folderPath: 'asc' }, { name: 'asc' }],
-      select: {
-        id: true,
-        name: true,
-        credentialType: true,
-        folderPath: true,
-        description: true,
-        projectId: true,
-        version: true,
-        environment: true,
-        metadata: true,
-        createdAt: true,
-        updatedAt: true,
-        shares: {
-          where: {
-            revokedAt: null,
-            expiresAt: { gt: now },
-          },
-          select: { id: true },
+    const [rows, activeFolderShares, activeScopeShares] = await Promise.all([
+      prisma.secret.findMany({
+        where: {
+          tenantId,
+          ...(environment ? { environment } : {}),
+          ...(projectId ? { projectId } : {}),
+          ...(normalizedFolder !== undefined ? { folderPath: normalizedFolder } : {}),
+          isDeleted: false,
         },
-      },
-    });
+        orderBy: [{ folderPath: 'asc' }, { name: 'asc' }],
+        select: {
+          id: true,
+          name: true,
+          credentialType: true,
+          folderPath: true,
+          description: true,
+          projectId: true,
+          version: true,
+          environment: true,
+          metadata: true,
+          createdAt: true,
+          updatedAt: true,
+          shares: {
+            where: {
+              revokedAt: null,
+              expiresAt: { gt: now },
+            },
+            select: { id: true },
+          },
+        },
+      }),
+      prisma.folderShare.findMany({
+        where: {
+          tenantId,
+          ...(projectId ? { projectId } : {}),
+          ...(environment ? { environment } : {}),
+          revokedAt: null,
+          expiresAt: { gt: now },
+        },
+        select: { projectId: true, environment: true, folderPath: true },
+      }),
+      prisma.scopeShare.findMany({
+        where: {
+          tenantId,
+          revokedAt: null,
+          expiresAt: { gt: now },
+        },
+        select: { scopeLevel: true, projectId: true, environment: true },
+      }),
+    ]);
 
-    return rows.map(row => ({
-      id: row.id,
-      name: row.name,
-      credentialType: row.credentialType,
-      folderPath: row.folderPath,
-      description: row.description,
-      projectId: row.projectId,
-      version: row.version,
-      environment: row.environment,
-      metadata: row.metadata,
-      createdAt: row.createdAt,
-      updatedAt: row.updatedAt,
-      sharedCount: row.shares.length,
-      isShared: row.shares.length > 0,
-    }));
+    return rows.map(row => {
+      const folderCount = activeFolderShares.filter(
+        fs =>
+          fs.projectId === row.projectId &&
+          fs.environment === row.environment &&
+          (fs.folderPath === '' ||
+            row.folderPath === fs.folderPath ||
+            row.folderPath.startsWith(`${fs.folderPath}/`)),
+      ).length;
+      const scopeCount = activeScopeShares.filter(
+        ss =>
+          ss.scopeLevel === 'TENANT' ||
+          (ss.scopeLevel === 'PROJECT' && ss.projectId === row.projectId) ||
+          (ss.scopeLevel === 'ENVIRONMENT' &&
+            ss.projectId === row.projectId &&
+            ss.environment === row.environment),
+      ).length;
+      const sharedCount = row.shares.length + folderCount + scopeCount;
+
+      return {
+        id: row.id,
+        name: row.name,
+        credentialType: row.credentialType,
+        folderPath: row.folderPath,
+        description: row.description,
+        projectId: row.projectId,
+        version: row.version,
+        environment: row.environment,
+        metadata: row.metadata,
+        createdAt: row.createdAt,
+        updatedAt: row.updatedAt,
+        sharedCount,
+        isShared: sharedCount > 0,
+      };
+    });
   }
 
   // ─── Decrypt (Memory-Only) ────────────────────────────────────────────────

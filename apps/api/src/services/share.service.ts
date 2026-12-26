@@ -15,6 +15,20 @@ import { encryptionService } from './encryption';
 import { decodeSecretPayload, encodeSecretPayload } from './secret-service';
 import { safeLogAuditEvent } from './audit.service';
 import { systemSettingsService } from './system-settings.service';
+import { cacheService } from './cache.service';
+
+function buildFolderScopeWhere(folderPath: string) {
+  const normalized = folderPath.replace(/^\/+|\/+$/g, '').replace(/\/+/g, '/');
+  if (!normalized) {
+    return {};
+  }
+  return {
+    OR: [
+      { folderPath: normalized },
+      { folderPath: { startsWith: `${normalized}/` } },
+    ],
+  };
+}
 
 export class ShareService {
   async createOrUpdateShare(params: {
@@ -435,39 +449,67 @@ export class ShareService {
     const serialized = encodeSecretPayload(input.value, input.payload);
     const encrypted = encryptionService.encrypt(serialized);
 
-    const updated = await prisma.secret.update({
-      where: { id: share.secret.id },
-      data: {
-        encryptedData: encrypted.encryptedData,
-        encryptedDek: encrypted.encryptedDek,
-        algorithm: encrypted.algorithm,
-        iv: encrypted.iv,
-        authTag: encrypted.authTag,
-        dekIv: encrypted.dekIv,
-        dekAuthTag: encrypted.dekAuthTag,
-        version: { increment: 1 },
-      },
-      select: { id: true, name: true, credentialType: true, version: true, updatedAt: true },
+    const updated = await prisma.$transaction(async tx => {
+      await tx.secretVersion.updateMany({
+        where: { secretId: share.secret.id, isActive: true },
+        data: { isActive: false },
+      });
+
+      const latest = await tx.secretVersion.findFirst({
+        where: { secretId: share.secret.id },
+        orderBy: { version: 'desc' },
+        select: { version: true },
+      });
+      const nextVersion = Math.max(share.secret.version, latest?.version ?? 0) + 1;
+
+      const row = await tx.secret.update({
+        where: { id: share.secret.id },
+        data: {
+          encryptedData: encrypted.encryptedData,
+          encryptedDek: encrypted.encryptedDek,
+          algorithm: encrypted.algorithm,
+          iv: encrypted.iv,
+          authTag: encrypted.authTag,
+          dekIv: encrypted.dekIv,
+          dekAuthTag: encrypted.dekAuthTag,
+          version: nextVersion,
+        },
+        select: { id: true, name: true, credentialType: true, version: true, updatedAt: true },
+      });
+
+      await tx.secretVersion.upsert({
+        where: { secretId_version: { secretId: row.id, version: row.version } },
+        create: {
+          secretId: row.id,
+          version: row.version,
+          isActive: true,
+          credentialType: row.credentialType,
+          encryptedData: encrypted.encryptedData,
+          encryptedDek: encrypted.encryptedDek,
+          algorithm: encrypted.algorithm,
+          iv: encrypted.iv,
+          authTag: encrypted.authTag,
+          dekIv: encrypted.dekIv,
+          dekAuthTag: encrypted.dekAuthTag,
+          createdByUserId: userId,
+          changeNote: 'Updated via micro-share',
+        },
+        update: {
+          isActive: true,
+          encryptedData: encrypted.encryptedData,
+          encryptedDek: encrypted.encryptedDek,
+          iv: encrypted.iv,
+          authTag: encrypted.authTag,
+          dekIv: encrypted.dekIv,
+          dekAuthTag: encrypted.dekAuthTag,
+        },
+      });
+
+      return row;
     });
 
-    await prisma.secretVersion.upsert({
-      where: { secretId_version: { secretId: updated.id, version: updated.version } },
-      create: {
-        secretId: updated.id,
-        version: updated.version,
-        credentialType: updated.credentialType,
-        encryptedData: encrypted.encryptedData,
-        encryptedDek: encrypted.encryptedDek,
-        algorithm: encrypted.algorithm,
-        iv: encrypted.iv,
-        authTag: encrypted.authTag,
-        dekIv: encrypted.dekIv,
-        dekAuthTag: encrypted.dekAuthTag,
-        createdByUserId: userId,
-        changeNote: 'Updated via micro-share',
-      },
-      update: {},
-    });
+    await cacheService.deleteByPrefix(`secrets:${share.tenantId}:`);
+    await cacheService.deleteByPrefix(`tenant-secrets:${share.tenantId}:`);
 
     await safeLogAuditEvent({
       tenantId: share.tenantId,
@@ -644,10 +686,7 @@ export class ShareService {
           projectId: fs.projectId,
           environment: fs.environment,
           isDeleted: false,
-          OR: [
-            { folderPath: fs.folderPath },
-            { folderPath: { startsWith: `${fs.folderPath}/` } },
-          ],
+          ...buildFolderScopeWhere(fs.folderPath),
         },
         orderBy: [{ folderPath: 'asc' }, { name: 'asc' }],
         select: {
@@ -673,10 +712,66 @@ export class ShareService {
         project: fs.project,
         environment: fs.environment,
         folderPath: fs.folderPath,
+        isSubfolder: fs.folderPath.includes('/'),
         credentials: secrets,
       });
     }
     return results;
+  }
+
+  async updateFolderShare(
+    tenantId: string,
+    folderShareId: string,
+    actorId: string,
+    updates: { permission?: 'READ' | 'WRITE'; expiresAt?: Date; note?: string | null },
+  ) {
+    const existing = await prisma.folderShare.findFirst({
+      where: { id: folderShareId, tenantId },
+      include: { sharedWithUser: { select: { email: true } } },
+    });
+    if (!existing) throw new Error('Folder share not found');
+    if (existing.revokedAt) throw new Error('Cannot update a revoked folder share');
+
+    const updated = await prisma.folderShare.update({
+      where: { id: existing.id },
+      data: {
+        ...(updates.permission ? { permission: updates.permission } : {}),
+        ...(updates.expiresAt ? { expiresAt: updates.expiresAt } : {}),
+        ...(updates.note !== undefined ? { note: updates.note } : {}),
+      },
+      select: {
+        id: true,
+        environment: true,
+        folderPath: true,
+        permission: true,
+        expiresAt: true,
+        revokedAt: true,
+        note: true,
+        createdAt: true,
+        project: { select: { id: true, name: true } },
+        sharedWithUser: { select: { id: true, email: true } },
+        sharedByUser: { select: { id: true, email: true } },
+      },
+    });
+
+    await safeLogAuditEvent({
+      tenantId: existing.tenantId,
+      projectId: existing.projectId,
+      actorId,
+      actorType: 'USER',
+      action: 'FOLDER_SHARE_UPDATE',
+      resourceType: 'FOLDER_SHARE',
+      resourceId: existing.id,
+      metadata: {
+        folderPath: existing.folderPath,
+        environment: existing.environment,
+        sharedWithEmail: existing.sharedWithUser.email,
+        permission: updated.permission,
+        expiresAt: updated.expiresAt.toISOString(),
+      },
+    });
+
+    return updated;
   }
 
   async accessFolderShareSecretValue(userId: string, folderShareId: string, secretId: string) {
@@ -695,10 +790,7 @@ export class ShareService {
         projectId: fs.projectId,
         environment: fs.environment,
         isDeleted: false,
-        OR: [
-          { folderPath: fs.folderPath },
-          { folderPath: { startsWith: `${fs.folderPath}/` } },
-        ],
+        ...buildFolderScopeWhere(fs.folderPath),
       },
     });
     if (!secret) throw new Error('Credential not found in shared folder');
@@ -726,6 +818,7 @@ export class ShareService {
         secretName: secret.name,
         folderPath: secret.folderPath,
         environment: secret.environment,
+        permission: fs.permission,
       },
     });
 
@@ -741,6 +834,557 @@ export class ShareService {
       value: decoded.value,
       payload: decoded.payload,
     };
+  }
+
+  async updateFolderShareSecretValue(
+    userId: string,
+    folderShareId: string,
+    secretId: string,
+    input: { value?: string; payload?: Record<string, unknown> },
+  ) {
+    const now = new Date();
+    const fs = await prisma.folderShare.findFirst({
+      where: { id: folderShareId, sharedWithUserId: userId },
+    });
+    if (!fs) throw new Error('Folder share not found');
+    if (fs.revokedAt) throw new Error('This folder share has been revoked');
+    if (fs.expiresAt <= now) throw new Error('This folder share has expired');
+    if (fs.permission !== 'WRITE') throw new Error('Folder share is read-only');
+
+    const secret = await prisma.secret.findFirst({
+      where: {
+        id: secretId,
+        tenantId: fs.tenantId,
+        projectId: fs.projectId,
+        environment: fs.environment,
+        isDeleted: false,
+        ...buildFolderScopeWhere(fs.folderPath),
+      },
+    });
+    if (!secret) throw new Error('Credential not found in shared folder');
+
+    const serialized = encodeSecretPayload(input.value, input.payload);
+    const encrypted = encryptionService.encrypt(serialized);
+
+    const updated = await prisma.$transaction(async tx => {
+      await tx.secretVersion.updateMany({
+        where: { secretId: secret.id, isActive: true },
+        data: { isActive: false },
+      });
+      const latest = await tx.secretVersion.findFirst({
+        where: { secretId: secret.id },
+        orderBy: { version: 'desc' },
+        select: { version: true },
+      });
+      const nextVersion = Math.max(secret.version, latest?.version ?? 0) + 1;
+
+      const row = await tx.secret.update({
+        where: { id: secret.id },
+        data: {
+          encryptedData: encrypted.encryptedData,
+          encryptedDek: encrypted.encryptedDek,
+          algorithm: encrypted.algorithm,
+          iv: encrypted.iv,
+          authTag: encrypted.authTag,
+          dekIv: encrypted.dekIv,
+          dekAuthTag: encrypted.dekAuthTag,
+          version: nextVersion,
+        },
+        select: { id: true, name: true, credentialType: true, version: true, updatedAt: true },
+      });
+
+      await tx.secretVersion.upsert({
+        where: { secretId_version: { secretId: row.id, version: row.version } },
+        create: {
+          secretId: row.id,
+          version: row.version,
+          isActive: true,
+          credentialType: row.credentialType,
+          encryptedData: encrypted.encryptedData,
+          encryptedDek: encrypted.encryptedDek,
+          algorithm: encrypted.algorithm,
+          iv: encrypted.iv,
+          authTag: encrypted.authTag,
+          dekIv: encrypted.dekIv,
+          dekAuthTag: encrypted.dekAuthTag,
+          createdByUserId: userId,
+          changeNote: 'Updated via folder micro-share',
+        },
+        update: { isActive: true },
+      });
+
+      return row;
+    });
+
+    await cacheService.deleteByPrefix(`secrets:${fs.tenantId}:`);
+    await cacheService.deleteByPrefix(`tenant-secrets:${fs.tenantId}:`);
+
+    await safeLogAuditEvent({
+      tenantId: fs.tenantId,
+      projectId: fs.projectId,
+      actorId: userId,
+      actorType: 'USER',
+      action: 'FOLDER_SHARE_WRITE',
+      resourceType: 'FOLDER_SHARE',
+      resourceId: fs.id,
+      metadata: {
+        secretId: secret.id,
+        secretName: secret.name,
+        folderPath: secret.folderPath,
+        newVersion: updated.version,
+      },
+    });
+
+    return updated;
+  }
+
+  // ─── Tenant / Project / Environment Scope Sharing ─────────────────────────
+
+  async createOrUpdateScopeShare(params: {
+    tenantId: string;
+    scopeLevel: 'TENANT' | 'PROJECT' | 'ENVIRONMENT';
+    projectId?: string;
+    environment?: string;
+    sharedByUserId: string;
+    targetEmail: string;
+    permission: 'READ' | 'WRITE';
+    expiresAt: Date;
+    note?: string;
+  }) {
+    const emailLower = params.targetEmail.toLowerCase().trim();
+    const targetUser = await prisma.user.findUnique({
+      where: { email: emailLower },
+      select: { id: true, email: true },
+    });
+    if (!targetUser) throw new Error('Target user not found');
+    if (targetUser.id === params.sharedByUserId) throw new Error('Cannot share scope with yourself');
+
+    let resolvedProjectId: string | null = null;
+    let resolvedEnv: string | null = null;
+
+    if (params.scopeLevel === 'PROJECT' || params.scopeLevel === 'ENVIRONMENT') {
+      if (!params.projectId) throw new Error('projectId is required for PROJECT/ENVIRONMENT share');
+      const project = await prisma.project.findFirst({
+        where: { id: params.projectId, tenantId: params.tenantId },
+        select: { id: true },
+      });
+      if (!project) throw new Error('Project not found');
+      resolvedProjectId = project.id;
+    }
+
+    if (params.scopeLevel === 'ENVIRONMENT') {
+      if (!params.environment?.trim()) throw new Error('environment is required for ENVIRONMENT share');
+      resolvedEnv = params.environment.trim().toLowerCase();
+    }
+
+    const existing = await prisma.scopeShare.findFirst({
+      where: {
+        tenantId: params.tenantId,
+        scopeLevel: params.scopeLevel,
+        projectId: resolvedProjectId,
+        environment: resolvedEnv,
+        sharedWithUserId: targetUser.id,
+      },
+    });
+
+    const share = existing
+      ? await prisma.scopeShare.update({
+          where: { id: existing.id },
+          data: {
+            sharedByUserId: params.sharedByUserId,
+            permission: params.permission,
+            expiresAt: params.expiresAt,
+            note: params.note,
+            revokedAt: null,
+            revokedBy: null,
+          },
+          include: {
+            sharedWithUser: { select: { id: true, email: true } },
+            project: { select: { id: true, name: true } },
+          },
+        })
+      : await prisma.scopeShare.create({
+          data: {
+            scopeLevel: params.scopeLevel,
+            tenantId: params.tenantId,
+            projectId: resolvedProjectId,
+            environment: resolvedEnv,
+            sharedWithUserId: targetUser.id,
+            sharedByUserId: params.sharedByUserId,
+            permission: params.permission,
+            expiresAt: params.expiresAt,
+            note: params.note,
+          },
+          include: {
+            sharedWithUser: { select: { id: true, email: true } },
+            project: { select: { id: true, name: true } },
+          },
+        });
+
+    await cacheService.deleteByPrefix(`secrets:${params.tenantId}:`);
+    await cacheService.deleteByPrefix(`tenant-secrets:${params.tenantId}:`);
+
+    await safeLogAuditEvent({
+      tenantId: params.tenantId,
+      projectId: resolvedProjectId || undefined,
+      actorId: params.sharedByUserId,
+      actorType: 'USER',
+      action: 'SCOPE_SHARE_CREATE',
+      resourceType: 'SCOPE_SHARE',
+      resourceId: share.id,
+      metadata: {
+        scopeLevel: params.scopeLevel,
+        projectId: resolvedProjectId,
+        environment: resolvedEnv,
+        sharedWithEmail: targetUser.email,
+        permission: params.permission,
+        expiresAt: params.expiresAt.toISOString(),
+      },
+    });
+
+    return share;
+  }
+
+  async listScopeSharesForOrg(tenantId: string, projectId?: string) {
+    return prisma.scopeShare.findMany({
+      where: {
+        tenantId,
+        ...(projectId ? { projectId } : {}),
+      },
+      orderBy: { createdAt: 'desc' },
+      select: {
+        id: true,
+        scopeLevel: true,
+        environment: true,
+        permission: true,
+        expiresAt: true,
+        revokedAt: true,
+        note: true,
+        lastAccessedAt: true,
+        createdAt: true,
+        project: { select: { id: true, name: true } },
+        sharedWithUser: { select: { id: true, email: true } },
+        sharedByUser: { select: { id: true, email: true } },
+      },
+    });
+  }
+
+  async updateScopeShare(
+    tenantId: string,
+    scopeShareId: string,
+    actorId: string,
+    updates: { permission?: 'READ' | 'WRITE'; expiresAt?: Date; note?: string | null },
+  ) {
+    const existing = await prisma.scopeShare.findFirst({
+      where: { id: scopeShareId, tenantId },
+      include: { sharedWithUser: { select: { email: true } } },
+    });
+    if (!existing) throw new Error('Scope share not found');
+    if (existing.revokedAt) throw new Error('Cannot update a revoked scope share');
+
+    const updated = await prisma.scopeShare.update({
+      where: { id: existing.id },
+      data: {
+        ...(updates.permission ? { permission: updates.permission } : {}),
+        ...(updates.expiresAt ? { expiresAt: updates.expiresAt } : {}),
+        ...(updates.note !== undefined ? { note: updates.note } : {}),
+      },
+      select: {
+        id: true,
+        scopeLevel: true,
+        environment: true,
+        permission: true,
+        expiresAt: true,
+        revokedAt: true,
+        note: true,
+        lastAccessedAt: true,
+        createdAt: true,
+        project: { select: { id: true, name: true } },
+        sharedWithUser: { select: { id: true, email: true } },
+        sharedByUser: { select: { id: true, email: true } },
+      },
+    });
+
+    await safeLogAuditEvent({
+      tenantId: existing.tenantId,
+      projectId: existing.projectId || undefined,
+      actorId,
+      actorType: 'USER',
+      action: 'SCOPE_SHARE_UPDATE',
+      resourceType: 'SCOPE_SHARE',
+      resourceId: existing.id,
+      metadata: {
+        scopeLevel: existing.scopeLevel,
+        sharedWithEmail: existing.sharedWithUser.email,
+        permission: updated.permission,
+        expiresAt: updated.expiresAt.toISOString(),
+      },
+    });
+
+    return updated;
+  }
+
+  async revokeScopeShare(tenantId: string, scopeShareId: string, actorId: string) {
+    const existing = await prisma.scopeShare.findFirst({
+      where: { id: scopeShareId, tenantId },
+      include: { sharedWithUser: { select: { email: true } } },
+    });
+    if (!existing) throw new Error('Scope share not found');
+
+    const updated = await prisma.scopeShare.update({
+      where: { id: existing.id },
+      data: { revokedAt: new Date(), revokedBy: actorId },
+    });
+
+    await cacheService.deleteByPrefix(`secrets:${existing.tenantId}:`);
+    await cacheService.deleteByPrefix(`tenant-secrets:${existing.tenantId}:`);
+
+    await safeLogAuditEvent({
+      tenantId: existing.tenantId,
+      projectId: existing.projectId || undefined,
+      actorId,
+      actorType: 'USER',
+      action: 'SCOPE_SHARE_REVOKE',
+      resourceType: 'SCOPE_SHARE',
+      resourceId: existing.id,
+      metadata: {
+        scopeLevel: existing.scopeLevel,
+        environment: existing.environment,
+        sharedWithEmail: existing.sharedWithUser.email,
+      },
+    });
+
+    return updated;
+  }
+
+  async listReceivedScopeShares(userId: string) {
+    const now = new Date();
+    const shares = await prisma.scopeShare.findMany({
+      where: {
+        sharedWithUserId: userId,
+        revokedAt: null,
+        expiresAt: { gt: now },
+      },
+      orderBy: { createdAt: 'desc' },
+      include: {
+        tenant: { select: { id: true, name: true, slug: true } },
+        project: { select: { id: true, name: true, slug: true } },
+        sharedByUser: { select: { id: true, email: true } },
+      },
+    });
+
+    const results = [];
+    for (const ss of shares) {
+      const secrets = await prisma.secret.findMany({
+        where: {
+          tenantId: ss.tenantId,
+          ...(ss.projectId ? { projectId: ss.projectId } : {}),
+          ...(ss.environment ? { environment: ss.environment } : {}),
+          isDeleted: false,
+        },
+        orderBy: [{ environment: 'asc' }, { folderPath: 'asc' }, { name: 'asc' }],
+        select: {
+          id: true,
+          name: true,
+          credentialType: true,
+          folderPath: true,
+          environment: true,
+          description: true,
+          version: true,
+          updatedAt: true,
+          project: { select: { id: true, name: true } },
+        },
+      });
+
+      results.push({
+        scopeShareId: ss.id,
+        scopeLevel: ss.scopeLevel,
+        permission: ss.permission,
+        expiresAt: ss.expiresAt,
+        note: ss.note,
+        sharedAt: ss.createdAt,
+        sharedBy: ss.sharedByUser,
+        organization: ss.tenant,
+        project: ss.project,
+        environment: ss.environment,
+        credentials: secrets,
+      });
+    }
+    return results;
+  }
+
+  async accessScopeShareSecretValue(userId: string, scopeShareId: string, secretId: string) {
+    const now = new Date();
+    const ss = await prisma.scopeShare.findFirst({
+      where: { id: scopeShareId, sharedWithUserId: userId },
+    });
+    if (!ss) throw new Error('Scope share not found');
+    if (ss.revokedAt) throw new Error('This scope share has been revoked');
+    if (ss.expiresAt <= now) throw new Error('This scope share has expired');
+
+    const secret = await prisma.secret.findFirst({
+      where: {
+        id: secretId,
+        tenantId: ss.tenantId,
+        ...(ss.projectId ? { projectId: ss.projectId } : {}),
+        ...(ss.environment ? { environment: ss.environment } : {}),
+        isDeleted: false,
+      },
+    });
+    if (!secret) throw new Error('Credential not found within shared scope');
+
+    const { decryptedData, keyValid } = encryptionService.decrypt(
+      secret.encryptedData,
+      secret.encryptedDek,
+      secret.iv,
+      secret.authTag,
+      secret.dekIv,
+      secret.dekAuthTag,
+    );
+    if (!keyValid) throw new Error('Decryption failed');
+
+    await prisma.scopeShare.update({
+      where: { id: ss.id },
+      data: { lastAccessedAt: now },
+    });
+
+    await safeLogAuditEvent({
+      tenantId: ss.tenantId,
+      projectId: secret.projectId || ss.projectId || undefined,
+      actorId: userId,
+      actorType: 'USER',
+      action: 'SCOPE_SHARE_ACCESS',
+      resourceType: 'SCOPE_SHARE',
+      resourceId: ss.id,
+      metadata: {
+        scopeLevel: ss.scopeLevel,
+        secretId: secret.id,
+        secretName: secret.name,
+        environment: secret.environment,
+        folderPath: secret.folderPath,
+        permission: ss.permission,
+      },
+    });
+
+    const decoded = decodeSecretPayload(decryptedData);
+    return {
+      scopeShareId: ss.id,
+      scopeLevel: ss.scopeLevel,
+      permission: ss.permission,
+      expiresAt: ss.expiresAt,
+      credentialType: secret.credentialType,
+      name: secret.name,
+      folderPath: secret.folderPath,
+      environment: secret.environment,
+      value: decoded.value,
+      payload: decoded.payload,
+    };
+  }
+
+  async updateScopeShareSecretValue(
+    userId: string,
+    scopeShareId: string,
+    secretId: string,
+    input: { value?: string; payload?: Record<string, unknown> },
+  ) {
+    const now = new Date();
+    const ss = await prisma.scopeShare.findFirst({
+      where: { id: scopeShareId, sharedWithUserId: userId },
+    });
+    if (!ss) throw new Error('Scope share not found');
+    if (ss.revokedAt) throw new Error('This scope share has been revoked');
+    if (ss.expiresAt <= now) throw new Error('This scope share has expired');
+    if (ss.permission !== 'WRITE') throw new Error('Scope share is read-only');
+
+    const secret = await prisma.secret.findFirst({
+      where: {
+        id: secretId,
+        tenantId: ss.tenantId,
+        ...(ss.projectId ? { projectId: ss.projectId } : {}),
+        ...(ss.environment ? { environment: ss.environment } : {}),
+        isDeleted: false,
+      },
+    });
+    if (!secret) throw new Error('Credential not found within shared scope');
+
+    const serialized = encodeSecretPayload(input.value, input.payload);
+    const encrypted = encryptionService.encrypt(serialized);
+
+    const updated = await prisma.$transaction(async tx => {
+      await tx.secretVersion.updateMany({
+        where: { secretId: secret.id, isActive: true },
+        data: { isActive: false },
+      });
+      const latest = await tx.secretVersion.findFirst({
+        where: { secretId: secret.id },
+        orderBy: { version: 'desc' },
+        select: { version: true },
+      });
+      const nextVersion = Math.max(secret.version, latest?.version ?? 0) + 1;
+
+      const row = await tx.secret.update({
+        where: { id: secret.id },
+        data: {
+          encryptedData: encrypted.encryptedData,
+          encryptedDek: encrypted.encryptedDek,
+          algorithm: encrypted.algorithm,
+          iv: encrypted.iv,
+          authTag: encrypted.authTag,
+          dekIv: encrypted.dekIv,
+          dekAuthTag: encrypted.dekAuthTag,
+          version: nextVersion,
+        },
+        select: { id: true, name: true, credentialType: true, version: true, updatedAt: true },
+      });
+
+      await tx.secretVersion.upsert({
+        where: { secretId_version: { secretId: row.id, version: row.version } },
+        create: {
+          secretId: row.id,
+          version: row.version,
+          isActive: true,
+          credentialType: row.credentialType,
+          encryptedData: encrypted.encryptedData,
+          encryptedDek: encrypted.encryptedDek,
+          algorithm: encrypted.algorithm,
+          iv: encrypted.iv,
+          authTag: encrypted.authTag,
+          dekIv: encrypted.dekIv,
+          dekAuthTag: encrypted.dekAuthTag,
+          createdByUserId: userId,
+          changeNote: `Updated via ${ss.scopeLevel.toLowerCase()} micro-share`,
+        },
+        update: { isActive: true },
+      });
+
+      return row;
+    });
+
+    await prisma.scopeShare.update({
+      where: { id: ss.id },
+      data: { lastAccessedAt: now },
+    });
+
+    await cacheService.deleteByPrefix(`secrets:${ss.tenantId}:`);
+    await cacheService.deleteByPrefix(`tenant-secrets:${ss.tenantId}:`);
+
+    await safeLogAuditEvent({
+      tenantId: ss.tenantId,
+      projectId: secret.projectId || ss.projectId || undefined,
+      actorId: userId,
+      actorType: 'USER',
+      action: 'SCOPE_SHARE_WRITE',
+      resourceType: 'SCOPE_SHARE',
+      resourceId: ss.id,
+      metadata: {
+        scopeLevel: ss.scopeLevel,
+        secretId: secret.id,
+        secretName: secret.name,
+        newVersion: updated.version,
+      },
+    });
+
+    return updated;
   }
 
   // ─── External One-Time Burn-After-Reading Links ───────────────────────────

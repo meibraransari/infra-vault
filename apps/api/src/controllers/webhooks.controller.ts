@@ -158,6 +158,15 @@ export async function pingWebhook(req: Request, res: Response): Promise<void> {
 
   try {
     const result = await webhookService.sendTestPing(orgCheck.data, hookCheck.data);
+    await safeLogAuditEvent({
+      tenantId: orgCheck.data,
+      actorId: authCtx.actorId,
+      actorType: 'USER',
+      action: 'WEBHOOK_PING',
+      resourceType: 'WEBHOOK',
+      resourceId: hookCheck.data,
+      metadata: { ok: result.ok, status: result.status },
+    });
     res.json(result);
   } catch (err: any) {
     res.status(400).json({ error: err?.message || 'Ping failed' });

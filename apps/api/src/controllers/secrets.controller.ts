@@ -519,6 +519,16 @@ export async function listVaultSecretVersions(req: Request, res: Response): Prom
 
   try {
     const versions = await secretService.listSecretVersions(access.tenantId, secCheck.data, access.projectId);
+    await secretService.logAudit(
+      access.tenantId,
+      authCtx.actorId,
+      'SECRET_VERSION_LIST',
+      secCheck.data,
+      { count: versions.length },
+      authCtx.actorType,
+      'SECRET',
+      access.projectId,
+    );
     res.json({ data: versions });
   } catch (err: any) {
     if (err.message === 'Secret not found') {
@@ -662,6 +672,16 @@ export async function getVaultDiffMatrix(req: Request, res: Response): Promise<v
 
   try {
     const diff = await secretService.getDiffMatrix(access.tenantId, access.projectId, envsParam);
+    await secretService.logAudit(
+      access.tenantId,
+      authCtx.actorId,
+      'VAULT_DIFF',
+      access.projectId,
+      { environments: envsParam || diff.environments || [] },
+      authCtx.actorType,
+      'PROJECT',
+      access.projectId,
+    );
     res.json(diff);
   } catch {
     res.status(500).json({ error: 'Failed to compute environment diff' });
@@ -669,12 +689,24 @@ export async function getVaultDiffMatrix(req: Request, res: Response): Promise<v
 }
 
 /** POST /api/v1/vault/tools/generate-ssh */
-export function generateSshKeypairTool(_req: Request, res: Response): void {
+export async function generateSshKeypairTool(req: Request, res: Response): Promise<void> {
+  const authCtx = getAuthContext(req);
   try {
     const { publicKey, privateKey } = generateKeyPairSync('ed25519', {
       publicKeyEncoding: { type: 'spki', format: 'pem' },
       privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
     });
+    if (authCtx.tenantId) {
+      await secretService.logAudit(
+        authCtx.tenantId,
+        authCtx.actorId,
+        'SSH_KEYGEN',
+        'ED25519',
+        { algorithm: 'ED25519' },
+        authCtx.actorType,
+        'SECRET',
+      );
+    }
     res.setHeader('Cache-Control', 'no-store, max-age=0');
     res.json({ algorithm: 'ED25519', publicKey, privateKey });
   } catch {
@@ -1006,6 +1038,16 @@ export async function listVaultTrash(req: Request, res: Response): Promise<void>
 
   try {
     const data = await secretService.listDeletedSecrets(access.tenantId, access.projectId);
+    await secretService.logAudit(
+      access.tenantId,
+      authCtx.actorId,
+      'VAULT_TRASH_LIST',
+      access.projectId,
+      { count: data.length },
+      authCtx.actorType,
+      'PROJECT',
+      access.projectId,
+    );
     res.json({ data });
   } catch {
     res.status(500).json({ error: 'Failed to list deleted credentials' });

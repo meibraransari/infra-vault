@@ -234,6 +234,29 @@ export const createFolderShareSchema = z.object({
   note: z.string().trim().max(300).optional(),
 });
 
+export const createScopeShareSchema = z.object({
+  scopeLevel: z.enum(['TENANT', 'PROJECT', 'ENVIRONMENT']),
+  projectId: uuidSchema.optional(),
+  environment: environmentSchema.optional(),
+  email: emailSchema,
+  permission: z.enum(['READ', 'WRITE']).default('READ'),
+  expiresAt: z
+    .string()
+    .datetime({ message: 'expiresAt must be a valid ISO datetime' })
+    .refine(v => new Date(v).getTime() > Date.now(), 'expiresAt must be in the future'),
+  note: z.string().trim().max(300).optional(),
+});
+
+export const updateScopeShareSchema = z.object({
+  permission: z.enum(['READ', 'WRITE']).optional(),
+  expiresAt: z
+    .string()
+    .datetime({ message: 'expiresAt must be a valid ISO datetime' })
+    .refine(v => new Date(v).getTime() > Date.now(), 'expiresAt must be in the future')
+    .optional(),
+  note: z.string().trim().max(300).nullable().optional(),
+});
+
 export const createExternalLinkSchema = z.object({
   expiresAt: z
     .string()

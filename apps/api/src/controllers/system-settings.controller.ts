@@ -5,6 +5,7 @@ import { getRedisClient, isRedisConnected } from '../config/redis';
 import { encryptionService } from '../services/encryption';
 import { demoSeedService } from '../services/demo-seed.service';
 import { systemSettingsService } from '../services/system-settings.service';
+import { safeLogAuditEvent } from '../services/audit.service';
 import { extractRequestClientIp, parseAllowlistEntries } from '../utils/ip-allowlist';
 import { getAuthContext } from '../utils/request';
 
@@ -249,9 +250,21 @@ export async function cleanAllDataEndpoint(req: Request, res: Response): Promise
 
 /** POST /api/v1/system-settings/test-smtp */
 export async function testSystemSmtp(req: Request, res: Response): Promise<void> {
+  const authCtx = getAuthContext(req);
   const recipient = typeof req.body?.to === 'string' && req.body.to.trim() ? req.body.to.trim() : undefined;
   try {
     const result = await systemSettingsService.testSmtp(recipient);
+    if (authCtx.tenantId) {
+      await safeLogAuditEvent({
+        tenantId: authCtx.tenantId,
+        actorId: authCtx.actorId,
+        actorType: authCtx.actorType,
+        action: 'SMTP_TEST',
+        resourceType: 'SYSTEM_SETTING',
+        resourceId: 'SMTP_CONFIG',
+        metadata: { recipient: recipient || null, ok: result.ok },
+      });
+    }
     res.status(result.ok ? 200 : 400).json(result);
   } catch (err) {
     res.status(400).json({

@@ -44,10 +44,11 @@ export default function Sidebar({
 
   useEffect(() => {
     if (!accessToken) return;
-    api
-      .listReceivedShares(accessToken)
-      .then(res => setSharedCount((res.data || []).length))
-      .catch(() => setSharedCount(0));
+    Promise.all([
+      api.listReceivedShares(accessToken).then(r => (r.data || []).length).catch(() => 0),
+      api.listReceivedFolderShares(accessToken).then(r => (r.data || []).length).catch(() => 0),
+      api.listReceivedScopeShares(accessToken).then(r => (r.data || []).length).catch(() => 0),
+    ]).then(([c, f, s]) => setSharedCount(c + f + s));
   }, [accessToken, pathname]);
 
   const navItems = [

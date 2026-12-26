@@ -300,6 +300,7 @@ export interface ProjectMember {
 export interface SecretVersionItem {
   id: string;
   version: number;
+  isActive?: boolean;
   credentialType: string;
   createdByUserId: string | null;
   createdByEmail?: string | null;
@@ -921,11 +922,36 @@ export async function listSecretVersions(token: string, projectId: string, secre
   return apiFetch<{ data: SecretVersionItem[] }>(`/api/v1/vault/${projectId}/secrets/${secretId}/versions`, { token });
 }
 
-export async function rollbackSecretVersion(token: string, projectId: string, secretId: string, version: number) {
-  return apiFetch<{ secret: SecretMeta }>(`/api/v1/vault/${projectId}/secrets/${secretId}/versions/${version}/rollback`, {
+export async function getSecretVersionValue(
+  token: string,
+  projectId: string,
+  secretId: string,
+  version: number,
+) {
+  return apiFetch<{
+    id: string;
+    name: string;
+    credentialType: string;
+    environment: string;
+    folderPath: string;
+    version: number;
+    isActive: boolean;
+    changeNote?: string | null;
+    value: string;
+    payload: Record<string, unknown> | null;
+    createdAt: string;
+  }>(`/api/v1/vault/${projectId}/secrets/${secretId}/versions/${version}/value`, { token });
+}
+
+export async function activateSecretVersion(token: string, projectId: string, secretId: string, version: number) {
+  return apiFetch<{ secret: SecretMeta }>(`/api/v1/vault/${projectId}/secrets/${secretId}/versions/${version}/activate`, {
     method: 'POST',
     token,
   });
+}
+
+export async function rollbackSecretVersion(token: string, projectId: string, secretId: string, version: number) {
+  return activateSecretVersion(token, projectId, secretId, version);
 }
 
 export async function getVaultDiffMatrix(token: string, projectId: string, envs?: string[]) {
@@ -951,6 +977,7 @@ export async function updateVaultCredential(
     environment?: string;
     folderPath?: string;
     description?: string;
+    changeNote?: string;
     metadata?: Record<string, unknown>;
   },
 ) {

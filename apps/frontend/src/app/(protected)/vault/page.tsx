@@ -275,6 +275,7 @@ export default function VaultExplorerPage() {
   const [formName, setFormName] = useState('');
   const [formFolder, setFormFolder] = useState('');
   const [formDescription, setFormDescription] = useState('');
+  const [formVersionNote, setFormVersionNote] = useState('');
   const [formFields, setFormFields] = useState<Record<string, string>>({});
   const [maskedInputs, setMaskedInputs] = useState<Record<string, boolean>>({});
   const [envPairs, setEnvPairs] = useState<Array<{ key: string; value: string }>>([{ key: '', value: '' }]);
@@ -296,10 +297,16 @@ export default function VaultExplorerPage() {
   const [clipboardTimer, setClipboardTimer] = useState(0);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
-  // Version History & Rollback Modal
+  // Version History & Activation Modal
   const [historyTarget, setHistoryTarget] = useState<api.SecretMeta | null>(null);
   const [versions, setVersions] = useState<api.SecretVersionItem[]>([]);
   const [rollingBack, setRollingBack] = useState<number | null>(null);
+  const [inspectedVersion, setInspectedVersion] = useState<{
+    version: number;
+    value: string;
+    payload: Record<string, unknown> | null;
+  } | null>(null);
+  const [inspectingVersion, setInspectingVersion] = useState<number | null>(null);
 
   // Micro-Share Modal (User Share + External Burn Link)
   const [shareTarget, setShareTarget] = useState<api.SecretMeta | null>(null);
@@ -917,6 +924,7 @@ export default function VaultExplorerPage() {
     setFormName('');
     applyFolderSelectionState(activeFolder !== '__ALL__' ? activeFolder : '');
     setFormDescription('');
+    setFormVersionNote('');
     setFormFields({});
     setMaskedInputs({});
     setEnvPairs([{ key: '', value: '' }]);
@@ -936,6 +944,7 @@ export default function VaultExplorerPage() {
       setFormName(detail.name);
       applyFolderSelectionState(detail.folderPath || '');
       setFormDescription(detail.description || '');
+      setFormVersionNote('');
       setMaskedInputs({});
       setShowInlineEnvImport(false);
       setImportText('');
@@ -1056,14 +1065,15 @@ export default function VaultExplorerPage() {
         });
         addToast(`Credential "${formName}" stored in ${locLabel}`);
       } else if (editorMode === 'edit' && editingSecret) {
-        await api.updateVaultCredential(accessToken, activeProject.id, editingSecret.id, {
+        const res = await api.updateVaultCredential(accessToken, activeProject.id, editingSecret.id, {
           credentialType: formType,
           environment: formEnv,
           folderPath: resolvedFormFolder,
           description: formDescription.trim(),
+          changeNote: formVersionNote.trim() || undefined,
           ...(isSimpleEnv ? { value: valueStr } : { payload: payloadObj }),
         });
-        addToast(`Credential "${editingSecret.name}" updated (${locLabel})`);
+        addToast(`Credential "${editingSecret.name}" saved as active v${res.secret.version} (${locLabel})`);
       }
 
       setEditorMode('closed');
@@ -1091,6 +1101,7 @@ export default function VaultExplorerPage() {
   async function openHistoryModal(item: api.SecretMeta) {
     if (!accessToken || !activeProject?.id) return;
     setHistoryTarget(item);
+    setInspectedVersion(null);
     try {
       const res = await api.listSecretVersions(accessToken, activeProject.id, item.id);
       setVersions(res.data || []);
@@ -1099,14 +1110,36 @@ export default function VaultExplorerPage() {
     }
   }
 
-  async function handleRollback(version: number) {
+  async function handleInspectVersion(version: number) {
     if (!accessToken || !activeProject?.id || !historyTarget) return;
-    if (!confirm(`Roll back "${historyTarget.name}" to v${version}?`)) return;
+    if (inspectedVersion?.version === version) {
+      setInspectedVersion(null);
+      return;
+    }
+    setInspectingVersion(version);
+    try {
+      const detail = await api.getSecretVersionValue(accessToken, activeProject.id, historyTarget.id, version);
+      setInspectedVersion({
+        version: detail.version,
+        value: detail.value,
+        payload: detail.payload,
+      });
+    } catch (err: unknown) {
+      addToast((err as Error).message, 'error');
+    } finally {
+      setInspectingVersion(null);
+    }
+  }
+
+  async function handleActivateVersion(version: number) {
+    if (!accessToken || !activeProject?.id || !historyTarget) return;
     setRollingBack(version);
     try {
-      await api.rollbackSecretVersion(accessToken, activeProject.id, historyTarget.id, version);
-      addToast(`Rolled back "${historyTarget.name}" to v${version}`);
-      setHistoryTarget(null);
+      const res = await api.activateSecretVersion(accessToken, activeProject.id, historyTarget.id, version);
+      addToast(`Reactivated v${version} for "${historyTarget.name}"`);
+      setHistoryTarget(prev => (prev ? { ...prev, version: res.secret.version } : prev));
+      const refreshed = await api.listSecretVersions(accessToken, activeProject.id, historyTarget.id);
+      setVersions(refreshed.data || []);
       await loadCredentials();
     } catch (err: unknown) {
       addToast((err as Error).message, 'error');
@@ -2388,8 +2421,28 @@ export default function VaultExplorerPage() {
                               )}
                             </td>
                             <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.74rem' }}>
-                              <div>v{item.version}</div>
-                              <div style={{ fontSize: '0.68rem', color: age.stale ? 'var(--tertiary)' : 'var(--outline)' }}>
+                              <button
+                                type="button"
+                                onClick={() => openHistoryModal(item)}
+                                title="View versions or reactivate a prior version"
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: 5,
+                                  padding: '2px 7px',
+                                  borderRadius: 999,
+                                  background: 'rgba(45, 212, 191, 0.12)',
+                                  border: '1px solid rgba(45, 212, 191, 0.3)',
+                                  color: 'var(--primary)',
+                                  fontFamily: 'var(--font-mono)',
+                                  fontSize: '0.7rem',
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                <span>v{item.version}</span>
+                                <span style={{ fontSize: '0.62rem', opacity: 0.85 }}>Active</span>
+                              </button>
+                              <div style={{ fontSize: '0.68rem', color: age.stale ? 'var(--tertiary)' : 'var(--outline)', marginTop: 2 }}>
                                 {age.label}
                               </div>
                             </td>
@@ -2868,6 +2921,23 @@ export default function VaultExplorerPage() {
                       );
                     })}
                   </div>
+
+                  {editorMode === 'edit' && editingSecret && (
+                    <div className="surface-item" style={{ padding: '0.65rem 0.78rem', display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                        <label className="form-label" style={{ margin: 0 }}>Version Change Note (optional)</label>
+                        <span className="badge badge-primary" style={{ fontSize: '0.66rem', fontFamily: 'var(--font-mono)' }}>
+                          Current Active: v{editingSecret.version} → Creates &amp; Activates New Version
+                        </span>
+                      </div>
+                      <input
+                        className="form-input"
+                        placeholder="e.g. Rotated API token or updated staging DB host"
+                        value={formVersionNote}
+                        onChange={e => setFormVersionNote(e.target.value)}
+                      />
+                    </div>
+                  )}
                 </>
               )}
 
@@ -2876,7 +2946,7 @@ export default function VaultExplorerPage() {
                   Cancel
                 </button>
                 <button type="submit" className="btn btn-primary" disabled={saving}>
-                  {saving ? 'Encrypting…' : editorMode === 'create' ? 'Encrypt & Save' : 'Update & Rotate DEK'}
+                  {saving ? 'Encrypting…' : editorMode === 'create' ? 'Encrypt & Save' : 'Save New Version'}
                 </button>
               </div>
             </form>
@@ -2975,50 +3045,112 @@ export default function VaultExplorerPage() {
         </div>
       )}
 
-      {/* Version History & Rollback Modal */}
+      {/* Version History & Activation Modal */}
       {historyTarget && (
         <div className="modal-overlay" onClick={() => setHistoryTarget(null)}>
-          <div className="modal" style={{ maxWidth: 600 }} onClick={e => e.stopPropagation()}>
-            <h3 style={{ marginBottom: 4 }}>📜 Version History · {historyTarget.name}</h3>
-            <p style={{ fontSize: '0.78rem', color: 'var(--outline)', marginBottom: 'var(--space-md)' }}>
-              Current version: v{historyTarget.version}. Roll back to any prior encrypted snapshot cleanly.
-            </p>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', maxHeight: '55vh', overflowY: 'auto' }}>
-              {versions.map(v => (
-                <div
-                  key={v.id}
-                  style={{
-                    padding: '0.65rem 0.75rem',
-                    borderRadius: 'var(--radius-md)',
-                    border: '1px solid var(--border-subtle)',
-                    background: 'var(--surface-container-low)',
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    gap: '0.5rem',
-                  }}
-                >
-                  <div>
-                    <div style={{ fontWeight: 600, fontSize: '0.84rem' }}>
-                      v{v.version} {v.version === historyTarget.version && <span className="badge badge-success" style={{ marginLeft: 4 }}>Current</span>}
-                    </div>
-                    <div style={{ fontSize: '0.72rem', color: 'var(--outline)', marginTop: 2 }}>
-                      {v.changeNote || 'Snapshot'} · {v.createdByEmail || 'system'} · {new Date(v.createdAt).toLocaleString()}
-                    </div>
-                  </div>
-                  {v.version !== historyTarget.version && (
-                    <button
-                      type="button"
-                      className="btn btn-ghost"
-                      style={{ padding: '0.28rem 0.65rem', fontSize: '0.74rem', color: 'var(--primary)' }}
-                      onClick={() => handleRollback(v.version)}
-                      disabled={rollingBack === v.version}
+          <div className="modal" style={{ maxWidth: 660 }} onClick={e => e.stopPropagation()}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.75rem', marginBottom: 'var(--space-md)' }}>
+              <div>
+                <h3 style={{ marginBottom: 4 }}>Version History · {historyTarget.name}</h3>
+                <p style={{ fontSize: '0.78rem', color: 'var(--outline)', margin: 0 }}>
+                  Active version: <strong style={{ color: 'var(--primary)' }}>v{historyTarget.version}</strong> · {versions.length} stored version(s). Every edit creates &amp; activates a new version; you can inspect or reactivate any prior version anytime.
+                </p>
+              </div>
+              <button type="button" className="btn btn-ghost" style={{ padding: '0.25rem 0.6rem', fontSize: '0.8rem' }} onClick={() => setHistoryTarget(null)}>
+                ✕
+              </button>
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem', maxHeight: '58vh', overflowY: 'auto' }}>
+              {versions.map(v => {
+                const isVersionActive = v.isActive ?? v.version === historyTarget.version;
+                const isInspecting = inspectedVersion?.version === v.version;
+                return (
+                  <div
+                    key={v.id}
+                    className={`surface-item ${isVersionActive ? 'is-active' : ''}`}
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '0.5rem',
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: '0.6rem',
+                        flexWrap: 'wrap',
+                      }}
                     >
-                      {rollingBack === v.version ? 'Restoring…' : '↩ Rollback'}
-                    </button>
-                  )}
-                </div>
-              ))}
+                      <div>
+                        <div style={{ fontWeight: 600, fontSize: '0.86rem', display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+                          <span style={{ fontFamily: 'var(--font-mono)' }}>v{v.version}</span>
+                          {isVersionActive ? (
+                            <span className="badge badge-success">Active</span>
+                          ) : (
+                            <span className="badge" style={{ fontSize: '0.66rem', color: 'var(--outline)' }}>Inactive</span>
+                          )}
+                          <span style={{ fontSize: '0.7rem', fontFamily: 'var(--font-mono)', color: 'var(--outline)' }}>
+                            {v.credentialType}
+                          </span>
+                        </div>
+                        <div style={{ fontSize: '0.72rem', color: 'var(--outline)', marginTop: 3 }}>
+                          {v.changeNote || 'Snapshot'} · {v.createdByEmail || 'system'} · {new Date(v.createdAt).toLocaleString()}
+                        </div>
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap' }}>
+                        <button
+                          type="button"
+                          className="vault-scope-btn"
+                          onClick={() => handleInspectVersion(v.version)}
+                          disabled={inspectingVersion === v.version}
+                        >
+                          {inspectingVersion === v.version ? 'Decrypting…' : isInspecting ? 'Hide Value' : 'Inspect'}
+                        </button>
+                        {!isVersionActive && (
+                          <button
+                            type="button"
+                            className="vault-scope-btn accent"
+                            onClick={() => handleActivateVersion(v.version)}
+                            disabled={rollingBack === v.version}
+                          >
+                            {rollingBack === v.version ? 'Activating…' : `Reactivate v${v.version}`}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {isInspecting && inspectedVersion && (
+                      <div
+                        style={{
+                          padding: '0.55rem 0.7rem',
+                          borderRadius: 6,
+                          background: '#060c14',
+                          border: '1px solid var(--border-subtle)',
+                          fontFamily: 'var(--font-mono)',
+                          fontSize: '0.75rem',
+                        }}
+                      >
+                        {inspectedVersion.payload ? (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
+                            {Object.entries(inspectedVersion.payload).map(([k, val]) => (
+                              <div key={k} style={{ display: 'flex', justifyContent: 'space-between', gap: '0.5rem', wordBreak: 'break-all' }}>
+                                <span style={{ color: 'var(--outline)' }}>{k}:</span>
+                                <span style={{ color: 'var(--primary-fixed)' }}>{String(val ?? '')}</span>
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          <pre style={{ margin: 0, color: 'var(--primary-fixed)', whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
+                            {inspectedVersion.value}
+                          </pre>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
             <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 'var(--space-md)' }}>
               <button type="button" className="btn btn-ghost" onClick={() => setHistoryTarget(null)}>Close</button>

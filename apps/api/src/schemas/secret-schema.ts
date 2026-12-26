@@ -80,6 +80,7 @@ export const UpdateSecretSchema = z
     environment: environmentSchema.optional(),
     folderPath: folderPathSchema.optional(),
     description: z.string().trim().max(500).optional(),
+    changeNote: z.string().trim().max(240).optional(),
     metadata: z
       .record(z.any())
       .optional()

@@ -403,8 +403,61 @@ export async function listVaultSecretVersions(req: Request, res: Response): Prom
   }
 }
 
-/** POST /api/v1/vault/:projectId/secrets/:secretId/versions/:version/rollback */
-export async function rollbackVaultSecretVersion(req: Request, res: Response): Promise<void> {
+/** GET /api/v1/vault/:projectId/secrets/:secretId/versions/:version/value */
+export async function getVaultSecretVersionValue(req: Request, res: Response): Promise<void> {
+  const authCtx = getAuthContext(req);
+  const projCheck = uuidSchema.safeParse(req.params.projectId);
+  const secCheck = uuidSchema.safeParse(req.params.secretId);
+  const versionNum = Number(req.params.version);
+  if (!projCheck.success || !secCheck.success || !Number.isInteger(versionNum) || versionNum < 1) {
+    res.status(400).json({ error: 'Invalid projectId, secretId, or version' });
+    return;
+  }
+
+  const access = await assertProjectAccess(authCtx, projCheck.data, 'VIEWER');
+  if (!access.allowed) {
+    res.status(access.status).json({ error: access.error });
+    return;
+  }
+
+  try {
+    const detail = await secretService.getDecryptedSecretVersion(
+      access.tenantId,
+      secCheck.data,
+      versionNum,
+      access.projectId,
+    );
+
+    await secretService.logAudit(
+      access.tenantId,
+      authCtx.actorId,
+      'ACCESS_VALUE',
+      detail.name,
+      {
+        secretId: detail.id,
+        environment: detail.environment,
+        folderPath: detail.folderPath,
+        version: detail.version,
+      },
+      authCtx.actorType,
+      'SECRET',
+      access.projectId,
+    );
+
+    res.setHeader('Cache-Control', 'no-store, max-age=0');
+    res.setHeader('Pragma', 'no-cache');
+    res.json(detail);
+  } catch (err: any) {
+    if (err.message === 'Secret not found' || err.message === 'Target version not found') {
+      res.status(404).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to decrypt version' });
+  }
+}
+
+/** POST /api/v1/vault/:projectId/secrets/:secretId/versions/:version/activate */
+export async function activateVaultSecretVersion(req: Request, res: Response): Promise<void> {
   const authCtx = getAuthContext(req);
   const projCheck = uuidSchema.safeParse(req.params.projectId);
   const secCheck = uuidSchema.safeParse(req.params.secretId);
@@ -421,7 +474,7 @@ export async function rollbackVaultSecretVersion(req: Request, res: Response): P
   }
 
   try {
-    const updated = await secretService.rollbackSecretVersion(
+    const updated = await secretService.activateSecretVersion(
       access.tenantId,
       secCheck.data,
       versionNum,
@@ -432,9 +485,13 @@ export async function rollbackVaultSecretVersion(req: Request, res: Response): P
     await secretService.logAudit(
       access.tenantId,
       authCtx.actorId,
-      'ROLLBACK',
+      'VERSION_ACTIVATE',
       updated.name,
-      { secretId: updated.id, rolledBackTo: versionNum, newVersion: updated.version },
+      {
+        secretId: updated.id,
+        activatedVersion: updated.activatedVersion,
+        previousVersion: updated.previousVersion,
+      },
       authCtx.actorType,
       'SECRET',
       access.projectId,
@@ -449,8 +506,13 @@ export async function rollbackVaultSecretVersion(req: Request, res: Response): P
       res.status(404).json({ error: err.message });
       return;
     }
-    res.status(500).json({ error: 'Failed to rollback credential' });
+    res.status(500).json({ error: 'Failed to activate credential version' });
   }
+}
+
+/** POST /api/v1/vault/:projectId/secrets/:secretId/versions/:version/rollback */
+export async function rollbackVaultSecretVersion(req: Request, res: Response): Promise<void> {
+  return activateVaultSecretVersion(req, res);
 }
 
 /** GET /api/v1/vault/:projectId/diff */

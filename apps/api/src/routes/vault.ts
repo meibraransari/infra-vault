@@ -3,12 +3,14 @@ import { authenticate } from '../middlewares/auth';
 import { rbacMiddleware } from '../middlewares/rbac';
 import { rateLimitMiddleware } from '../middlewares/rate-limit';
 import {
+  activateVaultSecretVersion,
   bulkImportEnv,
   createVaultCredential,
   deleteVaultCredential,
   generateSshKeypairTool,
   getVaultCredentialValue,
   getVaultDiffMatrix,
+  getVaultSecretVersionValue,
   getVaultSummary,
   listVaultCredentials,
   listVaultSecretVersions,
@@ -267,6 +269,18 @@ router.get(
  *     responses:
  *       200: { description: Rolled-back credential metadata }
  */
+router.get(
+  '/:projectId/secrets/:secretId/versions/:version/value',
+  authenticate,
+  getVaultSecretVersionValue as any,
+);
+
+router.post(
+  '/:projectId/secrets/:secretId/versions/:version/activate',
+  authenticate,
+  activateVaultSecretVersion as any,
+);
+
 router.post(
   '/:projectId/secrets/:secretId/versions/:version/rollback',
   authenticate,

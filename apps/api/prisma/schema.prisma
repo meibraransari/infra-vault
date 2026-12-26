@@ -310,6 +310,7 @@ model SecretVersion {
   secretId        String   @map("secret_id")
   secret          Secret   @relation(fields: [secretId], references: [id], onDelete: Cascade)
   version         Int
+  isActive        Boolean  @default(false) @map("is_active")
   credentialType  String   @default("ENV_VAR") @map("credential_type")
   encryptedData   String
   encryptedDek    String

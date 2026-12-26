@@ -32,6 +32,7 @@ export interface UpdateCredentialInput {
   environment?: string;
   folderPath?: string;
   description?: string;
+  changeNote?: string;
   metadata?: Record<string, any>;
 }
 
@@ -112,6 +113,58 @@ export class SecretService {
 
   // ─── Version Snapshot Helper ──────────────────────────────────────────────
 
+  private async getNextVersionNumber(secretId: string, currentSecretVersion: number): Promise<number> {
+    const agg = await prisma.secretVersion.aggregate({
+      where: { secretId },
+      _max: { version: true },
+    });
+    const maxVersion = Math.max(currentSecretVersion || 1, agg._max.version ?? 0);
+    return maxVersion + 1;
+  }
+
+  private async ensureVersionSnapshot(params: {
+    secretId: string;
+    version: number;
+    credentialType: string;
+    encryptedData: string;
+    encryptedDek: string;
+    algorithm: string;
+    iv: string;
+    authTag: string;
+    dekIv: string;
+    dekAuthTag: string;
+    createdByUserId?: string;
+    changeNote?: string;
+    isActive?: boolean;
+  }) {
+    if (params.isActive) {
+      await prisma.secretVersion.updateMany({
+        where: { secretId: params.secretId, NOT: { version: params.version } },
+        data: { isActive: false },
+      });
+    }
+
+    await prisma.secretVersion.upsert({
+      where: { secretId_version: { secretId: params.secretId, version: params.version } },
+      create: {
+        secretId: params.secretId,
+        version: params.version,
+        isActive: params.isActive ?? false,
+        credentialType: params.credentialType,
+        encryptedData: params.encryptedData,
+        encryptedDek: params.encryptedDek,
+        algorithm: params.algorithm,
+        iv: params.iv,
+        authTag: params.authTag,
+        dekIv: params.dekIv,
+        dekAuthTag: params.dekAuthTag,
+        createdByUserId: params.createdByUserId,
+        changeNote: params.changeNote,
+      },
+      update: params.isActive !== undefined ? { isActive: params.isActive } : {},
+    });
+  }
+
   private async recordVersionSnapshot(params: {
     secretId: string;
     version: number;
@@ -125,12 +178,21 @@ export class SecretService {
     dekAuthTag: string;
     createdByUserId?: string;
     changeNote?: string;
+    isActive?: boolean;
   }) {
+    if (params.isActive) {
+      await prisma.secretVersion.updateMany({
+        where: { secretId: params.secretId },
+        data: { isActive: false },
+      });
+    }
+
     await prisma.secretVersion.upsert({
       where: { secretId_version: { secretId: params.secretId, version: params.version } },
       create: {
         secretId: params.secretId,
         version: params.version,
+        isActive: params.isActive ?? false,
         credentialType: params.credentialType,
         encryptedData: params.encryptedData,
         encryptedDek: params.encryptedDek,
@@ -142,7 +204,19 @@ export class SecretService {
         createdByUserId: params.createdByUserId,
         changeNote: params.changeNote,
       },
-      update: {},
+      update: {
+        isActive: params.isActive ?? false,
+        credentialType: params.credentialType,
+        encryptedData: params.encryptedData,
+        encryptedDek: params.encryptedDek,
+        algorithm: params.algorithm,
+        iv: params.iv,
+        authTag: params.authTag,
+        dekIv: params.dekIv,
+        dekAuthTag: params.dekAuthTag,
+        createdByUserId: params.createdByUserId,
+        changeNote: params.changeNote,
+      },
     });
   }
 
@@ -192,6 +266,7 @@ export class SecretService {
       dekAuthTag: created.dekAuthTag,
       createdByUserId: data.ownerId,
       changeNote: 'Initial creation',
+      isActive: true,
     });
 
     return created;
@@ -429,8 +504,8 @@ export class SecretService {
   ) {
     const existing = await this.getSecretById(tenantId, secretId, projectId);
 
-    // Ensure current version is preserved before advancing
-    await this.recordVersionSnapshot({
+    // Preserve currently active version snapshot if legacy row lacks one
+    await this.ensureVersionSnapshot({
       secretId: existing.id,
       version: existing.version,
       credentialType: existing.credentialType,
@@ -441,11 +516,14 @@ export class SecretService {
       authTag: existing.authTag,
       dekIv: existing.dekIv,
       dekAuthTag: existing.dekAuthTag,
-      changeNote: 'Snapshot prior to update',
+      changeNote: existing.version === 1 ? 'Initial creation' : 'Snapshot prior to update',
+      isActive: false,
     });
 
+    const nextVersion = await this.getNextVersionNumber(existing.id, existing.version);
+
     const updateData: Record<string, any> = {
-      version: { increment: 1 },
+      version: nextVersion,
     };
 
     if (input.credentialType !== undefined) updateData.credentialType = input.credentialType;
@@ -504,7 +582,8 @@ export class SecretService {
       dekIv: updated.dekIv,
       dekAuthTag: updated.dekAuthTag,
       createdByUserId: actorId,
-      changeNote: 'Credential updated',
+      changeNote: input.changeNote?.trim() || 'Credential updated',
+      isActive: true,
     });
 
     return {
@@ -527,7 +606,7 @@ export class SecretService {
     folderPath?: string,
   ) {
     const secret = await this.getSecret(tenantId, environment, name, projectId, folderPath);
-    await this.recordVersionSnapshot({
+    await this.ensureVersionSnapshot({
       secretId: secret.id,
       version: secret.version,
       credentialType: secret.credentialType,
@@ -539,6 +618,7 @@ export class SecretService {
       dekIv: secret.dekIv,
       dekAuthTag: secret.dekAuthTag,
       changeNote: 'Snapshot prior to DEK rotation',
+      isActive: false,
     });
 
     const rotated = encryptionService.rotate(
@@ -554,6 +634,8 @@ export class SecretService {
       throw new Error('Rotation failed: could not decrypt existing secret');
     }
 
+    const nextVersion = await this.getNextVersionNumber(secret.id, secret.version);
+
     const next = await prisma.secret.update({
       where: { id: secret.id },
       data: {
@@ -564,7 +646,7 @@ export class SecretService {
         authTag: rotated.authTag,
         dekIv: rotated.dekIv,
         dekAuthTag: rotated.dekAuthTag,
-        version: { increment: 1 },
+        version: nextVersion,
       },
     });
 
@@ -580,6 +662,7 @@ export class SecretService {
       dekIv: next.dekIv,
       dekAuthTag: next.dekAuthTag,
       changeNote: 'Key rotation (fresh DEK)',
+      isActive: true,
     });
 
     return {
@@ -599,7 +682,7 @@ export class SecretService {
     newPayload?: Record<string, unknown>,
   ) {
     const secret = await this.getSecret(tenantId, environment, name, projectId, folderPath);
-    await this.recordVersionSnapshot({
+    await this.ensureVersionSnapshot({
       secretId: secret.id,
       version: secret.version,
       credentialType: secret.credentialType,
@@ -611,10 +694,12 @@ export class SecretService {
       dekIv: secret.dekIv,
       dekAuthTag: secret.dekAuthTag,
       changeNote: 'Snapshot prior to value rotation',
+      isActive: false,
     });
 
     const serialized = encodeSecretPayload(newValue, newPayload);
     const encrypted = encryptionService.encrypt(serialized);
+    const nextVersion = await this.getNextVersionNumber(secret.id, secret.version);
 
     const next = await prisma.secret.update({
       where: { id: secret.id },
@@ -626,7 +711,7 @@ export class SecretService {
         authTag: encrypted.authTag,
         dekIv: encrypted.dekIv,
         dekAuthTag: encrypted.dekAuthTag,
-        version: { increment: 1 },
+        version: nextVersion,
       },
     });
 
@@ -642,6 +727,7 @@ export class SecretService {
       dekIv: next.dekIv,
       dekAuthTag: next.dekAuthTag,
       changeNote: 'Value rotated',
+      isActive: true,
     });
 
     return {
@@ -651,35 +737,38 @@ export class SecretService {
     };
   }
 
-  // ─── Version History, Rollback, Diff & References ─────────────────────────
+  // ─── Version History, Activation/Rollback, Diff & References ──────────────
 
   async listSecretVersions(tenantId: string, secretId: string, projectId?: string) {
     const secret = await this.getSecretById(tenantId, secretId, projectId);
+    await this.ensureVersionSnapshot({
+      secretId: secret.id,
+      version: secret.version,
+      credentialType: secret.credentialType,
+      encryptedData: secret.encryptedData,
+      encryptedDek: secret.encryptedDek,
+      algorithm: secret.algorithm,
+      iv: secret.iv,
+      authTag: secret.authTag,
+      dekIv: secret.dekIv,
+      dekAuthTag: secret.dekAuthTag,
+      changeNote: secret.version === 1 ? 'Initial creation' : 'Current version',
+      isActive: true,
+    });
+
     const versions = await prisma.secretVersion.findMany({
       where: { secretId: secret.id },
       orderBy: { version: 'desc' },
       select: {
         id: true,
         version: true,
+        isActive: true,
         credentialType: true,
         createdByUserId: true,
         changeNote: true,
         createdAt: true,
       },
     });
-
-    if (versions.length === 0) {
-      return [
-        {
-          id: secret.id,
-          version: secret.version,
-          credentialType: secret.credentialType,
-          createdByUserId: null,
-          changeNote: 'Current version',
-          createdAt: secret.updatedAt,
-        },
-      ];
-    }
 
     const userIds = Array.from(
       new Set(versions.map(v => v.createdByUserId).filter((v): v is string => !!v)),
@@ -691,18 +780,33 @@ export class SecretService {
 
     return versions.map(v => ({
       ...v,
+      isActive: v.version === secret.version,
       createdByEmail: v.createdByUserId ? userMap.get(v.createdByUserId) || null : null,
     }));
   }
 
-  async rollbackSecretVersion(
+  async getDecryptedSecretVersion(
     tenantId: string,
     secretId: string,
     targetVersion: number,
     projectId?: string,
-    actorId?: string,
   ) {
     const secret = await this.getSecretById(tenantId, secretId, projectId);
+    await this.ensureVersionSnapshot({
+      secretId: secret.id,
+      version: secret.version,
+      credentialType: secret.credentialType,
+      encryptedData: secret.encryptedData,
+      encryptedDek: secret.encryptedDek,
+      algorithm: secret.algorithm,
+      iv: secret.iv,
+      authTag: secret.authTag,
+      dekIv: secret.dekIv,
+      dekAuthTag: secret.dekAuthTag,
+      changeNote: secret.version === 1 ? 'Initial creation' : 'Current version',
+      isActive: true,
+    });
+
     const target = await prisma.secretVersion.findUnique({
       where: { secretId_version: { secretId: secret.id, version: targetVersion } },
     });
@@ -722,7 +826,31 @@ export class SecretService {
       throw new Error('Could not decrypt target version');
     }
 
-    await this.recordVersionSnapshot({
+    const decoded = decodeSecretPayload(decryptedData);
+    return {
+      id: secret.id,
+      name: secret.name,
+      credentialType: target.credentialType,
+      environment: secret.environment,
+      folderPath: secret.folderPath,
+      version: target.version,
+      isActive: target.version === secret.version,
+      changeNote: target.changeNote,
+      value: decoded.value,
+      payload: decoded.payload,
+      createdAt: target.createdAt,
+    };
+  }
+
+  async activateSecretVersion(
+    tenantId: string,
+    secretId: string,
+    targetVersion: number,
+    projectId?: string,
+    actorId?: string,
+  ) {
+    const secret = await this.getSecretById(tenantId, secretId, projectId);
+    await this.ensureVersionSnapshot({
       secretId: secret.id,
       version: secret.version,
       credentialType: secret.credentialType,
@@ -733,10 +861,32 @@ export class SecretService {
       authTag: secret.authTag,
       dekIv: secret.dekIv,
       dekAuthTag: secret.dekAuthTag,
-      changeNote: `Snapshot prior to rollback to v${targetVersion}`,
+      changeNote: secret.version === 1 ? 'Initial creation' : 'Snapshot',
+      isActive: true,
     });
 
+    const target = await prisma.secretVersion.findUnique({
+      where: { secretId_version: { secretId: secret.id, version: targetVersion } },
+    });
+    if (!target) {
+      throw new Error('Target version not found');
+    }
+
+    const { decryptedData, keyValid } = encryptionService.decrypt(
+      target.encryptedData,
+      target.encryptedDek,
+      target.iv,
+      target.authTag,
+      target.dekIv,
+      target.dekAuthTag,
+    );
+    if (!keyValid) {
+      throw new Error('Could not decrypt target version');
+    }
+
+    const previousVersion = secret.version;
     const reEncrypted = encryptionService.encrypt(decryptedData);
+
     const updated = await prisma.secret.update({
       where: { id: secret.id },
       data: {
@@ -748,11 +898,12 @@ export class SecretService {
         authTag: reEncrypted.authTag,
         dekIv: reEncrypted.dekIv,
         dekAuthTag: reEncrypted.dekAuthTag,
-        version: { increment: 1 },
+        version: targetVersion,
       },
       select: {
         id: true,
         name: true,
+        credentialType: true,
         environment: true,
         folderPath: true,
         version: true,
@@ -760,22 +911,31 @@ export class SecretService {
       },
     });
 
-    await this.recordVersionSnapshot({
-      secretId: updated.id,
-      version: updated.version,
-      credentialType: target.credentialType,
-      encryptedData: reEncrypted.encryptedData,
-      encryptedDek: reEncrypted.encryptedDek,
-      algorithm: reEncrypted.algorithm,
-      iv: reEncrypted.iv,
-      authTag: reEncrypted.authTag,
-      dekIv: reEncrypted.dekIv,
-      dekAuthTag: reEncrypted.dekAuthTag,
-      createdByUserId: actorId,
-      changeNote: `Rolled back to v${targetVersion}`,
+    await prisma.secretVersion.updateMany({
+      where: { secretId: secret.id, NOT: { version: targetVersion } },
+      data: { isActive: false },
+    });
+    await prisma.secretVersion.update({
+      where: { secretId_version: { secretId: secret.id, version: targetVersion } },
+      data: { isActive: true },
     });
 
-    return updated;
+    return {
+      ...updated,
+      activatedVersion: targetVersion,
+      previousVersion,
+      activatedByUserId: actorId,
+    };
+  }
+
+  async rollbackSecretVersion(
+    tenantId: string,
+    secretId: string,
+    targetVersion: number,
+    projectId?: string,
+    actorId?: string,
+  ) {
+    return this.activateSecretVersion(tenantId, secretId, targetVersion, projectId, actorId);
   }
 
   async getDiffMatrix(tenantId: string, projectId: string, requestedEnvs?: string[]) {

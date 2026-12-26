@@ -244,10 +244,7 @@ export default function VaultExplorerPage() {
 
   // Folder Manager Modals (View / Create / Edit-Rename-Move / Delete)
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
-  const [treeWidth, setTreeWidth] = useState<number>(345);
-  const [resizingTree, setResizingTree] = useState(false);
-  const [isCompactLayout, setIsCompactLayout] = useState(false);
-  const treeResizeRef = useRef<{ startX: number; startWidth: number } | null>(null);
+  const [treeCollapsed, setTreeCollapsed] = useState(false);
   const [viewFolderModal, setViewFolderModal] = useState<api.VaultFolderItem | null>(null);
   const [folderModalMode, setFolderModalMode] = useState<'closed' | 'create' | 'edit'>('closed');
   const [editingFolder, setEditingFolder] = useState<api.VaultFolderItem | null>(null);
@@ -346,54 +343,10 @@ export default function VaultExplorerPage() {
   const [exportingEnv, setExportingEnv] = useState(false);
 
   useEffect(() => {
-    try {
-      const saved = Number(localStorage.getItem('infravault_tree_width'));
-      if (!Number.isNaN(saved) && saved >= 260 && saved <= 680) {
-        setTreeWidth(saved);
-      }
-    } catch {
-      // Ignore storage access errors
-    }
-
-    const mq = window.matchMedia('(max-width: 960px)');
-    const syncViewport = () => setIsCompactLayout(mq.matches);
-    syncViewport();
-    mq.addEventListener('change', syncViewport);
-
     return () => {
-      mq.removeEventListener('change', syncViewport);
       if (timerRef.current) clearInterval(timerRef.current);
     };
   }, []);
-
-  useEffect(() => {
-    if (!resizingTree) return;
-    const onMove = (ev: PointerEvent) => {
-      if (!treeResizeRef.current) return;
-      const delta = ev.clientX - treeResizeRef.current.startX;
-      const next = Math.min(680, Math.max(260, treeResizeRef.current.startWidth + delta));
-      setTreeWidth(next);
-    };
-    const onUp = () => {
-      setResizingTree(false);
-      treeResizeRef.current = null;
-      document.body.style.cursor = '';
-      document.body.style.userSelect = '';
-      try {
-        localStorage.setItem('infravault_tree_width', String(treeWidth));
-      } catch {
-        // Ignore storage errors
-      }
-    };
-    document.body.style.cursor = 'col-resize';
-    document.body.style.userSelect = 'none';
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-    return () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-    };
-  }, [resizingTree, treeWidth]);
 
   async function refreshStructure() {
     if (!accessToken || !activeProject?.id) {
@@ -1878,311 +1831,243 @@ export default function VaultExplorerPage() {
         <div
           style={{
             display: 'flex',
-            flexDirection: isCompactLayout ? 'column' : 'row',
-            gap: isCompactLayout ? 'var(--space-md)' : 0,
-            alignItems: isCompactLayout ? 'stretch' : 'flex-start',
+            flexDirection: 'column',
+            gap: 'var(--space-md)',
             width: '100%',
             minWidth: 0,
           }}
         >
-          {/* Left Hierarchy Tree (Responsive & Resizable) */}
-          <aside
+          {/* Top Full-Width Infrastructure Tree Card */}
+          <section
             className="card vault-tree-card"
             style={{
-              padding: '0.9rem',
-              width: isCompactLayout ? '100%' : treeWidth,
-              minWidth: isCompactLayout ? 0 : 275,
-              maxWidth: isCompactLayout ? '100%' : 680,
-              flexShrink: 0,
-              minHeight: isCompactLayout ? 240 : 440,
-              maxHeight: isCompactLayout ? '65vh' : '82vh',
-              overflow: 'auto',
-              resize: 'vertical',
+              padding: '0.95rem 1.15rem',
+              width: '100%',
               boxSizing: 'border-box',
-              borderColor: resizingTree ? 'var(--primary)' : undefined,
               display: 'flex',
               flexDirection: 'column',
+              gap: '0.8rem',
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', marginBottom: '0.75rem', paddingBottom: '0.55rem', borderBottom: '1px solid var(--border-subtle)' }}>
-              <span style={{ fontSize: '0.68rem', fontFamily: 'var(--font-mono)', color: 'var(--outline)', textTransform: 'uppercase', letterSpacing: '0.1em', fontWeight: 600 }}>
-                Infrastructure Tree
-              </span>
-              {!isCompactLayout && treeWidth !== 345 && (
+            {/* Tree Header: Org › Project Switcher + Custom Env + Collapse Toggle */}
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '0.75rem',
+                flexWrap: 'wrap',
+                paddingBottom: treeCollapsed ? 0 : '0.65rem',
+                borderBottom: treeCollapsed ? 'none' : '1px solid var(--border-subtle)',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', flexWrap: 'wrap', minWidth: 0 }}>
+                <span style={{ fontSize: '0.68rem', fontFamily: 'var(--font-mono)', color: 'var(--outline)', textTransform: 'uppercase', letterSpacing: '0.1em', fontWeight: 600 }}>
+                  Infrastructure Tree
+                </span>
+                <span style={{ color: 'var(--outline)' }}>·</span>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.82rem', fontWeight: 600, color: '#fff' }}>
+                  <span>🏢</span>
+                  <span>{activeOrganization?.name}</span>
+                </span>
+                <span style={{ color: 'var(--outline)' }}>›</span>
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap' }}>
+                  {projects.map(proj => {
+                    const isSelectedProj = proj.id === activeProject.id;
+                    return (
+                      <button
+                        key={proj.id}
+                        type="button"
+                        onClick={() => selectProject(proj.id)}
+                        className={`vault-scope-btn ${isSelectedProj ? 'accent' : ''}`}
+                        style={{ padding: '0.24rem 0.62rem', fontSize: '0.76rem' }}
+                      >
+                        <span>📁</span>
+                        <span>{proj.name}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
+                <input
+                  className="form-input"
+                  placeholder="+ Add custom env…"
+                  value={customEnvInput}
+                  onChange={e => setCustomEnvInput(e.target.value)}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void handleCreateEnvironmentQuick();
+                    }
+                  }}
+                  style={{ width: 170, padding: '0.26rem 0.58rem', fontSize: '0.74rem', height: 30 }}
+                />
                 <button
                   type="button"
-                  title="Reset tree panel width to default (345px)"
-                  onClick={() => {
-                    setTreeWidth(345);
-                    try {
-                      localStorage.removeItem('infravault_tree_width');
-                    } catch {}
-                  }}
+                  className="vault-scope-btn accent"
+                  style={{ height: 30 }}
+                  disabled={!customEnvInput.trim()}
+                  onClick={() => void handleCreateEnvironmentQuick()}
+                >
+                  + Add Env
+                </button>
+                <button
+                  type="button"
+                  className="vault-scope-btn"
+                  style={{ height: 30 }}
+                  onClick={() => setTreeCollapsed(prev => !prev)}
+                >
+                  {treeCollapsed ? 'Expand Tree ▾' : 'Collapse ▴'}
+                </button>
+              </div>
+            </div>
+
+            {!treeCollapsed && (
+              <>
+                {/* Environments Strip (Horizontal Grid) */}
+                <div
                   style={{
-                    background: 'rgba(148, 163, 184, 0.08)',
-                    border: '1px solid var(--border-subtle)',
-                    borderRadius: 999,
-                    color: 'var(--on-surface-variant)',
-                    fontSize: '0.64rem',
-                    fontFamily: 'var(--font-mono)',
-                    padding: '2px 7px',
-                    cursor: 'pointer',
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+                    gap: '0.55rem',
                   }}
                 >
-                  ↺ {treeWidth}px
-                </button>
-              )}
-            </div>
-
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', fontSize: '0.84rem', fontWeight: 600, color: '#fff', marginBottom: '0.55rem', paddingLeft: 2 }}>
-              <span style={{ fontSize: '0.95rem' }}>🏢</span>
-              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{activeOrganization?.name}</span>
-            </div>
-
-            <div style={{ paddingLeft: '0.65rem', borderLeft: '1px solid var(--border-strong)', display: 'flex', flexDirection: 'column', gap: '0.45rem', minWidth: '100%', width: 'max-content', boxSizing: 'border-box', flex: 1 }}>
-              {projects.map(proj => {
-                const isSelectedProj = proj.id === activeProject.id;
-                return (
-                  <div key={proj.id}>
-                    <button
-                      type="button"
-                      onClick={() => selectProject(proj.id)}
-                      style={{
-                        width: '100%',
-                        textAlign: 'left',
-                        background: isSelectedProj ? 'rgba(45, 212, 191, 0.08)' : 'transparent',
-                        border: '1px solid transparent',
-                        borderColor: isSelectedProj ? 'rgba(45, 212, 191, 0.25)' : 'transparent',
-                        borderRadius: 'var(--radius-md)',
-                        padding: '0.4rem 0.55rem',
-                        color: isSelectedProj ? '#fff' : 'var(--on-surface-variant)',
-                        fontWeight: isSelectedProj ? 600 : 500,
-                        fontSize: '0.81rem',
-                        cursor: 'pointer',
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '0.45rem',
-                      }}
-                    >
-                      <span>📁</span>
-                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{proj.name}</span>
-                    </button>
-
-                    {isSelectedProj && (
-                      <div style={{ paddingLeft: '0.75rem', marginTop: '0.4rem', borderLeft: '1px dashed var(--border-subtle)', display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
-                        {environments.map(env => {
-                          const isEnv = env === activeEnv;
-                          const envMeta = envDetails.find(e => e.slug === env);
-                          const count = envMeta?.secretCount ?? summary?.envCounts?.[env] ?? (isEnv ? credentials.length : 0);
-                          return (
-                            <div key={env}>
-                              <div className={`vault-tree-row${isEnv ? ' is-active' : ''}`}>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setActiveEnv(env);
-                                    setActiveFolder('__ALL__');
-                                  }}
-                                  style={{
-                                    flex: 1,
-                                    display: 'flex',
-                                    justifyContent: 'space-between',
-                                    alignItems: 'center',
-                                    gap: '0.4rem',
-                                    padding: '0.32rem 0.45rem',
-                                    borderRadius: 'var(--radius-sm)',
-                                    border: 'none',
-                                    background: 'transparent',
-                                    color: isEnv ? '#fff' : 'var(--on-surface-variant)',
-                                    fontSize: '0.79rem',
-                                    fontWeight: isEnv ? 600 : 500,
-                                    cursor: 'pointer',
-                                    minWidth: 0,
-                                  }}
-                                >
-                                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.42rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                    <span style={{ width: 6, height: 6, borderRadius: '50%', background: envMeta?.color || '#2dd4bf', flexShrink: 0 }} />
-                                    <span>{getEnvIcon(env, envMeta?.icon)}</span>
-                                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{envMeta?.name || env}</span>
-                                    {envMeta?.isProtected && <span title="Protected environment" style={{ fontSize: '0.68rem', opacity: 0.8 }}>🔒</span>}
-                                  </span>
-                                  <span className="vault-count-pill">{count}</span>
-                                </button>
-                                <div className="vault-row-actions">
-                                  <button
-                                    type="button"
-                                    className="vault-mini-btn"
-                                    title={`View ${envMeta?.name || env} metadata & details`}
-                                    onClick={() => void handleViewEnvironment(env)}
-                                  >
-                                    <IconEye size={12} />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="vault-mini-btn"
-                                    title={`Rename / Edit ${envMeta?.name || env}`}
-                                    onClick={() => void openEditEnvironmentBySlug(env)}
-                                  >
-                                    <IconPencil size={12} />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="vault-mini-btn danger"
-                                    title={`Delete ${envMeta?.name || env}`}
-                                    onClick={() => void openDeleteEnvironmentBySlug(env)}
-                                  >
-                                    <IconTrash size={12} />
-                                  </button>
-                                </div>
-                              </div>
-
-                              {isEnv && (
-                                <div style={{ paddingLeft: '0.75rem', marginTop: '0.2rem', marginBottom: '0.25rem', display: 'flex', flexDirection: 'column', gap: '0.15rem' }}>
-                                  <button
-                                    type="button"
-                                    onClick={() => setActiveFolder('__ALL__')}
-                                    style={{
-                                      textAlign: 'left',
-                                      padding: '0.24rem 0.45rem',
-                                      borderRadius: 6,
-                                      border: 'none',
-                                      background: activeFolder === '__ALL__' ? 'rgba(45, 212, 191, 0.14)' : 'transparent',
-                                      color: activeFolder === '__ALL__' ? 'var(--primary)' : 'var(--on-surface-variant)',
-                                      fontSize: '0.73rem',
-                                      fontWeight: activeFolder === '__ALL__' ? 600 : 400,
-                                      cursor: 'pointer',
-                                      display: 'flex',
-                                      alignItems: 'center',
-                                      gap: '0.38rem',
-                                    }}
-                                  >
-                                    <span>📂</span>
-                                    <span>All folders</span>
-                                  </button>
-                                  {renderTreeFolderNodes(folderTree, 0)}
-                                  <button
-                                    type="button"
-                                    onClick={() => openCreateFolderModal(activeFolder !== '__ALL__' ? activeFolder : '')}
-                                    style={{
-                                      textAlign: 'left',
-                                      padding: '0.24rem 0.45rem',
-                                      borderRadius: 6,
-                                      border: '1px dashed rgba(45, 212, 191, 0.25)',
-                                      background: 'transparent',
-                                      color: 'var(--primary)',
-                                      fontSize: '0.71rem',
-                                      fontWeight: 500,
-                                      cursor: 'pointer',
-                                      marginTop: 3,
-                                      display: 'flex',
-                                      alignItems: 'center',
-                                      gap: '0.35rem',
-                                    }}
-                                  >
-                                    <IconFolderPlus size={12} />
-                                    <span>{activeFolder !== '__ALL__' ? `Subfolder in ${activeFolder.split('/').pop()}` : 'New Folder'}</span>
-                                  </button>
-                                </div>
-                              )}
-                            </div>
-                          );
-                        })}
-
-                        {/* Add custom environment (persisted to PostgreSQL) */}
-                        <div style={{ display: 'flex', gap: '0.3rem', marginTop: '0.5rem', paddingTop: '0.5rem', borderTop: '1px solid var(--border-subtle)' }}>
-                          <input
-                            className="form-input"
-                            placeholder="+ Add custom env…"
-                            value={customEnvInput}
-                            onChange={e => setCustomEnvInput(e.target.value)}
-                            onKeyDown={e => {
-                              if (e.key === 'Enter') {
-                                e.preventDefault();
-                                void handleCreateEnvironmentQuick();
-                              }
-                            }}
-                            style={{ padding: '0.28rem 0.55rem', fontSize: '0.73rem', height: 30 }}
-                          />
+                  {environments.map(env => {
+                    const isEnv = env === activeEnv;
+                    const envMeta = envDetails.find(e => e.slug === env);
+                    const count = envMeta?.secretCount ?? summary?.envCounts?.[env] ?? (isEnv ? credentials.length : 0);
+                    return (
+                      <div
+                        key={env}
+                        className={`vault-tree-row${isEnv ? ' is-active' : ''}`}
+                        style={{
+                          border: isEnv ? '1px solid rgba(45, 212, 191, 0.35)' : '1px solid var(--border-subtle)',
+                          background: isEnv ? 'rgba(45, 212, 191, 0.1)' : 'rgba(15, 22, 34, 0.65)',
+                          padding: '0.35rem 0.5rem',
+                          borderRadius: 'var(--radius-md)',
+                        }}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveEnv(env);
+                            setActiveFolder('__ALL__');
+                          }}
+                          style={{
+                            flex: 1,
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: '0.4rem',
+                            padding: '0.2rem 0.25rem',
+                            border: 'none',
+                            background: 'transparent',
+                            color: isEnv ? '#fff' : 'var(--on-surface-variant)',
+                            fontSize: '0.8rem',
+                            fontWeight: isEnv ? 600 : 500,
+                            cursor: 'pointer',
+                            minWidth: 0,
+                          }}
+                        >
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.42rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            <span style={{ width: 7, height: 7, borderRadius: '50%', background: envMeta?.color || '#2dd4bf', flexShrink: 0 }} />
+                            <span>{getEnvIcon(env, envMeta?.icon)}</span>
+                            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{envMeta?.name || env}</span>
+                            {envMeta?.isProtected && <span title="Protected environment" style={{ fontSize: '0.68rem', opacity: 0.85 }}>🔒</span>}
+                          </span>
+                          <span className="vault-count-pill">{count}</span>
+                        </button>
+                        <div className="vault-row-actions">
                           <button
                             type="button"
-                            className="btn btn-ghost"
-                            style={{ padding: '0 0.65rem', fontSize: '0.72rem', height: 30, whiteSpace: 'nowrap' }}
-                            disabled={!customEnvInput.trim()}
-                            onClick={() => void handleCreateEnvironmentQuick()}
+                            className="vault-mini-btn"
+                            title={`View ${envMeta?.name || env} metadata & details`}
+                            onClick={() => void handleViewEnvironment(env)}
                           >
-                            + Add
+                            <IconEye size={12} />
+                          </button>
+                          <button
+                            type="button"
+                            className="vault-mini-btn"
+                            title={`Rename / Edit ${envMeta?.name || env}`}
+                            onClick={() => void openEditEnvironmentBySlug(env)}
+                          >
+                            <IconPencil size={12} />
+                          </button>
+                          <button
+                            type="button"
+                            className="vault-mini-btn danger"
+                            title={`Delete ${envMeta?.name || env}`}
+                            onClick={() => void openDeleteEnvironmentBySlug(env)}
+                          >
+                            <IconTrash size={12} />
                           </button>
                         </div>
                       </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          </aside>
+                    );
+                  })}
+                </div>
 
-          {/* Draggable Horizontal Splitter (Desktop) */}
-          {!isCompactLayout && (
-            <div
-              role="separator"
-              aria-orientation="vertical"
-              aria-label="Resize Infrastructure Tree panel"
-              title="Drag horizontally to resize tree panel (double-click to reset)"
-              onPointerDown={e => {
-                e.preventDefault();
-                treeResizeRef.current = { startX: e.clientX, startWidth: treeWidth };
-                setResizingTree(true);
-              }}
-              onDoubleClick={() => {
-                setTreeWidth(345);
-                try {
-                  localStorage.removeItem('infravault_tree_width');
-                } catch {}
-              }}
-              style={{
-                width: 16,
-                alignSelf: 'stretch',
-                minHeight: 440,
-                cursor: 'col-resize',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                flexShrink: 0,
-                touchAction: 'none',
-              }}
-            >
-              <div
-                style={{
-                  width: resizingTree ? 2 : 1,
-                  height: '100%',
-                  borderRadius: 2,
-                  background: resizingTree ? 'var(--primary)' : 'rgba(148, 163, 184, 0.14)',
-                  transition: 'all 0.15s ease',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                }}
-              >
-                <span
+                {/* Folders Branch for Active Environment */}
+                <div
                   style={{
-                    background: 'var(--surface-container)',
-                    border: `1px solid ${resizingTree ? 'var(--primary)' : 'var(--border-subtle)'}`,
-                    borderRadius: 999,
-                    color: resizingTree ? 'var(--primary)' : 'var(--outline)',
-                    fontSize: '0.68rem',
-                    lineHeight: 1,
-                    padding: '6px 2px',
-                    userSelect: 'none',
+                    paddingTop: '0.55rem',
+                    borderTop: '1px dashed var(--border-subtle)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '0.35rem',
                   }}
                 >
-                  ⋮
-                </span>
-              </div>
-            </div>
-          )}
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', flexWrap: 'wrap' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+                      <span style={{ fontSize: '0.68rem', fontFamily: 'var(--font-mono)', color: 'var(--outline)', textTransform: 'uppercase', letterSpacing: '0.06em' }}>
+                        Folders in {envDetails.find(e => e.slug === activeEnv)?.name || activeEnv}:
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setActiveFolder('__ALL__')}
+                        className={`vault-scope-btn ${activeFolder === '__ALL__' ? 'accent' : ''}`}
+                        style={{ padding: '0.22rem 0.55rem', fontSize: '0.73rem' }}
+                      >
+                        <span>📂</span>
+                        <span>All folders</span>
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => openCreateFolderModal(activeFolder !== '__ALL__' ? activeFolder : '')}
+                      className="vault-scope-btn accent"
+                      style={{ padding: '0.22rem 0.6rem', fontSize: '0.72rem' }}
+                    >
+                      <IconFolderPlus size={12} />
+                      <span>{activeFolder !== '__ALL__' ? `Subfolder in ${activeFolder.split('/').pop()}` : 'New Folder'}</span>
+                    </button>
+                  </div>
 
-          {/* Main Credentials Panel */}
-          <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 'var(--space-md)' }}>
+                  {folderTree.length > 0 && (
+                    <div
+                      style={{
+                        maxHeight: 165,
+                        overflowY: 'auto',
+                        paddingLeft: '0.4rem',
+                        borderLeft: '2px solid rgba(45, 212, 191, 0.22)',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '0.15rem',
+                      }}
+                    >
+                      {renderTreeFolderNodes(folderTree, 0)}
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
+          </section>
+
+          {/* Bottom Full-Width Credentials Panel */}
+          <div style={{ width: '100%', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 'var(--space-md)' }}>
             {/* Search & Type Filters */}
             <div className="card" style={{ padding: '0.75rem 0.9rem', display: 'flex', flexWrap: 'wrap', gap: '0.65rem', alignItems: 'center' }}>
               <div style={{ position: 'relative', flex: '1 1 240px', display: 'flex', alignItems: 'center' }}>
@@ -2395,15 +2280,20 @@ export default function VaultExplorerPage() {
                                   background: 'var(--surface-container-high)',
                                   border: '1px solid var(--border-strong)',
                                   color: typeDef.color,
+                                  whiteSpace: 'nowrap',
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '0.32rem',
                                 }}
                               >
-                                {typeDef.emoji} {typeDef.shortLabel}
+                                <span>{typeDef.emoji}</span>
+                                <span>{typeDef.shortLabel}</span>
                               </span>
                             </td>
-                            <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.76rem', color: 'var(--on-surface-variant)' }}>
+                            <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.76rem', color: 'var(--on-surface-variant)', whiteSpace: 'nowrap' }}>
                               {item.folderPath ? `📂 ${item.folderPath}` : '—'}
                             </td>
-                            <td>
+                            <td style={{ whiteSpace: 'nowrap' }}>
                               {item.isShared ? (
                                 <span
                                   className="badge"
@@ -2412,6 +2302,7 @@ export default function VaultExplorerPage() {
                                     background: 'rgba(45, 212, 191, 0.14)',
                                     color: 'var(--primary)',
                                     border: '1px solid rgba(45, 212, 191, 0.4)',
+                                    whiteSpace: 'nowrap',
                                   }}
                                 >
                                   🔗 Shared ({item.sharedCount})
@@ -2420,7 +2311,7 @@ export default function VaultExplorerPage() {
                                 <span style={{ fontSize: '0.75rem', color: 'var(--outline)' }}>Private</span>
                               )}
                             </td>
-                            <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.74rem' }}>
+                            <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.74rem', whiteSpace: 'nowrap' }}>
                               <button
                                 type="button"
                                 onClick={() => openHistoryModal(item)}
@@ -2437,6 +2328,7 @@ export default function VaultExplorerPage() {
                                   fontFamily: 'var(--font-mono)',
                                   fontSize: '0.7rem',
                                   cursor: 'pointer',
+                                  whiteSpace: 'nowrap',
                                 }}
                               >
                                 <span>v{item.version}</span>
@@ -2446,22 +2338,22 @@ export default function VaultExplorerPage() {
                                 {age.label}
                               </div>
                             </td>
-                            <td style={{ textAlign: 'right' }}>
-                              <div style={{ display: 'inline-flex', gap: '0.3rem', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-                                <button type="button" className="btn btn-ghost" style={{ padding: '0.26rem 0.5rem', fontSize: '0.72rem' }} onClick={() => handleReveal(item)}>
-                                  👁️ Reveal
+                            <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                              <div style={{ display: 'inline-flex', gap: '0.35rem', flexWrap: 'nowrap', justifyContent: 'flex-end', alignItems: 'center' }}>
+                                <button type="button" className="vault-scope-btn" style={{ whiteSpace: 'nowrap' }} onClick={() => handleReveal(item)}>
+                                  <IconEye size={13} /> Reveal
                                 </button>
-                                <button type="button" className="btn btn-ghost" style={{ padding: '0.26rem 0.5rem', fontSize: '0.72rem' }} onClick={() => openEditModal(item)}>
-                                  ✏️ Edit
+                                <button type="button" className="vault-scope-btn" style={{ whiteSpace: 'nowrap' }} onClick={() => openEditModal(item)}>
+                                  <IconPencil size={13} /> Edit
                                 </button>
-                                <button type="button" className="btn btn-ghost" style={{ padding: '0.26rem 0.5rem', fontSize: '0.72rem' }} onClick={() => openHistoryModal(item)}>
-                                  📜 History
+                                <button type="button" className="vault-scope-btn" style={{ whiteSpace: 'nowrap' }} onClick={() => openHistoryModal(item)}>
+                                  History
                                 </button>
-                                <button type="button" className="btn btn-ghost" style={{ padding: '0.26rem 0.5rem', fontSize: '0.72rem', borderColor: 'rgba(45, 212, 191, 0.35)', color: 'var(--primary)' }} onClick={() => openShareModal(item)}>
-                                  🔗 Share
+                                <button type="button" className="vault-scope-btn accent" style={{ whiteSpace: 'nowrap' }} onClick={() => openShareModal(item)}>
+                                  <IconShare size={13} /> Share
                                 </button>
-                                <button type="button" className="btn btn-ghost" style={{ padding: '0.26rem 0.5rem', fontSize: '0.72rem', color: 'var(--error)' }} onClick={() => handleDelete(item)}>
-                                  🗑️
+                                <button type="button" className="vault-scope-btn danger" style={{ whiteSpace: 'nowrap' }} onClick={() => handleDelete(item)} title={`Delete ${item.name}`}>
+                                  <IconTrash size={13} /> Delete
                                 </button>
                               </div>
                             </td>

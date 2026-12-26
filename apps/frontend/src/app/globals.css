@@ -1000,6 +1000,129 @@ textarea.form-input {
   border-color: rgba(255, 180, 171, 0.25);
 }
 
+/* ─── Vault Explorer Enterprise Polish ───────────────────────────────────── */
+.vault-tree-card {
+  background: linear-gradient(180deg, rgba(22, 30, 44, 0.96) 0%, rgba(15, 22, 34, 0.98) 100%);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.22) transparent;
+}
+.vault-tree-card::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.vault-tree-card::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.22);
+  border-radius: 999px;
+}
+.vault-tree-row {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  border-radius: 6px;
+  padding: 2px 4px 2px 2px;
+  transition: background var(--transition-fast);
+}
+.vault-tree-row:hover {
+  background: rgba(148, 163, 184, 0.08);
+}
+.vault-tree-row.is-active {
+  background: rgba(45, 212, 191, 0.11);
+}
+.vault-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  opacity: 0.32;
+  transition: opacity var(--transition-fast);
+  flex-shrink: 0;
+}
+.vault-tree-row:hover .vault-row-actions,
+.vault-tree-row:focus-within .vault-row-actions,
+.vault-tree-row.is-active .vault-row-actions {
+  opacity: 1;
+}
+@media (hover: none) {
+  .vault-row-actions {
+    opacity: 0.9;
+  }
+}
+.vault-mini-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--on-surface-variant);
+  cursor: pointer;
+  transition: background var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast);
+  padding: 0;
+}
+.vault-mini-btn:hover {
+  background: rgba(148, 163, 184, 0.14);
+  border-color: var(--border-subtle);
+  color: var(--on-surface);
+}
+.vault-mini-btn.accent:hover {
+  background: rgba(45, 212, 191, 0.14);
+  border-color: rgba(45, 212, 191, 0.35);
+  color: var(--primary);
+}
+.vault-mini-btn.danger:hover {
+  background: rgba(248, 113, 113, 0.14);
+  border-color: rgba(248, 113, 113, 0.35);
+  color: var(--error);
+}
+.vault-count-pill {
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  line-height: 1;
+  padding: 3px 6px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.1);
+  color: var(--on-surface-variant);
+}
+.vault-tree-row.is-active .vault-count-pill {
+  background: rgba(45, 212, 191, 0.18);
+  color: var(--primary);
+}
+.vault-scope-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0.3rem 0.6rem;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: rgba(148, 163, 184, 0.06);
+  color: var(--on-surface-variant);
+  font-size: 0.74rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all var(--transition-fast);
+}
+.vault-scope-btn:hover {
+  background: rgba(148, 163, 184, 0.14);
+  border-color: var(--border-subtle);
+  color: var(--on-surface);
+}
+.vault-scope-btn.accent {
+  color: var(--primary);
+  background: rgba(45, 212, 191, 0.1);
+  border-color: rgba(45, 212, 191, 0.24);
+}
+.vault-scope-btn.accent:hover {
+  background: rgba(45, 212, 191, 0.18);
+}
+.vault-scope-btn.danger:hover {
+  background: rgba(248, 113, 113, 0.12);
+  border-color: rgba(248, 113, 113, 0.32);
+  color: var(--error);
+}
+
 /* ─── Responsive ─────────────────────────────────────────────────────────── */
 @media (max-width: 900px) {
   .sidebar {

@@ -3,9 +3,11 @@ import { authenticate } from '../middlewares/auth';
 import { rbacMiddleware } from '../middlewares/rbac';
 import { rateLimitMiddleware } from '../middlewares/rate-limit';
 import {
+  cleanAllDataEndpoint,
   getPublicSystemSettings,
   getSystemInfo,
   listSystemSettings,
+  loadDemoDataEndpoint,
   revealSystemSetting,
   testSystemSmtp,
   updateSystemSettings,
@@ -91,5 +93,42 @@ router.post(
  *       200: { description: SMTP verification result }
  */
 router.post('/test-smtp', authenticate, rbacMiddleware('admin', 'manage_system_settings') as any, testSystemSmtp as any);
+
+/**
+ * @openapi
+ * /api/v1/system-settings/demo-data:
+ *   post:
+ *     tags: [System Settings]
+ *     summary: Populate multi-organization demo dataset (Superadmin / OWNER only)
+ *     responses:
+ *       201: { description: Demo organizations, projects, credentials, shares, JIT & passports created }
+ *       403: { description: Superadmin OWNER role required }
+ */
+router.post(
+  '/demo-data',
+  authenticate,
+  rbacMiddleware('owner') as any,
+  rateLimitMiddleware(5, '60s') as any,
+  loadDemoDataEndpoint as any,
+);
+
+/**
+ * @openapi
+ * /api/v1/system-settings/danger/clean-all-data:
+ *   post:
+ *     tags: [System Settings]
+ *     summary: Clean all data across organizations, projects, vaults, shares, and audit logs (Superadmin / OWNER + 2-step confirmation)
+ *     responses:
+ *       200: { description: All vault/org data wiped cleanly }
+ *       400: { description: Missing 2-step confirmation payload }
+ *       403: { description: Superadmin OWNER role required }
+ */
+router.post(
+  '/danger/clean-all-data',
+  authenticate,
+  rbacMiddleware('owner') as any,
+  rateLimitMiddleware(5, '60s') as any,
+  cleanAllDataEndpoint as any,
+);
 
 export default router;

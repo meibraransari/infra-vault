@@ -1548,6 +1548,75 @@ export async function getSystemInfo(token: string) {
   return apiFetch<SystemInfoResponse>('/api/v1/system-settings/info', { token });
 }
 
+export interface DemoLoadSummary {
+  organizationsCreated: number;
+  projectsCreated: number;
+  credentialsCreated: number;
+  foldersCreated: number;
+  demoUsersCreated: number;
+  sharesCreated: number;
+  passportsCreated: number;
+  jitRequestsCreated: number;
+  webhooksCreated: number;
+}
+
+export async function loadDemoData(token: string) {
+  return apiFetch<{ success: boolean; message: string; summary: DemoLoadSummary }>(
+    '/api/v1/system-settings/demo-data',
+    {
+      method: 'POST',
+      body: {},
+      token,
+    },
+  );
+}
+
+export async function cleanAllData(
+  token: string,
+  input: { confirmStepOne: boolean; confirmPhrase: string; resetToFactory?: boolean },
+) {
+  return apiFetch<{
+    success: boolean;
+    message: string;
+    summary: {
+      deletedOrganizations: number;
+      deletedProjects: number;
+      deletedCredentials: number;
+      deletedShares: number;
+      deletedAuditLogs: number;
+      deletedUsers: number;
+      resetToFactory: boolean;
+    };
+    session?: {
+      accessToken: string;
+      refreshToken: string;
+      user: {
+        id: string;
+        email: string;
+        displayName?: string | null;
+        jobTitle?: string | null;
+        department?: string | null;
+        phone?: string | null;
+        timezone?: string | null;
+        bio?: string | null;
+        avatarIcon?: string | null;
+        avatarUrl?: string | null;
+        role: string;
+        customRoleId: null;
+        customRoleName: null;
+        permissions: string[];
+        tenantId: string;
+        mustChangePassword: boolean;
+      };
+      organizations: OrganizationSummary[];
+    };
+  }>('/api/v1/system-settings/danger/clean-all-data', {
+    method: 'POST',
+    body: input,
+    token,
+  });
+}
+
 export async function healthCheck() {
   return apiFetch<{ status: string; version: string; timestamp?: string; service?: string; redis?: string; swaggerEnabled?: boolean }>('/health');
 }

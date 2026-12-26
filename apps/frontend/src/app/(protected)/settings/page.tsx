@@ -8,6 +8,7 @@ import { useAuth } from '@/lib/auth-context';
 import { useToast } from '@/lib/toast-context';
 import * as api from '@/lib/api';
 import { useEffect, useMemo, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 
 type CardCategoryId =
@@ -18,7 +19,8 @@ type CardCategoryId =
   | 'security'
   | 'network'
   | 'guardrails'
-  | 'account';
+  | 'account'
+  | 'danger';
 
 interface CategoryMeta {
   id: CardCategoryId;
@@ -26,6 +28,7 @@ interface CategoryMeta {
   title: string;
   subtitle: string;
   systemSection?: boolean;
+  superadminOnly?: boolean;
 }
 
 const SETTING_CARDS: CategoryMeta[] = [
@@ -37,6 +40,7 @@ const SETTING_CARDS: CategoryMeta[] = [
   { id: 'network', icon: '🌐', title: 'Network & IP Access', subtitle: 'Global IP & Subnet Allowlist', systemSection: true },
   { id: 'guardrails', icon: '🔏', title: 'Vault Guardrails', subtitle: 'Org Metadata & Prod Rules' },
   { id: 'account', icon: '🔐', title: 'Password & Recovery', subtitle: 'Operator Auth & Codes' },
+  { id: 'danger', icon: '☢️', title: 'Demo Data & Danger Zone', subtitle: 'Superadmin Only', superadminOnly: true },
 ];
 
 const SYSTEM_GROUP_HEADERS: Record<
@@ -77,8 +81,18 @@ const SYSTEM_GROUP_HEADERS: Record<
 const MASKED_SENTINEL = '__MASKED__';
 
 export default function SettingsPage() {
-  const { accessToken, user, activeOrganization, clearMustChangePassword } = useAuth();
+  const router = useRouter();
+  const {
+    accessToken,
+    user,
+    activeOrganization,
+    refreshOrganizations,
+    applySession,
+    logout,
+    clearMustChangePassword,
+  } = useAuth();
   const { addToast } = useToast();
+  const isSuperadmin = user?.role === 'owner';
 
   // Active card selection & search filter
   const [selectedCard, setSelectedCard] = useState<CardCategoryId>('all');
@@ -111,6 +125,74 @@ export default function SettingsPage() {
   const [newPassword, setNewPassword] = useState('');
   const [changingPass, setChangingPass] = useState(false);
   const [newRecoveryCodes, setNewRecoveryCodes] = useState<string[] | null>(null);
+
+  // Superadmin Demo Data & Danger Zone (2-step confirmation)
+  const [loadingDemo, setLoadingDemo] = useState(false);
+  const [demoSummary, setDemoSummary] = useState<api.DemoLoadSummary | null>(null);
+  const [cleanModalStep, setCleanModalStep] = useState<0 | 1 | 2>(0);
+  const [cleanConfirmAck, setCleanConfirmAck] = useState(false);
+  const [cleanConfirmText, setCleanConfirmText] = useState('');
+  const [cleanFactoryReset, setCleanFactoryReset] = useState(false);
+  const [cleaningAll, setCleaningAll] = useState(false);
+
+  async function handleLoadDemoData() {
+    if (!accessToken || !isSuperadmin) return;
+    setLoadingDemo(true);
+    try {
+      const res = await api.loadDemoData(accessToken);
+      setDemoSummary(res.summary);
+      await refreshOrganizations();
+      addToast(
+        `Loaded demo dataset: ${res.summary.organizationsCreated} orgs, ${res.summary.projectsCreated} projects, ${res.summary.credentialsCreated} credentials`,
+      );
+    } catch (err: unknown) {
+      addToast((err as Error).message, 'error');
+    } finally {
+      setLoadingDemo(false);
+    }
+  }
+
+  function openCleanStepOne() {
+    setCleanConfirmAck(false);
+    setCleanConfirmText('');
+    setCleanFactoryReset(false);
+    setCleanModalStep(1);
+  }
+
+  async function handleExecuteCleanAll(e: React.FormEvent) {
+    e.preventDefault();
+    if (!accessToken || !isSuperadmin || !cleanConfirmAck || cleanConfirmText.trim() !== 'DELETE ALL DATA') return;
+    setCleaningAll(true);
+    try {
+      const res = await api.cleanAllData(accessToken, {
+        confirmStepOne: true,
+        confirmPhrase: cleanConfirmText.trim(),
+        resetToFactory: cleanFactoryReset,
+      });
+      setCleanModalStep(0);
+      setDemoSummary(null);
+      addToast(res.message);
+
+      if (res.summary.resetToFactory || !res.session) {
+        logout();
+        router.push('/');
+        return;
+      }
+
+      applySession({
+        accessToken: res.session.accessToken,
+        refreshToken: res.session.refreshToken,
+        user: res.session.user,
+        organizations: res.session.organizations,
+        activeProjectId: null,
+      });
+      await loadSystemSettings(res.session.accessToken);
+    } catch (err: unknown) {
+      addToast((err as Error).message, 'error');
+    } finally {
+      setCleaningAll(false);
+    }
+  }
 
   async function loadSystemSettings(token: string) {
     setLoadingSystem(true);
@@ -406,7 +488,7 @@ export default function SettingsPage() {
             marginBottom: 'var(--space-sm)',
           }}
         >
-          {SETTING_CARDS.map(card => {
+          {SETTING_CARDS.filter(c => !c.superadminOnly || isSuperadmin).map(card => {
             const isSelected = selectedCard === card.id;
             const count = countForCard(card.id);
             return (
@@ -942,6 +1024,247 @@ export default function SettingsPage() {
           </div>
         )}
       </div>
+
+      {/* Superadmin Only: Load Dummy Demo Data & Danger Zone (Clean All Data) */}
+      {isSuperadmin && showCard('danger') && (
+        <div
+          className="card"
+          style={{
+            marginTop: 'var(--space-lg)',
+            borderColor: 'rgba(244, 63, 94, 0.38)',
+            background: 'linear-gradient(135deg, rgba(244, 63, 94, 0.06), rgba(15, 22, 34, 0.94))',
+          }}
+        >
+          <div className="section-header" style={{ borderBottomColor: 'rgba(244, 63, 94, 0.25)' }}>
+            <div className="section-header-title">
+              <span
+                className="section-icon"
+                style={{
+                  background: 'rgba(244, 63, 94, 0.14)',
+                  borderColor: 'rgba(244, 63, 94, 0.35)',
+                  color: '#fda4af',
+                }}
+              >
+                ☢️
+              </span>
+              <div>
+                <h3 style={{ margin: 0, fontSize: '1rem', color: '#ffe4e6' }}>
+                  Demo Data &amp; Danger Zone
+                </h3>
+                <div style={{ fontSize: '0.75rem', color: 'var(--on-surface-variant)', marginTop: 2 }}>
+                  Restricted strictly to <strong>Superadmin (OWNER)</strong>. Populate full showcase data for demos or permanently wipe all vault data.
+                </div>
+              </div>
+            </div>
+            <span className="badge badge-error">Superadmin Only</span>
+          </div>
+
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))',
+              gap: 'var(--space-md)',
+            }}
+          >
+            {/* Load Demo Data Box */}
+            <div
+              className="surface-item"
+              style={{
+                borderColor: 'rgba(45, 212, 191, 0.32)',
+                display: 'flex',
+                flexDirection: 'column',
+                justifyContent: 'space-between',
+                gap: '0.85rem',
+              }}
+            >
+              <div>
+                <div style={{ fontWeight: 700, fontSize: '0.94rem', color: '#5eead4' }}>
+                  🎭 Load Dummy Demo Data
+                </div>
+                <p style={{ fontSize: '0.79rem', color: 'var(--on-surface-variant)', marginTop: '0.4rem', lineHeight: 1.5 }}>
+                  Seeds a complete enterprise demo dataset across multiple organizations (<strong>Acme FinTech Cloud</strong> &amp; <strong>Nimbus SaaS Platform</strong>), 3 projects, custom environments, nested server folders, 21 encrypted credentials (AWS, GCP, Azure, PostgreSQL, Redis, Grafana, Kubernetes, Ed25519 SSH, TLS, <code>.env</code>, with v1/v2 history), micro-shares, JIT requests, Machine Passports, custom roles, and Alert channels.
+                </p>
+              </div>
+              <div>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={loadingDemo || cleaningAll}
+                  onClick={() => void handleLoadDemoData()}
+                >
+                  {loadingDemo ? 'Seeding Demo Environment…' : '🎭 Load Demo Data'}
+                </button>
+              </div>
+            </div>
+
+            {/* Clean All Data (Danger Zone) Box */}
+            <div
+              className="surface-item"
+              style={{
+                borderColor: 'rgba(244, 63, 94, 0.45)',
+                background: 'rgba(127, 29, 29, 0.14)',
+                display: 'flex',
+                flexDirection: 'column',
+                justifyContent: 'space-between',
+                gap: '0.85rem',
+              }}
+            >
+              <div>
+                <div style={{ fontWeight: 700, fontSize: '0.94rem', color: '#fda4af' }}>
+                  🧹 Clean All Data (Danger Zone)
+                </div>
+                <p style={{ fontSize: '0.79rem', color: 'var(--on-surface-variant)', marginTop: '0.4rem', lineHeight: 1.5 }}>
+                  Permanently deletes all organizations, projects, environments, folders, credentials, version history, shares, external links, JIT requests, Machine Passports, Alert webhooks, custom roles, demo/member accounts, and audit logs. Requires <strong>2-step confirmation</strong> before execution.
+                </p>
+              </div>
+              <div>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={cleaningAll || loadingDemo}
+                  onClick={openCleanStepOne}
+                  style={{
+                    background: 'linear-gradient(135deg, #be123c, #e11d48)',
+                    color: '#fff',
+                    border: '1px solid rgba(251, 113, 133, 0.5)',
+                  }}
+                >
+                  ☢️ Clean All Data…
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {demoSummary && (
+            <div
+              style={{
+                marginTop: 'var(--space-md)',
+                padding: '0.75rem 0.95rem',
+                borderRadius: 'var(--radius-md)',
+                background: 'rgba(45, 212, 191, 0.08)',
+                border: '1px solid rgba(45, 212, 191, 0.35)',
+                fontSize: '0.78rem',
+              }}
+            >
+              <strong style={{ color: 'var(--primary)' }}>✅ Demo Dataset Loaded Successfully:</strong>{' '}
+              <span style={{ fontFamily: 'var(--font-mono)' }}>
+                {demoSummary.organizationsCreated} orgs · {demoSummary.projectsCreated} projects ·{' '}
+                {demoSummary.foldersCreated} folders · {demoSummary.credentialsCreated} encrypted credentials ·{' '}
+                {demoSummary.demoUsersCreated} demo users · {demoSummary.sharesCreated} shares ·{' '}
+                {demoSummary.passportsCreated} passports · {demoSummary.jitRequestsCreated} JIT requests ·{' '}
+                {demoSummary.webhooksCreated} alert channels
+              </span>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* 2-Step Confirmation Modal for Clean All Data */}
+      {cleanModalStep > 0 && (
+        <div className="modal-overlay" onClick={() => !cleaningAll && setCleanModalStep(0)}>
+          <div className="modal" style={{ maxWidth: 540, borderColor: 'rgba(244, 63, 94, 0.5)' }} onClick={e => e.stopPropagation()}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', marginBottom: 8 }}>
+              <h3 style={{ margin: 0, color: '#fda4af' }}>
+                {cleanModalStep === 1
+                  ? '⚠️ Confirmation 1 of 2: Clean All Data?'
+                  : '☢️ Confirmation 2 of 2: Final Irreversible Wipe'}
+              </h3>
+              <CloseButton onClick={() => !cleaningAll && setCleanModalStep(0)} />
+            </div>
+
+            {cleanModalStep === 1 ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-md)' }}>
+                <p style={{ fontSize: '0.84rem', color: 'var(--on-surface-variant)', lineHeight: 1.55, margin: 0 }}>
+                  You are about to permanently erase <strong>every organization, project, environment, folder, encrypted credential, version snapshot, share link, Machine Passport, Alert channel, custom role, member account, and audit log</strong> across Infra Vault.
+                </p>
+                <div
+                  style={{
+                    padding: '0.75rem 0.9rem',
+                    borderRadius: 'var(--radius-md)',
+                    background: 'rgba(244, 63, 94, 0.1)',
+                    border: '1px solid rgba(244, 63, 94, 0.3)',
+                    fontSize: '0.78rem',
+                    color: '#fecdd3',
+                  }}
+                >
+                  This action cannot be rolled back. Are you sure you want to proceed to the final confirmation step?
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
+                  <button type="button" className="btn btn-ghost" onClick={() => setCleanModalStep(0)}>
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    style={{ background: '#dc2626', color: '#fff' }}
+                    onClick={() => setCleanModalStep(2)}
+                  >
+                    Yes, Proceed to Confirmation 2 →
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <form onSubmit={handleExecuteCleanAll} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-md)' }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.82rem', cursor: 'pointer', color: '#fecdd3' }}>
+                  <input
+                    type="checkbox"
+                    checked={cleanConfirmAck}
+                    onChange={e => setCleanConfirmAck(e.target.checked)}
+                  />
+                  I understand this permanently deletes all stored data and cannot be undone.
+                </label>
+
+                <div>
+                  <label className="form-label" style={{ color: '#fda4af' }}>
+                    Type <code>DELETE ALL DATA</code> to confirm *
+                  </label>
+                  <input
+                    className="form-input"
+                    style={{ fontFamily: 'var(--font-mono)', borderColor: 'rgba(244, 63, 94, 0.45)' }}
+                    placeholder="DELETE ALL DATA"
+                    value={cleanConfirmText}
+                    onChange={e => setCleanConfirmText(e.target.value)}
+                    autoFocus
+                    required
+                  />
+                </div>
+
+                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.78rem', cursor: 'pointer', color: 'var(--on-surface-variant)' }}>
+                  <input
+                    type="checkbox"
+                    checked={cleanFactoryReset}
+                    onChange={e => setCleanFactoryReset(e.target.checked)}
+                  />
+                  Also wipe Superadmin account &amp; System Settings (Full Factory Reset to Setup screen)
+                </label>
+
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', paddingTop: 'var(--space-sm)', borderTop: '1px solid var(--border-subtle)' }}>
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    disabled={cleaningAll}
+                    onClick={() => setCleanModalStep(1)}
+                  >
+                    ← Back
+                  </button>
+                  <button
+                    type="submit"
+                    className="btn"
+                    disabled={cleaningAll || !cleanConfirmAck || cleanConfirmText.trim() !== 'DELETE ALL DATA'}
+                    style={{
+                      background: 'linear-gradient(135deg, #be123c, #e11d48)',
+                      color: '#fff',
+                      opacity: cleaningAll || !cleanConfirmAck || cleanConfirmText.trim() !== 'DELETE ALL DATA' ? 0.45 : 1,
+                    }}
+                  >
+                    {cleaningAll ? 'Cleaning All Data…' : '☢️ Confirm & Clean All Data'}
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
     </>
   );
 }

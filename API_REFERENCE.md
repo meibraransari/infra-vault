@@ -286,6 +286,8 @@ All runtime flags below live in PostgreSQL (`system_setting` table) and **hot-re
 | `PUT` | `/api/v1/system-settings` | Bearer (`ADMIN` / `manage_system_settings`, 30/60s) | Saves `{ settings: { KEY: value } }` to PostgreSQL (validating CIDR/IP rules & encrypting secrets with AES-256-GCM) and hot-reloads RAM |
 | `POST` | `/api/v1/system-settings/:key/reveal` | Bearer (`ADMIN` / `manage_system_settings`, 20/60s) | Decrypts and reveals an encrypted system setting (audit logged `SYSTEM_SETTING_REVEAL`) |
 | `POST` | `/api/v1/system-settings/test-smtp` | Bearer (`ADMIN` / `manage_system_settings`) | Tests live Nodemailer SMTP settings and optionally dispatches a verification email `{ to? }` |
+| `POST` | `/api/v1/system-settings/demo-data` | Bearer (`OWNER` Superadmin only, 5/60s) | Seeds multi-organization demo data (2 orgs, 3 projects, 10 folders, 21 AES-256-GCM credentials, shares, JIT requests, passports, alerts) |
+| `POST` | `/api/v1/system-settings/danger/clean-all-data` | Bearer (`OWNER` Superadmin only, 5/60s) | Requires 2-step confirmation `{ confirmStepOne: true, confirmPhrase: "DELETE ALL DATA", resetToFactory?: boolean }` to permanently wipe all org/vault/audit data |
 
 ### Managed `system_setting` Keys (20 Total)
 

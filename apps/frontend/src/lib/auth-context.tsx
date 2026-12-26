@@ -51,6 +51,13 @@ interface AuthContextValue extends AuthState {
   refreshOrganizations: () => Promise<api.OrganizationSummary[]>;
   clearMustChangePassword: () => void;
   updateLocalProfile: (profile: Partial<User>) => void;
+  applySession: (session: {
+    accessToken: string;
+    refreshToken: string;
+    user: User;
+    organizations: api.OrganizationSummary[];
+    activeProjectId?: string | null;
+  }) => void;
   hasPermission: (permission: string) => boolean;
 }
 
@@ -351,6 +358,27 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }));
   }, []);
 
+  const applySession = useCallback(
+    (session: {
+      accessToken: string;
+      refreshToken: string;
+      user: User;
+      organizations: api.OrganizationSummary[];
+      activeProjectId?: string | null;
+    }) => {
+      setState({
+        user: session.user,
+        organizations: session.organizations,
+        activeProjectId: session.activeProjectId ?? null,
+        accessToken: session.accessToken,
+        refreshToken: session.refreshToken,
+        isLoading: false,
+        isAuthenticated: true,
+      });
+    },
+    [],
+  );
+
   const activeOrganization =
     state.organizations.find(o => o.id === state.user?.tenantId) || state.organizations[0] || null;
   const projects = activeOrganization?.projects || [];
@@ -379,6 +407,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         refreshOrganizations,
         clearMustChangePassword,
         updateLocalProfile,
+        applySession,
         hasPermission,
       }}
     >

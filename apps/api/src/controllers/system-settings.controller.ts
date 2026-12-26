@@ -3,8 +3,10 @@ import prisma from '../lib/prisma';
 import { config } from '../config/env';
 import { getRedisClient, isRedisConnected } from '../config/redis';
 import { encryptionService } from '../services/encryption';
+import { demoSeedService } from '../services/demo-seed.service';
 import { systemSettingsService } from '../services/system-settings.service';
 import { extractRequestClientIp, parseAllowlistEntries } from '../utils/ip-allowlist';
+import { getAuthContext } from '../utils/request';
 
 /** GET /api/v1/system-settings/public */
 export async function getPublicSystemSettings(req: Request, res: Response): Promise<void> {
@@ -162,6 +164,79 @@ export async function revealSystemSetting(req: Request, res: Response): Promise<
   }
   res.setHeader('Cache-Control', 'no-store, max-age=0');
   res.json({ key, value });
+}
+
+async function assertCallerIsSuperadmin(userId: string): Promise<boolean> {
+  const ownerMembership = await prisma.userTenant.findFirst({
+    where: { userId, role: 'OWNER' },
+    select: { id: true },
+  });
+  return Boolean(ownerMembership);
+}
+
+/** POST /api/v1/system-settings/demo-data — Load multi-org demo dataset (Superadmin OWNER only) */
+export async function loadDemoDataEndpoint(req: Request, res: Response): Promise<void> {
+  const authCtx = getAuthContext(req);
+  if (authCtx.actorType !== 'USER' || authCtx.role !== 'owner') {
+    res.status(403).json({ error: 'Forbidden: Only a Superadmin (OWNER) can load demo data.' });
+    return;
+  }
+
+  const isSuperadmin = await assertCallerIsSuperadmin(authCtx.actorId);
+  if (!isSuperadmin) {
+    res.status(403).json({ error: 'Forbidden: Live Superadmin (OWNER) membership required.' });
+    return;
+  }
+
+  try {
+    const summary = await demoSeedService.loadDemoData(authCtx.actorId);
+    res.status(201).json({
+      success: true,
+      message: 'Demo dataset loaded across multiple organizations, projects, environments, folders, and shares.',
+      summary,
+    });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load demo data' });
+  }
+}
+
+/** POST /api/v1/system-settings/danger/clean-all-data — Permanently wipe all data (2-step confirmation, Superadmin OWNER only) */
+export async function cleanAllDataEndpoint(req: Request, res: Response): Promise<void> {
+  const authCtx = getAuthContext(req);
+  if (authCtx.actorType !== 'USER' || authCtx.role !== 'owner') {
+    res.status(403).json({ error: 'Forbidden: Only a Superadmin (OWNER) can clean all data.' });
+    return;
+  }
+
+  const isSuperadmin = await assertCallerIsSuperadmin(authCtx.actorId);
+  if (!isSuperadmin) {
+    res.status(403).json({ error: 'Forbidden: Live Superadmin (OWNER) membership required.' });
+    return;
+  }
+
+  const confirmStepOne = req.body?.confirmStepOne === true;
+  const confirmPhrase = typeof req.body?.confirmPhrase === 'string' ? req.body.confirmPhrase.trim() : '';
+  const resetToFactory = req.body?.resetToFactory === true;
+
+  if (!confirmStepOne || confirmPhrase !== 'DELETE ALL DATA') {
+    res.status(400).json({
+      error: 'Two-step confirmation required: confirmStepOne=true and confirmPhrase="DELETE ALL DATA".',
+    });
+    return;
+  }
+
+  try {
+    const result = await demoSeedService.cleanAllData(authCtx.actorId, resetToFactory);
+    res.json({
+      success: true,
+      message: resetToFactory
+        ? 'Full factory reset completed. All data and accounts were deleted.'
+        : 'All organizations, projects, credentials, shares, and audit data wiped cleanly.',
+      ...result,
+    });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to clean data' });
+  }
 }
 
 /** POST /api/v1/system-settings/test-smtp */

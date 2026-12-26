@@ -62,7 +62,7 @@
 - **🎭 Custom Role Manager (`custom_role` table):** Create, edit, and delete bespoke RBAC roles (e.g. *DevOps Lead*, *SRE On-Call*) across 15 granular permission keys.
 - **⚡ Live PostgreSQL Session & Permission Validation:** Every authenticated request verifies user existence, organization membership, `BuiltinRoleOverride`, and `CustomRole` directly against PostgreSQL so role updates, revocations, or DB resets take effect immediately with zero stale ghost sessions.
 - **🙋 Just-In-Time (JIT) Elevation Requests:** Request time-boxed elevated project roles (`ADMIN`, `EDITOR`, `VIEWER`) with ticket justification and Owner/Admin review.
-- **🔑 Machine Identity Passports & Zero-Disk CLI (`/runtime-cli`, `scripts/iv-run.sh`):** Provision one-time `bv_...` tokens scoped by `<env>:<action>` (e.g. `production:read`) and inject secrets directly into child process RAM without writing `.env` files to disk.
+- **🔑 Machine Identity Passports & Zero-Disk CLI (`/access`, `/runtime-cli`, `scripts/iv-run.sh`):** Provision one-time `bv_...` tokens using a multi-select **Scope Dropdown (`SmoothMultiSelect`)** covering global wildcards (`*:read`, `*:write`, `*:*`), all project/custom environments (`development:read`, `quality:read`, `staging:read`, `production:read`), and quick presets, and inject secrets directly into child process RAM without writing `.env` files to disk.
 - **👤 Admin User Provisioning & Recovery:** Pre-provision users with temporary passwords (`mustChangePassword` enforcement), reset member passwords, and download 8 emergency recovery codes as `.txt` (`infravault-recovery-codes.txt`) during first-run setup.
 
 ### 📜 5. Expandable Audit Trail, System Settings Engine & Telemetry (`/audit`, `/settings`, `/system-info`)
@@ -74,7 +74,7 @@
   - Configure `APP_BASE_URL`, `CORS_ORIGINS`, `ENABLE_CONSOLE_LOG`, `LOG_LEVEL`, `ALLOW_PASSWORD_LOGIN`, `OTP_EXPIRY_MINUTES`, `CLIPBOARD_CLEAR_SECONDS`, `AUDIT_RETENTION_DAYS`, `MAX_EXTERNAL_SHARE_HOURS`
 - **🖥️ Live System Info & Telemetry (`/system-info`):** Displays overall cluster status, API version/uptime/memory, PostgreSQL 18 version/ping & live table counts, Redis 8 latency, and encryption/auth subsystem health.
 - **🔗 Consistent Navigation, Smooth Controls & Professional UI Components:**
-  - **🎛️ Smooth Animated Dropdowns (`SmoothSelect`):** Portal-mounted, dark-glass select menus across every page and modal with animated chevron rotation, automatic search filtering, and grouped options (`Built-In Roles` / `Custom Roles`).
+  - **🎛️ Smooth Animated Dropdowns (`SmoothSelect` & `SmoothMultiSelect`):** Portal-mounted, dark-glass single and multi-select menus across every page and modal with animated chevron rotation, automatic search filtering, quick-select presets, removable scope pills, and grouped options (`Built-In Roles`, `Custom Roles`, `Global Wildcards`, and per-environment scopes).
   - **📅 Professional Date & Date-Time Calendar (`CalendarPicker`):** Custom dark-theme calendar and 24-hour time selector with quick expiry presets (`+1h`, `+24h`, `+7d`, `+30d`) for micro-shares and date-range filtering in Audit Logs.
   - **✖️ Unified Close & Action Buttons (`CloseButton`):** Consistent vector close buttons across every modal and tactile hover/focus/disabled button states across the console.
   - Collapsible/expandable left rail, top-right **GitHub repository link** across both pre-login (`/`, `/login`, `/docs`, `/share/[token]`) and authenticated views, and first-run lock on public registration.

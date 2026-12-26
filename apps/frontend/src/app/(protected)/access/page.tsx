@@ -2,6 +2,7 @@
 
 import AppPageHeader from '@/components/AppPageHeader';
 import CloseButton from '@/components/CloseButton';
+import SmoothMultiSelect, { type SmoothMultiSelectOption } from '@/components/SmoothMultiSelect';
 import SmoothSelect from '@/components/SmoothSelect';
 import {
   IconBuilding,
@@ -19,7 +20,7 @@ import {
 import { useAuth } from '@/lib/auth-context';
 import { useToast } from '@/lib/toast-context';
 import * as api from '@/lib/api';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 
 export default function AccessManagementPage() {
   const { accessToken, activeOrganization, activeProject, projects, user, hasPermission, refreshOrganizations } = useAuth();
@@ -70,8 +71,9 @@ export default function AccessManagementPage() {
 
   // Machine Identities
   const [passports, setPassports] = useState<api.MachineIdentity[]>([]);
+  const [vaultEnvs, setVaultEnvs] = useState<api.VaultEnvironmentItem[]>([]);
   const [passportName, setPassportName] = useState('');
-  const [passportScopes, setPassportScopes] = useState('dev:read,prod:read');
+  const [passportScopes, setPassportScopes] = useState<string[]>(['development:read', 'production:read']);
   const [createdPassport, setCreatedPassport] = useState<{
     token: string;
     name: string;
@@ -104,10 +106,66 @@ export default function AccessManagementPage() {
         .listProjectMembers(accessToken, activeOrganization.id, activeProject.id)
         .then(r => setProjMembers(r.data || []))
         .catch(() => setProjMembers([]));
+      api
+        .listVaultEnvironments(accessToken, activeProject.id)
+        .then(r => setVaultEnvs(r.data || []))
+        .catch(() => setVaultEnvs([]));
     } else {
       setProjMembers([]);
+      setVaultEnvs([]);
     }
   }
+
+  const passportScopeOptions = useMemo<SmoothMultiSelectOption[]>(() => {
+    const opts: SmoothMultiSelectOption[] = [
+      { value: '*:read', label: '*:read', description: 'Read secrets across all environments', group: 'Global Wildcards' },
+      { value: '*:write', label: '*:write', description: 'Write & rotate secrets across all environments', group: 'Global Wildcards' },
+      { value: '*:*', label: '*:*', description: 'Full read & write access across all environments', group: 'Global Wildcards' },
+    ];
+
+    const envMetaMap = new Map<string, { name: string; icon?: string }>();
+    for (const ve of vaultEnvs) {
+      envMetaMap.set(ve.slug, { name: ve.name, icon: ve.icon });
+    }
+    const orderedSlugs: string[] = [];
+    const pushSlug = (slug: string) => {
+      if (slug && !orderedSlugs.includes(slug)) orderedSlugs.push(slug);
+    };
+    vaultEnvs.forEach(v => pushSlug(v.slug));
+    projects.forEach(p => (p.environmentDefaults || []).forEach(pushSlug));
+    ['development', 'quality', 'staging', 'production'].forEach(pushSlug);
+
+    for (const slug of orderedSlugs) {
+      const meta = envMetaMap.get(slug);
+      const displayName = meta ? `${meta.icon ? `${meta.icon} ` : ''}${meta.name}` : slug;
+      const groupTitle = `${displayName} (${slug})`;
+      opts.push(
+        { value: `${slug}:read`, label: `${slug}:read`, description: `Read secrets in ${displayName}`, group: groupTitle },
+        { value: `${slug}:write`, label: `${slug}:write`, description: `Write & rotate secrets in ${displayName}`, group: groupTitle },
+        { value: `${slug}:*`, label: `${slug}:*`, description: `Full read & write in ${displayName}`, group: groupTitle },
+      );
+    }
+
+    // Keep any already-selected custom scopes visible in the dropdown
+    const existing = new Set(opts.map(o => o.value));
+    for (const s of passportScopes) {
+      if (!existing.has(s)) {
+        opts.push({ value: s, label: s, description: 'Custom environment scope', group: 'Custom Scopes' });
+      }
+    }
+
+    return opts;
+  }, [vaultEnvs, projects, passportScopes]);
+
+  const passportScopeQuickActions = useMemo(() => {
+    const knownReadScopes = passportScopeOptions
+      .filter(o => o.group !== 'Global Wildcards' && o.value.endsWith(':read'))
+      .map(o => o.value);
+    return [
+      { label: '*:read (All Envs)', values: ['*:read'] },
+      ...(knownReadScopes.length > 0 ? [{ label: 'All Env :read', values: knownReadScopes }] : []),
+    ];
+  }, [passportScopeOptions]);
 
   useEffect(() => {
     if (activeProject?.id && !jitProjectId) setJitProjectId(activeProject.id);
@@ -359,9 +417,12 @@ export default function AccessManagementPage() {
   async function handleCreatePassport(e: React.FormEvent) {
     e.preventDefault();
     if (!accessToken || !activeOrganization?.id || !passportName.trim()) return;
+    if (passportScopes.length === 0) {
+      addToast('Please select at least one passport scope from the dropdown', 'error');
+      return;
+    }
     try {
-      const scopes = passportScopes.split(',').map(s => s.trim()).filter(Boolean);
-      const res = await api.createPassport(accessToken, activeOrganization.id, passportName.trim(), scopes);
+      const res = await api.createPassport(accessToken, activeOrganization.id, passportName.trim(), passportScopes);
       setCreatedPassport(res.passport);
       setPassportName('');
       addToast('Machine Identity created');
@@ -904,9 +965,27 @@ export default function AccessManagementPage() {
                 <label className="form-label">Service Name *</label>
                 <input className="form-input" placeholder="k8s-prod-worker" value={passportName} onChange={e => setPassportName(e.target.value)} required />
               </div>
-              <div style={{ flex: '1 1 220px' }}>
-                <label className="form-label">Scopes (comma-separated)</label>
-                <input className="form-input" value={passportScopes} onChange={e => setPassportScopes(e.target.value)} />
+              <div style={{ flex: '1.5 1 280px' }}>
+                <label className="form-label">Scopes *</label>
+                <SmoothMultiSelect
+                  ariaLabel="Passport Scopes"
+                  values={passportScopes}
+                  onChange={setPassportScopes}
+                  options={passportScopeOptions}
+                  placeholder="Select environment scopes…"
+                  searchPlaceholder="Search or type custom env:action (e.g. uat:read)…"
+                  quickActions={passportScopeQuickActions}
+                  customOptionValidator={query => {
+                    const cleaned = query.trim();
+                    if (!/^(\*|[\w-]+):(read|write|\*)$/.test(cleaned)) return null;
+                    return {
+                      value: cleaned,
+                      label: cleaned,
+                      description: 'Custom environment:action scope',
+                      group: 'Custom Scopes',
+                    };
+                  }}
+                />
               </div>
               <button type="submit" className="btn btn-primary">Generate Passport</button>
             </form>
@@ -926,7 +1005,15 @@ export default function AccessManagementPage() {
                 {passports.map(p => (
                   <tr key={p.id}>
                     <td style={{ fontWeight: 600 }}>{p.name}</td>
-                    <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.76rem' }}>{p.scopes.join(', ')}</td>
+                    <td>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.32rem' }}>
+                        {p.scopes.map(scope => (
+                          <span key={scope} className="badge badge-primary" style={{ fontFamily: 'var(--font-mono)', fontSize: '0.72rem' }}>
+                            {scope}
+                          </span>
+                        ))}
+                      </div>
+                    </td>
                     <td>
                       <span className={`status-led ${p.isActive ? 'active' : 'revoked'}`}>
                         {p.isActive ? 'Active' : 'Revoked'}

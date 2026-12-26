@@ -1676,6 +1676,88 @@ export default function VaultExplorerPage() {
         }
       />
 
+      {viewMode === 'list' && (
+        <div
+          className="card"
+          style={{
+            marginBottom: 'var(--space-md)',
+            padding: '0.68rem 1rem',
+            borderColor: 'rgba(45, 212, 191, 0.28)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: '0.6rem',
+            fontSize: '0.78rem',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.38rem', fontWeight: 600, color: '#5eead4' }}>
+              <span
+                style={{
+                  width: 22,
+                  height: 22,
+                  borderRadius: '50%',
+                  background: 'linear-gradient(135deg, #0d9488, #2dd4bf)',
+                  color: '#042f2e',
+                  fontWeight: 800,
+                  fontSize: '0.72rem',
+                  display: 'inline-grid',
+                  placeItems: 'center',
+                  boxShadow: '0 0 10px rgba(45, 212, 191, 0.3)',
+                }}
+              >
+                1
+              </span>
+              Select Environment
+            </span>
+            <span style={{ color: 'var(--outline)' }}>→</span>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.38rem', fontWeight: 600, color: '#7dd3fc' }}>
+              <span
+                style={{
+                  width: 22,
+                  height: 22,
+                  borderRadius: '50%',
+                  background: 'linear-gradient(135deg, #2563eb, #38bdf8)',
+                  color: '#082f49',
+                  fontWeight: 800,
+                  fontSize: '0.72rem',
+                  display: 'inline-grid',
+                  placeItems: 'center',
+                  boxShadow: '0 0 10px rgba(56, 189, 248, 0.3)',
+                }}
+              >
+                2
+              </span>
+              Select or Create Folder
+            </span>
+            <span style={{ color: 'var(--outline)' }}>→</span>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.38rem', fontWeight: 600, color: '#c4b5fd' }}>
+              <span
+                style={{
+                  width: 22,
+                  height: 22,
+                  borderRadius: '50%',
+                  background: 'linear-gradient(135deg, #7c3aed, #c084fc)',
+                  color: '#2e1065',
+                  fontWeight: 800,
+                  fontSize: '0.72rem',
+                  display: 'inline-grid',
+                  placeItems: 'center',
+                  boxShadow: '0 0 10px rgba(168, 85, 247, 0.3)',
+                }}
+              >
+                3
+              </span>
+              Add or Manage Credentials
+            </span>
+          </div>
+          <span style={{ fontSize: '0.72rem', color: 'var(--outline)' }}>
+            Follow steps 1 → 2 → 3 to store or view encrypted secrets
+          </span>
+        </div>
+      )}
+
       {viewMode === 'diff' ? (
         <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
           <div style={{ padding: 'var(--space-md) var(--space-lg)', borderBottom: '1px solid var(--border-subtle)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -1977,6 +2059,30 @@ export default function VaultExplorerPage() {
 
             {!treeCollapsed && (
               <>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', marginBottom: '-0.25rem' }}>
+                  <span
+                    aria-hidden
+                    style={{
+                      width: 22,
+                      height: 22,
+                      borderRadius: '50%',
+                      background: 'linear-gradient(135deg, #0d9488, #2dd4bf)',
+                      color: '#042f2e',
+                      fontWeight: 800,
+                      fontSize: '0.72rem',
+                      display: 'inline-grid',
+                      placeItems: 'center',
+                      boxShadow: '0 0 10px rgba(45, 212, 191, 0.3)',
+                      flexShrink: 0,
+                    }}
+                  >
+                    1
+                  </span>
+                  <span style={{ fontSize: '0.72rem', fontFamily: 'var(--font-mono)', color: '#5eead4', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.06em' }}>
+                    Select Environment
+                  </span>
+                </div>
+
                 {/* Environments Strip (Horizontal Grid) */}
                 <div
                   style={{
@@ -2073,7 +2179,25 @@ export default function VaultExplorerPage() {
                 >
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', flexWrap: 'wrap' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
-                      <span style={{ fontSize: '0.68rem', fontFamily: 'var(--font-mono)', color: 'var(--outline)', textTransform: 'uppercase', letterSpacing: '0.06em' }}>
+                      <span
+                        aria-hidden
+                        style={{
+                          width: 22,
+                          height: 22,
+                          borderRadius: '50%',
+                          background: 'linear-gradient(135deg, #2563eb, #38bdf8)',
+                          color: '#082f49',
+                          fontWeight: 800,
+                          fontSize: '0.72rem',
+                          display: 'inline-grid',
+                          placeItems: 'center',
+                          boxShadow: '0 0 10px rgba(56, 189, 248, 0.3)',
+                          flexShrink: 0,
+                        }}
+                      >
+                        2
+                      </span>
+                      <span style={{ fontSize: '0.72rem', fontFamily: 'var(--font-mono)', color: '#7dd3fc', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.06em' }}>
                         Folders in {envDetails.find(e => e.slug === activeEnv)?.name || activeEnv}:
                       </span>
                       <button
@@ -2153,6 +2277,24 @@ export default function VaultExplorerPage() {
             <div className="card" style={{ padding: 0, overflow: 'hidden', minHeight: 370, display: 'flex', flexDirection: 'column' }}>
               <div style={{ padding: '0.85rem 1.15rem', borderBottom: '1px solid var(--border-subtle)', background: 'rgba(13, 18, 27, 0.45)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.65rem' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', flexWrap: 'wrap' }}>
+                  <span
+                    aria-hidden
+                    style={{
+                      width: 22,
+                      height: 22,
+                      borderRadius: '50%',
+                      background: 'linear-gradient(135deg, #7c3aed, #c084fc)',
+                      color: '#2e1065',
+                      fontWeight: 800,
+                      fontSize: '0.72rem',
+                      display: 'inline-grid',
+                      placeItems: 'center',
+                      boxShadow: '0 0 10px rgba(168, 85, 247, 0.3)',
+                      flexShrink: 0,
+                    }}
+                  >
+                    3
+                  </span>
                   <span style={{ width: 8, height: 8, borderRadius: '50%', background: envDetails.find(e => e.slug === activeEnv)?.color || '#2dd4bf', display: 'inline-block' }} />
                   <div style={{ fontSize: '0.92rem', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap' }}>
                     <button

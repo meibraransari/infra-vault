@@ -33,7 +33,7 @@
 - **📂 Linux/Windows-Style Nested Folders (`/vault`):** Create arbitrary folder depths (`server-9`, `server-9/db`, `server-9/db/replica`), inspect server metadata (`serverHost`, `serviceType`, `ownerTeam`, `notes`), rename/move paths across secrets & shares, and collapse/expand tree branches cleanly.
 
 ### 🔐 2. 35 Typed Infrastructure Credentials & Vault Explorer (`/vault`)
-- **Top-to-Bottom Enterprise Layout:** Full-width **Infrastructure Tree** card on top (with collapsible toggle and horizontal environment grid) paired with an uncrowded full-width **Credentials** workspace below so badges (`ENV VAR`) and actions (`Reveal`, `Edit`, `History`, `Share`, `Delete`) remain crisp and accessible.
+- **Top-to-Bottom Enterprise Layout & Guided 1-2-3 Steps:** Numbered color-coded step badges (**① Select Environment** → **② Select or Create Folder** → **③ Add or Manage Credentials**) guide new operators alongside a full-width **Infrastructure Tree** card on top (with collapsible toggle and horizontal environment grid) and an uncrowded full-width **Credentials** workspace below so badges (`ENV VAR`) and actions (`Reveal`, `Edit`, `History`, `Share`, `Delete`) remain crisp and accessible.
 - **🗂️ 35 Supported Credential Templates (with thick visible category picker & scrollbar):**
   - **☁️ Cloud:** AWS IAM, Google Cloud (GCP), Microsoft Azure, Cloudflare DNS/Workers, DigitalOcean, HashiCorp Vault / KMS
   - **🗄️ Database & Storage:** PostgreSQL, MySQL / MariaDB, MongoDB, Redis, SQL Server, Oracle DB, Elasticsearch / OpenSearch, Apache Kafka, RabbitMQ, MinIO / S3

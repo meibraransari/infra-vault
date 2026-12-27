@@ -31,6 +31,34 @@ const COMMON_TIMEZONES = [
   'Australia/Sydney',
 ];
 
+function summarizeUserAgent(ua: string): string {
+  const s = (ua || '').toLowerCase();
+  if (!s || s === 'unknown client') return 'Unknown Client';
+  if (s.includes('curl/')) return 'curl CLI';
+  if (s.includes('node') || s.includes('undici')) return 'Node.js / API Client';
+  const browser = s.includes('edg/')
+    ? 'Edge'
+    : s.includes('chrome/') || s.includes('crios/')
+      ? 'Chrome'
+      : s.includes('firefox/')
+        ? 'Firefox'
+        : s.includes('safari/') && !s.includes('chrome')
+          ? 'Safari'
+          : 'Browser';
+  const os = s.includes('windows')
+    ? 'Windows'
+    : s.includes('mac os') || s.includes('macintosh')
+      ? 'macOS'
+      : s.includes('android')
+        ? 'Android'
+        : s.includes('iphone') || s.includes('ipad')
+          ? 'iOS'
+          : s.includes('linux')
+            ? 'Linux'
+            : 'Device';
+  return `${browser} · ${os}`;
+}
+
 export default function ProfilePage() {
   const {
     accessToken,
@@ -315,9 +343,10 @@ export default function ProfilePage() {
           <p style={{ margin: 0, fontSize: '0.85rem', color: 'var(--outline)' }}>Loading your operator profile…</p>
         </div>
       ) : (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: 'var(--space-lg)', alignItems: 'start' }}>
-          {/* Left: Avatar & Identity Summary */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-lg)' }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-lg)' }}>
+          {/* Row 1: Side-by-Side Avatar/Summary + Operator Profile Details */}
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))', gap: 'var(--space-lg)', alignItems: 'stretch' }}>
+            {/* Left: Avatar & Identity Summary */}
             <div className="card">
               <div style={{ display: 'flex', alignItems: 'center', gap: '1rem', marginBottom: 'var(--space-md)' }}>
                 <UserAvatar
@@ -455,6 +484,108 @@ export default function ProfilePage() {
               </div>
             </div>
 
+            {/* Right: Profile Details Form */}
+            <div className="card">
+              <div className="section-header">
+                <div className="section-header-title">
+                  <span className="section-icon">
+                    <IconClock size={16} />
+                  </span>
+                  <h3 style={{ margin: 0, fontSize: '1rem' }}>Operator Profile Details</h3>
+                </div>
+                {profileMeta?.updatedAt && (
+                  <span style={{ fontSize: '0.72rem', color: 'var(--outline)', fontFamily: 'var(--font-mono)' }}>
+                    Updated {new Date(profileMeta.updatedAt).toLocaleDateString()}
+                  </span>
+                )}
+              </div>
+
+              <form onSubmit={handleSaveProfile} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-md)' }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 'var(--space-sm)' }}>
+                  <div>
+                    <label className="form-label">Display Name</label>
+                    <input
+                      className="form-input"
+                      placeholder="e.g. Ibrar Ansari"
+                      value={displayName}
+                      onChange={e => setDisplayName(e.target.value)}
+                    />
+                  </div>
+                  <div>
+                    <label className="form-label">Job Title / Role</label>
+                    <input
+                      className="form-input"
+                      placeholder="e.g. Principal DevOps Engineer"
+                      value={jobTitle}
+                      onChange={e => setJobTitle(e.target.value)}
+                    />
+                  </div>
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 'var(--space-sm)' }}>
+                  <div>
+                    <label className="form-label">Department / Team</label>
+                    <input
+                      className="form-input"
+                      placeholder="e.g. Platform Security"
+                      value={department}
+                      onChange={e => setDepartment(e.target.value)}
+                    />
+                  </div>
+                  <div>
+                    <label className="form-label">Phone / On-Call Contact</label>
+                    <input
+                      className="form-input"
+                      placeholder="e.g. +1 555 0100"
+                      value={phone}
+                      onChange={e => setPhone(e.target.value)}
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                    <label className="form-label" style={{ margin: 0 }}>Preferred Timezone</label>
+                    <button
+                      type="button"
+                      className="calendar-preset-btn"
+                      onClick={() => setTimezone(detectedTz)}
+                    >
+                      Use Browser TZ ({detectedTz})
+                    </button>
+                  </div>
+                  <SmoothSelect
+                    value={timezone || 'UTC'}
+                    onChange={setTimezone}
+                    searchable
+                    options={timezoneOptions}
+                  />
+                </div>
+
+                <div>
+                  <label className="form-label">Bio / Operational Notes</label>
+                  <textarea
+                    className="form-input"
+                    rows={4}
+                    style={{ resize: 'vertical' }}
+                    placeholder="On-call schedule, escalation notes, SSH fingerprint or infrastructure ownership summary…"
+                    value={bio}
+                    onChange={e => setBio(e.target.value)}
+                  />
+                </div>
+
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.6rem', paddingTop: 'var(--space-sm)', borderTop: '1px solid var(--border-subtle)' }}>
+                  <button type="submit" className="btn btn-primary" disabled={saving} style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>
+                    <IconCheck size={15} />
+                    <span>{saving ? 'Saving Profile…' : 'Save Profile & Avatar'}</span>
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+
+          {/* Row 2: Side-by-Side Password/Recovery + Authenticator 2FA */}
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))', gap: 'var(--space-lg)', alignItems: 'stretch' }}>
             {/* Password & Emergency Recovery */}
             <div className="card">
               <div className="section-header">
@@ -482,104 +613,21 @@ export default function ProfilePage() {
                     <IconRefresh size={14} />
                     <span>Regenerate Recovery Codes</span>
                   </button>
-                  <button
-                    type="button"
-                    className="btn btn-ghost"
-                    disabled={revokingSessions}
-                    title="Immediately signs out all OTHER PCs and browsers for your account only, keeping this device signed in"
-                    onClick={() => void handleRevokeAllSessions()}
-                  >
-                    {revokingSessions ? 'Revoking…' : '🚫 Sign Out All Other Sessions (My Account)'}
-                  </button>
                 </div>
               </form>
+            </div>
 
-              {/* My Latest 5 Signed-In Sessions (Current User Dedicated) */}
-              <div style={{ marginTop: 'var(--space-lg)', paddingTop: 'var(--space-md)', borderTop: '1px solid var(--border-subtle)' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 8 }}>
-                  <div>
-                    <div style={{ fontWeight: 700, fontSize: '0.88rem' }}>
-                      💻 My Recent Signed-In History (Max 5 Latest)
-                    </div>
-                    <div style={{ fontSize: '0.73rem', color: 'var(--outline)' }}>
-                      Dedicated to <code>{user?.email}</code> only. Use <strong>Sign Out All Other Sessions</strong> above to sign out from every other PC/browser.
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    className="btn btn-ghost"
-                    style={{ padding: '0.25rem 0.6rem', fontSize: '0.72rem' }}
-                    disabled={loadingMySessions || !accessToken}
-                    onClick={() => accessToken && loadMySessions(accessToken)}
-                  >
-                    {loadingMySessions ? '…' : 'Refresh'}
-                  </button>
-                </div>
-                {mySessions.length === 0 ? (
-                  <div style={{ fontSize: '0.76rem', color: 'var(--outline)', padding: '0.4rem 0' }}>
-                    {loadingMySessions ? 'Loading your recent logins…' : 'No recorded login sessions found yet.'}
-                  </div>
-                ) : (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
-                    {mySessions.map(s => (
-                      <div
-                        key={s.id}
-                        className="surface-item"
-                        style={{
-                          padding: '0.55rem 0.72rem',
-                          borderColor: s.isCurrent ? 'rgba(45, 212, 191, 0.45)' : undefined,
-                          display: 'flex',
-                          justifyContent: 'space-between',
-                          alignItems: 'center',
-                          gap: '0.5rem',
-                          flexWrap: 'wrap',
-                        }}
-                      >
-                        <div style={{ minWidth: 0 }}>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
-                            <span className="badge badge-primary" style={{ fontFamily: 'var(--font-mono)', fontSize: '0.68rem' }}>
-                              🌐 {s.ipAddress}
-                            </span>
-                            <span className="badge" style={{ fontSize: '0.66rem', fontFamily: 'var(--font-mono)' }}>
-                              {s.authMethod}
-                            </span>
-                            {s.isCurrent ? (
-                              <span className="badge badge-success" style={{ fontSize: '0.65rem' }}>✓ This PC</span>
-                            ) : (
-                              <span
-                                className={`badge ${s.status === 'ACTIVE' ? 'badge-success' : s.status === 'REVOKED' ? 'badge-error' : 'badge-warning'}`}
-                                style={{ fontSize: '0.65rem' }}
-                              >
-                                {s.status}
-                              </span>
-                            )}
-                          </div>
-                          <div style={{ fontSize: '0.71rem', color: 'var(--on-surface-variant)', marginTop: 3, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 360 }} title={s.userAgent}>
-                            {s.userAgent}
-                          </div>
-                          {s.revokeReason && (
-                            <div style={{ fontSize: '0.68rem', color: 'var(--error)', marginTop: 2 }}>
-                              {s.revokeReason}
-                            </div>
-                          )}
-                        </div>
-                        <div style={{ textAlign: 'right', fontSize: '0.68rem', fontFamily: 'var(--font-mono)', color: 'var(--outline)' }}>
-                          <div>In: {new Date(s.createdAt).toLocaleString()}</div>
-                          <div>Active: {new Date(s.lastActiveAt).toLocaleString()}</div>
-                        </div>
+            {/* Offline RFC 6238 Authenticator 2FA (TOTP) */}
+            <div className="card" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
+              <div>
+                <div className="section-header" style={{ marginBottom: '0.75rem' }}>
+                  <div className="section-header-title">
+                    <span className="section-icon">📱</span>
+                    <div>
+                      <h3 style={{ margin: 0, fontSize: '1rem' }}>Authenticator App 2FA (Offline TOTP)</h3>
+                      <div style={{ fontSize: '0.75rem', color: 'var(--outline)', marginTop: 2 }}>
+                        Works 100% air-gapped with Google Authenticator, Authy, 1Password, or Bitwarden.
                       </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {/* Offline RFC 6238 Authenticator 2FA (TOTP) */}
-              <div style={{ marginTop: 'var(--space-lg)', paddingTop: 'var(--space-md)', borderTop: '1px solid var(--border-subtle)' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-                  <div>
-                    <div style={{ fontWeight: 700, fontSize: '0.9rem' }}>📱 Authenticator App 2FA (Offline TOTP)</div>
-                    <div style={{ fontSize: '0.75rem', color: 'var(--outline)' }}>
-                      Works 100% air-gapped with Google Authenticator, Authy, 1Password, or Bitwarden.
                     </div>
                   </div>
                   <span className={`badge ${profileMeta?.totpEnabled ? 'badge-success' : 'badge-warning'}`}>
@@ -589,18 +637,20 @@ export default function ProfilePage() {
 
                 {profileMeta?.totpEnabled ? (
                   totpEnforcedByPolicy ? (
-                    <div style={{ marginTop: 8, padding: '0.55rem 0.75rem', borderRadius: 'var(--radius-sm)', background: 'rgba(45, 212, 191, 0.08)', border: '1px solid rgba(45, 212, 191, 0.3)', fontSize: '0.76rem', color: 'var(--primary)' }}>
+                    <div style={{ marginTop: 8, padding: '0.75rem 0.9rem', borderRadius: 'var(--radius-sm)', background: 'rgba(45, 212, 191, 0.08)', border: '1px solid rgba(45, 212, 191, 0.3)', fontSize: '0.8rem', color: 'var(--primary)' }}>
                       🔒 Authenticator App 2FA is <strong>enforced globally by System Settings</strong> and cannot be disabled.
                     </div>
                   ) : (
-                    <form onSubmit={handleDisableTotp} style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', marginTop: 8 }}>
-                      <label className="form-label">Current Password (to disable Authenticator 2FA)</label>
-                      <PasswordInput
-                        placeholder="Enter account password to confirm"
-                        value={totpDisablePass}
-                        onChange={e => setTotpDisablePass(e.target.value)}
-                        required
-                      />
+                    <form onSubmit={handleDisableTotp} style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem', marginTop: 8 }}>
+                      <div>
+                        <label className="form-label">Current Password (to disable Authenticator 2FA)</label>
+                        <PasswordInput
+                          placeholder="Enter account password to confirm"
+                          value={totpDisablePass}
+                          onChange={e => setTotpDisablePass(e.target.value)}
+                          required
+                        />
+                      </div>
                       <div>
                         <button type="submit" className="vault-scope-btn danger" disabled={totpBusy}>
                           {totpBusy ? 'Disabling…' : 'Disable Authenticator 2FA'}
@@ -639,117 +689,160 @@ export default function ProfilePage() {
                     </div>
                   </form>
                 ) : (
-                  <button
-                    type="button"
-                    className="btn btn-ghost"
-                    style={{ marginTop: 6 }}
-                    disabled={totpBusy}
-                    onClick={() => void handleInitiateTotp()}
-                  >
-                    {totpBusy ? 'Generating QR…' : '🔐 Enable Authenticator 2FA'}
-                  </button>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+                    <p style={{ margin: 0, fontSize: '0.8rem', color: 'var(--on-surface-variant)', lineHeight: 1.5 }}>
+                      Add an extra verification step at login using standard 6-digit TOTP codes generated locally on your phone or password manager.
+                    </p>
+                    <div>
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        disabled={totpBusy}
+                        onClick={() => void handleInitiateTotp()}
+                      >
+                        {totpBusy ? 'Generating QR…' : '🔐 Enable Authenticator 2FA'}
+                      </button>
+                    </div>
+                  </div>
                 )}
               </div>
             </div>
           </div>
 
-          {/* Right: Profile Details Form */}
-          <div className="card">
-            <div className="section-header">
-              <div className="section-header-title">
-                <span className="section-icon">
-                  <IconClock size={16} />
-                </span>
-                <h3 style={{ margin: 0, fontSize: '1rem' }}>Operator Profile Details</h3>
-              </div>
-              {profileMeta?.updatedAt && (
-                <span style={{ fontSize: '0.72rem', color: 'var(--outline)', fontFamily: 'var(--font-mono)' }}>
-                  Updated {new Date(profileMeta.updatedAt).toLocaleDateString()}
-                </span>
-              )}
-            </div>
-
-            <form onSubmit={handleSaveProfile} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-md)' }}>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 'var(--space-sm)' }}>
-                <div>
-                  <label className="form-label">Display Name</label>
-                  <input
-                    className="form-input"
-                    placeholder="e.g. Ibrar Ansari"
-                    value={displayName}
-                    onChange={e => setDisplayName(e.target.value)}
-                  />
-                </div>
-                <div>
-                  <label className="form-label">Job Title / Role</label>
-                  <input
-                    className="form-input"
-                    placeholder="e.g. Principal DevOps Engineer"
-                    value={jobTitle}
-                    onChange={e => setJobTitle(e.target.value)}
-                  />
-                </div>
-              </div>
-
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 'var(--space-sm)' }}>
-                <div>
-                  <label className="form-label">Department / Team</label>
-                  <input
-                    className="form-input"
-                    placeholder="e.g. Platform Security"
-                    value={department}
-                    onChange={e => setDepartment(e.target.value)}
-                  />
-                </div>
-                <div>
-                  <label className="form-label">Phone / On-Call Contact</label>
-                  <input
-                    className="form-input"
-                    placeholder="e.g. +1 555 0100"
-                    value={phone}
-                    onChange={e => setPhone(e.target.value)}
-                  />
-                </div>
-              </div>
-
+          {/* Row 3: Full-Width Dedicated Personal Session History & Sign Out All Other Sessions Card */}
+          <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
+            <div
+              style={{
+                padding: 'var(--space-lg)',
+                borderBottom: '1px solid var(--border-subtle)',
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: 'var(--space-md)',
+                flexWrap: 'wrap',
+              }}
+            >
               <div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-                  <label className="form-label" style={{ margin: 0 }}>Preferred Timezone</label>
-                  <button
-                    type="button"
-                    className="calendar-preset-btn"
-                    onClick={() => setTimezone(detectedTz)}
-                  >
-                    Use Browser TZ ({detectedTz})
-                  </button>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', flexWrap: 'wrap' }}>
+                  <h3 style={{ margin: 0, fontSize: '1.04rem' }}>
+                    💻 My Recent Signed-In History (Max 5 Latest)
+                  </h3>
+                  <span className="badge badge-primary" style={{ fontSize: '0.68rem', fontFamily: 'var(--font-mono)' }}>
+                    {user?.email}
+                  </span>
                 </div>
-                <SmoothSelect
-                  value={timezone || 'UTC'}
-                  onChange={setTimezone}
-                  searchable
-                  options={timezoneOptions}
-                />
+                <p style={{ margin: '0.25rem 0 0', fontSize: '0.8rem', color: 'var(--outline)' }}>
+                  Dedicated exclusively to your own account. Inspect your 5 most recent logins across PCs/browsers and sign out all other devices while keeping this browser active.
+                </p>
               </div>
-
-              <div>
-                <label className="form-label">Bio / Operational Notes</label>
-                <textarea
-                  className="form-input"
-                  rows={4}
-                  style={{ resize: 'vertical' }}
-                  placeholder="On-call schedule, escalation notes, SSH fingerprint or infrastructure ownership summary…"
-                  value={bio}
-                  onChange={e => setBio(e.target.value)}
-                />
-              </div>
-
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.6rem', paddingTop: 'var(--space-sm)', borderTop: '1px solid var(--border-subtle)' }}>
-                <button type="submit" className="btn btn-primary" disabled={saving} style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>
-                  <IconCheck size={15} />
-                  <span>{saving ? 'Saving Profile…' : 'Save Profile & Avatar'}</span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  disabled={loadingMySessions || !accessToken}
+                  onClick={() => accessToken && loadMySessions(accessToken)}
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}
+                >
+                  <IconRefresh size={14} />
+                  <span>{loadingMySessions ? 'Refreshing…' : 'Refresh'}</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={revokingSessions}
+                  title="Immediately signs out all OTHER PCs and browsers for your account only, keeping this device signed in"
+                  onClick={() => void handleRevokeAllSessions()}
+                  style={{
+                    background: 'rgba(244, 63, 94, 0.14)',
+                    color: '#fda4af',
+                    border: '1px solid rgba(244, 63, 94, 0.4)',
+                  }}
+                >
+                  {revokingSessions ? 'Signing Out Other Devices…' : '🚫 Sign Out All Other Sessions (My Account)'}
                 </button>
               </div>
-            </form>
+            </div>
+
+            {mySessions.length === 0 ? (
+              <div style={{ padding: 'var(--space-xl)', textAlign: 'center', fontSize: '0.84rem', color: 'var(--outline)' }}>
+                {loadingMySessions ? 'Loading your recent signed-in history…' : 'No recorded login sessions found yet.'}
+              </div>
+            ) : (
+              <div style={{ overflowX: 'auto' }}>
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Source IP</th>
+                      <th>Device / Browser</th>
+                      <th>Auth Method</th>
+                      <th>Workspace</th>
+                      <th>Signed In</th>
+                      <th>Last Active</th>
+                      <th style={{ textAlign: 'right' }}>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {mySessions.map(s => (
+                      <tr key={s.id} style={s.isCurrent ? { background: 'rgba(45, 212, 191, 0.05)' } : undefined}>
+                        <td style={{ whiteSpace: 'nowrap' }}>
+                          <span className="badge badge-primary" style={{ fontFamily: 'var(--font-mono)', fontSize: '0.73rem' }}>
+                            🌐 {s.ipAddress}
+                          </span>
+                        </td>
+                        <td>
+                          <div style={{ fontWeight: 600, fontSize: '0.82rem' }}>{summarizeUserAgent(s.userAgent)}</div>
+                          <div
+                            style={{
+                              fontFamily: 'var(--font-mono)',
+                              fontSize: '0.7rem',
+                              color: 'var(--outline)',
+                              maxWidth: 340,
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                            }}
+                            title={s.userAgent}
+                          >
+                            {s.userAgent}
+                          </div>
+                        </td>
+                        <td>
+                          <span className="badge" style={{ fontFamily: 'var(--font-mono)', fontSize: '0.7rem' }}>
+                            {s.authMethod}
+                          </span>
+                        </td>
+                        <td style={{ fontSize: '0.78rem', color: 'var(--on-surface-variant)', whiteSpace: 'nowrap' }}>
+                          {s.activeTenantName ? `🏢 ${s.activeTenantName}` : '—'}
+                        </td>
+                        <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.74rem', color: 'var(--on-surface-variant)', whiteSpace: 'nowrap' }}>
+                          {new Date(s.createdAt).toLocaleString()}
+                        </td>
+                        <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.74rem', color: 'var(--outline)', whiteSpace: 'nowrap' }}>
+                          {new Date(s.lastActiveAt).toLocaleString()}
+                        </td>
+                        <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                          {s.isCurrent ? (
+                            <span className="badge badge-success" style={{ fontSize: '0.7rem' }}>✓ This PC (Active)</span>
+                          ) : (
+                            <div style={{ display: 'inline-flex', flexDirection: 'column', alignItems: 'flex-end', gap: 2 }}>
+                              <span
+                                className={`badge ${s.status === 'ACTIVE' ? 'badge-success' : s.status === 'REVOKED' ? 'badge-error' : 'badge-warning'}`}
+                                style={{ fontSize: '0.7rem' }}
+                              >
+                                {s.status}
+                              </span>
+                              {s.revokeReason && (
+                                <span style={{ fontSize: '0.67rem', color: 'var(--error)' }}>{s.revokeReason}</span>
+                              )}
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         </div>
       )}

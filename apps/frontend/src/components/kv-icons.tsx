@@ -407,6 +407,16 @@ export function IconUser({ size = 18, ...p }: IconProps) {
   );
 }
 
+export function IconInfo({ size = 17, ...p }: IconProps) {
+  return (
+    <svg {...baseProps(size)} {...p}>
+      <circle cx="12" cy="12" r="10" />
+      <path d="M12 16v-4" />
+      <path d="M12 8h.01" />
+    </svg>
+  );
+}
+
 export function IconGitHub({ size = 17, ...p }: IconProps) {
   return (
     <svg

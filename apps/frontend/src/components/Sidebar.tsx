@@ -7,6 +7,7 @@ import { useAuth } from '@/lib/auth-context';
 import * as api from '@/lib/api';
 import OrgAvatar from '@/components/OrgAvatar';
 import UserAvatar from '@/components/UserAvatar';
+import AppUsageInfoModal from '@/components/AppUsageInfoModal';
 import {
   IconBell,
   IconBuilding,
@@ -16,6 +17,7 @@ import {
   IconCpu,
   IconDashboard,
   IconFolder,
+  IconInfo,
   IconLink,
   IconLock,
   IconLogOut,
@@ -41,6 +43,7 @@ export default function Sidebar({
   const pathname = usePathname();
   const { user, accessToken, activeOrganization, activeProject, logout } = useAuth();
   const [sharedCount, setSharedCount] = useState(0);
+  const [infoOpen, setInfoOpen] = useState(false);
 
   useEffect(() => {
     if (!accessToken) return;
@@ -271,6 +274,41 @@ export default function Sidebar({
         })}
       </nav>
 
+      <div className="sidebar-info-wrap">
+        <button
+          type="button"
+          className="sidebar-info-btn"
+          onClick={() => {
+            onCloseMobile();
+            setInfoOpen(true);
+          }}
+          title="App Usage Guide & Quick Info"
+          aria-label="Open application usage guide"
+        >
+          <span className="nav-icon" aria-hidden style={{ display: 'inline-flex', alignItems: 'center', color: 'var(--primary)' }}>
+            <IconInfo size={17} />
+          </span>
+          {!collapsed && (
+            <>
+              <span style={{ flex: 1, textAlign: 'left' }}>Info</span>
+              <span
+                style={{
+                  fontSize: '0.66rem',
+                  fontFamily: 'var(--font-mono)',
+                  padding: '1px 6px',
+                  borderRadius: '999px',
+                  background: 'rgba(45, 212, 191, 0.14)',
+                  color: 'var(--primary)',
+                  border: '1px solid rgba(45, 212, 191, 0.28)',
+                }}
+              >
+                Guide
+              </span>
+            </>
+          )}
+        </button>
+      </div>
+
       <div className="sidebar-user">
         <Link
           href="/profile"
@@ -311,6 +349,8 @@ export default function Sidebar({
           <IconLogOut size={18} />
         </button>
       </div>
+
+      <AppUsageInfoModal open={infoOpen} onClose={() => setInfoOpen(false)} />
     </aside>
   );
 }

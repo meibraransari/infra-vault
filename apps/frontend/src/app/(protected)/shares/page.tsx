@@ -3,6 +3,7 @@
 import AppPageHeader from '@/components/AppPageHeader';
 import CalendarPicker from '@/components/CalendarPicker';
 import CloseButton from '@/components/CloseButton';
+import FolderTreePicker from '@/components/FolderTreePicker';
 import { SharesPageDashboard } from '@/components/dashboards/VaultOrgDashboards';
 import { IconLink } from '@/components/kv-icons';
 import { PageModeTabs, usePageModeTab, useViewMode, ViewModeToggle } from '@/components/PageViewChrome';
@@ -92,6 +93,7 @@ export default function SharesPage() {
   const [grantEnv, setGrantEnv] = useState('production');
   const [grantFolders, setGrantFolders] = useState<string[]>([]);
   const [grantFolderPath, setGrantFolderPath] = useState('');
+  const [grantFolderCustom, setGrantFolderCustom] = useState(false);
   const [grantSecrets, setGrantSecrets] = useState<api.SecretMeta[]>([]);
   const [grantSecretId, setGrantSecretId] = useState('');
   const [grantEmail, setGrantEmail] = useState('');
@@ -1373,23 +1375,38 @@ export default function SharesPage() {
                   )}
 
                   {(grantLevel === 'FOLDER' || grantLevel === 'SUBFOLDER') && (
-                    <div>
-                      <label className="form-label">
-                        {grantLevel === 'SUBFOLDER' ? 'Sub-Folder Path (e.g. server-9/db) *' : 'Folder Path (e.g. server-9) *'}
-                      </label>
-                      <input
-                        className="form-input"
-                        list="grant-folder-suggestions"
-                        placeholder={grantLevel === 'SUBFOLDER' ? 'server-9/db' : 'server-9'}
-                        value={grantFolderPath}
-                        onChange={e => setGrantFolderPath(e.target.value)}
-                        required
-                      />
-                      <datalist id="grant-folder-suggestions">
-                        {subfolderOptions.map(fp => (
-                          <option key={fp} value={fp} />
-                        ))}
-                      </datalist>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
+                      <div>
+                        <label className="form-label">
+                          {grantLevel === 'SUBFOLDER' ? 'Sub-Folder Path (e.g. server-9/db) *' : 'Folder Path (e.g. server-9) *'}
+                        </label>
+                        <FolderTreePicker
+                          paths={subfolderOptions}
+                          value={grantFolderCustom ? '' : grantFolderPath}
+                          allowRoot={false}
+                          allowCustomOption
+                          customSelected={grantFolderCustom}
+                          customOptionLabel="Enter custom folder path…"
+                          placeholder={grantLevel === 'SUBFOLDER' ? 'Select sub-folder (e.g. server-9/db)…' : 'Select folder (e.g. server-9)…'}
+                          onChange={nextPath => {
+                            if (nextPath === '__CUSTOM__') {
+                              setGrantFolderCustom(true);
+                            } else {
+                              setGrantFolderCustom(false);
+                              setGrantFolderPath(nextPath);
+                            }
+                          }}
+                        />
+                      </div>
+                      {grantFolderCustom && (
+                        <input
+                          className="form-input"
+                          placeholder={grantLevel === 'SUBFOLDER' ? 'server-9/db' : 'server-9'}
+                          value={grantFolderPath}
+                          onChange={e => setGrantFolderPath(e.target.value)}
+                          required
+                        />
+                      )}
                     </div>
                   )}
 

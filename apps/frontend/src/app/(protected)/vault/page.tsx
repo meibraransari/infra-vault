@@ -3,6 +3,7 @@
 import AppPageHeader from '@/components/AppPageHeader';
 import CalendarPicker from '@/components/CalendarPicker';
 import CloseButton from '@/components/CloseButton';
+import FolderTreePicker from '@/components/FolderTreePicker';
 import PasswordInput from '@/components/PasswordInput';
 import { VaultPageDashboard } from '@/components/dashboards/VaultOrgDashboards';
 import {
@@ -410,6 +411,7 @@ export default function VaultExplorerPage() {
   const [selectedSecretIds, setSelectedSecretIds] = useState<string[]>([]);
   const [bulkMoveOpen, setBulkMoveOpen] = useState(false);
   const [bulkMoveTarget, setBulkMoveTarget] = useState('');
+  const [bulkMoveCustom, setBulkMoveCustom] = useState(false);
   const [bulkBusy, setBulkBusy] = useState(false);
 
   function toggleSelectSecret(id: string) {
@@ -2385,7 +2387,7 @@ export default function VaultExplorerPage() {
                         className={`vault-scope-btn ${isSelectedProj ? 'accent' : ''}`}
                         style={{ padding: '0.24rem 0.62rem', fontSize: '0.76rem' }}
                       >
-                        <span>📁</span>
+                        <IconFolder size={14} />
                         <span>{proj.name}</span>
                       </button>
                     );
@@ -2748,7 +2750,8 @@ export default function VaultExplorerPage() {
                         style={{ fontFamily: 'var(--font-mono)', fontSize: '0.74rem' }}
                         onClick={() => setActiveFolder(sub)}
                       >
-                        📁 {seg}
+                        <IconFolder size={13} style={{ color: '#fbbf24' }} />
+                        <span>{seg}</span>
                       </button>
                     );
                   })}
@@ -3225,9 +3228,9 @@ export default function VaultExplorerPage() {
                 </div>
               </div>
 
-              {/* Target Location: Environment -> Folder -> Subfolder */}
+              {/* Target Location: Environment -> Hierarchical Folder / Subfolder */}
               <div style={{ padding: '0.75rem', borderRadius: 'var(--radius-md)', background: 'var(--surface-container-low)', border: '1px solid var(--border-subtle)', display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))', gap: '0.55rem' }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '0.55rem' }}>
                   <div>
                     <label className="form-label">Environment *</label>
                     <SmoothSelect
@@ -3248,46 +3251,26 @@ export default function VaultExplorerPage() {
                     />
                   </div>
                   <div>
-                    <label className="form-label">Folder</label>
-                    <SmoothSelect
-                      value={formTopFolder}
+                    <label className="form-label">Folder / Subfolder</label>
+                    <FolderTreePicker
                       disabled={loadingModalFolders}
-                      onChange={nextTop => {
-                        setFormTopFolder(nextTop);
-                        setFormSubFolder('');
-                        if (nextTop !== '__CUSTOM__') {
-                          setFormFolder(nextTop);
+                      paths={[
+                        ...modalFolders.map(f => f.path),
+                        ...(formEnv === activeEnv ? foldersInEnv : []),
+                      ]}
+                      value={formTopFolder === '__CUSTOM__' ? '' : resolvedFormFolder}
+                      customSelected={formTopFolder === '__CUSTOM__'}
+                      allowCustomOption
+                      customOptionLabel="Custom / New folder path…"
+                      rootLabel="/ (Environment Root)"
+                      onChange={nextPath => {
+                        if (nextPath === '__CUSTOM__') {
+                          setFormTopFolder('__CUSTOM__');
+                          setFormSubFolder('');
+                        } else {
+                          applyFolderSelectionState(nextPath);
                         }
                       }}
-                      options={[
-                        { value: '', label: '/ (Environment Root)' },
-                        ...modalTopFolders.map(tf => ({ value: tf, label: `📁 ${tf}` })),
-                        ...(formTopFolder && formTopFolder !== '__CUSTOM__' && !modalTopFolders.includes(formTopFolder)
-                          ? [{ value: formTopFolder, label: `📁 ${formTopFolder}` }]
-                          : []),
-                        { value: '__CUSTOM__', label: '✍️ Custom / New path…' },
-                      ]}
-                    />
-                  </div>
-                  <div>
-                    <label className="form-label">Subfolder</label>
-                    <SmoothSelect
-                      value={formSubFolder}
-                      onChange={setFormSubFolder}
-                      disabled={!formTopFolder || formTopFolder === '__CUSTOM__' || (modalSubfolders.length === 0 && !formSubFolder)}
-                      options={
-                        !formTopFolder || formTopFolder === '__CUSTOM__'
-                          ? [{ value: '', label: 'Select folder first' }]
-                          : modalSubfolders.length === 0 && !formSubFolder
-                            ? [{ value: '', label: 'No nested subfolders' }]
-                            : [
-                                { value: '', label: `(Save directly in ${formTopFolder})` },
-                                ...modalSubfolders.map(sf => ({ value: sf, label: `└ 📂 ${sf}` })),
-                                ...(formSubFolder && !modalSubfolders.includes(formSubFolder)
-                                  ? [{ value: formSubFolder, label: `└ 📂 ${formSubFolder}` }]
-                                  : []),
-                              ]
-                      }
                     />
                   </div>
                 </div>
@@ -4214,7 +4197,12 @@ export default function VaultExplorerPage() {
         <div className="modal-overlay" onClick={() => setViewFolderModal(null)}>
           <div className="modal" style={{ maxWidth: 520 }} onClick={e => e.stopPropagation()}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', marginBottom: 4 }}>
-              <h3 style={{ margin: 0 }}>📂 Folder: {viewFolderModal.path}</h3>
+              <h3 style={{ margin: 0, display: 'inline-flex', alignItems: 'center', gap: '0.55rem' }}>
+                <span className="vault-folder-icon-wrap" style={{ width: 28, height: 28 }} aria-hidden="true">
+                  <IconFolderOpen size={16} />
+                </span>
+                <span>Folder: {viewFolderModal.path}</span>
+              </h3>
               <CloseButton onClick={() => setViewFolderModal(null)} />
             </div>
             <div style={{ fontFamily: 'var(--font-mono)', fontSize: '0.72rem', color: 'var(--outline)', marginBottom: 'var(--space-md)' }}>
@@ -4260,12 +4248,17 @@ export default function VaultExplorerPage() {
         <div className="modal-overlay" onClick={() => setFolderModalMode('closed')}>
           <div className="modal" style={{ maxWidth: 540 }} onClick={e => e.stopPropagation()}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.75rem', marginBottom: 4 }}>
-              <h3 style={{ margin: 0 }}>
-                {folderModalMode === 'create'
-                  ? folderFormParent
-                    ? `📂 Create Subfolder inside "${folderFormParent}"`
-                    : `📂 Create Folder in ${activeEnv}`
-                  : `✏️ Rename / Move / Edit Folder`}
+              <h3 style={{ margin: 0, display: 'inline-flex', alignItems: 'center', gap: '0.55rem' }}>
+                <span className="vault-folder-icon-wrap" style={{ width: 28, height: 28 }} aria-hidden="true">
+                  <IconFolderOpen size={16} />
+                </span>
+                <span>
+                  {folderModalMode === 'create'
+                    ? folderFormParent
+                      ? `Create Subfolder inside "${folderFormParent}"`
+                      : `Create Folder in ${activeEnv}`
+                    : `Rename / Move / Edit Folder`}
+                </span>
               </h3>
               <CloseButton onClick={() => setFolderModalMode('closed')} />
             </div>
@@ -4275,15 +4268,13 @@ export default function VaultExplorerPage() {
             <form onSubmit={handleSaveFolder} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-sm)' }}>
               <div>
                 <label className="form-label">Parent Folder</label>
-                <SmoothSelect
+                <FolderTreePicker
+                  paths={foldersInEnv.filter(
+                    p => !editingFolder || (p !== editingFolder.path && !p.startsWith(`${editingFolder.path}/`)),
+                  )}
                   value={folderFormParent}
                   onChange={setFolderFormParent}
-                  options={[
-                    { value: '', label: `/ (Top Level in ${activeEnv})` },
-                    ...foldersInEnv
-                      .filter(p => !editingFolder || (p !== editingFolder.path && !p.startsWith(`${editingFolder.path}/`)))
-                      .map(p => ({ value: p, label: `📁 ${p}` })),
-                  ]}
+                  rootLabel={`/ (Top Level in ${activeEnv})`}
                 />
               </div>
               <div>
@@ -4296,8 +4287,9 @@ export default function VaultExplorerPage() {
                   required
                 />
                 {computedFolderPath && (
-                  <div style={{ fontSize: '0.72rem', fontFamily: 'var(--font-mono)', color: 'var(--primary)', marginTop: 4 }}>
-                    Full path: 📂 {computedFolderPath}
+                  <div style={{ fontSize: '0.74rem', fontFamily: 'var(--font-mono)', color: 'var(--primary)', marginTop: 6, display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
+                    <IconFolder size={13} />
+                    <span>Full path: {computedFolderPath}</span>
                   </div>
                 )}
               </div>
@@ -4411,25 +4403,45 @@ export default function VaultExplorerPage() {
         <div className="modal-overlay" onClick={() => !bulkBusy && setBulkMoveOpen(false)}>
           <div className="modal" style={{ maxWidth: 460 }} onClick={e => e.stopPropagation()}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 'var(--space-md)' }}>
-              <h3 style={{ margin: 0 }}>📂 Move {selectedSecretIds.length} Credential(s)</h3>
+              <h3 style={{ margin: 0, display: 'inline-flex', alignItems: 'center', gap: '0.55rem' }}>
+                <span className="vault-folder-icon-wrap" style={{ width: 28, height: 28 }} aria-hidden="true">
+                  <IconFolderOpen size={16} />
+                </span>
+                <span>Move {selectedSecretIds.length} Credential(s)</span>
+              </h3>
               <CloseButton onClick={() => !bulkBusy && setBulkMoveOpen(false)} />
             </div>
             <form onSubmit={handleBulkMove} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-sm)' }}>
               <div>
-                <label className="form-label">Destination Folder Path (blank = Environment Root)</label>
-                <input
-                  className="form-input"
-                  list="vault-bulk-folder-list"
-                  placeholder="e.g. server-9/db"
-                  value={bulkMoveTarget}
-                  onChange={e => setBulkMoveTarget(e.target.value)}
+                <label className="form-label">Destination Folder Path</label>
+                <FolderTreePicker
+                  paths={foldersInEnv}
+                  value={bulkMoveCustom ? '' : bulkMoveTarget}
+                  customSelected={bulkMoveCustom}
+                  allowCustomOption
+                  customOptionLabel="Custom / New destination path…"
+                  rootLabel={`/ (Environment Root in ${activeEnv})`}
+                  onChange={nextPath => {
+                    if (nextPath === '__CUSTOM__') {
+                      setBulkMoveCustom(true);
+                    } else {
+                      setBulkMoveCustom(false);
+                      setBulkMoveTarget(nextPath);
+                    }
+                  }}
                 />
-                <datalist id="vault-bulk-folder-list">
-                  {foldersInEnv.map(fp => (
-                    <option key={fp} value={fp} />
-                  ))}
-                </datalist>
               </div>
+              {bulkMoveCustom && (
+                <div>
+                  <label className="form-label">Custom Destination Path</label>
+                  <input
+                    className="form-input"
+                    placeholder="e.g. server-9/db"
+                    value={bulkMoveTarget}
+                    onChange={e => setBulkMoveTarget(e.target.value)}
+                  />
+                </div>
+              )}
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', marginTop: 'var(--space-sm)' }}>
                 <button type="button" className="btn btn-ghost" disabled={bulkBusy} onClick={() => setBulkMoveOpen(false)}>
                   Cancel

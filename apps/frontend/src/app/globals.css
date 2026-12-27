@@ -171,7 +171,7 @@ a:hover {
 
 .sidebar-brand {
   padding: 0 var(--space-md);
-  margin-bottom: var(--space-lg);
+  margin-bottom: 0.75rem;
 }
 
 .sidebar.collapsed .sidebar-brand {
@@ -185,13 +185,59 @@ a:hover {
   letter-spacing: -0.01em;
 }
 
-.sidebar-brand span {
+.sidebar-brand .sidebar-brand-subtitle {
   font-size: 0.68rem;
   color: var(--outline);
   text-transform: uppercase;
   letter-spacing: 0.08em;
   display: block;
   margin-top: 2px;
+}
+
+.sidebar-workspace-wrap {
+  padding: 0 var(--space-md);
+  margin-bottom: 0.85rem;
+  padding-bottom: 0.85rem;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.sidebar.collapsed .sidebar-workspace-wrap {
+  padding: 0 0.65rem 0.75rem;
+}
+
+.sidebar-workspace-card {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  padding: 0.55rem 0.65rem;
+  border-radius: var(--radius-md);
+  background: linear-gradient(135deg, rgba(20, 32, 48, 0.92), rgba(11, 20, 32, 0.96));
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  text-decoration: none;
+  color: inherit;
+  transition: border-color 0.18s ease, background 0.18s ease, box-shadow 0.18s ease, transform 0.18s ease;
+}
+
+.sidebar-workspace-card:hover {
+  border-color: rgba(45, 212, 191, 0.48);
+  background: linear-gradient(135deg, rgba(20, 42, 54, 0.95), rgba(12, 24, 38, 0.98));
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+}
+
+.sidebar-workspace-card-collapsed {
+  display: grid;
+  place-items: center;
+  padding: 0.4rem;
+  border-radius: var(--radius-md);
+  background: rgba(15, 25, 38, 0.85);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  text-decoration: none;
+  transition: border-color 0.18s ease, background 0.18s ease;
+}
+
+.sidebar-workspace-card-collapsed:hover {
+  border-color: rgba(45, 212, 191, 0.48);
+  background: rgba(20, 42, 54, 0.92);
 }
 
 .sidebar-nav {

@@ -113,7 +113,7 @@ export default function Sidebar({
             {!collapsed && (
               <div style={{ minWidth: 0 }}>
                 <h2 style={{ fontSize: '1rem', margin: 0, whiteSpace: 'nowrap' }}>Infra Vault</h2>
-                <span>Control Plane</span>
+                <span className="sidebar-brand-subtitle">Control Plane</span>
               </div>
             )}
           </a>
@@ -147,60 +147,84 @@ export default function Sidebar({
           </div>
         )}
 
-        {/* Active Org -> Project pill */}
+      </div>
+
+      {/* Active Org -> Project Switcher Card (outside .sidebar-brand to avoid subtitle CSS override) */}
+      <div className="sidebar-workspace-wrap">
         {!collapsed ? (
           <Link
             href="/workspace"
             onClick={onCloseMobile}
-            style={{
-              display: 'block',
-              marginTop: 'var(--space-md)',
-              padding: '0.55rem 0.68rem',
-              borderRadius: 'var(--radius-md)',
-              background: 'var(--surface-container-low)',
-              border: '1px solid var(--border-subtle)',
-              textDecoration: 'none',
-            }}
+            className="sidebar-workspace-card"
+            title="Switch Organization or Project"
           >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', minWidth: 0 }}>
-              <OrgAvatar
-                name={activeOrganization?.name}
-                icon={activeOrganization?.icon}
-                imageUrl={activeOrganization?.imageUrl}
-                size={20}
-              />
-              <div style={{ fontSize: '0.68rem', color: 'var(--outline)', textTransform: 'uppercase', letterSpacing: '0.06em', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            <OrgAvatar
+              name={activeOrganization?.name}
+              icon={activeOrganization?.icon}
+              imageUrl={activeOrganization?.imageUrl}
+              size={34}
+            />
+            <div style={{ minWidth: 0, flex: 1 }}>
+              <div
+                style={{
+                  fontSize: '0.82rem',
+                  fontWeight: 600,
+                  color: '#f8fafc',
+                  lineHeight: 1.25,
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                }}
+              >
                 {activeOrganization?.name || 'Select Organization'}
               </div>
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '0.32rem',
+                  fontSize: '0.73rem',
+                  color: activeProject ? 'var(--primary)' : 'var(--on-surface-variant)',
+                  fontWeight: 500,
+                  marginTop: '3px',
+                  lineHeight: 1.25,
+                  minWidth: 0,
+                }}
+              >
+                <IconFolder size={12} style={{ flexShrink: 0, opacity: 0.9 }} />
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {activeProject?.name || 'Select Project →'}
+                </span>
+              </div>
             </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.78rem', color: 'var(--primary)', fontWeight: 600, marginTop: '6px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              <IconFolder size={13} style={{ flexShrink: 0 }} />
-              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                {activeProject?.name || 'Select Project →'}
-              </span>
-            </div>
+            <svg
+              aria-hidden
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              style={{ color: 'var(--outline)', flexShrink: 0 }}
+            >
+              <path d="m7 15 5 5 5-5" />
+              <path d="m7 9 5-5 5 5" />
+            </svg>
           </Link>
         ) : (
           <Link
             href="/workspace"
             onClick={onCloseMobile}
             title={`${activeOrganization?.name || 'Organization'} › ${activeProject?.name || 'Select Project'}`}
-            style={{
-              display: 'grid',
-              placeItems: 'center',
-              marginTop: '0.65rem',
-              padding: '0.35rem',
-              borderRadius: 'var(--radius-md)',
-              background: 'var(--surface-container-low)',
-              border: '1px solid var(--border-subtle)',
-              textDecoration: 'none',
-            }}
+            className="sidebar-workspace-card-collapsed"
           >
             <OrgAvatar
               name={activeOrganization?.name}
               icon={activeOrganization?.icon}
               imageUrl={activeOrganization?.imageUrl}
-              size={24}
+              size={28}
             />
           </Link>
         )}

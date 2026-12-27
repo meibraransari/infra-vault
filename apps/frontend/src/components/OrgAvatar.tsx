@@ -33,12 +33,14 @@ export default function OrgAvatar({ name = 'Org', icon, imageUrl, size = 32 }: O
       style={{
         width: size,
         height: size,
-        borderRadius: Math.max(6, Math.round(size * 0.24)),
-        background: 'rgba(45, 212, 191, 0.12)',
-        border: '1px solid rgba(45, 212, 191, 0.28)',
-        display: 'inline-grid',
-        placeItems: 'center',
-        fontSize: Math.max(13, Math.round(size * 0.56)),
+        borderRadius: Math.max(8, Math.round(size * 0.25)),
+        background: 'linear-gradient(145deg, rgba(45, 212, 191, 0.16), rgba(15, 32, 46, 0.9))',
+        border: '1px solid rgba(45, 212, 191, 0.3)',
+        display: 'inline-flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        lineHeight: 1,
+        fontSize: Math.max(13, Math.round(size * 0.52)),
         flexShrink: 0,
       }}
     >

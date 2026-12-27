@@ -24,6 +24,7 @@ const ACTION_OPTIONS = [
   'LOGIN_LOCKED',
   'LOGOUT',
   'OTP_SEND',
+  'SIGNUP_OTP_SEND',
   'PASSWORD_CHANGE',
   'RECOVERY_CODES_REGENERATE',
   'TOTP_SETUP_INITIATED',
@@ -33,13 +34,26 @@ const ACTION_OPTIONS = [
   'SESSION_KICK',
   'SESSION_KICK_USER_ALL',
   'OFFBOARD_SHARES_REVOKED',
+  'PASSPORT_LOGIN',
+  'PASSPORT_LOGIN_FAILED',
+  'PASSPORT_IP_DENIED',
+  'PASSPORT_VIEW',
+  'RBAC_DENIED',
+  'GLOBAL_IP_DENIED',
+  'VAULT_READ_ONLY_BLOCKED',
   'ORG_CREATE',
   'ORG_UPDATE',
   'ORG_DELETE',
   'ORG_SWITCH',
   'ORG_SETTINGS_UPDATE',
+  'SYSTEM_SETTINGS_LIST',
   'SYSTEM_SETTINGS_UPDATE',
   'SYSTEM_SETTING_REVEAL',
+  'SYSTEM_BACKUP_EXPORT',
+  'SYSTEM_BACKUP_RESTORE',
+  'KEK_REWRAP',
+  'DEMO_DATA_LOAD',
+  'DANGER_CLEAN_ALL_DATA',
   'PROJECT_CREATE',
   'PROJECT_UPDATE',
   'PROJECT_DELETE',
@@ -80,16 +94,20 @@ const ACTION_OPTIONS = [
   'BULK_IMPORT',
   'BULK_MOVE',
   'BULK_DELETE',
+  'SHARE_RECIPIENTS_QUERY',
+  'SHARES_VIEW_RECEIVED',
   'SHARE_CREATE',
   'SHARE_ACCESS',
   'SHARE_UPDATE',
   'SHARE_REVOKE',
   'RUNTIME_BUNDLE_FETCH',
+  'FOLDER_SHARES_VIEW_RECEIVED',
   'FOLDER_SHARE_CREATE',
   'FOLDER_SHARE_ACCESS',
   'FOLDER_SHARE_UPDATE',
   'FOLDER_SHARE_WRITE',
   'FOLDER_SHARE_REVOKE',
+  'SCOPE_SHARES_VIEW_RECEIVED',
   'SCOPE_SHARE_CREATE',
   'SCOPE_SHARE_ACCESS',
   'SCOPE_SHARE_UPDATE',
@@ -97,6 +115,7 @@ const ACTION_OPTIONS = [
   'SCOPE_SHARE_REVOKE',
   'EXTERNAL_LINK_CREATE',
   'EXTERNAL_LINK_ACCESS',
+  'EXTERNAL_LINK_PIN_FAILED',
   'EXTERNAL_LINK_REVOKE',
   'AUDIT_VERIFY',
   'AUDIT_EXPORT',
@@ -132,6 +151,7 @@ export default function AuditPage() {
   } | null>(null);
   const [verifying, setVerifying] = useState(false);
 
+  const [auditScope, setAuditScope] = useState<'org' | 'all'>('all');
   const [projectFilter, setProjectFilter] = useState('');
   const [action, setAction] = useState('');
   const [actorType, setActorType] = useState('');
@@ -150,7 +170,7 @@ export default function AuditPage() {
 
   useEffect(() => {
     setAuditPage(1);
-  }, [activeOrganization?.id, projectFilter, action, actorType, fromDate, toDate, auditPageSize]);
+  }, [activeOrganization?.id, auditScope, projectFilter, action, actorType, fromDate, toDate, auditPageSize]);
 
   useEffect(() => {
     if (!accessToken || !activeOrganization?.id) return;
@@ -158,6 +178,7 @@ export default function AuditPage() {
     api
       .listOrgAudit(accessToken, activeOrganization.id, auditPageSize, {
         page: auditPage,
+        scope: auditScope,
         projectId: projectFilter || undefined,
         action: action || undefined,
         actorType: actorType || undefined,
@@ -177,7 +198,7 @@ export default function AuditPage() {
         setChainStatus('empty');
       })
       .finally(() => setLoading(false));
-  }, [accessToken, activeOrganization?.id, projectFilter, action, actorType, fromDate, toDate, auditPage, auditPageSize]);
+  }, [accessToken, activeOrganization?.id, auditScope, projectFilter, action, actorType, fromDate, toDate, auditPage, auditPageSize]);
 
   async function handleVerifyChain() {
     if (!accessToken || !activeOrganization?.id) return;
@@ -196,7 +217,7 @@ export default function AuditPage() {
   async function handleExport(format: 'csv' | 'json') {
     if (!accessToken || !activeOrganization?.id) return;
     try {
-      await api.downloadAuditExport(accessToken, activeOrganization.id, format);
+      await api.downloadAuditExport(accessToken, activeOrganization.id, format, auditScope);
       addToast(`Exported audit logs (${format.toUpperCase()})`);
     } catch (err: unknown) {
       addToast((err as Error).message, 'error');
@@ -298,14 +319,27 @@ export default function AuditPage() {
         </div>
         <div className="stat-card">
           <div className="stat-label">Scope</div>
-          <div className="stat-value" style={{ fontSize: '1rem' }}>
-            {projectFilter ? projects.find(p => p.id === projectFilter)?.name || 'Project' : 'All Projects'}
+          <div className="stat-value" style={{ fontSize: '0.96rem' }}>
+            {auditScope === 'all' ? '🌐 All Orgs & System' : activeOrganization?.name || 'Active Org'}
+            {projectFilter ? ` · ${projects.find(p => p.id === projectFilter)?.name || 'Project'}` : ''}
           </div>
         </div>
       </div>
 
       <div className="card" style={{ marginBottom: 'var(--space-lg)' }}>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--space-md)', alignItems: 'flex-end' }}>
+          <div className="form-group" style={{ minWidth: '205px', marginBottom: 0, flex: '1 1 205px' }}>
+            <label className="form-label" htmlFor="audit-scope-filter">Audit Scope</label>
+            <SmoothSelect
+              id="audit-scope-filter"
+              value={auditScope}
+              onChange={v => setAuditScope(v === 'org' ? 'org' : 'all')}
+              options={[
+                { value: 'all', label: '🌐 All Orgs & System Events' },
+                { value: 'org', label: `🏢 ${activeOrganization?.name || 'Active Org'} Only` },
+              ]}
+            />
+          </div>
           <div className="form-group" style={{ minWidth: '185px', marginBottom: 0, flex: '1 1 185px' }}>
             <label className="form-label" htmlFor="audit-project-filter">Project</label>
             <SmoothSelect
@@ -342,6 +376,7 @@ export default function AuditPage() {
                 { value: 'USER', label: 'USER' },
                 { value: 'MACHINE_IDENTITY', label: 'MACHINE_IDENTITY' },
                 { value: 'EXTERNAL_LINK', label: 'EXTERNAL_LINK' },
+                { value: 'SYSTEM', label: 'SYSTEM' },
               ]}
             />
           </div>
@@ -415,7 +450,7 @@ export default function AuditPage() {
                     </div>
                   )}
                   <div style={{ fontSize: '0.72rem', color: 'var(--outline)' }}>
-                    {entry.project?.name || 'Org-wide'} · {new Date(entry.createdAt).toLocaleString()}
+                    {entry.tenant?.name || '🌐 Global System'} · {entry.project?.name || 'Org-wide'} · {new Date(entry.createdAt).toLocaleString()}
                   </div>
                   <button type="button" className="vault-scope-btn" onClick={() => toggleExpand(entry.id)}>
                     {isExpanded ? 'Hide Metadata' : 'Inspect Details'}
@@ -494,7 +529,10 @@ export default function AuditPage() {
                           <div style={{ fontSize: '0.68rem', color: 'var(--outline)' }}>{entry.resourceType}</div>
                         </td>
                         <td style={{ fontSize: '0.76rem', color: 'var(--on-surface-variant)' }}>
-                          {entry.project?.name || 'Org-wide'}
+                          <div>{entry.project?.name || 'Org-wide'}</div>
+                          <div style={{ fontSize: '0.67rem', color: 'var(--outline)' }}>
+                            {entry.tenant?.name || '🌐 Global System'}
+                          </div>
                         </td>
                         <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.72rem', color: 'var(--outline)', maxWidth: 260, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                           {entry.metadata ? JSON.stringify(entry.metadata) : '—'}
@@ -609,7 +647,7 @@ export default function AuditPage() {
                                   {entry.resourceType} : {entry.resourceId}
                                 </div>
                                 <div style={{ fontSize: '0.7rem', color: 'var(--outline)', marginTop: 2 }}>
-                                  Project: {entry.project?.name || 'Org-wide'}
+                                  Organization: {entry.tenant?.name || '🌐 Global System'} · Project: {entry.project?.name || 'Org-wide'}
                                   {entry.projectId ? ` (${entry.projectId})` : ''}
                                 </div>
                               </div>

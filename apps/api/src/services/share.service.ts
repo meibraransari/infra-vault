@@ -57,6 +57,47 @@ export function hasValidScopeShareBounds(ss: {
   return false;
 }
 
+async function logShareAuditWithMirror(params: {
+  primaryTenantId: string;
+  primaryTenantName?: string | null;
+  actorTenantId?: string | null;
+  projectId?: string | null;
+  actorId: string;
+  action: string;
+  resourceType: string;
+  resourceId: string;
+  metadata?: Record<string, unknown>;
+}) {
+  await safeLogAuditEvent({
+    tenantId: params.primaryTenantId,
+    projectId: params.projectId || undefined,
+    actorId: params.actorId,
+    actorType: 'USER',
+    action: params.action,
+    resourceType: params.resourceType,
+    resourceId: params.resourceId,
+    metadata: params.metadata,
+  });
+
+  if (params.actorTenantId && params.actorTenantId !== params.primaryTenantId) {
+    await safeLogAuditEvent({
+      tenantId: params.actorTenantId,
+      projectId: undefined,
+      actorId: params.actorId,
+      actorType: 'USER',
+      action: params.action,
+      resourceType: params.resourceType,
+      resourceId: params.resourceId,
+      metadata: {
+        ...(params.metadata || {}),
+        crossOrgMirrored: true,
+        sourceTenantId: params.primaryTenantId,
+        ...(params.primaryTenantName ? { sourceOrganization: params.primaryTenantName } : {}),
+      },
+    });
+  }
+}
+
 async function persistSharedSecretUpdate(
   tx: Parameters<Parameters<typeof prisma.$transaction>[0]>[0],
   secret: { id: string; version: number },
@@ -397,7 +438,7 @@ export class ShareService {
     return updated;
   }
 
-  async listReceivedShares(userId: string) {
+  async listReceivedShares(userId: string, actorTenantId?: string | null) {
     const now = new Date();
     const shares = await prisma.credentialShare.findMany({
       where: {
@@ -432,6 +473,18 @@ export class ShareService {
       },
     });
 
+    if (shares.length > 0) {
+      await safeLogAuditEvent({
+        tenantId: actorTenantId || shares[0].tenant.id,
+        actorId: userId,
+        actorType: 'USER',
+        action: 'SHARES_VIEW_RECEIVED',
+        resourceType: 'CREDENTIAL_SHARE',
+        resourceId: userId,
+        metadata: { count: shares.length },
+      });
+    }
+
     return shares.map(s => ({
       shareId: s.id,
       permission: s.permission,
@@ -446,7 +499,7 @@ export class ShareService {
     }));
   }
 
-  async accessReceivedShareValue(userId: string, shareId: string) {
+  async accessReceivedShareValue(userId: string, shareId: string, actorTenantId?: string | null) {
     const now = new Date();
     const share = await prisma.credentialShare.findFirst({
       where: {
@@ -488,11 +541,12 @@ export class ShareService {
       data: { lastAccessedAt: now },
     });
 
-    await safeLogAuditEvent({
-      tenantId: share.tenantId,
+    await logShareAuditWithMirror({
+      primaryTenantId: share.tenantId,
+      primaryTenantName: share.tenant?.name,
+      actorTenantId,
       projectId: share.projectId,
       actorId: userId,
-      actorType: 'USER',
       action: 'SHARE_ACCESS',
       resourceType: 'CREDENTIAL_SHARE',
       resourceId: share.id,
@@ -523,6 +577,7 @@ export class ShareService {
     userId: string,
     shareId: string,
     input: { value?: string; payload?: Record<string, unknown> },
+    actorTenantId?: string | null,
   ) {
     const now = new Date();
     const share = await prisma.credentialShare.findFirst({
@@ -530,7 +585,7 @@ export class ShareService {
         id: shareId,
         sharedWithUserId: userId,
       },
-      include: { secret: true },
+      include: { secret: true, tenant: { select: { name: true } } },
     });
 
     if (!share || share.secret.isDeleted) {
@@ -556,11 +611,12 @@ export class ShareService {
     await cacheService.deleteByPrefix(`secrets:${share.tenantId}:`);
     await cacheService.deleteByPrefix(`tenant-secrets:${share.tenantId}:`);
 
-    await safeLogAuditEvent({
-      tenantId: share.tenantId,
+    await logShareAuditWithMirror({
+      primaryTenantId: share.tenantId,
+      primaryTenantName: share.tenant?.name,
+      actorTenantId,
       projectId: share.projectId,
       actorId: userId,
-      actorType: 'USER',
       action: 'SHARE_UPDATE',
       resourceType: 'CREDENTIAL_SHARE',
       resourceId: share.id,
@@ -715,7 +771,7 @@ export class ShareService {
     return updated;
   }
 
-  async listReceivedFolderShares(userId: string) {
+  async listReceivedFolderShares(userId: string, actorTenantId?: string | null) {
     const now = new Date();
     const shares = await prisma.folderShare.findMany({
       where: {
@@ -770,6 +826,17 @@ export class ShareService {
         folderPath: fs.folderPath,
         isSubfolder: fs.folderPath.includes('/'),
         credentials: secrets,
+      });
+    }
+    if (results.length > 0) {
+      await safeLogAuditEvent({
+        tenantId: actorTenantId || results[0].organization.id,
+        actorId: userId,
+        actorType: 'USER',
+        action: 'FOLDER_SHARES_VIEW_RECEIVED',
+        resourceType: 'FOLDER_SHARE',
+        resourceId: userId,
+        metadata: { count: results.length },
       });
     }
     return results;
@@ -833,10 +900,16 @@ export class ShareService {
     return updated;
   }
 
-  async accessFolderShareSecretValue(userId: string, folderShareId: string, secretId: string) {
+  async accessFolderShareSecretValue(
+    userId: string,
+    folderShareId: string,
+    secretId: string,
+    actorTenantId?: string | null,
+  ) {
     const now = new Date();
     const fs = await prisma.folderShare.findFirst({
       where: { id: folderShareId, sharedWithUserId: userId },
+      include: { tenant: { select: { name: true } } },
     });
     if (!fs) throw new Error('Folder share not found');
     if (fs.revokedAt) throw new Error('This folder share has been revoked');
@@ -867,11 +940,12 @@ export class ShareService {
     );
     if (!keyValid) throw new Error('Decryption failed');
 
-    await safeLogAuditEvent({
-      tenantId: fs.tenantId,
+    await logShareAuditWithMirror({
+      primaryTenantId: fs.tenantId,
+      primaryTenantName: fs.tenant?.name,
+      actorTenantId,
       projectId: fs.projectId,
       actorId: userId,
-      actorType: 'USER',
       action: 'FOLDER_SHARE_ACCESS',
       resourceType: 'FOLDER_SHARE',
       resourceId: fs.id,
@@ -903,10 +977,12 @@ export class ShareService {
     folderShareId: string,
     secretId: string,
     input: { value?: string; payload?: Record<string, unknown> },
+    actorTenantId?: string | null,
   ) {
     const now = new Date();
     const fs = await prisma.folderShare.findFirst({
       where: { id: folderShareId, sharedWithUserId: userId },
+      include: { tenant: { select: { name: true } } },
     });
     if (!fs) throw new Error('Folder share not found');
     if (fs.revokedAt) throw new Error('This folder share has been revoked');
@@ -938,11 +1014,12 @@ export class ShareService {
     await cacheService.deleteByPrefix(`secrets:${fs.tenantId}:`);
     await cacheService.deleteByPrefix(`tenant-secrets:${fs.tenantId}:`);
 
-    await safeLogAuditEvent({
-      tenantId: fs.tenantId,
+    await logShareAuditWithMirror({
+      primaryTenantId: fs.tenantId,
+      primaryTenantName: fs.tenant?.name,
+      actorTenantId,
       projectId: fs.projectId,
       actorId: userId,
-      actorType: 'USER',
       action: 'FOLDER_SHARE_WRITE',
       resourceType: 'FOLDER_SHARE',
       resourceId: fs.id,
@@ -1180,7 +1257,7 @@ export class ShareService {
     return updated;
   }
 
-  async listReceivedScopeShares(userId: string) {
+  async listReceivedScopeShares(userId: string, actorTenantId?: string | null) {
     const now = new Date();
     const shares = await prisma.scopeShare.findMany({
       where: {
@@ -1234,13 +1311,30 @@ export class ShareService {
         credentials: secrets,
       });
     }
+    if (results.length > 0) {
+      await safeLogAuditEvent({
+        tenantId: actorTenantId || results[0].organization.id,
+        actorId: userId,
+        actorType: 'USER',
+        action: 'SCOPE_SHARES_VIEW_RECEIVED',
+        resourceType: 'SCOPE_SHARE',
+        resourceId: userId,
+        metadata: { count: results.length },
+      });
+    }
     return results;
   }
 
-  async accessScopeShareSecretValue(userId: string, scopeShareId: string, secretId: string) {
+  async accessScopeShareSecretValue(
+    userId: string,
+    scopeShareId: string,
+    secretId: string,
+    actorTenantId?: string | null,
+  ) {
     const now = new Date();
     const ss = await prisma.scopeShare.findFirst({
       where: { id: scopeShareId, sharedWithUserId: userId },
+      include: { tenant: { select: { name: true } } },
     });
     if (!ss) throw new Error('Scope share not found');
     if (ss.revokedAt) throw new Error('This scope share has been revoked');
@@ -1273,11 +1367,12 @@ export class ShareService {
       data: { lastAccessedAt: now },
     });
 
-    await safeLogAuditEvent({
-      tenantId: ss.tenantId,
+    await logShareAuditWithMirror({
+      primaryTenantId: ss.tenantId,
+      primaryTenantName: ss.tenant?.name,
+      actorTenantId,
       projectId: secret.projectId || ss.projectId || undefined,
       actorId: userId,
-      actorType: 'USER',
       action: 'SCOPE_SHARE_ACCESS',
       resourceType: 'SCOPE_SHARE',
       resourceId: ss.id,
@@ -1311,10 +1406,12 @@ export class ShareService {
     scopeShareId: string,
     secretId: string,
     input: { value?: string; payload?: Record<string, unknown> },
+    actorTenantId?: string | null,
   ) {
     const now = new Date();
     const ss = await prisma.scopeShare.findFirst({
       where: { id: scopeShareId, sharedWithUserId: userId },
+      include: { tenant: { select: { name: true } } },
     });
     if (!ss) throw new Error('Scope share not found');
     if (ss.revokedAt) throw new Error('This scope share has been revoked');
@@ -1354,11 +1451,12 @@ export class ShareService {
     await cacheService.deleteByPrefix(`secrets:${ss.tenantId}:`);
     await cacheService.deleteByPrefix(`tenant-secrets:${ss.tenantId}:`);
 
-    await safeLogAuditEvent({
-      tenantId: ss.tenantId,
+    await logShareAuditWithMirror({
+      primaryTenantId: ss.tenantId,
+      primaryTenantName: ss.tenant?.name,
+      actorTenantId,
       projectId: secret.projectId || ss.projectId || undefined,
       actorId: userId,
-      actorType: 'USER',
       action: 'SCOPE_SHARE_WRITE',
       resourceType: 'SCOPE_SHARE',
       resourceId: ss.id,

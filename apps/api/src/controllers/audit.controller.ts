@@ -26,6 +26,36 @@ function csvEscape(val: unknown): string {
   return str;
 }
 
+async function resolveAuditScopeWhere(
+  actorId: string,
+  actorType: string,
+  activeTenantId: string,
+  requestedScope: string,
+): Promise<{ where: Record<string, unknown>; effectiveScope: 'org' | 'all' }> {
+  if (requestedScope === 'all' && actorType === 'USER') {
+    const memberships = await prisma.userTenant.findMany({
+      where: { userId: actorId },
+      select: { tenantId: true, role: true },
+    });
+    const eligibleIds = Array.from(
+      new Set([
+        activeTenantId,
+        ...memberships
+          .filter(m => m.role === 'OWNER' || m.role === 'ADMIN' || m.role === 'AUDITOR')
+          .map(m => m.tenantId),
+      ]),
+    );
+    return {
+      where: { OR: [{ tenantId: { in: eligibleIds } }, { tenantId: null }] },
+      effectiveScope: 'all',
+    };
+  }
+  return {
+    where: { tenantId: activeTenantId },
+    effectiveScope: 'org',
+  };
+}
+
 /** GET /api/v1/projects/:projectId/audit OR /api/v1/organizations/:tenantId/audit */
 export async function listProjectAudit(req: Request, res: Response): Promise<void> {
   const tenantIdParam = req.params.tenantId || req.params.projectId;
@@ -66,6 +96,7 @@ export async function listProjectAudit(req: Request, res: Response): Promise<voi
 
   const from = readDate(req.query.from);
   const to = readDate(req.query.to);
+  const requestedScope = req.query.scope === 'all' ? 'all' : 'org';
   const createdAt =
     from || to
       ? {
@@ -75,8 +106,15 @@ export async function listProjectAudit(req: Request, res: Response): Promise<voi
       : undefined;
 
   try {
+    const { where: scopeTenantFilter, effectiveScope } = await resolveAuditScopeWhere(
+      authCtx.actorId,
+      authCtx.actorType,
+      orgCheck.data,
+      requestedScope,
+    );
+
     const whereClause = {
-      tenantId: orgCheck.data,
+      ...scopeTenantFilter,
       ...(projectCheck ? { projectId: projectCheck.data } : {}),
       ...(action ? { action } : {}),
       ...(actorType ? { actorType } : {}),
@@ -93,6 +131,7 @@ export async function listProjectAudit(req: Request, res: Response): Promise<voi
         take: limit,
         select: {
           id: true,
+          tenantId: true,
           actorId: true,
           actorType: true,
           action: true,
@@ -103,6 +142,7 @@ export async function listProjectAudit(req: Request, res: Response): Promise<voi
           metadata: true,
           hmacHash: true,
           createdAt: true,
+          tenant: { select: { id: true, name: true } },
           project: { select: { id: true, name: true } },
         },
       }),
@@ -111,7 +151,7 @@ export async function listProjectAudit(req: Request, res: Response): Promise<voi
     const userActorIds = Array.from(
       new Set(
         entries
-          .filter(e => e.actorType === 'USER' && e.actorId)
+          .filter(e => e.actorType === 'USER' && e.actorId && /^[0-9a-f-]{36}$/i.test(e.actorId))
           .map(e => e.actorId as string),
       ),
     );
@@ -127,7 +167,9 @@ export async function listProjectAudit(req: Request, res: Response): Promise<voi
       data: entries.map(entry => ({
         ...entry,
         ipAddress: entry.ipAddress || ((entry.metadata as Record<string, unknown> | null)?.ipAddress as string | undefined) || null,
-        actorEmail: entry.actorId ? emailMap.get(entry.actorId) || null : null,
+        actorEmail:
+          (entry.actorId && emailMap.get(entry.actorId)) ||
+          (entry.actorId && entry.actorId.includes('@') ? entry.actorId : null),
       })),
       pagination: {
         page,
@@ -136,7 +178,9 @@ export async function listProjectAudit(req: Request, res: Response): Promise<voi
         totalPages: Math.max(1, Math.ceil(total / limit)),
       },
       chainStatus: entries.length > 0 && entries.every(entry => !!entry.hmacHash) ? 'present' : 'empty',
+      scope: effectiveScope,
       filters: {
+        scope: effectiveScope,
         action: action || null,
         actorType: actorType || null,
         resourceType: resourceType || null,
@@ -200,12 +244,23 @@ export async function exportOrgAudit(req: Request, res: Response): Promise<void>
   }
 
   const format = String(req.query.format || 'json').toLowerCase();
+  const requestedScope = req.query.scope === 'all' ? 'all' : 'org';
   try {
+    const { where: whereFilter, effectiveScope } = await resolveAuditScopeWhere(
+      authCtx.actorId,
+      authCtx.actorType,
+      orgCheck.data,
+      requestedScope,
+    );
+
     const entries = await prisma.auditLog.findMany({
-      where: { tenantId: orgCheck.data },
+      where: whereFilter,
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: 1000,
-      include: { project: { select: { name: true } } },
+      include: {
+        tenant: { select: { name: true } },
+        project: { select: { name: true } },
+      },
     });
 
     await safeLogAuditEvent({
@@ -215,15 +270,16 @@ export async function exportOrgAudit(req: Request, res: Response): Promise<void>
       action: 'AUDIT_EXPORT',
       resourceType: 'AUDIT_LOG',
       resourceId: orgCheck.data,
-      metadata: { format, count: entries.length },
+      metadata: { format, scope: effectiveScope, count: entries.length },
     });
 
     if (format === 'csv') {
-      const header = ['id', 'timestamp', 'actorId', 'actorType', 'ipAddress', 'action', 'resourceType', 'resourceId', 'project', 'hmacHash', 'metadata'].join(',');
+      const header = ['id', 'timestamp', 'organization', 'actorId', 'actorType', 'ipAddress', 'action', 'resourceType', 'resourceId', 'project', 'hmacHash', 'metadata'].join(',');
       const lines = entries.map(e =>
         [
           csvEscape(e.id),
           csvEscape(e.createdAt.toISOString()),
+          csvEscape(e.tenant?.name || 'Global System'),
           csvEscape(e.actorId),
           csvEscape(e.actorType),
           csvEscape(e.ipAddress || ((e.metadata as Record<string, unknown> | null)?.ipAddress as string | undefined) || ''),

@@ -488,6 +488,8 @@ export interface WebhookItem {
 
 export interface AuditEntry {
   id: string;
+  tenantId?: string | null;
+  tenant?: { id: string; name: string } | null;
   actorId: string | null;
   actorEmail?: string | null;
   actorType: string;
@@ -1809,8 +1811,13 @@ export async function verifyOrgAuditChain(token: string, orgId: string) {
   );
 }
 
-export async function downloadAuditExport(token: string, orgId: string, format: 'csv' | 'json') {
-  const res = await fetch(`${getApiBase()}/api/v1/organizations/${orgId}/audit/export?format=${format}`, {
+export async function downloadAuditExport(
+  token: string,
+  orgId: string,
+  format: 'csv' | 'json',
+  scope: 'org' | 'all' = 'org',
+) {
+  const res = await fetch(`${getApiBase()}/api/v1/organizations/${orgId}/audit/export?format=${format}&scope=${scope}`, {
     headers: { Authorization: `Bearer ${token}` },
   });
   if (!res.ok) throw new Error('Failed to export audit logs');
@@ -1882,11 +1889,12 @@ export async function listOrgAudit(
   token: string,
   orgId: string,
   limit = 100,
-  filters?: { projectId?: string; action?: string; actorType?: string; resourceType?: string; from?: string; to?: string; page?: number },
+  filters?: { projectId?: string; action?: string; actorType?: string; resourceType?: string; from?: string; to?: string; page?: number; scope?: 'org' | 'all' },
 ) {
   const params = new URLSearchParams();
   params.set('limit', String(limit));
   if (filters?.page) params.set('page', String(filters.page));
+  if (filters?.scope) params.set('scope', filters.scope);
   if (filters?.projectId) params.set('projectId', filters.projectId);
   if (filters?.action) params.set('action', filters.action);
   if (filters?.actorType) params.set('actorType', filters.actorType);
@@ -1898,6 +1906,7 @@ export async function listOrgAudit(
     data: AuditEntry[];
     pagination?: { page: number; limit: number; total: number; totalPages: number };
     chainStatus: 'present' | 'empty';
+    scope?: 'org' | 'all';
   }>(`/api/v1/organizations/${orgId}/audit?${params.toString()}`, { token });
 }
 

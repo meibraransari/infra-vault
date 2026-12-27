@@ -265,7 +265,7 @@ export async function listReceivedShares(req: Request, res: Response): Promise<v
   }
 
   try {
-    const shares = await shareService.listReceivedShares(authCtx.actorId);
+    const shares = await shareService.listReceivedShares(authCtx.actorId, authCtx.tenantId);
     res.json({ data: shares });
   } catch {
     res.status(500).json({ error: 'Failed to list received shares' });
@@ -287,7 +287,7 @@ export async function getReceivedShareValue(req: Request, res: Response): Promis
   }
 
   try {
-    const data = await shareService.accessReceivedShareValue(authCtx.actorId, shareCheck.data);
+    const data = await shareService.accessReceivedShareValue(authCtx.actorId, shareCheck.data, authCtx.tenantId);
     res.setHeader('Cache-Control', 'no-store, max-age=0');
     res.setHeader('Pragma', 'no-cache');
     res.json(data);
@@ -324,10 +324,15 @@ export async function updateReceivedShareValue(req: Request, res: Response): Pro
       res.status(400).json({ error: 'Either value or payload is required' });
       return;
     }
-    const updated = await shareService.updateReceivedShareValue(authCtx.actorId, shareCheck.data, {
-      value: validated.value,
-      payload: validated.payload,
-    });
+    const updated = await shareService.updateReceivedShareValue(
+      authCtx.actorId,
+      shareCheck.data,
+      {
+        value: validated.value,
+        payload: validated.payload,
+      },
+      authCtx.tenantId,
+    );
     res.json({ success: true, credential: updated });
   } catch (err: any) {
     if (err.name === 'ZodError') {
@@ -476,7 +481,7 @@ export async function listReceivedFolderShares(req: Request, res: Response): Pro
     return;
   }
   try {
-    const data = await shareService.listReceivedFolderShares(authCtx.actorId);
+    const data = await shareService.listReceivedFolderShares(authCtx.actorId, authCtx.tenantId);
     res.json({ data });
   } catch {
     res.status(500).json({ error: 'Failed to list received folder shares' });
@@ -497,7 +502,12 @@ export async function getFolderShareSecretValue(req: Request, res: Response): Pr
     return;
   }
   try {
-    const data = await shareService.accessFolderShareSecretValue(authCtx.actorId, fsCheck.data, secCheck.data);
+    const data = await shareService.accessFolderShareSecretValue(
+      authCtx.actorId,
+      fsCheck.data,
+      secCheck.data,
+      authCtx.tenantId,
+    );
     res.setHeader('Cache-Control', 'no-store, max-age=0');
     res.setHeader('Pragma', 'no-cache');
     res.json(data);
@@ -533,10 +543,16 @@ export async function updateFolderShareSecretValue(req: Request, res: Response):
       res.status(400).json({ error: 'Either value or payload is required' });
       return;
     }
-    const credential = await shareService.updateFolderShareSecretValue(authCtx.actorId, fsCheck.data, secCheck.data, {
-      value: validated.value,
-      payload: validated.payload,
-    });
+    const credential = await shareService.updateFolderShareSecretValue(
+      authCtx.actorId,
+      fsCheck.data,
+      secCheck.data,
+      {
+        value: validated.value,
+        payload: validated.payload,
+      },
+      authCtx.tenantId,
+    );
     res.json({ success: true, credential });
   } catch (err: any) {
     if (err.name === 'ZodError') {
@@ -669,7 +685,7 @@ export async function listReceivedScopeShares(req: Request, res: Response): Prom
     return;
   }
   try {
-    const data = await shareService.listReceivedScopeShares(authCtx.actorId);
+    const data = await shareService.listReceivedScopeShares(authCtx.actorId, authCtx.tenantId);
     res.json({ data });
   } catch {
     res.status(500).json({ error: 'Failed to list received scope shares' });
@@ -690,7 +706,12 @@ export async function getScopeShareSecretValue(req: Request, res: Response): Pro
     return;
   }
   try {
-    const data = await shareService.accessScopeShareSecretValue(authCtx.actorId, ssCheck.data, secCheck.data);
+    const data = await shareService.accessScopeShareSecretValue(
+      authCtx.actorId,
+      ssCheck.data,
+      secCheck.data,
+      authCtx.tenantId,
+    );
     res.setHeader('Cache-Control', 'no-store, max-age=0');
     res.setHeader('Pragma', 'no-cache');
     res.json(data);
@@ -726,10 +747,16 @@ export async function updateScopeShareSecretValue(req: Request, res: Response): 
       res.status(400).json({ error: 'Either value or payload is required' });
       return;
     }
-    const credential = await shareService.updateScopeShareSecretValue(authCtx.actorId, ssCheck.data, secCheck.data, {
-      value: validated.value,
-      payload: validated.payload,
-    });
+    const credential = await shareService.updateScopeShareSecretValue(
+      authCtx.actorId,
+      ssCheck.data,
+      secCheck.data,
+      {
+        value: validated.value,
+        payload: validated.payload,
+      },
+      authCtx.tenantId,
+    );
     res.json({ success: true, credential });
   } catch (err: any) {
     if (err.name === 'ZodError') {

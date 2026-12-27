@@ -173,9 +173,19 @@ export async function getSystemInfo(_req: Request, res: Response): Promise<void>
 }
 
 /** GET /api/v1/system-settings */
-export async function listSystemSettings(_req: Request, res: Response): Promise<void> {
+export async function listSystemSettings(req: Request, res: Response): Promise<void> {
   try {
+    const user = (req as any).user;
     const data = await systemSettingsService.listForAdmin();
+    await safeLogAuditEvent({
+      tenantId: user?.tenantId || null,
+      actorId: user?.sub || 'unknown',
+      actorType: 'USER',
+      action: 'SYSTEM_SETTINGS_LIST',
+      resourceType: 'SYSTEM_SETTING',
+      resourceId: 'ALL',
+      metadata: { count: data.length },
+    });
     res.json({ data });
   } catch {
     res.status(500).json({ error: 'Failed to load system settings' });
@@ -305,17 +315,15 @@ export async function testSystemSmtp(req: Request, res: Response): Promise<void>
   const recipient = typeof req.body?.to === 'string' && req.body.to.trim() ? req.body.to.trim() : undefined;
   try {
     const result = await systemSettingsService.testSmtp(recipient);
-    if (authCtx.tenantId) {
-      await safeLogAuditEvent({
-        tenantId: authCtx.tenantId,
-        actorId: authCtx.actorId,
-        actorType: authCtx.actorType,
-        action: 'SMTP_TEST',
-        resourceType: 'SYSTEM_SETTING',
-        resourceId: 'SMTP_CONFIG',
-        metadata: { recipient: recipient || null, ok: result.ok },
-      });
-    }
+    await safeLogAuditEvent({
+      tenantId: authCtx.tenantId || null,
+      actorId: authCtx.actorId,
+      actorType: authCtx.actorType,
+      action: 'SMTP_TEST',
+      resourceType: 'SYSTEM_SETTING',
+      resourceId: 'SMTP_CONFIG',
+      metadata: { recipient: recipient || null, ok: result.ok },
+    });
     res.status(result.ok ? 200 : 400).json(result);
   } catch (err) {
     res.status(400).json({

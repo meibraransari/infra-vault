@@ -674,6 +674,15 @@ export async function createProject(req: Request, res: Response): Promise<void> 
     });
 
     logger.audit('Organization created', { tenantId: tenant.id, userId: authCtx.actorId });
+    await safeLogAuditEvent({
+      tenantId: tenant.id,
+      actorId: authCtx.actorId,
+      actorType: 'USER',
+      action: 'ORG_CREATE',
+      resourceType: 'ORGANIZATION',
+      resourceId: tenant.id,
+      metadata: { name: tenant.name },
+    });
 
     res.status(201).json({
       project: {
@@ -693,6 +702,7 @@ export async function createProject(req: Request, res: Response): Promise<void> 
 }
 
 export async function updateProject(req: Request, res: Response): Promise<void> {
+  const authCtx = getAuthContext(req);
   const projectId = req.params.projectId;
   const projectName = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
   if (!projectName || projectName.length < 2 || projectName.length > 80) {
@@ -708,6 +718,15 @@ export async function updateProject(req: Request, res: Response): Promise<void> 
     });
 
     logger.audit('Organization updated', { tenantId: updated.id, name: updated.name });
+    await safeLogAuditEvent({
+      tenantId: updated.id,
+      actorId: authCtx.actorId,
+      actorType: 'USER',
+      action: 'ORG_UPDATE',
+      resourceType: 'ORGANIZATION',
+      resourceId: updated.id,
+      metadata: { name: updated.name },
+    });
     res.json({ project: updated });
   } catch {
     res.status(500).json({ error: 'Failed to update project' });

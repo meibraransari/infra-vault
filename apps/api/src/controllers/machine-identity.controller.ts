@@ -13,6 +13,7 @@ import { cacheService } from '../services/cache.service';
 import { SecretService } from '../services/secret-service';
 import { getAuthContext } from '../utils/request';
 import { parseAllowlistEntries, validateAllowlist } from '../utils/ip-allowlist';
+import { safeLogAuditEvent } from '../services/audit.service';
 import { logger } from '../utils/logger';
 import { identityIdSchema, tenantIdSchema } from '../schemas/common-schema';
 
@@ -139,7 +140,18 @@ export async function getPassport(req: Request, res: Response): Promise<void> {
       return;
     }
 
+    const authCtx = getAuthContext(req);
     const identity = await machineIdentityService.getPassport(tenantCheck.data, identityCheck.data);
+
+    await safeLogAuditEvent({
+      tenantId: tenantCheck.data,
+      actorId: authCtx.actorId,
+      actorType: authCtx.actorType,
+      action: 'PASSPORT_VIEW',
+      resourceType: 'MACHINE_IDENTITY',
+      resourceId: identity.id,
+      metadata: { identityName: identity.name },
+    });
 
     res.json({ data: identity });
   } catch (err: any) {

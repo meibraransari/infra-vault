@@ -1303,6 +1303,19 @@ export class AuthService {
       ? `Signup verification OTP sent via email to ${emailLower}.`
       : `Signup verification OTP generated and printed in API server logs.`;
 
+    await safeLogAuditEvent({
+      tenantId: null,
+      actorId: emailLower,
+      actorType: 'USER',
+      action: 'SIGNUP_OTP_SEND',
+      resourceType: 'AUTH',
+      resourceId: emailLower,
+      metadata: {
+        email: emailLower,
+        delivery: delivery.sentViaSmtp ? 'smtp' : 'dev_log',
+      },
+    });
+
     return {
       success: true,
       message: deliveryNote,

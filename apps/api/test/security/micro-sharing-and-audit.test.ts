@@ -195,4 +195,65 @@ describe('Security: 6-Tier Micro-Sharing Boundaries & Audit Logging', () => {
       }),
     );
   });
+
+  it('mirrors cross-org SHARE_ACCESS into both source tenant and actor active tenant', async () => {
+    vi.spyOn(prisma.credentialShare, 'findFirst').mockResolvedValueOnce({
+      id: 'share-x',
+      tenantId: 'org-source',
+      projectId: 'proj-source',
+      permission: 'READ',
+      revokedAt: null,
+      expiresAt: new Date(Date.now() + 3600_000),
+      tenant: { id: 'org-source', name: 'Source Org' },
+      project: { id: 'proj-source', name: 'Source Project' },
+      secret: {
+        id: 'sec-x',
+        name: 'SHARED_API_TOKEN',
+        credentialType: 'RAW',
+        folderPath: '',
+        environment: 'production',
+        isDeleted: false,
+        encryptedData: 'cipher',
+        encryptedDek: 'dek',
+        iv: 'iv',
+        authTag: 'tag',
+        dekIv: 'dekIv',
+        dekAuthTag: 'dekTag',
+      },
+    } as any);
+    vi.spyOn(encryptionService, 'decrypt').mockReturnValueOnce({
+      decryptedData: 'super-secret-value',
+      keyValid: true,
+    } as any);
+    vi.spyOn(prisma.credentialShare, 'update').mockResolvedValueOnce({} as any);
+    const auditSpy = vi.spyOn(auditService, 'safeLogAuditEvent').mockResolvedValue(undefined as any);
+
+    const res = await shareService.accessReceivedShareValue('user-2', 'share-x', 'org-actor');
+    expect(res.value).toBe('super-secret-value');
+    expect(auditSpy).toHaveBeenCalledTimes(2);
+    expect(auditSpy).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        tenantId: 'org-source',
+        projectId: 'proj-source',
+        actorId: 'user-2',
+        action: 'SHARE_ACCESS',
+        resourceId: 'share-x',
+      }),
+    );
+    expect(auditSpy).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        tenantId: 'org-actor',
+        actorId: 'user-2',
+        action: 'SHARE_ACCESS',
+        resourceId: 'share-x',
+        metadata: expect.objectContaining({
+          crossOrgMirrored: true,
+          sourceTenantId: 'org-source',
+          sourceOrganization: 'Source Org',
+        }),
+      }),
+    );
+  });
 });

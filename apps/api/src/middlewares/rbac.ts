@@ -11,6 +11,7 @@
 import { Request, Response, NextFunction } from 'express';
 import { MachineIdentityService } from '../services/machine-identity.service';
 import { PermissionKey } from '../config/permissions';
+import { safeLogAuditEvent } from '../services/audit.service';
 
 export type Role = 'owner' | 'admin' | 'auditor' | 'viewer' | 'service';
 
@@ -87,6 +88,21 @@ export const rbacMiddleware = (
       Boolean(requiredPermission && permissions.includes(requiredPermission));
 
     if (!hasCoarseRole && !hasCustomPerm) {
+      void safeLogAuditEvent({
+        tenantId: tenantId || null,
+        actorId: authCtx?.actorId || user?.sub || 'unknown',
+        actorType: authCtx?.actorType || 'USER',
+        action: 'RBAC_DENIED',
+        resourceType: 'RBAC',
+        resourceId: (req.originalUrl || req.path || '/').split('?')[0].slice(0, 120),
+        metadata: {
+          requiredRole,
+          requiredPermission: requiredPermission || null,
+          actualRole: role,
+          customRoleName: authCtx?.customRoleName || null,
+          method: req.method,
+        },
+      });
       return res.status(403).json({
         error: `Forbidden: Requires '${requiredPermission || requiredRole}', you have '${authCtx?.customRoleName || role}'`,
       });

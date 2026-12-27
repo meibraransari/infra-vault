@@ -255,9 +255,9 @@ Covers **Tenant (`TENANT`)**, **Project (`PROJECT`)**, **Environment (`ENVIRONME
 
 | Method | Path | Auth / Permission | Description |
 | :--- | :--- | :--- | :--- |
-| `GET` | `/api/v1/organizations/:tenantId/audit` | Bearer (`AUDITOR` / `read_audit`) | Queries paginated audit logs (`?page=1&limit=25&projectId=&action=&actorType=&resourceType=&from=&to=`) returning `data`, `pagination`, `hmacHash`, `actorEmail`, and `chainStatus` |
+| `GET` | `/api/v1/organizations/:tenantId/audit` | Bearer (`AUDITOR` / `read_audit`) | Queries paginated audit logs (`?page=1&limit=25&scope=all\|org&projectId=&action=&actorType=&resourceType=&from=&to=`) — `scope=all` unifies accessible organizations + global (`tenantId: null`) security events — returning `data`, `pagination`, `hmacHash`, `tenant`, `actorEmail`, and `chainStatus` |
 | `GET` | `/api/v1/organizations/:tenantId/audit/verify` | Bearer (`AUDITOR` / `verify_audit`) | Recomputes canonical SHA-256 HMAC chain from genesis entry to validate zero tampering and logs `AUDIT_VERIFY` |
-| `GET` | `/api/v1/organizations/:tenantId/audit/export` | Bearer (`AUDITOR` / `verify_audit`) | Downloads filtered audit logs as `.csv` or `.json` (`?format=csv\|json`) and logs `AUDIT_EXPORT` |
+| `GET` | `/api/v1/organizations/:tenantId/audit/export` | Bearer (`AUDITOR` / `verify_audit`) | Downloads filtered audit logs as `.csv` or `.json` (`?format=csv\|json&scope=all\|org`) and logs `AUDIT_EXPORT` |
 
 ### Just-In-Time (JIT) Access Requests
 

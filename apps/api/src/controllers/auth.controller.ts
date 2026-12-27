@@ -169,6 +169,19 @@ export async function passportLogin(req: Request, res: Response): Promise<void> 
   try {
     const identity = await machineIdentityService.validatePassport(rawToken);
     if (!identity) {
+      await safeLogAuditEvent({
+        tenantId: null,
+        actorId: 'unknown-passport',
+        actorType: 'MACHINE_IDENTITY',
+        action: 'PASSPORT_LOGIN_FAILED',
+        resourceType: 'MACHINE_IDENTITY',
+        resourceId: 'unknown',
+        ipAddress: extractRequestClientIp(req) || null,
+        metadata: {
+          path: '/api/v1/auth/passport-login',
+          reason: 'Invalid, revoked, or expired Machine Identity Passport',
+        },
+      });
       res.status(401).json({ error: 'Invalid, revoked, or expired Machine Identity Passport' });
       return;
     }

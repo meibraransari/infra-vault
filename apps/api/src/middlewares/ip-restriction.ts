@@ -2,6 +2,7 @@ import type { Request, Response, NextFunction } from 'express';
 import { systemSettingsService } from '../services/system-settings.service';
 import { extractRequestClientIp, isIpAllowed, parseAllowlistEntries } from '../utils/ip-allowlist';
 import { logger } from '../utils/logger';
+import { safeLogAuditEvent } from '../services/audit.service';
 
 const EXEMPT_HEALTH_PATHS = new Set(['/health', '/api/v1/health']);
 
@@ -39,6 +40,21 @@ export function globalIpRestrictionMiddleware(req: Request, res: Response, next:
     clientIp: clientIp || 'unknown',
     path: req.originalUrl,
     method: req.method,
+  });
+
+  void safeLogAuditEvent({
+    tenantId: null,
+    actorId: clientIp || 'unknown',
+    actorType: 'SYSTEM',
+    action: 'GLOBAL_IP_DENIED',
+    resourceType: 'IP_RESTRICTION',
+    resourceId: clientIp || 'unknown',
+    ipAddress: clientIp || null,
+    metadata: {
+      path: req.originalUrl,
+      method: req.method,
+      clientIp: clientIp || 'unknown',
+    },
   });
 
   res.status(403).json({

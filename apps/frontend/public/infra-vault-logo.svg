@@ -1,0 +1,28 @@
+<svg width="128" height="128" viewBox="0 0 128 128" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="iv-bg" x1="12" y1="8" x2="116" y2="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0D1B2A"/>
+      <stop offset="100%" stop-color="#071019"/>
+    </linearGradient>
+    <linearGradient id="iv-shield" x1="28" y1="20" x2="100" y2="108" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38DCC9"/>
+      <stop offset="55%" stop-color="#14B8A6"/>
+      <stop offset="100%" stop-color="#0D9488"/>
+    </linearGradient>
+    <linearGradient id="iv-accent" x1="48" y1="42" x2="80" y2="86" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FBBF24"/>
+      <stop offset="100%" stop-color="#F59E0B"/>
+    </linearGradient>
+  </defs>
+  <rect x="6" y="6" width="116" height="116" rx="28" fill="url(#iv-bg)" stroke="#1E3A4C" stroke-width="3"/>
+  <rect x="14" y="14" width="100" height="100" rx="22" stroke="#14B8A6" stroke-opacity="0.22" stroke-width="1.5" stroke-dasharray="4 4"/>
+  <path d="M64 22L98 35V61C98 83.5 83.4 101.2 64 107C44.6 101.2 30 83.5 30 61V35L64 22Z" fill="#0B1926" stroke="url(#iv-shield)" stroke-width="4" stroke-linejoin="round"/>
+  <path d="M64 31L90 41V60.5C90 78.2 78.9 92.2 64 97.4C49.1 92.2 38 78.2 38 60.5V41L64 31Z" fill="#0F2636" stroke="#2DD4BF" stroke-opacity="0.35" stroke-width="1.5"/>
+  <rect x="49" y="57" width="30" height="24" rx="5" fill="#07131D" stroke="url(#iv-shield)" stroke-width="2.5"/>
+  <path d="M55 57V50C55 45.0294 59.0294 41 64 41C68.9706 41 73 45.0294 73 50V57" stroke="url(#iv-shield)" stroke-width="3" stroke-linecap="round"/>
+  <circle cx="64" cy="67" r="4" fill="url(#iv-accent)"/>
+  <path d="M64 70.5V75.5" stroke="url(#iv-accent)" stroke-width="2.8" stroke-linecap="round"/>
+  <circle cx="30" cy="35" r="3" fill="#38DCC9"/>
+  <circle cx="98" cy="35" r="3" fill="#38DCC9"/>
+  <circle cx="64" cy="107" r="3" fill="#10B981"/>
+</svg>

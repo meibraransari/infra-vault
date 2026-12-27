@@ -1,92 +1,58 @@
+<div align="center">
+
+<img src="apps/frontend/public/infra-vault-logo.svg" alt="Infra Vault Logo" width="96" height="96" />
+
 # 🛡️ Infra Vault
 
-<div align="center">
-  <strong>Zero-Trust, Air-Gapped Ready Infrastructure &amp; DevOps Secrets Control Plane</strong>
-  <br />
-  <a href="https://github.com/meibraransari/infra-vault">github.com/meibraransari/infra-vault</a>
-  <br /><br />
-  <img src="https://img.shields.io/badge/TypeScript-5.3-3178C6" alt="TypeScript" />
-  <img src="https://img.shields.io/badge/Next.js-16-000000" alt="Next.js" />
-  <img src="https://img.shields.io/badge/PostgreSQL-18-336791" alt="PostgreSQL 18" />
-  <img src="https://img.shields.io/badge/Redis-8.12-DC382D" alt="Redis 8.12" />
-  <img src="https://img.shields.io/badge/Encryption-AES--256--GCM-10B981" alt="AES-256-GCM" />
-  <img src="https://img.shields.io/badge/Runtime-100%25%20Offline%20%2F%20Air--Gapped-0EA5E9" alt="Air-Gapped Ready" />
-  <img src="https://img.shields.io/badge/License-Non--Resale%20(IV--SANR%201.0)-F59E0B" alt="Source-Available Non-Resale License" />
+**Zero-Trust, Air-Gapped Ready Infrastructure &amp; DevOps Secrets Control Plane**  
+_Encrypt everything in RAM. Share at micro-level with expiry. Own every bit of your infrastructure._
+
+[![GitHub Repository](https://img.shields.io/badge/GitHub-infra--vault-14B8A6?style=for-the-badge&logo=github)](https://github.com/meibraransari/infra-vault)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5.3-3178C6?style=for-the-badge&logo=typescript&logoColor=white)](./apps/api)
+[![PostgreSQL 18](https://img.shields.io/badge/PostgreSQL-18-336791?style=for-the-badge&logo=postgresql&logoColor=white)](./docker-compose.yml)
+[![Redis 8.12](https://img.shields.io/badge/Redis-8.12-DC382D?style=for-the-badge&logo=redis&logoColor=white)](./docker-compose.yml)
+[![AES-256-GCM](https://img.shields.io/badge/AES--256--GCM-Envelope%20KMS-10B981?style=for-the-badge)](#)
+[![Air-Gapped Ready](https://img.shields.io/badge/100%25%20Offline-Air--Gapped%20Ready-0EA5E9?style=for-the-badge)](#)
+[![License](https://img.shields.io/badge/License-IV--SANR%201.0-F59E0B?style=for-the-badge)](./LICENSE)
+
+<br />
+
+<img src="apps/frontend/public/infra-vault-hero.jpg" alt="Infra Vault Zero-Trust Architecture" width="760" />
+
+<br /><br />
+
+[**✨ Complete Features**](./FEATURES.md) · [**📖 Usage Guide**](./USAGE_GUIDE.md) · [**🔌 API Reference**](./API_REFERENCE.md) · [**⚡ Quick Start**](#-quick-start) · [**🆚 Comparison**](#-comparison-infra-vault-vs-popular-alternatives)
+
 </div>
 
 ---
 
 ## ✨ Overview
 
-**Infra Vault** is a self-hosted, enterprise-grade infrastructure secrets control plane engineered for DevOps, SRE, Platform Engineering, and multi-client teams. Built with **TypeScript, Express, Prisma ORM, PostgreSQL 18, Redis 8.12, and Next.js 16**, it combines AES-256-GCM envelope encryption, nested server folders, true credential versioning with trash/restore, **6-tier time-bound micro-sharing** (Tenant, Project, Environment, Folder, Sub-Folder, Single Credential + Burn-After-Reading Drops), customizable RBAC roles with auto-expiring JIT access, Machine Identity Passports with IP/CIDR binding, HMAC-chained audit verification, DNS-SSRF guarded webhook alerts, and a **100% offline/air-gapped runtime bundle** (no external JS/CSS/font CDNs).
-
-> 📘 **Documentation Guides:**
-> - **📖 [A-to-Z Usage Guide (`USAGE_GUIDE.md`)](./USAGE_GUIDE.md)** — Complete step-by-step operator, admin, developer, and CLI walkthrough covering every page and feature.
-> - **🔌 [REST API Reference (`API_REFERENCE.md`)](./API_REFERENCE.md)** — Complete endpoint reference, RBAC matrix, schemas, headers, and Machine Passport workflows.
+**Infra Vault** is a self-hosted, enterprise-grade infrastructure secrets control plane engineered for DevOps, SRE, Platform Engineering, and multi-client teams. Built with **TypeScript, Express, Prisma ORM, PostgreSQL 18, Redis 8.12, and Next.js 16**, it pairs **AES-256-GCM envelope encryption** with **6-tier time-bound micro-sharing**, **mandatory/optional offline TOTP 2FA**, **RBAC & session management**, **HMAC-SHA256 audit chains**, and a **100% air-gapped runtime bundle** (zero external JS, CSS, or font CDNs).
 
 ---
 
-## 🚀 Complete Feature Highlights
+## 🛡️ Core Capabilities
 
-### 📊 0. Enterprise Executive Dashboard, In-Page Dashboards & Card/Row Views (`/dashboard`, `?tab=dashboard`)
-- **📈 Executive Security & Operations Dashboard (`/dashboard`):** Control-plane overview spanning all accessible organizations — live KPI sparklines (including **live sessions**, **TOTP 2FA adoption**, **credential rotation overdue warnings**, and **Scope Shares**), **14-day Multi-Series Activity Trend Chart** (writes, decrypted reads, shares granted, security alerts), **Interactive Pie & Donut Charts** (credential categories, alert channels, audit actor origins, live sessions by auth method, TOTP enrollment), **Bar Charts** (lifecycle environments, top audited actions, **🌐 Top Source IPs**), and quick-action jump cards.
-- **📊 Dedicated In-Page Dashboard Tabs (`?tab=dashboard`):** Every core page (**Org & Project**, **Vault Explorer**, **Shared With Me**, **Manage Orgs**, **Access & Roles**, **Audit Logs**, **Alerts**, **Runtime CLI**, and **Profile**) includes an interactive header tab switcher (**📊 Dashboard** vs the **Workspace** view) *(excluded cleanly on **System Info** and **Settings**, while the left sidebar retains a single top-level **Dashboard** entry)*.
-- **⊞ Card View & ☰ Row View Persistence (`ViewModeToggle`):** Toggle seamlessly between multi-column **Card View** grids and dense **Row View** tables across Dashboards, Workspaces, Vault Explorer, Trash, Shares, and Alerts (preferences saved per section).
+> 📚 Looking for every feature, UI workflow, and cryptographic guardrail in detail? Read the dedicated [**Complete Features Reference (`FEATURES.md`)**](./FEATURES.md).
 
-### 🏢 1. Multi-Organization, Project, Environment & Nested Folder Hierarchy
-- **Clean 5-Layer Infrastructure Tree:**  
-  `Organization (Tenant) → Project → Environment (Development, Quality, Staging, Production, or Custom) → Nested Folders / Sub-Folders (server-9/db/replica) → Typed Credentials`
-- **🧭 Guided 1-2-3 Workspace Flow (`/workspace`):** Color-coded round step indicators (**① Select Organization** → **② Select Project** → **③ Open Vault**) paired with single-line dropdown switchers and a cross-org directory.
-- **🏢 Organization & Project Lifecycle (`/projects`):** Manage metadata (`ownerTeam`, `stack`, `region`, `criticality`, `repoUrl`), rename/edit/delete orgs & projects, customize organization emojis or upload custom logos (`OrgAvatar`), and trigger direct **🔗 Share Org** / **🔗 Share Project** flows.
-- **🌿 Environment Manager (`/vault`):** Pre-configured `Development`, `Quality`, `Staging`, and `Production` environments plus unlimited custom environments with icons/emojis, colors, protection locks, cascading slug renames, and deletion guards.
-- **📂 Linux/Windows-Style Nested Folders (`/vault`):** Create arbitrary nested paths (`server-9`, `server-9/db`, `aws/prod/rds`), inspect infrastructure metadata (`serverHost`, `serviceType`, `ownerTeam`, `notes`), rename/move folders cleanly across credentials & active shares, and resize/collapse the Infrastructure Tree pane.
+| Core Pillar | What You Get Out of the Box |
+| :--- | :--- |
+| **🏢 5-Layer Infrastructure Hierarchy** | `Organization → Project → Environment (Dev / Quality / Staging / Prod / Custom) → Nested Folders (server-9/db) → Typed Credentials`, complete with org avatars, metadata, and guided **① ② ③** onboarding. |
+| **🔐 35 Typed Credentials & Envelope KMS** | Cloud, Database, DevOps, Network, SSH (`Ed25519` RAM keygen), and multi-row `.env` import/export — each protected by a unique **AES-256-GCM DEK** wrapped by `ENCRYPTION_MASTER_KEY`, plus sequential versioning (`v1 → vN`), rollback, rotation tracking, and Vault Trash recovery. |
+| **🔗 6-Tier Time-Bound Micro-Sharing** | Share **Tenant**, **Project**, **Environment**, **Folder**, **Sub-Folder**, or **Single Credential** (`READ` / `WRITE` + expiry) across teams **without** granting permanent org/project membership, plus PIN-protected Burn-After-Reading external drops. |
+| **🛡️ Zero-Trust Auth, 2FA, RBAC & Sessions** | Built-in + Custom 15-permission RBAC roles, **Offline RFC 6238 Authenticator App 2FA (`TOTP`)** with one-click global enforcement (`REQUIRE_TOTP_2FA`), **Active Session Manager** with RBAC-hierarchy kickout, per-user **Recent Signed-In History**, and auto-expiring **JIT elevation**. |
+| **🤖 Machine Passports & Runtime CLI** | Short-lived `bv_...` service identities with scope & **IP/CIDR allowlist binding**, `passport-login` API authentication, and `scripts/iv-run.sh` memory-only environment injection via atomic `/runtime-bundle`. |
+| **📜 Audit Trail, Alerts & Live Control Plane** | Tamper-evident **HMAC-SHA256 audit logs** with Source IP attribution, multi-channel **Slack / Google Chat / SIEM** alerts (SSRF-guarded), **26 hot-reloaded PostgreSQL `system_setting` controls**, Executive & per-page Analytics Dashboards, and live **`System Info`** (`API`, `Web`, `PG 18`, `Redis 8`). |
 
-### 🔐 2. 35 Typed Infrastructure Credentials, Versioning & Vault Trash (`/vault`)
-- **Guided Top-to-Bottom Vault Layout:** Color-coded steps (**① Select Environment** → **② Select or Create Folder** → **③ Add or Manage Credentials**) with a full-width top **Infrastructure Tree** and uncrowded full-width **Credentials** workspace below (`ENV VAR` badges, `Reveal`, `Edit`, `History`, `Share`, `Delete`, `🔗 Shared` indicators).
-- **🗂️ 35 Supported Credential Templates (with scrollable category picker):**
-  - **☁️ Cloud (6):** AWS IAM, Google Cloud (GCP), Microsoft Azure, Cloudflare DNS/Workers, DigitalOcean, HashiCorp Vault / KMS
-  - **🗄️ Database & Storage (10):** PostgreSQL, MySQL / MariaDB, MongoDB, Redis, SQL Server, Oracle DB, Elasticsearch / OpenSearch, Apache Kafka, RabbitMQ, MinIO / S3
-  - **⚙️ DevOps & Infra (9):** Grafana, Kubernetes Cluster/Kubeconfig, Container Registry, TLS/SSL Cert, GitHub PAT/App, GitLab Token/Runner, Terraform Cloud/State, Jenkins/CI, Generic Infra Secret
-  - **🔑 Access & Network (4):** SSH / Server Keypair, Login / Password, VPN / WireGuard Tunnel, Network Device / SNMPv3
-  - **🧩 Application (6):** Environment Variable (multi-row `KEY=VALUE` batch editor with inline **Import `.env`** & **Export `.env`**), API Key / Token, SMTP Mail Relay, Slack / Webhook, OAuth 2.0 / OIDC, Software License
-- **🛡️ AES-256-GCM Envelope Encryption:** Each secret is encrypted in RAM with a unique DEK wrapped by `ENCRYPTION_MASTER_KEY`; plaintext never touches disk or logs.
-- **🔄 True Sequential Credential Versioning & Rollback:** Every edit creates `v1 → v2 → v3` with an optional **Change Note** and automatically promotes the new version as active. Open **History** (or click `vN Active`) to inspect decrypted historical snapshots in RAM or **Reactivate** any older version with one click.
-- **🗑️ Vault Trash & Safe Recovery (`/vault` → Trash):** Soft-deleted credentials can be browsed in Card or Row View, **Restored** (`SECRET_RESTORE`, auto-resolving any name collisions), or permanently **Purged** (`SECRET_PURGE`) with full RBAC & HMAC audit logging.
-- **🔑 Built-In Security Tools, Bulk Actions & Rotation Tracking:** Server-side **Ed25519 SSH Keypair Generator** (`RAM`-only), client CSPRNG generator (`🎲`), configurable clipboard auto-clear (`CLIPBOARD_CLEAR_SECONDS`), copyable `psql`/`ssh`/`export` snippets, dynamic `${KEY}` reference resolution (`?resolve=true`), **Compare Envs** Diff Matrix with one-click promotion, **Bulk Multi-Select** (Move Folder & Move to Trash), **Rotation Cadence Warnings** (`rotationDays`), `25/50/100` pagination, resizable description box, and `Ctrl+K` / `Cmd+K` Command Palette.
+---
 
-### 🔗 3. 6-Tier Micro-Sharing & Burn-After-Reading Drops (`/shares`, `/projects`, `/vault`, `/share/[token]`)
-- **🌐 All Sharing Levels Unified in One Place (`/shares` + `+ Grant Share (Any Level)`):** Grant, search, filter, extend, edit, and revoke time-bound `READ` or `WRITE` shares across every tier **without** granting permanent Organization or Project membership:
-  1. **🏢 Tenant (Organization) Level (`TENANT`):** Scoped access to all projects, environments, folders, and credentials inside an organization (`/projects` → **🔗 Share Org** or `/shares`).
-  2. **📁 Project Level (`PROJECT`):** Scoped access to all environments and folders in a project (`/projects` → **🔗 Share Project** or `/shares`).
-  3. **🌿 Environment Level (`ENVIRONMENT`):** Scoped access to all folders and secrets inside one environment (e.g. `production`).
-  4. **📂 Folder Level (`FOLDER`):** Scoped access to a folder path and all nested children (`server-9` includes `server-9/*`).
-  5. **🗂️ Sub-Folder Level (`SUBFOLDER`):** Strict nested sub-path isolation (`server-9/db` shares only `server-9/db` and its children, never parent `server-9` secrets or sibling folders).
-  6. **🔑 Single Credential Level (`CREDENTIAL`):** Exact single-secret access (`Org A → Project A → Production → server-9/db → DB_READONLY`).
-- **✏️ Inline `WRITE` Editing, Expiry Extension & Shared Badges:** Recipients with `WRITE` access at Credential, Folder, Sub-Folder, Project, Environment, or Tenant level can update plaintext or structured JSON payloads directly inside `/shares` (creating an audited, active `SecretVersion`), admins can extend expiry/permissions inline (`PATCH /api/v1/shares/...`), and every covered credential shows a `🔗` shared indicator in Vault Explorer.
-- **🔥 Burn-After-Reading External Drops (`/shares?tab=external`, `/share/[token]`):** Generate view-capped (`maxViews`), expiring external URLs with optional bcrypt-hashed **PIN protection**, managed and revocable organization-wide in the **External Burn Links** tab.
+## 📚 Documentation Guides
 
-### 🛡️ 4. RBAC Role Manager, Zero-Trust Session Security, JIT Elevation & Machine Passports (`/access`, `/profile`, `/runtime-cli`)
-- **🏛️ Built-In Roles (`OWNER`, `ADMIN`, `AUDITOR`, `USER`) & 🎭 Custom Roles (`custom_role` + `builtin_role_override`):** Inspect, customize display names/colors/descriptions, or reset the 15-permission matrix per organization, and create bespoke roles across **5 permission groups** (*Projects, Vault, Sharing, Audit, Administration*).
-- **🔒 Hardened Auth, Offline TOTP 2FA, Session Epoch Invalidation & Member Offboarding:**
-  - Strict `MIN_PASSWORD_LENGTH` enforcement and **Password / OTP View toggles** (`PasswordInput`) across auth and admin modals.
-  - **Offline RFC 6238 Authenticator App 2FA (`TOTP`) + Global Policy Enforcement (`REQUIRE_TOTP_2FA`):** Generates air-gapped QR codes (`qrcode`) and encrypted secrets in PostgreSQL (`totp_secret_encrypted`) with login enforcement (`requiresTotp`), emergency recovery fallback, and a one-click **📱 Force TOTP 2FA for All Users** switch in **Settings** (`REQUIRE_TOTP_2FA`) that enforces mandatory inline QR enrollment at login (`requiresTotpSetup` + `/auth/totp/enroll-complete`) and prevents disabling 2FA.
-  - **Session Epoch (`token_epoch` / `tokens_valid_after`) + Live `user_session` Tracking + Dedicated Self-Service Session History:** Every sign-in, token refresh, and org switch records IP address, User-Agent, auth method, and timestamps in `user_session`. In **Profile (`/profile`)**, each user can inspect **💻 My Recent Signed-In History (Max 5 Latest)** and click **🚫 Sign Out All Other Sessions (My Account)** to evict *only their own* other PCs/browsers while keeping the active browser signed in. Changing passwords, admin temporary resets, disabling TOTP, or recovery-code sign-in also invalidates prior tokens (`POST /api/v1/auth/logout`, `/auth/sessions/revoke-all`).
-  - **🖥️ Active Session Manager & Role-Hierarchy Kickout (`/access?tab=sessions`):** Inspect all logged-in operators across the organization with their IP address, browser/OS, auth method, and live activity; terminate individual device sessions (`SESSION_KICK`) or kick all sessions for a user (`SESSION_KICK_USER_ALL`). Strictly enforces RBAC hierarchy: least roles (`USER`, `AUDITOR`) cannot kick anyone (`403`), `ADMIN` can kick `USER`/`AUDITOR`/`ADMIN` sessions but cannot kick `OWNER` sessions, and `OWNER` retains full session termination authority.
-  - **Offboarding Share Kill-Switch (`OFFBOARD_SHARES_REVOKED`):** Removing an organization member automatically revokes all active Credential, Folder, and Scope shares held by that user (plus one-click `POST /api/v1/shares/revoke-user`).
-  - Redis brute-force lockouts (`LOGIN_LOCKED`) & **60-Second Inactivity Countdown Modal**.
-- **🙋 Just-In-Time (JIT) Elevation (`/access?tab=jit`):** Interactive 3-step JIT guide (`Request → Approve → Open JIT Vault`), shareable JIT Review URLs, automatic `ProjectMember.jit_expires_at` enforcement & `JIT_EXPIRE` cleanup/audit, and direct Vault deep-links upon approval.
-- **🔑 Machine Identity Passports, IP/CIDR Binding, API Login & Atomic Runtime Injection (`/access`, `/runtime-cli`, `scripts/iv-run.sh`):**
-  - Provision one-time `bv_...` tokens using `SmoothMultiSelect` scope pickers (`*:read`, `production:read`, custom envs) and per-Passport **IP/CIDR allowlist binding** (`allowed_ips`, editable live via **Edit IPs**, audited on denial as `PASSPORT_IP_DENIED`).
-  - Exchange passports via `POST /api/v1/auth/passport-login` (`--api-login`) or send `X-Passport-Token` to inject 200+ secrets in a single atomic **`POST /runtime-bundle`** request directly into child process RAM without `.env` disk writes or per-secret `429` rate limits.
-- **👤 Profile, Custom Avatar & Emergency Recovery (`/profile`):** Upload image avatars or pick emoji/initial avatars, manage display metadata & timezone (`SmoothSelect`), rotate passwords, and download 8 emergency recovery codes (`infravault-recovery-codes.txt`).
-
-### 📜 5. Complete Audit Coverage, Multi-Channel SSRF-Safe Alerts, PostgreSQL Settings & Air-Gapped Packaging (`/audit`, `/alerts`, `/settings`, `/system-info`)
-- **📜 100% Action Audit Coverage with Source IP Tracing (`/audit`):** Immutable HMAC-SHA256 chained trail covering **every** control-plane event (`CREATE`, `LIST`, `ACCESS_VALUE`, `UPDATE`, `ROTATE`, `VERSION_ACTIVATE`, `DELETE`, `SECRET_RESTORE`, `SECRET_PURGE`, `BULK_IMPORT`, `RUNTIME_BUNDLE_FETCH`, `VAULT_DIFF`, `VAULT_TRASH_LIST`, `SECRET_VERSION_LIST`, `TENANT_SECRET_LIST`, `SSH_KEYGEN`, `ENV_*`, `FOLDER_*`, `SHARE_*`, `FOLDER_SHARE_*`, `SCOPE_SHARE_*`, `EXTERNAL_LINK_*`, `LOGIN`, `LOGOUT`, `LOGIN_FAILED`, `LOGIN_LOCKED`, `PASSPORT_LOGIN`, `PASSPORT_IP_DENIED`, `JIT_*`, `ROLE_*`, `MEMBER_*`, `ORG_*`, `PROJECT_*`, `WEBHOOK_*`, `SYSTEM_SETTINGS_*`, `SMTP_TEST`, `AUDIT_VERIFY`, `AUDIT_EXPORT`) with automatic `AuditLog.ip_address` recording (`🌐 Source IP` column, card badge, inline forensic drawer, and CSV/JSON exports). Includes server-side `25/50/100` pagination, **Verify HMAC Chain**, and **CSV/JSON Export**.
-- **✈️ 100% Offline / Air-Gapped Assets:** Local `@fontsource/space-grotesk`, `@fontsource/inter`, and `@fontsource/roboto-mono` WOFF2 font packages, local static images/SVGs, and self-hosted `swagger-ui-dist` assets mean **zero runtime external CDN or Google Fonts requests** (verified cleanly inside production containers).
-- **🔔 Multi-Channel Security Alerts (`/alerts`):** Configure **💬 Slack Incoming Webhooks**, **🗨️ Google Chat Webhooks**, and **🔌 Custom Webhooks / SIEM** (`X-InfraVault-Signature` HMAC-SHA256), hardened with DNS-resolution SSRF protection (`PRIVATE_CIDR_TARGETS`) and `redirect: 'error'` on outbound `fetch()` calls.
-- **⚙️ Database-Backed System Settings (`system_setting` table, 26 settings across 5 cards):** Zero-restart hot-reload for Swagger OpenAPI (`/api-docs`, `/docs`), synchronized **`LOG_LEVEL` (`DEBUG`, `INFO`, `WARN`, `ERROR`) & `ENABLE_CONSOLE_LOG` across both `infra_vault_api` and `infra_vault_web` containers**, Nodemailer SMTP (`SMTP_PASS` AES-256-GCM encrypted at rest, dev/signup-only OTP console logs vs strict SMTP in production), **📱 Mandatory Offline TOTP 2FA Enforcement (`REQUIRE_TOTP_2FA`)**, **🌐 Global IP/CIDR Allowlist (`ENABLE_GLOBAL_IP_RESTRICTION`)**, brute-force/idle policies, clipboard TTL, retention windows, and SSRF webhook overrides.
-- **🎭 Demo Seeder & ☢️ 2-Step Danger Wipe (`/settings` — Superadmin `OWNER` only):** Confirmation-guarded (`LOAD DEMO DATA`) seed of **5 Organizations, 15 Projects, custom environments, nested folders, and 210+ typed credentials** with active shares/JIT/passports/alerts, paired with a 2-step confirmed wipe tool (`DELETE ALL DATA`).
-- **🖥️ Live System Info (`/system-info`):** Live API uptime/memory, **🌐 Web Frontend (`infra_vault_web`) container probe & `ENABLE_CONSOLE_LOG` / `LOG_LEVEL` status**, PostgreSQL 18 latency & 8 live entity counts (including **Active Sessions** and **TOTP 2FA Users**), Redis 8 latency, encryption/KMS status, and **📱 2FA (`REQUIRE_TOTP_2FA`), Session & Global IP Guardrails** telemetry.
+- **✨ [Complete Features Reference (`FEATURES.md`)](./FEATURES.md)** — Detailed breakdown of all dashboards, 35 credential types, 6-tier sharing, session security, audit events, and settings.
+- **📖 [A-to-Z Usage Guide (`USAGE_GUIDE.md`)](./USAGE_GUIDE.md)** — Step-by-step operator, administrator, developer, and CLI walkthrough covering every screen.
+- **🔌 [REST API Reference (`API_REFERENCE.md`)](./API_REFERENCE.md)** — Complete endpoint reference, permission matrices, schemas, headers, and Machine Passport workflows.
 
 ---
 
@@ -102,10 +68,12 @@
 | **True Versioning + Trash / Restore** | **Sequential `v1..vN` + One-Click Reactivate + Trash/Restore Bin** | Version snapshots + Trash | Password history + Trash | KV v2 versions | Config rollback logs |
 | **6-Tier Time-Bound Micro-Sharing** | **Tenant, Project, Env, Folder, Sub-Folder & Single Secret (`READ`/`WRITE` + Expiry)** | Single-level / Limited | Org Collection / Send | Policy + TTL tokens | Env-wide access |
 | **Burn-After-Reading Drops w/ PIN** | **Yes (`maxViews` atomic counter + bcrypt PIN + Org Manager)** | Secret share links | Bitwarden Send | Cubbyhole wrapping | Limited |
+| **Offline TOTP 2FA & Org Enforcement** | **Yes (RFC 6238 QR + `REQUIRE_TOTP_2FA` + Recovery Codes)** | Enterprise SSO / 2FA | Built-in TOTP | External OIDC / MFA | Built-in MFA |
+| **Live Session Manager & RBAC Kickout** | **Yes (`user_session` IP/UA + User Self-Signout + Admin Kick)** | Session tokens | Web vault deauth | Lease/Token revoke | Paid audit/sessions |
 | **Custom + Customizable Built-In Roles** | **Yes (`15` permissions across `custom_role` + `builtin_role_override`)** | Paid tier for Custom Roles | Fixed built-in roles | HCL Policies | Paid tier |
-| **Zero-Restart DB Settings Control Plane** | **Yes (`25` hot-reloaded settings in PostgreSQL `system_setting`)** | Restart/env changes required | Admin panel | HCL reload/restart | SaaS UI |
+| **Zero-Restart DB Settings Control Plane** | **Yes (`26` hot-reloaded settings in PostgreSQL `system_setting`)** | Restart/env changes required | Admin panel | HCL reload/restart | SaaS UI |
 | **Zero-Trust Auth & IP Hardening** | **JWT `jti` Logout, Lockout, Idle Modal, Global + Passport IP/CIDR** | Token revocation + Enterprise IP | 2FA / Password policy | Auth methods + CIDR tokens | Service tokens + Enterprise IP |
-| **HMAC Audit Chain + SSRF-Safe Alerts** | **100% Action Coverage + Verify/Export + Slack / GChat / SIEM Alerts** | Paid audit retention | Basic org events | File/Syslog audit | Paid audit logs |
+| **HMAC Audit Chain + SSRF-Safe Alerts** | **100% Action Coverage + Source IPs + Slack / GChat / SIEM Alerts** | Paid audit retention | Basic org events | File/Syslog audit | Paid audit logs |
 | **Memory-Only Injection CLI & Bundle** | **Yes (`scripts/iv-run.sh` + `--api-login` + atomic `/runtime-bundle`)** | `infisical run` | `bw` CLI | `vault kv` / Agent | `doppler run` |
 
 ---
@@ -122,13 +90,14 @@ Express API (:8081)
   ├── Redis 8 Rate Limiter, Lockout Tracker, JWT Blocklist & Metadata Cache
   ├── AES-256-GCM Envelope Encryption (Unique DEK per credential wrapped by Master KEK)
   ├── SystemSettingsService (Hot-reloaded from PostgreSQL `system_setting`)
-  └── PostgreSQL 18 (7 Tracked Prisma Migrations in apps/api/prisma/migrations/)
+  └── PostgreSQL 18 (10 Tracked Prisma Migrations in apps/api/prisma/migrations/)
 ```
 
 ```text
 ├── docker-compose.yml            # Full 4-service stack (frontend, api, postgres 18, redis 8.12)
 ├── .env.example                  # Bootstrap environment template (ports 8081 / 8082)
-├── README.md                     # Project overview, feature summary & setup guide
+├── README.md                     # Core overview, hero architecture, comparison & quick start
+├── FEATURES.md                   # Complete module-by-module feature catalog
 ├── USAGE_GUIDE.md                # Complete A-to-Z user, admin, security & CLI manual
 ├── API_REFERENCE.md              # Full REST API, schema & Runtime CLI specification
 ├── CONTRIBUTING.md               # Contributor guidelines & security PR checklist
@@ -140,10 +109,11 @@ Express API (:8081)
 │   │   ├── entrypoint.sh         # Applies tracked Prisma migrations cleanly on boot
 │   │   ├── prisma/
 │   │   │   ├── schema.prisma     # PostgreSQL 18 Prisma schema
-│   │   │   └── migrations/       # 7 tracked SQL migrations for zero-issue clean installs
+│   │   │   └── migrations/       # 10 tracked SQL migrations for zero-issue clean installs
 │   │   └── src/                  # Express routes, controllers, services, middlewares, schemas
 │   └── frontend/
 │       ├── Dockerfile            # Next.js 16 standalone container (port 8082, lockfile-safe)
+│       ├── public/               # Local logo SVG, hero artwork & offline static assets
 │       └── src/                  # App Router pages, bundled @fontsource fonts, Vault, Shares, RBAC, Settings
 └── scripts/
     ├── start-lan.sh              # Auto-detects LAN IP, generates secrets, configures CORS & starts stack
@@ -161,7 +131,7 @@ Express API (:8081)
 - Node.js 18+ *(only if running API/frontend directly outside Docker)*
 
 ### 🌐 Option 1: Automated LAN + Local Launch (Recommended)
-Auto-detects your host LAN IPv4 address, generates cryptographic secrets if missing, configures `CORS_ORIGINS` and `API_URL`, builds the containers, runs all 7 Prisma migrations, and waits for health checks:
+Auto-detects your host LAN IPv4 address, generates cryptographic secrets if missing, configures `CORS_ORIGINS` and `API_URL`, builds the containers, runs all 10 Prisma migrations, and waits for health checks:
 
 ```bash
 bash scripts/start-lan.sh
@@ -184,13 +154,13 @@ docker compose up -d --build
 | **📘 Swagger OpenAPI UI** | `http://localhost:8081/api-docs/` *(or `/docs`)* | `http://<LAN_IP>:8081/api-docs/` |
 | **❤️ Health Endpoint** | `http://localhost:8081/health` | `http://<LAN_IP>:8081/health` |
 
-> 🔐 **First-Run Setup:** Open `http://<LAN_IP>:8082` to register the initial **Owner** account (`Organization A` & `Project A` with `Development`, `Quality`, `Staging`, `Production` environments are created automatically, recovery codes can be downloaded as `.txt`, and public registration locks after setup). See [**`USAGE_GUIDE.md`**](./USAGE_GUIDE.md) for the full A-to-Z walkthrough.
+> 🔐 **First-Run Setup:** Open `http://<LAN_IP>:8082` to register the initial **Owner** account (`Organization A` & `Project A` with `Development`, `Quality`, `Staging`, `Production` environments are created automatically, recovery codes can be saved via **💾 Save Code**, and public registration locks after setup). See [**`USAGE_GUIDE.md`**](./USAGE_GUIDE.md) for the full A-to-Z walkthrough.
 
 ---
 
 ## 🔧 Environment Variables (`.env.example`)
 
-Only bootstrap infrastructure and cryptographic keys live in `.env`. All 25 runtime application controls (Swagger UI toggle, SMTP relay & encrypted credentials, brute-force lockout, idle timeout, clipboard auto-clear, Global IP/CIDR allowlist, and webhook SSRF policy) live in PostgreSQL (`system_setting`) under **⚙️ Settings**.
+Only bootstrap infrastructure and cryptographic keys live in `.env`. All 26 runtime application controls (Swagger UI toggle, synchronized container logging, `REQUIRE_TOTP_2FA`, SMTP relay & encrypted credentials, brute-force lockout, idle timeout, clipboard auto-clear, Global IP/CIDR allowlist, and webhook SSRF policy) live in PostgreSQL (`system_setting`) under **⚙️ Settings**.
 
 | Variable | Required | Description |
 | :--- | :---: | :--- |
@@ -219,12 +189,12 @@ Only bootstrap infrastructure and cryptographic keys live in `.env`. All 25 runt
 ## 🛠️ Maintenance & Useful Commands
 
 ```bash
-# 🧹 Clean reset (deletes DB/Redis volumes, runs all 7 Prisma migrations fresh, and rebuilds)
+# 🧹 Clean reset (deletes DB/Redis volumes, runs all 10 Prisma migrations fresh, and rebuilds)
 docker compose down -v && docker compose up -d --build
 
-# 🩺 Inspect container health & API/DB logs
+# 🩺 Inspect container health & API/Web/DB logs
 docker compose ps
-docker compose logs -f api postgres
+docker compose logs -f api frontend postgres
 
 # 🔑 Generate fresh cryptographic secrets
 bash scripts/generate-secrets.sh
@@ -251,4 +221,3 @@ curl -X POST http://192.168.1.11:8081/api/v1/auth/passport-login \
 - **🛠️ Contributions:** Bug reports, security hardening, and pull requests are welcome — please read [`CONTRIBUTING.md`](./CONTRIBUTING.md) first for local setup steps and our security/audit/migration checklist.
 - **🤝 Code of Conduct:** Participation in this project is governed by our [`CODE_OF_CONDUCT.md`](./CODE_OF_CONDUCT.md).
 - **📜 License ([`LICENSE`](./LICENSE)):** Released under the **Infra Vault Source-Available Non-Resale License (IV-SANR 1.0)** — Copyright © 2026 **Ibrar Ansari**. Everyone is **free to use, self-host, run internally, inspect, and modify** Infra Vault, **but nobody may sell Infra Vault, modified versions/forks, or offer it as a paid SaaS or commercial hosted service** without separate written authorization.
-

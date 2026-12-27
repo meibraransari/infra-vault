@@ -183,17 +183,28 @@ Open **`Access & Roles` → `Machine Passports`** (`/access`) and **`Runtime CLI
      -d '{"token":"bv_xxxxxxxx","expiresIn":"1h"}'
    ```
    Returns a short-lived `Bearer` JWT bound to the passport's scopes and IP allowlist.
-3. **Option B — Atomic Runtime Bundle (`POST .../runtime-bundle`) & `scripts/iv-run.sh`:**
-   ```bash
-   bash scripts/iv-run.sh \
-     --url http://192.168.1.11:8081 \
-     --project <PROJECT_ID> \
-     --env production \
-     --token bv_xxxxxxxx \
-     --api-login \
-     -- node server.js
-   ```
-   Decrypted keys are injected strictly into child process memory (`process.env`) without writing `.env` files to disk or triggering N+1 rate limits.
+3. **Option B — Infisical-Style Production CLI (`scripts/iv-run.sh`) & Atomic Runtime Bundle:**
+   - **Memory-Only Process Runner + `--watch` ETag Hot Reload (`run`):**
+     ```bash
+     bash scripts/iv-run.sh run \
+       --url https://vault.company.com \
+       --project <PROJECT_ID> \
+       --env production \
+       --token "$INFRA_VAULT_TOKEN" \
+       --api-login \
+       --watch --interval 60 \
+       -- node server.js
+     ```
+     Uses a single atomic `POST /runtime-bundle` call (zero N+1 rate limits), polls with `If-None-Match` (`304 Not Modified`), and cleanly restarts the child process if any secret version changes.
+   - **CI/CD Export & Single-Secret Fetch (`export` & `get`):**
+     ```bash
+     # Export resolved environment variables for CI pipelines
+     bash scripts/iv-run.sh export --env production --token "$INFRA_VAULT_TOKEN" --format dotenv
+
+     # Fetch one structured credential field
+     bash scripts/iv-run.sh get POSTGRES_PRIMARY --field password --env production
+     ```
+   - **Repository Config (`.infravault.json`):** Generate or download `.infravault.json` directly from **`Runtime CLI` → `.infravault.json`** (stores `apiUrl`, `projectId`, `defaultEnvironment`, and optional `folderPath`) so deployments only need `$INFRA_VAULT_TOKEN`. Also includes copy-ready **Docker**, **Kubernetes**, **GitHub Actions**, and **Node.js Loader** templates plus a live **API Login & Atomic Bundle** tester.
 
 ---
 

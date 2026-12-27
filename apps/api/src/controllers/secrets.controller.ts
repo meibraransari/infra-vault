@@ -20,6 +20,7 @@ import { environmentSchema, folderPathSchema, secretNameSchema, tenantIdSchema, 
 import { AuthContext } from '../middlewares/auth';
 import { getAuthContext } from '../utils/request';
 import { assertProjectAccess } from '../utils/project-access';
+import { computeRuntimeBundleEtag, flattenCredentialToEnvVars } from '../utils/runtime-bundle';
 import { logger } from '../utils/logger';
 import prisma from '../lib/prisma';
 
@@ -1154,14 +1155,6 @@ export async function purgeVaultCredential(req: Request, res: Response): Promise
   }
 }
 
-function sanitizeEnvVarKey(raw: string): string {
-  return String(raw || '')
-    .trim()
-    .toUpperCase()
-    .replace(/[^A-Z0-9]+/g, '_')
-    .replace(/^_+|_+$/g, '');
-}
-
 /** POST /api/v1/projects/:projectId/environments/:environment/runtime-bundle */
 export async function getProjectRuntimeBundle(req: Request, res: Response): Promise<void> {
   const authCtx = getAuthContext(req);
@@ -1209,8 +1202,24 @@ export async function getProjectRuntimeBundle(req: Request, res: Response): Prom
           : {}),
       },
       orderBy: { name: 'asc' },
-      select: { id: true },
+      select: { id: true, name: true, version: true, folderPath: true, updatedAt: true },
     });
+
+    const etag = computeRuntimeBundleEtag(secretsMeta, { folderPath, shouldResolve });
+    const rawIfNoneMatch =
+      (typeof req.headers['if-none-match'] === 'string' ? req.headers['if-none-match'] : '') ||
+      (typeof req.body?.etag === 'string' ? req.body.etag : '') ||
+      (typeof req.query?.etag === 'string' ? req.query.etag : '');
+    const cleanClientEtag = rawIfNoneMatch.trim().replace(/^W\//, '').replace(/^"|"$/g, '');
+
+    res.setHeader('ETag', `"${etag}"`);
+    res.setHeader('Cache-Control', 'no-store, max-age=0');
+    res.setHeader('Pragma', 'no-cache');
+
+    if (cleanClientEtag && cleanClientEtag === etag) {
+      res.status(304).end();
+      return;
+    }
 
     const variables: Record<string, string> = {};
     const credentials: Array<{
@@ -1250,24 +1259,15 @@ export async function getProjectRuntimeBundle(req: Request, res: Response): Prom
         payload: detail.payload,
       });
 
-      if (detail.credentialType === 'ENV_VAR' && detail.payload && typeof detail.payload === 'object') {
-        for (const [k, v] of Object.entries(detail.payload)) {
-          if (k) variables[k] = v === null || v === undefined ? '' : String(v);
-        }
-      } else {
-        const envKey = sanitizeEnvVarKey(detail.name) || detail.name;
-        if (typeof resolvedValue === 'string') {
-          variables[envKey] = resolvedValue;
-        }
-        if (detail.payload && typeof detail.payload === 'object') {
-          for (const [k, v] of Object.entries(detail.payload)) {
-            const subKey = `${envKey}_${sanitizeEnvVarKey(k)}`;
-            if (subKey && v !== null && v !== undefined && String(v) !== '') {
-              variables[subKey] = String(v);
-            }
-          }
-        }
-      }
+      flattenCredentialToEnvVars(
+        {
+          name: detail.name,
+          credentialType: detail.credentialType,
+          value: resolvedValue,
+          payload: detail.payload,
+        },
+        variables,
+      );
     }
 
     await secretService.logAudit(
@@ -1280,18 +1280,18 @@ export async function getProjectRuntimeBundle(req: Request, res: Response): Prom
         folderPath: folderPath || null,
         credentialCount: credentials.length,
         variableCount: Object.keys(variables).length,
+        etag,
       },
       authCtx.actorType,
       'SECRET',
       access.projectId,
     );
 
-    res.setHeader('Cache-Control', 'no-store, max-age=0');
-    res.setHeader('Pragma', 'no-cache');
     res.json({
       projectId: access.projectId,
       environment: envCheck.data,
       folderPath: folderPath || null,
+      etag,
       count: credentials.length,
       variables,
       credentials,

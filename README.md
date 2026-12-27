@@ -43,7 +43,7 @@ _Encrypt everything in RAM. Share at micro-level with expiry. Own every bit of y
 | **🔐 35 Typed Credentials & Envelope KMS** | Cloud, Database, DevOps, Network, SSH (`Ed25519` RAM keygen), and multi-row `.env` import/export — each protected by a unique **AES-256-GCM DEK** wrapped by `ENCRYPTION_MASTER_KEY`, plus sequential versioning (`v1 → vN`), rollback, rotation tracking, and Vault Trash recovery. |
 | **🔗 6-Tier Time-Bound Micro-Sharing** | Share **Tenant**, **Project**, **Environment**, **Folder**, **Sub-Folder**, or **Single Credential** (`READ` / `WRITE` + expiry) across teams **without** granting permanent org/project membership, plus PIN-protected Burn-After-Reading external drops. |
 | **🛡️ Zero-Trust Auth, 2FA, RBAC & Sessions** | Built-in + Custom 15-permission RBAC roles, **Offline RFC 6238 Authenticator App 2FA (`TOTP`)** with one-click global enforcement (`REQUIRE_TOTP_2FA`), **Active Session Manager** with RBAC-hierarchy kickout, per-user **Recent Signed-In History**, and auto-expiring **JIT elevation**. |
-| **🤖 Machine Passports & Runtime CLI** | Short-lived `bv_...` service identities with scope & **IP/CIDR allowlist binding**, `passport-login` API authentication, and `scripts/iv-run.sh` memory-only environment injection via atomic `/runtime-bundle`. |
+| **🤖 Machine Passports & Runtime CLI** | Short-lived `bv_...` service identities with **IP/CIDR binding**, `passport-login` JWT exchange, **Infisical-style `iv-run.sh` (`run`, `export`, `get`, `--watch` ETag hot reload)**, `.infravault.json` repo config, and single-call atomic `/runtime-bundle`. |
 | **📜 Audit Trail, Alerts & Live Control Plane** | Tamper-evident **HMAC-SHA256 audit logs** with Source IP attribution, multi-channel **Slack / Google Chat / SIEM** alerts + **Security Digest**, **34 hot-reloaded PostgreSQL `system_setting` controls**, Encrypted `.ivbackup` Disaster Recovery & Master KEK Re-Wrap, Executive/per-page Analytics Dashboards, and live **`System Info`**. |
 
 ---
@@ -74,7 +74,7 @@ _Encrypt everything in RAM. Share at micro-level with expiry. Own every bit of y
 | **Zero-Restart DB Settings Control Plane** | **Yes (`34` hot-reloaded settings + `.ivbackup` & KEK Re-Wrap)** | Restart/env changes required | Admin panel | HCL reload/restart | SaaS UI |
 | **Zero-Trust Auth & IP Hardening** | **JWT `jti` Logout, Lockout, Idle Modal, Global + Passport IP/CIDR** | Token revocation + Enterprise IP | 2FA / Password policy | Auth methods + CIDR tokens | Service tokens + Enterprise IP |
 | **HMAC Audit Chain + SSRF-Safe Alerts** | **100% Action Coverage + Source IPs + Slack / GChat / SIEM Alerts** | Paid audit retention | Basic org events | File/Syslog audit | Paid audit logs |
-| **Memory-Only Injection CLI & Bundle** | **Yes (`scripts/iv-run.sh` + `--api-login` + atomic `/runtime-bundle`)** | `infisical run` | `bw` CLI | `vault kv` / Agent | `doppler run` |
+| **Memory-Only Injection CLI & Bundle** | **Yes (`iv-run.sh run \| export \| get`, `--watch` ETag reload, `.infravault.json`, atomic `/runtime-bundle`)** | `infisical run \| export \| watch` | `bw` CLI | `vault kv` / Agent | `doppler run` |
 
 ---
 
@@ -199,13 +199,14 @@ docker compose logs -f api frontend postgres
 # 🔑 Generate fresh cryptographic secrets
 bash scripts/generate-secrets.sh
 
-# 🚀 Memory-only secret injection into a child process (via X-Passport-Token or --api-login)
-bash scripts/iv-run.sh \
-  --url http://192.168.1.11:8081 \
+# 🚀 Memory-only secret injection (supports `run`, `export`, `get`, `--watch` hot-reload, and `.infravault.json`)
+bash scripts/iv-run.sh run \
+  --url https://vault.company.com \
   --project <PROJECT_ID> \
   --env production \
   --token bv_xxxxxxxx \
   --api-login \
+  --watch --interval 60 \
   -- node server.js
 
 # 🔑 Machine Passport API Login (exchanges bv_... for short-lived Bearer JWT to query credentials or bundles)

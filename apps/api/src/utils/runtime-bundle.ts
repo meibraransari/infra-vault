@@ -1,0 +1,70 @@
+import crypto from 'crypto';
+
+export function sanitizeEnvVarKey(raw: string): string {
+  return String(raw || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+}
+
+export interface RuntimeBundleMeta {
+  id: string;
+  name: string;
+  version: number;
+  folderPath: string;
+  updatedAt: Date;
+}
+
+/**
+ * Compute a deterministic SHA-256 checksum across active secret versions in scope
+ * so CLI `--watch` clients can poll with `If-None-Match` (`304 Not Modified`) cleanly
+ * without triggering unnecessary DEK decryption or audit spam.
+ */
+export function computeRuntimeBundleEtag(
+  metas: RuntimeBundleMeta[],
+  options: { folderPath?: string; shouldResolve: boolean },
+): string {
+  const hash = crypto.createHash('sha256');
+  hash.update(`folder=${options.folderPath || ''};resolve=${String(options.shouldResolve)};count=${metas.length}\n`);
+  const sorted = [...metas].sort((a, b) => a.id.localeCompare(b.id));
+  for (const m of sorted) {
+    hash.update(`${m.id}:${m.version}:${m.folderPath}:${m.name}:${m.updatedAt.toISOString()}\n`);
+  }
+  return hash.digest('hex');
+}
+
+/**
+ * Flatten any credential (ENV_VAR or structured 35-type infra credential) into environment variables.
+ * Preserves `NAME__JSON` and `NAME__FIELD` naming for backward-compatible consumption by `iv-run.sh`.
+ */
+export function flattenCredentialToEnvVars(
+  detail: {
+    name: string;
+    credentialType: string;
+    value: string;
+    payload: Record<string, unknown> | null;
+  },
+  target: Record<string, string>,
+): void {
+  if (detail.credentialType === 'ENV_VAR' && detail.payload && typeof detail.payload === 'object') {
+    for (const [k, v] of Object.entries(detail.payload)) {
+      if (k) target[k] = v === null || v === undefined ? '' : String(v);
+    }
+    return;
+  }
+
+  const envKey = sanitizeEnvVarKey(detail.name) || detail.name;
+  if (typeof detail.value === 'string') {
+    target[envKey] = detail.value;
+  }
+  if (detail.payload && typeof detail.payload === 'object') {
+    target[`${envKey}__JSON`] = JSON.stringify(detail.payload);
+    for (const [fieldKey, fieldVal] of Object.entries(detail.payload)) {
+      if (fieldVal !== null && fieldVal !== undefined && String(fieldVal) !== '') {
+        const subKey = `${envKey}__${sanitizeEnvVarKey(fieldKey)}`;
+        if (subKey) target[subKey] = String(fieldVal);
+      }
+    }
+  }
+}

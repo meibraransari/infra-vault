@@ -17,6 +17,7 @@ import {
   validateTrustedProxyList,
 } from '../../src/utils/ip-allowlist';
 import { EncryptionService } from '../../src/services/encryption';
+import { computeRuntimeBundleEtag, flattenCredentialToEnvVars } from '../../src/utils/runtime-bundle';
 
 describe('Security: Offline TOTP, SSRF Guard & IP Allowlists', () => {
   it('generates and verifies RFC 6238 TOTP codes across base32 round-trip and QR data URL offline', async () => {
@@ -91,5 +92,33 @@ describe('Security: Offline TOTP, SSRF Guard & IP Allowlists', () => {
     );
     expect(decryptedOld.keyValid).toBe(true);
     expect(decryptedOld.decryptedData).toBe('SUPER_SECRET_DB_PASS');
+  });
+
+  it('computes deterministic runtime-bundle ETags and flattens ENV_VAR + structured credentials', () => {
+    const t = new Date('2026-12-27T10:00:00.000Z');
+    const etagA = computeRuntimeBundleEtag(
+      [{ id: '1', name: 'PG_MAIN', version: 2, folderPath: 'db', updatedAt: t }],
+      { folderPath: 'db', shouldResolve: true },
+    );
+    const etagB = computeRuntimeBundleEtag(
+      [{ id: '1', name: 'PG_MAIN', version: 3, folderPath: 'db', updatedAt: t }],
+      { folderPath: 'db', shouldResolve: true },
+    );
+    expect(etagA).not.toBe(etagB);
+
+    const out: Record<string, string> = {};
+    flattenCredentialToEnvVars(
+      { name: 'APP_ENV', credentialType: 'ENV_VAR', value: '{}', payload: { PORT: '8080', NODE_ENV: 'production' } },
+      out,
+    );
+    flattenCredentialToEnvVars(
+      { name: 'pg-primary', credentialType: 'POSTGRESQL', value: 'postgres://...', payload: { host: '10.0.0.4', port: 5432 } },
+      out,
+    );
+    expect(out.PORT).toBe('8080');
+    expect(out.PG_PRIMARY).toBe('postgres://...');
+    expect(out.PG_PRIMARY__HOST).toBe('10.0.0.4');
+    expect(out.PG_PRIMARY__PORT).toBe('5432');
+    expect(JSON.parse(out.PG_PRIMARY__JSON).host).toBe('10.0.0.4');
   });
 });

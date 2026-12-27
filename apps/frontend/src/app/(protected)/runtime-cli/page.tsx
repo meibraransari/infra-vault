@@ -19,23 +19,38 @@ import * as api from '@/lib/api';
 import Link from 'next/link';
 import { useEffect, useMemo, useState } from 'react';
 
+type CliTabMode = 'cli' | 'api' | 'templates' | 'config';
+type CliSubcommand = 'run' | 'export' | 'get';
+type ExportFormat = 'dotenv' | 'json' | 'shell';
+type ProdTemplate = 'docker' | 'kubernetes' | 'github' | 'sdk';
+
 export default function RuntimeCliPage() {
   const { accessToken, user, activeOrganization, activeProject, projects, selectProject } = useAuth();
   const { addToast } = useToast();
 
-  const [mode, setMode] = useState<'cli' | 'api'>('cli');
+  const [mode, setMode] = useState<CliTabMode>('cli');
   const { mode: pageMode, setMode: setPageMode, observer: pageTabObserver } = usePageModeTab('workspace');
   const [selectedProjId, setSelectedProjId] = useState('');
   const [vaultEnvs, setVaultEnvs] = useState<api.VaultEnvironmentItem[]>([]);
   const [selectedEnv, setSelectedEnv] = useState('production');
   const [folderPath, setFolderPath] = useState('');
   const [secretNameInput, setSecretNameInput] = useState('DATABASE_URL');
+  const [secretFieldInput, setSecretFieldInput] = useState('');
   const [passportInput, setPassportInput] = useState('bv_xxxxxxxx');
+  const [customApiUrl, setCustomApiUrl] = useState('');
+
+  // Production CLI options
+  const [cliSubcommand, setCliSubcommand] = useState<CliSubcommand>('run');
+  const [exportFormat, setExportFormat] = useState<ExportFormat>('dotenv');
   const [useApiLoginFlag, setUseApiLoginFlag] = useState(true);
+  const [watchMode, setWatchMode] = useState(false);
+  const [watchInterval, setWatchInterval] = useState('60');
+  const [useRepoConfig, setUseRepoConfig] = useState(false);
   const [tokenTtl, setTokenTtl] = useState<'15m' | '1h' | '4h' | '12h' | '24h'>('1h');
   const [runCommand, setRunCommand] = useState('node server.js');
+  const [prodTemplate, setProdTemplate] = useState<ProdTemplate>('docker');
 
-  // Live API Login Tester state
+  // Live API Login + Atomic Bundle Tester state
   const [testingLogin, setTestingLogin] = useState(false);
   const [loginTestResult, setLoginTestResult] = useState<{
     identityName: string;
@@ -44,10 +59,16 @@ export default function RuntimeCliPage() {
     scopes: string[];
     expiresIn: string;
     bearerPreview: string;
-    accessibleCount: number | null;
-    accessibleNames: string[];
-    listError?: string | null;
+    bundleCount: number | null;
+    bundleVarCount: number | null;
+    bundleEtag: string | null;
+    bundleMs: number | null;
+    bundleError?: string | null;
   } | null>(null);
+
+  useEffect(() => {
+    setCustomApiUrl(api.getApiBase());
+  }, []);
 
   useEffect(() => {
     if (activeProject?.id) {
@@ -84,46 +105,202 @@ export default function RuntimeCliPage() {
     return list.map(env => ({ value: env, label: env }));
   }, [vaultEnvs, effectiveProject]);
 
-  const apiUrl =
-    typeof window !== 'undefined'
-      ? `http://${window.location.hostname}:8081`
-      : 'http://localhost:8081';
-
+  const effectiveApiUrl = (customApiUrl.trim() || api.getApiBase() || 'http://localhost:8081').replace(/\/+$/, '');
   const cleanToken = passportInput.trim() || 'bv_xxxxxxxx';
   const cleanEnv = selectedEnv || 'production';
   const cleanFolder = folderPath.trim();
   const cleanSecretName = secretNameInput.trim() || 'DATABASE_URL';
+  const cleanField = secretFieldInput.trim();
+  const cleanInterval = String(Math.max(5, Number(watchInterval) || 60));
 
-  const cliSnippet = [
-    `bash scripts/iv-run.sh \\`,
-    `  --url ${apiUrl} \\`,
-    `  --project ${effectiveProjectId} \\`,
-    `  --env ${cleanEnv} \\`,
-    ...(cleanFolder ? [`  --folder ${cleanFolder} \\`] : []),
-    `  --token ${cleanToken} \\`,
-    ...(useApiLoginFlag ? [`  --api-login \\`] : []),
-    `  -- ${runCommand.trim() || 'node server.js'}`,
-  ].join('\n');
+  const repoConfigJson = useMemo(
+    () =>
+      JSON.stringify(
+        {
+          apiUrl: effectiveApiUrl,
+          projectId: effectiveProjectId,
+          defaultEnvironment: cleanEnv,
+          ...(cleanFolder ? { folderPath: cleanFolder } : {}),
+        },
+        null,
+        2,
+      ),
+    [effectiveApiUrl, effectiveProjectId, cleanEnv, cleanFolder],
+  );
 
-  const folderQuery = cleanFolder ? `?folderPath=${encodeURIComponent(cleanFolder)}` : '';
+  const cliSnippet = useMemo(() => {
+    const baseFlags = useRepoConfig
+      ? [`  --token "$INFRA_VAULT_TOKEN" \\`]
+      : [
+          `  --url ${effectiveApiUrl} \\`,
+          `  --project ${effectiveProjectId} \\`,
+          `  --env ${cleanEnv} \\`,
+          ...(cleanFolder ? [`  --folder ${cleanFolder} \\`] : []),
+          `  --token ${cleanToken} \\`,
+        ];
+
+    if (useApiLoginFlag) {
+      baseFlags.push(`  --api-login \\`);
+    }
+
+    if (cliSubcommand === 'export') {
+      return [
+        `bash scripts/iv-run.sh export \\`,
+        ...baseFlags,
+        `  --format ${exportFormat}`,
+      ].join('\n');
+    }
+
+    if (cliSubcommand === 'get') {
+      return [
+        `bash scripts/iv-run.sh get ${cleanSecretName} \\`,
+        ...baseFlags,
+        ...(cleanField ? [`  --field ${cleanField} \\`] : []),
+        `  --format raw`,
+      ].join('\n');
+    }
+
+    return [
+      `bash scripts/iv-run.sh run \\`,
+      ...baseFlags,
+      ...(watchMode ? [`  --watch --interval ${cleanInterval} \\`] : []),
+      `  -- ${runCommand.trim() || 'node server.js'}`,
+    ].join('\n');
+  }, [
+    useRepoConfig,
+    effectiveApiUrl,
+    effectiveProjectId,
+    cleanEnv,
+    cleanFolder,
+    cleanToken,
+    useApiLoginFlag,
+    cliSubcommand,
+    exportFormat,
+    cleanSecretName,
+    cleanField,
+    watchMode,
+    cleanInterval,
+    runCommand,
+  ]);
+
+  const folderBodyPart = cleanFolder ? `"folderPath":"${cleanFolder}",` : '';
   const valueQuery = cleanFolder ? `?folderPath=${encodeURIComponent(cleanFolder)}&resolve=true` : '?resolve=true';
 
-  const apiLoginCurl = `# 1. Machine Passport API Login -> obtain short-lived Bearer JWT (${tokenTtl})
-ACCESS_TOKEN=$(curl -sS -X POST "${apiUrl}/api/v1/auth/passport-login" \\
+  const apiLoginCurl = `# 1. Machine Passport API Login -> short-lived Bearer JWT (${tokenTtl})
+ACCESS_TOKEN=$(curl -sS -X POST "${effectiveApiUrl}/api/v1/auth/passport-login" \\
   -H "Content-Type: application/json" \\
   -d '{"token":"${cleanToken}","expiresIn":"${tokenTtl}"}' | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); if(!d.accessToken){console.error(d);process.exit(1);} console.log(d.accessToken);")
 
-# 2. List all credentials in target project & environment (any of the 35 types)
-curl -sS "${apiUrl}/api/v1/projects/${effectiveProjectId}/environments/${encodeURIComponent(cleanEnv)}/secrets${folderQuery}" \\
-  -H "Authorization: Bearer $ACCESS_TOKEN"
+# 2. Atomic Runtime Bundle (single request for all secrets, supports If-None-Match 304)
+curl -sS -X POST "${effectiveApiUrl}/api/v1/projects/${effectiveProjectId}/environments/${encodeURIComponent(cleanEnv)}/runtime-bundle" \\
+  -H "Authorization: Bearer $ACCESS_TOKEN" \\
+  -H "Content-Type: application/json" \\
+  -d '{${folderBodyPart}"resolve":true}'
 
-# 3. Fetch & decrypt a specific credential (returns value + structured payload JSON)
-curl -sS "${apiUrl}/api/v1/projects/${effectiveProjectId}/environments/${encodeURIComponent(cleanEnv)}/secrets/${encodeURIComponent(cleanSecretName)}/value${valueQuery}" \\
-  -H "Authorization: Bearer $ACCESS_TOKEN"
+# 3. Single Credential Fetch (returns value + structured JSON payload)
+curl -sS "${effectiveApiUrl}/api/v1/projects/${effectiveProjectId}/environments/${encodeURIComponent(cleanEnv)}/secrets/${encodeURIComponent(cleanSecretName)}/value${valueQuery}" \\
+  -H "Authorization: Bearer $ACCESS_TOKEN"`;
 
-# Alternative (Direct Header Auth without step 1):
-curl -sS "${apiUrl}/api/v1/projects/${effectiveProjectId}/environments/${encodeURIComponent(cleanEnv)}/secrets/${encodeURIComponent(cleanSecretName)}/value${valueQuery}" \\
-  -H "X-Passport-Token: ${cleanToken}"`;
+  const productionTemplateSnippet = useMemo(() => {
+    if (prodTemplate === 'docker') {
+      return `# Dockerfile / docker-compose production entrypoint (zero .env files on disk)
+ENV INFRA_VAULT_URL="${effectiveApiUrl}"
+ENV INFRA_VAULT_PROJECT_ID="${effectiveProjectId}"
+ENV INFRA_VAULT_ENV="${cleanEnv}"
+ENV INFRA_VAULT_API_LOGIN="true"
+
+# Pass INFRA_VAULT_TOKEN at runtime via Docker secret or orchestrator:
+CMD ["bash", "scripts/iv-run.sh", "run", "--watch", "--interval", "60", "--", "node", "dist/server.js"]`;
+    }
+    if (prodTemplate === 'kubernetes') {
+      return `# Kubernetes Deployment with Memory-Only Sidecar/Wrapper
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: app-production
+spec:
+  template:
+    spec:
+      containers:
+        - name: app
+          image: your-registry/app:latest
+          command: ["bash", "scripts/iv-run.sh", "run", "--watch", "--interval", "60", "--", "node", "server.js"]
+          env:
+            - name: INFRA_VAULT_URL
+              value: "${effectiveApiUrl}"
+            - name: INFRA_VAULT_PROJECT_ID
+              value: "${effectiveProjectId}"
+            - name: INFRA_VAULT_ENV
+              value: "${cleanEnv}"
+            - name: INFRA_VAULT_API_LOGIN
+              value: "true"
+            - name: INFRA_VAULT_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: infravault-passport
+                  key: token`;
+    }
+    if (prodTemplate === 'github') {
+      return `# .github/workflows/deploy.yml — Inject secrets cleanly in CI/CD
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Load Infra Vault secrets into job environment (masked)
+        env:
+          INFRA_VAULT_TOKEN: \${{ secrets.INFRA_VAULT_TOKEN }}
+        run: |
+          bash scripts/iv-run.sh export \\
+            --url "${effectiveApiUrl}" \\
+            --project "${effectiveProjectId}" \\
+            --env "${cleanEnv}" \\
+            --api-login \\
+            --format dotenv >> "$GITHUB_ENV"`;
+    }
+    return `// Node.js 18+ Production Boot Loader (zero external dependencies)
+async function loadInfraVaultSecrets() {
+  const login = await fetch('${effectiveApiUrl}/api/v1/auth/passport-login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token: process.env.INFRA_VAULT_TOKEN, expiresIn: '${tokenTtl}' }),
+  }).then(r => r.json());
+
+  const bundle = await fetch(
+    '${effectiveApiUrl}/api/v1/projects/${effectiveProjectId}/environments/${encodeURIComponent(cleanEnv)}/runtime-bundle',
+    {
+      method: 'POST',
+      headers: { Authorization: \`Bearer \${login.accessToken}\`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ${cleanFolder ? `folderPath: '${cleanFolder}', ` : ''}resolve: true }),
+    },
+  ).then(r => r.json());
+
+  Object.assign(process.env, bundle.variables);
+  return bundle;
+}`;
+  }, [prodTemplate, effectiveApiUrl, effectiveProjectId, cleanEnv, cleanFolder, tokenTtl]);
+
+  const activeSnippet =
+    mode === 'cli'
+      ? cliSnippet
+      : mode === 'api'
+        ? apiLoginCurl
+        : mode === 'templates'
+          ? productionTemplateSnippet
+          : repoConfigJson;
+
+  function handleDownloadRepoConfig() {
+    const blob = new Blob([repoConfigJson + '\n'], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = '.infravault.json';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    addToast('Downloaded .infravault.json (safe to commit to repository)');
+  }
 
   async function handleTestApiLogin() {
     if (!passportInput.trim() || passportInput.trim() === 'bv_xxxxxxxx') {
@@ -134,27 +311,40 @@ curl -sS "${apiUrl}/api/v1/projects/${effectiveProjectId}/environments/${encodeU
     setLoginTestResult(null);
     try {
       const loginRes = await api.passportLogin(passportInput.trim(), tokenTtl);
-      let accessibleCount: number | null = null;
-      let accessibleNames: string[] = [];
-      let listError: string | null = null;
+      let bundleCount: number | null = null;
+      let bundleVarCount: number | null = null;
+      let bundleEtag: string | null = null;
+      let bundleMs: number | null = null;
+      let bundleError: string | null = null;
 
       if (selectedProjId) {
+        const started = performance.now();
         try {
-          const qs = cleanFolder ? `?folderPath=${encodeURIComponent(cleanFolder)}` : '';
-          const listRes = await fetch(
-            `${apiUrl}/api/v1/projects/${encodeURIComponent(selectedProjId)}/environments/${encodeURIComponent(cleanEnv)}/secrets${qs}`,
-            { headers: { Authorization: `Bearer ${loginRes.accessToken}` } },
+          const bundleRes = await fetch(
+            `${effectiveApiUrl}/api/v1/projects/${encodeURIComponent(selectedProjId)}/environments/${encodeURIComponent(cleanEnv)}/runtime-bundle`,
+            {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${loginRes.accessToken}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({
+                ...(cleanFolder ? { folderPath: cleanFolder } : {}),
+                resolve: true,
+              }),
+            },
           );
-          const listJson = await listRes.json().catch(() => ({}));
-          if (listRes.ok) {
-            const rows = Array.isArray(listJson.data) ? listJson.data : [];
-            accessibleCount = rows.length;
-            accessibleNames = rows.map((r: { name: string }) => r.name);
+          bundleMs = Math.round(performance.now() - started);
+          const bundleJson = await bundleRes.json().catch(() => ({}));
+          if (bundleRes.ok) {
+            bundleCount = typeof bundleJson.count === 'number' ? bundleJson.count : 0;
+            bundleVarCount = bundleJson.variables ? Object.keys(bundleJson.variables).length : 0;
+            bundleEtag = typeof bundleJson.etag === 'string' ? bundleJson.etag : null;
           } else {
-            listError = listJson.error || `HTTP ${listRes.status}`;
+            bundleError = bundleJson.error || `HTTP ${bundleRes.status}`;
           }
         } catch (err: unknown) {
-          listError = (err as Error).message;
+          bundleError = (err as Error).message;
         }
       }
 
@@ -165,11 +355,13 @@ curl -sS "${apiUrl}/api/v1/projects/${effectiveProjectId}/environments/${encodeU
         scopes: loginRes.identity.scopes,
         expiresIn: loginRes.expiresIn,
         bearerPreview: `${loginRes.accessToken.slice(0, 22)}…${loginRes.accessToken.slice(-10)}`,
-        accessibleCount,
-        accessibleNames,
-        listError,
+        bundleCount,
+        bundleVarCount,
+        bundleEtag,
+        bundleMs,
+        bundleError,
       });
-      addToast('Machine Passport API login succeeded');
+      addToast('Passport API login & atomic runtime bundle test succeeded');
     } catch (err: unknown) {
       addToast((err as Error).message, 'error');
     } finally {
@@ -180,10 +372,10 @@ curl -sS "${apiUrl}/api/v1/projects/${effectiveProjectId}/environments/${encodeU
   return (
     <>
       <AppPageHeader
-        kicker="Zero-Disk Runtime Secret Injection & Machine API"
-        title="Runtime CLI & API Login"
+        kicker="Zero-Disk Runtime Secret Injection & Production CLI"
+        title="Runtime CLI & Production API"
         icon={<IconTerminal size={20} />}
-        description="Inject credentials directly into process memory with scripts/iv-run.sh or authenticate apps via Machine Passport API Login (POST /api/v1/auth/passport-login)."
+        description="Infisical-style memory-only secret injection (run, export, get, --watch ETag hot reload), .infravault.json repo config, and single-request atomic /runtime-bundle delivery."
       />
 
       <PageModeTabs
@@ -202,190 +394,322 @@ curl -sS "${apiUrl}/api/v1/projects/${effectiveProjectId}/environments/${encodeU
           projects={projects}
         />
       ) : (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: 'var(--space-lg)' }}>
-        {/* Active Workspace Card */}
-        <div className="card">
-          <div className="section-header">
-            <div className="section-header-title">
-              <span className="section-icon">
-                <IconBuilding size={16} />
-              </span>
-              <h3 style={{ margin: 0, fontSize: '1rem' }}>Active Workspace</h3>
-            </div>
-            <span className="badge badge-primary">
-              {user?.customRoleName || user?.role?.toUpperCase() || 'USER'}
-            </span>
-          </div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-md)' }}>
-            <div>
-              <div className="form-label">Organization</div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', marginTop: 2 }}>
-                <OrgAvatar
-                  name={activeOrganization?.name}
-                  icon={activeOrganization?.icon}
-                  imageUrl={activeOrganization?.imageUrl}
-                  size={30}
-                />
-                <span style={{ fontWeight: 600 }}>{activeOrganization?.name || '—'}</span>
+        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(290px, 360px) minmax(0, 1fr)', gap: 'var(--space-lg)', alignItems: 'start' }}>
+          {/* Active Workspace Card */}
+          <div className="card">
+            <div className="section-header">
+              <div className="section-header-title">
+                <span className="section-icon">
+                  <IconBuilding size={16} />
+                </span>
+                <h3 style={{ margin: 0, fontSize: '1rem' }}>Active Workspace</h3>
               </div>
-              {activeOrganization?.id && (
-                <div style={{ fontFamily: 'var(--font-mono)', fontSize: '0.74rem', color: 'var(--outline)', marginTop: 4 }}>
-                  {activeOrganization.id}
-                </div>
-              )}
-            </div>
-
-            <div>
-              <div className="form-label">Selected Project</div>
-              <div style={{ fontWeight: 600 }}>{effectiveProject?.name || 'None selected'}</div>
-              <div style={{ fontFamily: 'var(--font-mono)', fontSize: '0.74rem', color: 'var(--outline)', marginTop: 3 }}>
-                {effectiveProject?.id || 'Choose a project on the right or from Workspace Switcher'}
-              </div>
-            </div>
-
-            <div>
-              <div className="form-label">Operator Email</div>
-              <div style={{ fontSize: '0.84rem', fontFamily: 'var(--font-mono)' }}>{user?.email}</div>
-            </div>
-
-            <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', paddingTop: '0.55rem', borderTop: '1px solid var(--border-subtle)' }}>
-              <Link href="/workspace" className="vault-scope-btn" style={{ textDecoration: 'none' }}>
-                <IconCompass size={14} />
-                <span>Switch Org / Project</span>
-              </Link>
-              <Link href="/access?tab=passports" className="vault-scope-btn accent" style={{ textDecoration: 'none' }}>
-                <IconKey size={14} />
-                <span>Manage Passports</span>
-              </Link>
-            </div>
-          </div>
-        </div>
-
-        {/* Interactive Runtime CLI & Passport API Login Card */}
-        <div className="card">
-          <div className="section-header">
-            <div className="section-header-title">
-              <span className="section-icon">
-                <IconTerminal size={16} />
+              <span className="badge badge-primary">
+                {user?.customRoleName || user?.role?.toUpperCase() || 'USER'}
               </span>
-              <h3 style={{ margin: 0, fontSize: '1rem', display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
-                <span>{mode === 'cli' ? 'Memory-Only Injection CLI' : 'Machine Passport API Login'}</span>
-                <code style={{ fontSize: '0.74rem', padding: '0.1rem 0.45rem', borderRadius: 6, background: 'var(--surface-container-low)', border: '1px solid var(--border-subtle)', color: 'var(--primary)' }}>
-                  {mode === 'cli' ? 'scripts/iv-run.sh' : 'POST /api/v1/auth/passport-login'}
-                </code>
-              </h3>
             </div>
-            <button
-              type="button"
-              className="btn btn-primary"
-              style={{ fontSize: '0.76rem', padding: '0.32rem 0.78rem', display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}
-              onClick={() => {
-                navigator.clipboard.writeText(mode === 'cli' ? cliSnippet : apiLoginCurl);
-                addToast(mode === 'cli' ? 'Runtime CLI command copied' : 'API Login curl commands copied');
-              }}
-            >
-              <IconCopy size={14} />
-              <span>{mode === 'cli' ? 'Copy CLI Command' : 'Copy API Commands'}</span>
-            </button>
-          </div>
-
-          <div className="tab-strip" style={{ marginBottom: 'var(--space-md)' }} role="tablist">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mode === 'cli'}
-              className={`tab-pill ${mode === 'cli' ? 'active' : ''}`}
-              onClick={() => setMode('cli')}
-            >
-              <IconTerminal size={13} />
-              <span>CLI Runner (iv-run.sh)</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mode === 'api'}
-              className={`tab-pill ${mode === 'api' ? 'active' : ''}`}
-              onClick={() => setMode('api')}
-            >
-              <IconKey size={13} />
-              <span>API Login &amp; REST Calls</span>
-            </button>
-          </div>
-
-          <p style={{ fontSize: '0.8rem', color: 'var(--on-surface-variant)', marginBottom: 'var(--space-md)' }}>
-            {mode === 'cli' ? (
-              <>
-                Inject decrypted environment variables and structured infra credentials directly into child process RAM without writing <code>.env</code> files to disk. Supports direct <code>X-Passport-Token</code> or exchanging it via API Login (<code>--api-login</code>).
-              </>
-            ) : (
-              <>
-                Authenticate workloads via <code>POST /api/v1/auth/passport-login</code> using a Machine Passport (<code>bv_...</code>) to obtain a short-lived <code>Bearer</code> JWT and fetch any of the 35 credential types over HTTP/REST.
-              </>
-            )}
-          </p>
-
-          {/* Interactive Parameters */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '0.55rem', marginBottom: 'var(--space-md)' }}>
-            <div>
-              <label className="form-label">Project</label>
-              <SmoothSelect
-                value={selectedProjId}
-                onChange={val => {
-                  setSelectedProjId(val);
-                  if (val) selectProject(val);
-                }}
-                options={
-                  projects.length === 0
-                    ? [{ value: '', label: 'No project available' }]
-                    : projects.map(p => ({ value: p.id, label: p.name }))
-                }
-              />
-            </div>
-
-            <div>
-              <label className="form-label">Environment</label>
-              <SmoothSelect
-                value={selectedEnv}
-                onChange={setSelectedEnv}
-                options={availableEnvs}
-              />
-            </div>
-
-            <div>
-              <label className="form-label">Folder (Optional)</label>
-              <input
-                className="form-input"
-                style={{ fontFamily: 'var(--font-mono)', fontSize: '0.78rem' }}
-                placeholder="server-9/db"
-                value={folderPath}
-                onChange={e => setFolderPath(e.target.value)}
-              />
-            </div>
-
-            <div>
-              <label className="form-label">Passport Token</label>
-              <input
-                className="form-input"
-                style={{ fontFamily: 'var(--font-mono)', fontSize: '0.78rem' }}
-                placeholder="bv_xxxxxxxx"
-                value={passportInput}
-                onChange={e => setPassportInput(e.target.value)}
-              />
-            </div>
-
-            {mode === 'cli' ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-md)' }}>
               <div>
-                <label className="form-label">Target Process Command</label>
+                <div className="form-label">Organization</div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', marginTop: 2 }}>
+                  <OrgAvatar
+                    name={activeOrganization?.name}
+                    icon={activeOrganization?.icon}
+                    imageUrl={activeOrganization?.imageUrl}
+                    size={30}
+                  />
+                  <span style={{ fontWeight: 600 }}>{activeOrganization?.name || '—'}</span>
+                </div>
+                {activeOrganization?.id && (
+                  <div style={{ fontFamily: 'var(--font-mono)', fontSize: '0.73rem', color: 'var(--outline)', marginTop: 4 }}>
+                    {activeOrganization.id}
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <div className="form-label">Selected Project</div>
+                <div style={{ fontWeight: 600 }}>{effectiveProject?.name || 'None selected'}</div>
+                <div style={{ fontFamily: 'var(--font-mono)', fontSize: '0.73rem', color: 'var(--outline)', marginTop: 3 }}>
+                  {effectiveProject?.id || 'Choose a project on the right or from Workspace Switcher'}
+                </div>
+              </div>
+
+              <div>
+                <div className="form-label">Production API Base URL</div>
+                <input
+                  className="form-input"
+                  style={{ fontFamily: 'var(--font-mono)', fontSize: '0.76rem' }}
+                  placeholder="https://vault.company.com"
+                  value={customApiUrl}
+                  onChange={e => setCustomApiUrl(e.target.value)}
+                />
+              </div>
+
+              <div>
+                <div className="form-label">Operator Email</div>
+                <div style={{ fontSize: '0.84rem', fontFamily: 'var(--font-mono)' }}>{user?.email}</div>
+              </div>
+
+              <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', paddingTop: '0.55rem', borderTop: '1px solid var(--border-subtle)' }}>
+                <Link href="/workspace" className="vault-scope-btn" style={{ textDecoration: 'none' }}>
+                  <IconCompass size={14} />
+                  <span>Switch Org / Project</span>
+                </Link>
+                <Link href="/access?tab=passports" className="vault-scope-btn accent" style={{ textDecoration: 'none' }}>
+                  <IconKey size={14} />
+                  <span>Manage Passports</span>
+                </Link>
+              </div>
+            </div>
+          </div>
+
+          {/* Interactive Runtime CLI, Templates & Atomic Bundle Tester */}
+          <div className="card">
+            <div className="section-header">
+              <div className="section-header-title">
+                <span className="section-icon">
+                  <IconTerminal size={16} />
+                </span>
+                <h3 style={{ margin: 0, fontSize: '1rem', display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+                  <span>
+                    {mode === 'cli'
+                      ? 'Production CLI Runner'
+                      : mode === 'api'
+                        ? 'REST API & Atomic Bundle'
+                        : mode === 'templates'
+                          ? 'Production Deployment Templates'
+                          : 'Repository Config (.infravault.json)'}
+                  </span>
+                  <code style={{ fontSize: '0.73rem', padding: '0.1rem 0.45rem', borderRadius: 6, background: 'var(--surface-container-low)', border: '1px solid var(--border-subtle)', color: 'var(--primary)' }}>
+                    {mode === 'cli'
+                      ? 'scripts/iv-run.sh'
+                      : mode === 'api'
+                        ? 'POST /runtime-bundle'
+                        : mode === 'templates'
+                          ? prodTemplate
+                          : '.infravault.json'}
+                  </code>
+                </h3>
+              </div>
+              <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
+                {mode === 'config' && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    style={{ fontSize: '0.76rem', padding: '0.32rem 0.72rem' }}
+                    onClick={handleDownloadRepoConfig}
+                  >
+                    💾 Download .infravault.json
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  style={{ fontSize: '0.76rem', padding: '0.32rem 0.78rem', display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}
+                  onClick={() => {
+                    navigator.clipboard.writeText(activeSnippet);
+                    addToast('Copied production snippet to clipboard');
+                  }}
+                >
+                  <IconCopy size={14} />
+                  <span>Copy Snippet</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="tab-strip" style={{ marginBottom: 'var(--space-md)' }} role="tablist">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mode === 'cli'}
+                className={`tab-pill ${mode === 'cli' ? 'active' : ''}`}
+                onClick={() => setMode('cli')}
+              >
+                <IconTerminal size={13} />
+                <span>CLI Runner</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mode === 'api'}
+                className={`tab-pill ${mode === 'api' ? 'active' : ''}`}
+                onClick={() => setMode('api')}
+              >
+                <IconKey size={13} />
+                <span>REST &amp; Atomic Bundle</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mode === 'templates'}
+                className={`tab-pill ${mode === 'templates' ? 'active' : ''}`}
+                onClick={() => setMode('templates')}
+              >
+                <span>🚀 Prod Templates</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mode === 'config'}
+                className={`tab-pill ${mode === 'config' ? 'active' : ''}`}
+                onClick={() => setMode('config')}
+              >
+                <span>⚙️ .infravault.json</span>
+              </button>
+            </div>
+
+            {/* Interactive Target Parameters */}
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '0.55rem', marginBottom: 'var(--space-md)' }}>
+              <div>
+                <label className="form-label">Project</label>
+                <SmoothSelect
+                  value={selectedProjId}
+                  onChange={val => {
+                    setSelectedProjId(val);
+                    if (val) selectProject(val);
+                  }}
+                  options={
+                    projects.length === 0
+                      ? [{ value: '', label: 'No project available' }]
+                      : projects.map(p => ({ value: p.id, label: p.name }))
+                  }
+                />
+              </div>
+
+              <div>
+                <label className="form-label">Environment</label>
+                <SmoothSelect
+                  value={selectedEnv}
+                  onChange={setSelectedEnv}
+                  options={availableEnvs}
+                />
+              </div>
+
+              <div>
+                <label className="form-label">Folder (Optional)</label>
                 <input
                   className="form-input"
                   style={{ fontFamily: 'var(--font-mono)', fontSize: '0.78rem' }}
-                  placeholder="node server.js"
-                  value={runCommand}
-                  onChange={e => setRunCommand(e.target.value)}
+                  placeholder="server-9/db"
+                  value={folderPath}
+                  onChange={e => setFolderPath(e.target.value)}
                 />
               </div>
-            ) : (
-              <>
+
+              <div>
+                <label className="form-label">Passport Token</label>
+                <input
+                  className="form-input"
+                  style={{ fontFamily: 'var(--font-mono)', fontSize: '0.78rem' }}
+                  placeholder="bv_xxxxxxxx"
+                  value={passportInput}
+                  onChange={e => setPassportInput(e.target.value)}
+                />
+              </div>
+            </div>
+
+            {mode === 'cli' && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem', marginBottom: 'var(--space-md)' }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '0.55rem' }}>
+                  <div>
+                    <label className="form-label">Subcommand</label>
+                    <SmoothSelect
+                      value={cliSubcommand}
+                      onChange={v => setCliSubcommand(v as CliSubcommand)}
+                      options={[
+                        { value: 'run', label: '⚡ run (Memory Inject)' },
+                        { value: 'export', label: '📤 export (Stdout)' },
+                        { value: 'get', label: '🔑 get (Single Secret)' },
+                      ]}
+                    />
+                  </div>
+                  {cliSubcommand === 'run' && (
+                    <div>
+                      <label className="form-label">Target Process Command</label>
+                      <input
+                        className="form-input"
+                        style={{ fontFamily: 'var(--font-mono)', fontSize: '0.78rem' }}
+                        placeholder="node server.js"
+                        value={runCommand}
+                        onChange={e => setRunCommand(e.target.value)}
+                      />
+                    </div>
+                  )}
+                  {cliSubcommand === 'export' && (
+                    <div>
+                      <label className="form-label">Export Format</label>
+                      <SmoothSelect
+                        value={exportFormat}
+                        onChange={v => setExportFormat(v as ExportFormat)}
+                        options={[
+                          { value: 'dotenv', label: '.env (KEY=VALUE)' },
+                          { value: 'json', label: 'JSON Object' },
+                          { value: 'shell', label: 'POSIX export KEY=VAL' },
+                        ]}
+                      />
+                    </div>
+                  )}
+                  {cliSubcommand === 'get' && (
+                    <>
+                      <div>
+                        <label className="form-label">Credential Name</label>
+                        <input
+                          className="form-input"
+                          style={{ fontFamily: 'var(--font-mono)', fontSize: '0.78rem' }}
+                          placeholder="DATABASE_URL"
+                          value={secretNameInput}
+                          onChange={e => setSecretNameInput(e.target.value)}
+                        />
+                      </div>
+                      <div>
+                        <label className="form-label">JSON Field (Optional)</label>
+                        <input
+                          className="form-input"
+                          style={{ fontFamily: 'var(--font-mono)', fontSize: '0.78rem' }}
+                          placeholder="password"
+                          value={secretFieldInput}
+                          onChange={e => setSecretFieldInput(e.target.value)}
+                        />
+                      </div>
+                    </>
+                  )}
+                  {cliSubcommand === 'run' && watchMode && (
+                    <div>
+                      <label className="form-label">Watch Interval (Sec)</label>
+                      <input
+                        type="number"
+                        min={5}
+                        className="form-input"
+                        style={{ fontFamily: 'var(--font-mono)', fontSize: '0.78rem' }}
+                        value={watchInterval}
+                        onChange={e => setWatchInterval(e.target.value)}
+                      />
+                    </div>
+                  )}
+                </div>
+
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '1rem', fontSize: '0.79rem', color: 'var(--on-surface-variant)' }}>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', cursor: 'pointer' }}>
+                    <input type="checkbox" checked={useApiLoginFlag} onChange={e => setUseApiLoginFlag(e.target.checked)} />
+                    <span>Exchange via <code>--api-login</code> JWT</span>
+                  </label>
+                  {cliSubcommand === 'run' && (
+                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', cursor: 'pointer' }}>
+                      <input type="checkbox" checked={watchMode} onChange={e => setWatchMode(e.target.checked)} />
+                      <span>Enable <code>--watch</code> ETag hot-reload</span>
+                    </label>
+                  )}
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', cursor: 'pointer' }}>
+                    <input type="checkbox" checked={useRepoConfig} onChange={e => setUseRepoConfig(e.target.checked)} />
+                    <span>Use <code>.infravault.json</code> + <code>$INFRA_VAULT_TOKEN</code></span>
+                  </label>
+                </div>
+              </div>
+            )}
+
+            {mode === 'api' && (
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '0.55rem', marginBottom: 'var(--space-md)' }}>
                 <div>
                   <label className="form-label">Credential Name</label>
                   <input
@@ -397,7 +721,7 @@ curl -sS "${apiUrl}/api/v1/projects/${effectiveProjectId}/environments/${encodeU
                   />
                 </div>
                 <div>
-                  <label className="form-label">JWT Expiry</label>
+                  <label className="form-label">Bearer JWT Expiry</label>
                   <SmoothSelect
                     value={tokenTtl}
                     onChange={val => setTokenTtl(val as '15m' | '1h' | '4h' | '12h' | '24h')}
@@ -410,97 +734,100 @@ curl -sS "${apiUrl}/api/v1/projects/${effectiveProjectId}/environments/${encodeU
                     ]}
                   />
                 </div>
-              </>
+              </div>
             )}
-          </div>
 
-          {mode === 'cli' && (
-            <label
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '0.45rem',
-                fontSize: '0.8rem',
-                color: 'var(--on-surface-variant)',
-                marginBottom: 'var(--space-md)',
-                cursor: 'pointer',
-              }}
-            >
-              <input
-                type="checkbox"
-                checked={useApiLoginFlag}
-                onChange={e => setUseApiLoginFlag(e.target.checked)}
-              />
-              <span>
-                Use API Login exchange (<code>--api-login</code> via <code>/api/v1/auth/passport-login</code>)
-              </span>
-            </label>
-          )}
+            {mode === 'templates' && (
+              <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap', marginBottom: 'var(--space-md)' }}>
+                {[
+                  { id: 'docker', label: '🐳 Docker Entrypoint' },
+                  { id: 'kubernetes', label: '☸️ Kubernetes Deployment' },
+                  { id: 'github', label: '🤖 GitHub Actions CI' },
+                  { id: 'sdk', label: '⚡ Node.js Loader' },
+                ].map(t => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    className={`vault-scope-btn ${prodTemplate === t.id ? 'accent' : ''}`}
+                    onClick={() => setProdTemplate(t.id as ProdTemplate)}
+                  >
+                    {t.label}
+                  </button>
+                ))}
+              </div>
+            )}
 
-          <pre className="terminal" style={{ fontSize: '0.74rem', lineHeight: 1.55 }}>
-            {mode === 'cli' ? cliSnippet : apiLoginCurl}
-          </pre>
+            {mode === 'config' && (
+              <p style={{ fontSize: '0.8rem', color: 'var(--on-surface-variant)', marginBottom: 'var(--space-sm)' }}>
+                Save this non-sensitive <code>.infravault.json</code> in your repository root (like <code>.infisical.json</code>). Pass only <code>INFRA_VAULT_TOKEN</code> via CI/CD or Kubernetes Secrets — <code>scripts/iv-run.sh</code> discovers the config automatically.
+              </p>
+            )}
 
-          <div
-            style={{
-              marginTop: 'var(--space-md)',
-              paddingTop: 'var(--space-md)',
-              borderTop: '1px solid var(--border-subtle)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: '0.75rem',
-              flexWrap: 'wrap',
-            }}
-          >
-            <div style={{ fontSize: '0.76rem', color: 'var(--outline)' }}>
-              Paste a live <code>bv_...</code> passport above to verify API Login &amp; scoped access right now.
-            </div>
-            <button
-              type="button"
-              className="btn btn-ghost"
-              disabled={testingLogin}
-              onClick={handleTestApiLogin}
-              style={{ fontSize: '0.78rem', display: 'inline-flex', alignItems: 'center', gap: '0.38rem' }}
-            >
-              <IconActivity size={14} />
-              <span>{testingLogin ? 'Testing API Login…' : 'Test Passport API Login'}</span>
-            </button>
-          </div>
+            <pre className="terminal" style={{ fontSize: '0.74rem', lineHeight: 1.55 }}>
+              {activeSnippet}
+            </pre>
 
-          {loginTestResult && (
             <div
-              className="surface-item"
               style={{
                 marginTop: 'var(--space-md)',
-                borderColor: 'rgba(45, 212, 191, 0.35)',
-                background: 'rgba(45, 212, 191, 0.06)',
+                paddingTop: 'var(--space-md)',
+                borderTop: '1px solid var(--border-subtle)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '0.75rem',
+                flexWrap: 'wrap',
               }}
             >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', marginBottom: 6 }}>
-                <div style={{ fontWeight: 700, fontSize: '0.82rem', color: 'var(--primary)' }}>
-                  ✅ Authenticated as {loginTestResult.identityName}
-                </div>
-                <span className="badge badge-success">Bearer JWT · {loginTestResult.expiresIn}</span>
+              <div style={{ fontSize: '0.76rem', color: 'var(--outline)' }}>
+                Paste a live <code>bv_...</code> passport above to verify API Login + atomic <code>/runtime-bundle</code> delivery.
               </div>
-              <div style={{ fontSize: '0.74rem', fontFamily: 'var(--font-mono)', color: 'var(--on-surface-variant)', display: 'grid', gap: 4 }}>
-                <div>Token Preview: {loginTestResult.bearerPreview}</div>
-                <div>Scopes: {loginTestResult.scopes.join(', ') || '—'}</div>
-                {loginTestResult.accessibleCount !== null ? (
-                  <div style={{ color: 'var(--primary)' }}>
-                    Environment <strong>{cleanEnv}</strong> access check: {loginTestResult.accessibleCount} credential(s) visible
-                    {loginTestResult.accessibleNames.length > 0 ? ` (${loginTestResult.accessibleNames.join(', ')})` : ''}
-                  </div>
-                ) : loginTestResult.listError ? (
-                  <div style={{ color: '#fda4af' }}>
-                    Environment <strong>{cleanEnv}</strong> check: {loginTestResult.listError}
-                  </div>
-                ) : null}
-              </div>
+              <button
+                type="button"
+                className="btn btn-ghost"
+                disabled={testingLogin}
+                onClick={handleTestApiLogin}
+                style={{ fontSize: '0.78rem', display: 'inline-flex', alignItems: 'center', gap: '0.38rem' }}
+              >
+                <IconActivity size={14} />
+                <span>{testingLogin ? 'Testing Login & Bundle…' : 'Test API Login & Atomic Bundle'}</span>
+              </button>
             </div>
-          )}
+
+            {loginTestResult && (
+              <div
+                className="surface-item"
+                style={{
+                  marginTop: 'var(--space-md)',
+                  borderColor: 'rgba(45, 212, 191, 0.35)',
+                  background: 'rgba(45, 212, 191, 0.06)',
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', marginBottom: 6 }}>
+                  <div style={{ fontWeight: 700, fontSize: '0.82rem', color: 'var(--primary)' }}>
+                    ✅ Authenticated as {loginTestResult.identityName}
+                  </div>
+                  <span className="badge badge-success">Bearer JWT · {loginTestResult.expiresIn}</span>
+                </div>
+                <div style={{ fontSize: '0.74rem', fontFamily: 'var(--font-mono)', color: 'var(--on-surface-variant)', display: 'grid', gap: 4 }}>
+                  <div>Token Preview: {loginTestResult.bearerPreview}</div>
+                  <div>Scopes: {loginTestResult.scopes.join(', ') || '—'}</div>
+                  {loginTestResult.bundleCount !== null ? (
+                    <div style={{ color: 'var(--primary)' }}>
+                      Atomic <code>/runtime-bundle</code> ({cleanEnv}): <strong>{loginTestResult.bundleCount}</strong> credentials →{' '}
+                      <strong>{loginTestResult.bundleVarCount}</strong> env variables · ETag{' '}
+                      <code>{loginTestResult.bundleEtag?.slice(0, 12) || '—'}</code> ({loginTestResult.bundleMs ?? '—'} ms)
+                    </div>
+                  ) : loginTestResult.bundleError ? (
+                    <div style={{ color: '#fda4af' }}>
+                      Bundle check ({cleanEnv}): {loginTestResult.bundleError}
+                    </div>
+                  ) : null}
+                </div>
+              </div>
+            )}
+          </div>
         </div>
-      </div>
       )}
     </>
   );

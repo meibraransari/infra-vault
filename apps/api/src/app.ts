@@ -138,8 +138,9 @@ app.use(cors({
     'Authorization',
     'X-Tenant-Id',
     'X-Passport-Token', // Machine Identity authentication vector
+    'If-None-Match',
   ],
-  exposedHeaders: ['X-RateLimit-Limit', 'X-RateLimit-Remaining', 'X-RateLimit-Reset'],
+  exposedHeaders: ['ETag', 'X-RateLimit-Limit', 'X-RateLimit-Remaining', 'X-RateLimit-Reset'],
   maxAge: 600,
 }));
 

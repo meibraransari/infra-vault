@@ -276,6 +276,7 @@ Supports **Slack Incoming Webhooks** (`SLACK` — Block Kit cards), **Google Cha
 | `POST` | `/api/v1/organizations/:tenantId/webhooks` | Bearer (`ADMIN` / `manage_webhooks`) | Creates alert channel `{ name, url, channelType?: "SLACK" \| "GOOGLE_CHAT" \| "CUSTOM", events[], isActive? }` with SSRF validation and returns one-time `signingSecret` |
 | `PATCH` | `/api/v1/organizations/:tenantId/webhooks/:webhookId` | Bearer (`ADMIN` / `manage_webhooks`) | Updates alert channel `name`, `url`, `channelType`, subscribed `events[]`, or `isActive` state (`WEBHOOK_UPDATE`) |
 | `POST` | `/api/v1/organizations/:tenantId/webhooks/:webhookId/ping` | Bearer (`ADMIN` / `manage_webhooks`) | Sends channel-formatted test alert and records HTTP status / `lastError` |
+| `POST` | `/api/v1/organizations/:tenantId/webhooks/digest` | Bearer (`ADMIN` / `manage_webhooks`) | Scans overdue secret rotations + shares expiring `<48h`, dispatches `SECURITY_DIGEST` to active channels, and logs `SECURITY_DIGEST_SENT` |
 | `DELETE` | `/api/v1/organizations/:tenantId/webhooks/:webhookId` | Bearer (`ADMIN` / `manage_webhooks`) | Deletes alert channel (`WEBHOOK_DELETE`) |
 
 ---
@@ -316,19 +317,22 @@ All runtime flags below live in PostgreSQL (`system_setting` table) and **hot-re
 
 | Method | Path | Auth / Permission | Description |
 | :--- | :--- | :--- | :--- |
-| `GET` | `/api/v1/system-settings/public` | Public | Returns non-sensitive runtime flags (`ENABLE_SWAGGER`, `APP_NAME`, `ENABLE_CONSOLE_LOG`, `LOG_LEVEL`, `ALLOW_PASSWORD_LOGIN`, `REQUIRE_TOTP_2FA`, `CLIPBOARD_CLEAR_SECONDS`, `MAX_EXTERNAL_SHARE_HOURS`, `MIN_PASSWORD_LENGTH`, `SESSION_IDLE_TIMEOUT_MINUTES`, `globalIpRestrictionEnabled`, `clientIp`) |
-| `GET` | `/api/v1/system-settings/info` | Bearer | Returns live API diagnostics (version, Node version, uptime, RSS/heap), **Web Frontend (`infra_vault_web`) container probe status & logging config**, PostgreSQL 18 engine & latency + table counts (including `activeSessions` and `totpEnrolledUsers`), Redis ping latency, and security posture (`requireTotp2fa`, `enableConsoleLog`, global IP restriction, lockout policies) |
-| `GET` | `/api/v1/system-settings` | Bearer (`ADMIN` / `manage_system_settings`) | Lists all 26 `system_setting` rows grouped by `general`, `swagger`, `smtp`, `security`, `network` (secrets masked) |
-| `PUT` | `/api/v1/system-settings` | Bearer (`ADMIN` / `manage_system_settings`, 30/60s) | Saves `{ settings: { KEY: value } }` to PostgreSQL (validating CIDR/IP rules & encrypting secrets with AES-256-GCM) and hot-reloads RAM |
+| `GET` | `/api/v1/system-settings/public` | Public | Returns non-sensitive runtime flags (`ENABLE_SWAGGER`, `APP_NAME`, `ENABLE_CONSOLE_LOG`, `LOG_LEVEL`, `ALLOW_PASSWORD_LOGIN`, `REQUIRE_TOTP_2FA`, `REQUIRE_STRONG_PASSWORD`, `ALLOW_SELF_JIT_APPROVAL`, `VAULT_READ_ONLY_MODE`, `AUDIT_AUTO_PRUNE_ENABLED`, `CLIPBOARD_CLEAR_SECONDS`, `MAX_EXTERNAL_SHARE_HOURS`, `MAX_INTERNAL_SHARE_DAYS`, `DEFAULT_ROTATION_DAYS`, `MIN_PASSWORD_LENGTH`, `ACCESS_TOKEN_TTL_MINUTES`, `SESSION_IDLE_TIMEOUT_MINUTES`, `globalIpRestrictionEnabled`, `clientIp`) |
+| `GET` | `/api/v1/system-settings/info` | Bearer | Returns live API diagnostics (version, Node version, uptime, RSS/heap), **Web Frontend (`infra_vault_web`) container probe status & logging config**, PostgreSQL 18 engine & latency + table counts (including `activeSessions` and `totpEnrolledUsers`), Redis ping latency, and security posture (`requireTotp2fa`, `requireStrongPassword`, `vaultReadOnlyMode`, `accessTokenTtlMinutes`, `trustedProxies`, `enableConsoleLog`, global IP restriction, lockout policies) |
+| `GET` | `/api/v1/system-settings` | Bearer (`ADMIN` / `manage_system_settings`) | Lists all 34 `system_setting` rows grouped by `general`, `swagger`, `smtp`, `security`, `network` (secrets masked) |
+| `PUT` | `/api/v1/system-settings` | Bearer (`ADMIN` / `manage_system_settings`, 30/60s) | Saves `{ settings: { KEY: value } }` to PostgreSQL (validating CIDR/IP & proxy rules, encrypting secrets with AES-256-GCM) and hot-reloads RAM |
 | `POST` | `/api/v1/system-settings/:key/reveal` | Bearer (`ADMIN` / `manage_system_settings`, 20/60s) | Decrypts and reveals an encrypted system setting (audit logged `SYSTEM_SETTING_REVEAL`) |
 | `POST` | `/api/v1/system-settings/test-smtp` | Bearer (`ADMIN` / `manage_system_settings`) | Tests live Nodemailer SMTP settings and optionally dispatches a verification email `{ to? }` |
+| `POST` | `/api/v1/system-settings/backup/export` | Bearer (`OWNER` Superadmin only, 5/60s) | Exports scrypt + AES-256-GCM encrypted `.ivbackup.json` snapshot `{ passphrase }` (`>= 12` chars) and logs `SYSTEM_BACKUP_EXPORT` |
+| `POST` | `/api/v1/system-settings/backup/restore` | Bearer (`OWNER` Superadmin only, 5/60s) | Decrypts & restores `{ passphrase, confirmPhrase: "RESTORE BACKUP", bundle }` onto live Master KEK (`SYSTEM_BACKUP_RESTORE`) |
+| `POST` | `/api/v1/system-settings/kek/rewrap` | Bearer (`OWNER` Superadmin only, 5/60s) | Re-wraps DB secrets, versions, TOTP keys & settings from `{ previousMasterKeyHex }` onto live `ENCRYPTION_MASTER_KEY` (`KEK_REWRAP`) |
 | `POST` | `/api/v1/system-settings/demo-data` | Bearer (`OWNER` Superadmin only, 5/60s) | Requires `{ confirmDemoLoad: true, confirmPhrase: "LOAD DEMO DATA" }` to prevent accidental seeding in production; creates 5 demo orgs, 15 projects, and 210+ typed credentials |
 | `POST` | `/api/v1/system-settings/danger/clean-all-data` | Bearer (`OWNER` Superadmin only, 5/60s) | Requires 2-step confirmation `{ confirmStepOne: true, confirmPhrase: "DELETE ALL DATA", resetToFactory?: boolean }` to permanently wipe all org/vault/audit data |
 
-### Managed `system_setting` Keys (26 Total)
+### Managed `system_setting` Keys (34 Total)
 
 - **General (`general`):** `APP_NAME`, `APP_BASE_URL`, `CORS_ORIGINS`, `ENABLE_CONSOLE_LOG`, `LOG_LEVEL`
 - **Swagger (`swagger`):** `ENABLE_SWAGGER`
 - **SMTP (`smtp`):** `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS` *(encrypted)*, `SMTP_FROM`, `OTP_CONSOLE_FALLBACK`
-- **Security (`security`):** `ALLOW_PASSWORD_LOGIN`, `REQUIRE_TOTP_2FA`, `OTP_EXPIRY_MINUTES`, `CLIPBOARD_CLEAR_SECONDS`, `AUDIT_RETENTION_DAYS`, `MAX_EXTERNAL_SHARE_HOURS`, `MIN_PASSWORD_LENGTH`, `MAX_FAILED_LOGIN_ATTEMPTS`, `LOCKOUT_MINUTES`, `SESSION_IDLE_TIMEOUT_MINUTES`
-- **Network & IP Access (`network`):** `ENABLE_GLOBAL_IP_RESTRICTION`, `GLOBAL_ALLOWED_IPS` *(IPv4/IPv6 addresses & CIDR subnets)*, `ALLOW_INTERNAL_WEBHOOK_URLS`
+- **Security (`security`):** `ALLOW_PASSWORD_LOGIN`, `REQUIRE_TOTP_2FA`, `OTP_EXPIRY_MINUTES`, `CLIPBOARD_CLEAR_SECONDS`, `AUDIT_RETENTION_DAYS`, `AUDIT_AUTO_PRUNE_ENABLED`, `DEFAULT_ROTATION_DAYS`, `MAX_EXTERNAL_SHARE_HOURS`, `MAX_INTERNAL_SHARE_DAYS`, `MIN_PASSWORD_LENGTH`, `REQUIRE_STRONG_PASSWORD`, `MAX_FAILED_LOGIN_ATTEMPTS`, `LOCKOUT_MINUTES`, `ACCESS_TOKEN_TTL_MINUTES`, `SESSION_IDLE_TIMEOUT_MINUTES`, `ALLOW_SELF_JIT_APPROVAL`, `VAULT_READ_ONLY_MODE`
+- **Network & IP Access (`network`):** `ENABLE_GLOBAL_IP_RESTRICTION`, `GLOBAL_ALLOWED_IPS` *(IPv4/IPv6 addresses & CIDR subnets)*, `TRUSTED_PROXIES`, `ALLOW_INTERNAL_WEBHOOK_URLS`

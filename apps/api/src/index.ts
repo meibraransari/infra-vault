@@ -3,6 +3,7 @@ import prisma from './lib/prisma';
 import { config, assertRuntimeConfig } from './config/env';
 import { disconnectRedis } from './config/redis';
 import { systemSettingsService } from './services/system-settings.service';
+import { maintenanceService } from './services/maintenance.service';
 import { logger } from './utils/logger';
 
 assertRuntimeConfig();
@@ -11,6 +12,7 @@ let server: ReturnType<typeof app.listen> | undefined;
 
 async function start() {
   await systemSettingsService.init();
+  maintenanceService.startSchedulers();
   server = app.listen(config.PORT, config.HOST, () => {
     logger.info(`${systemSettingsService.get('APP_NAME', config.APP_NAME)} API running`, {
       host: config.HOST,

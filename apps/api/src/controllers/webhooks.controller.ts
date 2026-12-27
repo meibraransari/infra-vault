@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import { getAuthContext } from '../utils/request';
 import { webhookService } from '../services/webhook.service';
+import { maintenanceService } from '../services/maintenance.service';
 import { safeLogAuditEvent } from '../services/audit.service';
 import { createWebhookSchema, tenantIdSchema, updateWebhookSchema, uuidSchema } from '../schemas/common-schema';
 
@@ -170,5 +171,26 @@ export async function pingWebhook(req: Request, res: Response): Promise<void> {
     res.json(result);
   } catch (err: any) {
     res.status(400).json({ error: err?.message || 'Ping failed' });
+  }
+}
+
+/** POST /api/v1/organizations/:tenantId/webhooks/digest */
+export async function triggerSecurityDigest(req: Request, res: Response): Promise<void> {
+  const authCtx = getAuthContext(req);
+  const orgCheck = tenantIdSchema.safeParse(req.params.tenantId);
+  if (!orgCheck.success) {
+    res.status(400).json({ error: 'Invalid organization ID' });
+    return;
+  }
+  if (authCtx.tenantId && authCtx.tenantId !== orgCheck.data) {
+    res.status(403).json({ error: 'Cross-organization access blocked' });
+    return;
+  }
+
+  try {
+    const summary = await maintenanceService.sendOrganizationSecurityDigest(orgCheck.data, authCtx.actorId);
+    res.json({ success: true, summary });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Failed to dispatch security digest' });
   }
 }

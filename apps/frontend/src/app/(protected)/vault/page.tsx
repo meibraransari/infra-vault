@@ -278,6 +278,7 @@ export default function VaultExplorerPage() {
   const [trashItems, setTrashItems] = useState<api.TrashSecretItem[]>([]);
   const [loadingTrash, setLoadingTrash] = useState(false);
   const [clipboardClearSeconds, setClipboardClearSeconds] = useState(30);
+  const [vaultReadOnlyMode, setVaultReadOnlyMode] = useState(false);
   const [vaultPage, setVaultPage] = useState(1);
   const [vaultPageSize, setVaultPageSize] = useState(25);
 
@@ -488,6 +489,9 @@ export default function VaultExplorerPage() {
       .then(pub => {
         if (typeof pub.clipboardClearSeconds === 'number') {
           setClipboardClearSeconds(pub.clipboardClearSeconds);
+        }
+        if (pub.vaultReadOnlyMode) {
+          setVaultReadOnlyMode(true);
         }
       })
       .catch(() => {});
@@ -1817,6 +1821,27 @@ export default function VaultExplorerPage() {
             <code style={{ fontFamily: 'var(--font-mono)', fontSize: '0.74rem' }}>{jitNoticeId}</code>.
           </div>
           <CloseButton onClick={() => setJitNoticeId(null)} label="Dismiss JIT session banner" />
+        </div>
+      )}
+
+      {vaultReadOnlyMode && (
+        <div
+          className="card"
+          style={{
+            marginBottom: 'var(--space-md)',
+            borderColor: 'rgba(245, 158, 11, 0.5)',
+            background: 'rgba(245, 158, 11, 0.1)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '0.75rem',
+            flexWrap: 'wrap',
+            padding: '0.75rem 1rem',
+          }}
+        >
+          <div style={{ fontSize: '0.82rem', color: '#fde68a' }}>
+            <strong>🔒 Incident Read-Only Freeze Mode Active (`VAULT_READ_ONLY_MODE`):</strong> Credential reads &amp; exports remain online; writes, deletes, shares, and passport creation are paused until disabled in Settings.
+          </div>
         </div>
       )}
 

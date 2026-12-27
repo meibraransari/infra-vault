@@ -334,6 +334,14 @@ export interface SystemInfoResponse {
       swaggerEnabled: boolean;
       allowPasswordLogin: boolean;
       requireTotp2fa?: boolean;
+      requireStrongPassword?: boolean;
+      allowSelfJitApproval?: boolean;
+      vaultReadOnlyMode?: boolean;
+      auditAutoPruneEnabled?: boolean;
+      maxInternalShareDays?: number;
+      defaultRotationDays?: number;
+      accessTokenTtlMinutes?: number;
+      trustedProxies?: string;
       smtpConfigured: boolean;
       otpConsoleFallback: boolean;
       enableConsoleLog?: boolean;
@@ -1908,6 +1916,13 @@ export async function getPublicSystemSettings() {
     minPasswordLength?: number;
     sessionIdleTimeoutMinutes?: number;
     globalIpRestrictionEnabled?: boolean;
+    vaultReadOnlyMode?: boolean;
+    requireStrongPassword?: boolean;
+    allowSelfJitApproval?: boolean;
+    auditAutoPruneEnabled?: boolean;
+    maxInternalShareDays?: number;
+    defaultRotationDays?: number;
+    accessTokenTtlMinutes?: number;
     clientIp?: string;
     environment?: string;
     isProduction?: boolean;
@@ -1951,6 +1966,89 @@ export async function testSystemSmtp(token: string, to?: string) {
 
 export async function getSystemInfo(token: string) {
   return apiFetch<SystemInfoResponse>('/api/v1/system-settings/info', { token });
+}
+
+export interface EncryptedBackupBundle {
+  format: string;
+  createdAt: string;
+  saltHex: string;
+  ivHex: string;
+  authTagHex: string;
+  integrityHash: string;
+  ciphertextHex: string;
+  counts: {
+    organizations: number;
+    projects: number;
+    environments: number;
+    folders: number;
+    secrets: number;
+    versions: number;
+    customRoles: number;
+    systemSettings: number;
+  };
+}
+
+export async function exportEncryptedBackup(token: string, passphrase: string) {
+  return apiFetch<EncryptedBackupBundle>('/api/v1/system-settings/backup/export', {
+    method: 'POST',
+    body: { passphrase },
+    token,
+  });
+}
+
+export async function restoreEncryptedBackup(
+  token: string,
+  input: { passphrase: string; confirmPhrase: string; bundle: unknown },
+) {
+  return apiFetch<{
+    success: boolean;
+    summary: {
+      restoredOrganizations: number;
+      restoredProjects: number;
+      restoredSecrets: number;
+      restoredVersions: number;
+      restoredSettings: number;
+    };
+  }>('/api/v1/system-settings/backup/restore', {
+    method: 'POST',
+    body: input,
+    token,
+  });
+}
+
+export async function rewrapMasterKey(token: string, previousMasterKeyHex: string) {
+  return apiFetch<{
+    success: boolean;
+    summary: {
+      rewrappedSecrets: number;
+      rewrappedVersions: number;
+      rewrappedSettings: number;
+      rewrappedTotpUsers: number;
+      skippedAlreadyValid: number;
+    };
+  }>('/api/v1/system-settings/kek/rewrap', {
+    method: 'POST',
+    body: { previousMasterKeyHex },
+    token,
+  });
+}
+
+export async function triggerSecurityDigest(token: string, tenantId: string) {
+  return apiFetch<{
+    success: boolean;
+    summary: {
+      tenantId: string;
+      overdueSecretsCount: number;
+      dueSoonSecretsCount: number;
+      expiringSharesCount: number;
+      overdueNames: string[];
+      activeWebhooksCount: number;
+    };
+  }>(`/api/v1/organizations/${tenantId}/webhooks/digest`, {
+    method: 'POST',
+    body: {},
+    token,
+  });
 }
 
 export interface DemoLoadSummary {

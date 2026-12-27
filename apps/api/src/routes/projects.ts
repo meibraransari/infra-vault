@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { authenticate } from '../middlewares/auth';
 import { rbacMiddleware } from '../middlewares/rbac';
 import { rateLimitMiddleware } from '../middlewares/rate-limit';
+import { requireWritableControlPlane } from '../middlewares/read-only-mode';
 import { listProjectAudit } from '../controllers/audit.controller';
 import { createProject, listProjects, updateProject } from '../controllers/projects.controller';
 import { getTenantSettings, listTenantSecrets, updateTenantSettings } from '../controllers/organizations.controller';
@@ -82,6 +83,7 @@ router.get(
 router.post(
   '/:projectId/environments/:environment/secrets',
   authenticate,
+  requireWritableControlPlane as any,
   rateLimitMiddleware(10, '60s') as any,
   createVaultCredential as any,
 );
@@ -103,6 +105,7 @@ router.post(
 router.put(
   '/:projectId/environments/:environment/secrets/:secretName/rotate',
   authenticate,
+  requireWritableControlPlane as any,
   mapProjectToTenantParam as any,
   rbacMiddleware('admin') as any,
   rateLimitMiddleware(30, '60s') as any,
@@ -112,6 +115,7 @@ router.put(
 router.delete(
   '/:projectId/environments/:environment/secrets/:secretName',
   authenticate,
+  requireWritableControlPlane as any,
   mapProjectToTenantParam as any,
   rbacMiddleware('admin') as any,
   rateLimitMiddleware(30, '60s') as any,
@@ -129,6 +133,7 @@ router.get(
 router.post(
   '/:projectId/identities',
   authenticate,
+  requireWritableControlPlane as any,
   mapProjectToTenantParam as any,
   rbacMiddleware('admin') as any,
   rateLimitMiddleware(5, '60s') as any,

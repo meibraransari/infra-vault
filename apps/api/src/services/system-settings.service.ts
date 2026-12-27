@@ -7,7 +7,7 @@ import nodemailer from 'nodemailer';
 import prisma from '../lib/prisma';
 import { config } from '../config/env';
 import { encryptionService } from './encryption';
-import { parseAllowlistEntries, validateAllowlist } from '../utils/ip-allowlist';
+import { parseAllowlistEntries, validateAllowlist, validateTrustedProxyList } from '../utils/ip-allowlist';
 import { logger, setDynamicLogLevel } from '../utils/logger';
 import { safeLogAuditEvent } from './audit.service';
 
@@ -202,6 +202,24 @@ export const SYSTEM_SETTING_DEFINITIONS: SystemSettingDefinition[] = [
     defaultValue: () => '365',
   },
   {
+    key: 'AUDIT_AUTO_PRUNE_ENABLED',
+    category: 'security',
+    label: 'Auto-Prune Expired Audit Entries',
+    description: 'When enabled, a daily background task prunes non-latest audit records older than AUDIT_RETENTION_DAYS (off = Keep Forever).',
+    valueType: 'boolean',
+    sortOrder: 332,
+    defaultValue: () => 'false',
+  },
+  {
+    key: 'DEFAULT_ROTATION_DAYS',
+    category: 'security',
+    label: 'Default Secret Rotation Cadence (Days)',
+    description: 'Fallback rotation threshold (days) for secrets without explicit rotationDays metadata (0 disables default alerts).',
+    valueType: 'number',
+    sortOrder: 335,
+    defaultValue: () => '90',
+  },
+  {
     key: 'MAX_EXTERNAL_SHARE_HOURS',
     category: 'security',
     label: 'Max External Share TTL (Hours)',
@@ -211,6 +229,15 @@ export const SYSTEM_SETTING_DEFINITIONS: SystemSettingDefinition[] = [
     defaultValue: () => '168',
   },
   {
+    key: 'MAX_INTERNAL_SHARE_DAYS',
+    category: 'security',
+    label: 'Max Internal Micro-Share TTL (Days)',
+    description: 'Maximum duration (days) allowed when creating or extending Credential, Folder, or Scope shares (0 = unlimited).',
+    valueType: 'number',
+    sortOrder: 341,
+    defaultValue: () => '365',
+  },
+  {
     key: 'MIN_PASSWORD_LENGTH',
     category: 'security',
     label: 'Minimum Password Length',
@@ -218,6 +245,15 @@ export const SYSTEM_SETTING_DEFINITIONS: SystemSettingDefinition[] = [
     valueType: 'number',
     sortOrder: 342,
     defaultValue: () => '8',
+  },
+  {
+    key: 'REQUIRE_STRONG_PASSWORD',
+    category: 'security',
+    label: 'Enforce Password Complexity',
+    description: 'Require uppercase, lowercase, numeric digit, and special character on new or updated operator passwords.',
+    valueType: 'boolean',
+    sortOrder: 343,
+    defaultValue: () => 'false',
   },
   {
     key: 'MAX_FAILED_LOGIN_ATTEMPTS',
@@ -238,6 +274,15 @@ export const SYSTEM_SETTING_DEFINITIONS: SystemSettingDefinition[] = [
     defaultValue: () => '15',
   },
   {
+    key: 'ACCESS_TOKEN_TTL_MINUTES',
+    category: 'security',
+    label: 'JWT Access Token Lifetime (Minutes)',
+    description: 'Access token expiry in minutes for new logins & refreshes (min 5, default 1440 = 24h).',
+    valueType: 'number',
+    sortOrder: 347,
+    defaultValue: () => '1440',
+  },
+  {
     key: 'SESSION_IDLE_TIMEOUT_MINUTES',
     category: 'security',
     label: 'Idle Session Auto-Logout (Minutes)',
@@ -245,6 +290,24 @@ export const SYSTEM_SETTING_DEFINITIONS: SystemSettingDefinition[] = [
     valueType: 'number',
     sortOrder: 348,
     defaultValue: () => '60',
+  },
+  {
+    key: 'ALLOW_SELF_JIT_APPROVAL',
+    category: 'security',
+    label: 'Allow Self-Approval of JIT Requests',
+    description: 'Disable to enforce dual-control (four-eyes): admins/owners cannot approve their own JIT elevation requests.',
+    valueType: 'boolean',
+    sortOrder: 349,
+    defaultValue: () => 'true',
+  },
+  {
+    key: 'VAULT_READ_ONLY_MODE',
+    category: 'security',
+    label: 'Incident Read-Only Freeze Mode',
+    description: 'Emergency freeze switch: blocks secret creation/edits/deletes, share grants, JIT & passports while keeping reads and audit logs online.',
+    valueType: 'boolean',
+    sortOrder: 355,
+    defaultValue: () => 'false',
   },
 
   // ─── Network & Global IP / Subnet Access Control ────────────────────────
@@ -265,6 +328,15 @@ export const SYSTEM_SETTING_DEFINITIONS: SystemSettingDefinition[] = [
     valueType: 'string',
     sortOrder: 370,
     defaultValue: () => '',
+  },
+  {
+    key: 'TRUSTED_PROXIES',
+    category: 'network',
+    label: 'Trusted Reverse-Proxy IPs / Presets',
+    description: 'Proxy IPs/CIDRs or presets (loopback, uniquelocal, linklocal) trusted for X-Forwarded-For client IP headers.',
+    valueType: 'string',
+    sortOrder: 375,
+    defaultValue: () => process.env.TRUST_PROXY || 'loopback',
   },
   {
     key: 'ALLOW_INTERNAL_WEBHOOK_URLS',
@@ -462,6 +534,17 @@ class SystemSettingsService {
       updates = { ...updates, GLOBAL_ALLOWED_IPS: check.normalized.join(', ') };
     }
 
+    if (updates.TRUSTED_PROXIES !== undefined) {
+      const rawProxies = String(updates.TRUSTED_PROXIES ?? '').trim();
+      if (rawProxies.length > 0) {
+        const proxyCheck = validateTrustedProxyList(rawProxies);
+        if (!proxyCheck.valid) {
+          throw new Error(`Invalid entry in TRUSTED_PROXIES: ${proxyCheck.invalid.join('; ')}`);
+        }
+        updates = { ...updates, TRUSTED_PROXIES: proxyCheck.normalized.join(', ') };
+      }
+    }
+
     const nextIpEnabled =
       updates.ENABLE_GLOBAL_IP_RESTRICTION !== undefined
         ? updates.ENABLE_GLOBAL_IP_RESTRICTION === true ||
@@ -488,7 +571,11 @@ class SystemSettingsService {
         if (!Number.isFinite(parsed) || parsed < 0) {
           throw new Error(`Invalid numeric value for ${key}`);
         }
-        strVal = String(Math.floor(parsed));
+        const intVal = Math.floor(parsed);
+        if (key === 'ACCESS_TOKEN_TTL_MINUTES' && (intVal < 5 || intVal > 10080)) {
+          throw new Error('ACCESS_TOKEN_TTL_MINUTES must be between 5 and 10080 minutes');
+        }
+        strVal = String(intVal);
       } else if (def.valueType === 'select' && def.options && def.options.length > 0) {
         if (!def.options.includes(strVal)) {
           throw new Error(`Invalid option for ${key}: expected one of ${def.options.join(', ')}`);
@@ -551,9 +638,16 @@ class SystemSettingsService {
       enableSwagger: this.getBoolean('ENABLE_SWAGGER', true),
       allowPasswordLogin: this.getBoolean('ALLOW_PASSWORD_LOGIN', true),
       requireTotp2fa: this.getBoolean('REQUIRE_TOTP_2FA', false),
+      requireStrongPassword: this.getBoolean('REQUIRE_STRONG_PASSWORD', false),
+      allowSelfJitApproval: this.getBoolean('ALLOW_SELF_JIT_APPROVAL', true),
+      vaultReadOnlyMode: this.getBoolean('VAULT_READ_ONLY_MODE', false),
+      auditAutoPruneEnabled: this.getBoolean('AUDIT_AUTO_PRUNE_ENABLED', false),
       clipboardClearSeconds: this.getNumber('CLIPBOARD_CLEAR_SECONDS', 30),
       maxExternalShareHours: this.getNumber('MAX_EXTERNAL_SHARE_HOURS', 168),
+      maxInternalShareDays: this.getNumber('MAX_INTERNAL_SHARE_DAYS', 365),
+      defaultRotationDays: this.getNumber('DEFAULT_ROTATION_DAYS', 90),
       minPasswordLength: this.getNumber('MIN_PASSWORD_LENGTH', 8),
+      accessTokenTtlMinutes: this.getNumber('ACCESS_TOKEN_TTL_MINUTES', 1440),
       sessionIdleTimeoutMinutes: this.getNumber('SESSION_IDLE_TIMEOUT_MINUTES', 60),
       globalIpRestrictionEnabled: this.getBoolean('ENABLE_GLOBAL_IP_RESTRICTION', false),
       environment: config.NODE_ENV,

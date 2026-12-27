@@ -349,11 +349,11 @@ export class AuthService {
     }
 
     const email = user.email.toLowerCase().trim();
-    const minPwdLen = Math.max(6, systemSettingsService.getNumber('MIN_PASSWORD_LENGTH', 8));
-    if (!user.password || user.password.length < minPwdLen) {
+    const pwdErr = this.validatePasswordPolicy(user.password, 'Password');
+    if (pwdErr) {
       return {
         success: false,
-        message: `Password must be at least ${minPwdLen} characters (configured by System Settings).`,
+        message: pwdErr,
         userId: '',
       };
     }
@@ -1173,11 +1173,11 @@ export class AuthService {
           message: `No registered user found with email ${emailLower}. Provide a temporary password to create the account or ask them to register first.`,
         };
       }
-      const minPwdLen = Math.max(6, systemSettingsService.getNumber('MIN_PASSWORD_LENGTH', 8));
-      if (password.length < minPwdLen) {
+      const pwdErr = this.validatePasswordPolicy(password, 'Password');
+      if (pwdErr) {
         return {
           success: false,
-          message: `Password must be at least ${minPwdLen} characters.`,
+          message: pwdErr,
         };
       }
       const hashedPassword = await bcrypt.hash(password, 12);
@@ -1403,6 +1403,23 @@ export class AuthService {
     }
   }
 
+  private validatePasswordPolicy(password: string | undefined | null, label = 'Password'): string | null {
+    const minPwdLen = Math.max(6, systemSettingsService.getNumber('MIN_PASSWORD_LENGTH', 8));
+    if (!password || password.length < minPwdLen) {
+      return `${label} must be at least ${minPwdLen} characters (configured by System Settings).`;
+    }
+    if (systemSettingsService.getBoolean('REQUIRE_STRONG_PASSWORD', false)) {
+      const hasUpper = /[A-Z]/.test(password);
+      const hasLower = /[a-z]/.test(password);
+      const hasDigit = /\d/.test(password);
+      const hasSymbol = /[^A-Za-z0-9]/.test(password);
+      if (!hasUpper || !hasLower || !hasDigit || !hasSymbol) {
+        return `${label} must include uppercase, lowercase, a numeric digit, and a special character (enforced by REQUIRE_STRONG_PASSWORD).`;
+      }
+    }
+    return null;
+  }
+
   private generateAccessToken(ctx: {
     userId: string;
     email: string;
@@ -1421,7 +1438,8 @@ export class AuthService {
       ...(ctx.epoch !== undefined ? { epoch: ctx.epoch } : {}),
     };
 
-    return jwt.sign(payload, this.jwtSecret, { expiresIn: '2h', jwtid: ctx.jti || randomUUID() });
+    const ttlMinutes = Math.min(10080, Math.max(5, systemSettingsService.getNumber('ACCESS_TOKEN_TTL_MINUTES', 1440)));
+    return jwt.sign(payload, this.jwtSecret, { expiresIn: `${ttlMinutes}m`, jwtid: ctx.jti || randomUUID() });
   }
 
   private generateRefreshToken(userId: string, tenantId: string, epoch?: number, jti?: string): string {
@@ -1846,9 +1864,9 @@ export class AuthService {
     const valid = await bcrypt.compare(currentPassword, user.password);
     if (!valid) return { success: false, message: 'Current password is incorrect' };
 
-    const minPwdLen = Math.max(6, systemSettingsService.getNumber('MIN_PASSWORD_LENGTH', 8));
-    if (!newPassword || newPassword.length < minPwdLen) {
-      return { success: false, message: `New password must be at least ${minPwdLen} characters.` };
+    const pwdErr = this.validatePasswordPolicy(newPassword, 'New password');
+    if (pwdErr) {
+      return { success: false, message: pwdErr };
     }
 
     const revokedJtis = await sessionManagerService.revokeAllActiveForUser(
@@ -1930,9 +1948,9 @@ export class AuthService {
     targetUserId: string,
     tempPassword: string,
   ): Promise<{ success: boolean; message: string }> {
-    const minPwdLen = Math.max(6, systemSettingsService.getNumber('MIN_PASSWORD_LENGTH', 8));
-    if (!tempPassword || tempPassword.length < minPwdLen) {
-      return { success: false, message: `Temporary password must be at least ${minPwdLen} characters.` };
+    const pwdErr = this.validatePasswordPolicy(tempPassword, 'Temporary password');
+    if (pwdErr) {
+      return { success: false, message: pwdErr };
     }
 
     const targetUser = await prisma.user.findUnique({

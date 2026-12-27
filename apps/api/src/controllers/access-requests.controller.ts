@@ -2,6 +2,7 @@ import { Request, Response } from 'express';
 import prisma from '../lib/prisma';
 import { getAuthContext } from '../utils/request';
 import { safeLogAuditEvent } from '../services/audit.service';
+import { systemSettingsService } from '../services/system-settings.service';
 import {
   createAccessRequestSchema,
   reviewAccessRequestSchema,
@@ -142,6 +143,27 @@ export async function reviewAccessRequest(req: Request, res: Response): Promise<
     }
     if (existing.status !== 'PENDING') {
       res.status(400).json({ error: 'Access request has already been reviewed' });
+      return;
+    }
+
+    if (
+      parsed.data.decision === 'APPROVED' &&
+      existing.requesterUserId === authCtx.actorId &&
+      !systemSettingsService.getBoolean('ALLOW_SELF_JIT_APPROVAL', true)
+    ) {
+      await safeLogAuditEvent({
+        tenantId: orgCheck.data,
+        projectId: existing.projectId,
+        actorId: authCtx.actorId,
+        actorType: 'USER',
+        action: 'JIT_SELF_APPROVAL_DENIED',
+        resourceType: 'ACCESS_REQUEST',
+        resourceId: existing.id,
+        metadata: { requesterEmail: existing.requesterUser.email, reason: 'ALLOW_SELF_JIT_APPROVAL disabled' },
+      });
+      res.status(403).json({
+        error: 'Dual-control policy active: administrators cannot approve their own JIT elevation requests (ALLOW_SELF_JIT_APPROVAL=false).',
+      });
       return;
     }
 

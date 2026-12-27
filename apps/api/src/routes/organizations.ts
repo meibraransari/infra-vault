@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { authenticate } from '../middlewares/auth';
 import { rbacMiddleware } from '../middlewares/rbac';
 import { rateLimitMiddleware } from '../middlewares/rate-limit';
+import { requireWritableControlPlane } from '../middlewares/read-only-mode';
 import {
   addOrgMember,
   createOrganization,
@@ -51,6 +52,7 @@ import {
   deleteWebhook,
   listWebhooks,
   pingWebhook,
+  triggerSecurityDigest,
   updateWebhook,
 } from '../controllers/webhooks.controller';
 
@@ -187,8 +189,8 @@ router.put('/organizations/:tenantId/settings', authenticate, rbacMiddleware('ad
 
 // JIT Access Requests
 router.get('/organizations/:tenantId/access-requests', authenticate, rbacMiddleware('viewer') as any, listAccessRequests as any);
-router.post('/organizations/:tenantId/projects/:projectId/access-requests', authenticate, rbacMiddleware('viewer') as any, createAccessRequest as any);
-router.post('/organizations/:tenantId/access-requests/:requestId/review', authenticate, rbacMiddleware('admin', 'invite_users') as any, reviewAccessRequest as any);
+router.post('/organizations/:tenantId/projects/:projectId/access-requests', authenticate, requireWritableControlPlane as any, rbacMiddleware('viewer') as any, createAccessRequest as any);
+router.post('/organizations/:tenantId/access-requests/:requestId/review', authenticate, requireWritableControlPlane as any, rbacMiddleware('admin', 'invite_users') as any, reviewAccessRequest as any);
 
 // Webhooks / Alert Channels
 router.get('/organizations/:tenantId/webhooks', authenticate, rbacMiddleware('admin', 'manage_webhooks') as any, listWebhooks as any);
@@ -196,6 +198,7 @@ router.post('/organizations/:tenantId/webhooks', authenticate, rbacMiddleware('a
 router.patch('/organizations/:tenantId/webhooks/:webhookId', authenticate, rbacMiddleware('admin', 'manage_webhooks') as any, updateWebhook as any);
 router.delete('/organizations/:tenantId/webhooks/:webhookId', authenticate, rbacMiddleware('admin', 'manage_webhooks') as any, deleteWebhook as any);
 router.post('/organizations/:tenantId/webhooks/:webhookId/ping', authenticate, rbacMiddleware('admin', 'manage_webhooks') as any, pingWebhook as any);
+router.post('/organizations/:tenantId/webhooks/digest', authenticate, rbacMiddleware('admin', 'manage_webhooks') as any, triggerSecurityDigest as any);
 
 // ─── Legacy Tenant Routes (/api/v1/:tenantId/...) ─────────────────────────
 router.put('/:tenantId/settings', authenticate, rbacMiddleware('admin') as any, updateTenantSettings as any);

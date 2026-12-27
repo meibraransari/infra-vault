@@ -341,6 +341,15 @@ export default function SystemInfoPage() {
                     : 'Disabled'
                 }
               />
+              <MetricRow
+                label="Incident Freeze Mode"
+                value={<StatusPill status={info.services.security.vaultReadOnlyMode ? 'MUTED' : 'DISABLED'} />}
+              />
+              <MetricRow
+                label="JWT Access TTL / Trusted Proxies"
+                value={`${info.services.security.accessTokenTtlMinutes ?? 1440}m · ${info.services.security.trustedProxies || 'loopback'}`}
+                mono
+              />
             </div>
           </div>
 

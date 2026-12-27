@@ -4,11 +4,14 @@ import { rbacMiddleware } from '../middlewares/rbac';
 import { rateLimitMiddleware } from '../middlewares/rate-limit';
 import {
   cleanAllDataEndpoint,
+  exportBackupEndpoint,
   getPublicSystemSettings,
   getSystemInfo,
   listSystemSettings,
   loadDemoDataEndpoint,
+  restoreBackupEndpoint,
   revealSystemSetting,
+  rewrapMasterKeyEndpoint,
   testSystemSmtp,
   updateSystemSettings,
 } from '../controllers/system-settings.controller';
@@ -129,6 +132,30 @@ router.post(
   rbacMiddleware('owner') as any,
   rateLimitMiddleware(5, '60s') as any,
   cleanAllDataEndpoint as any,
+);
+
+router.post(
+  '/backup/export',
+  authenticate,
+  rbacMiddleware('owner') as any,
+  rateLimitMiddleware(5, '60s') as any,
+  exportBackupEndpoint as any,
+);
+
+router.post(
+  '/backup/restore',
+  authenticate,
+  rbacMiddleware('owner') as any,
+  rateLimitMiddleware(5, '60s') as any,
+  restoreBackupEndpoint as any,
+);
+
+router.post(
+  '/kek/rewrap',
+  authenticate,
+  rbacMiddleware('owner') as any,
+  rateLimitMiddleware(5, '60s') as any,
+  rewrapMasterKeyEndpoint as any,
 );
 
 export default router;

@@ -1444,6 +1444,37 @@ export default function SharesPage() {
                     <input className="form-input" placeholder="Audit or maintenance window context" value={grantNote} onChange={e => setGrantNote(e.target.value)} />
                   </div>
 
+                  {/* Live Effective Scope Preview */}
+                  <div
+                    style={{
+                      padding: '0.65rem 0.85rem',
+                      borderRadius: 'var(--radius-md)',
+                      background: 'rgba(45, 212, 191, 0.08)',
+                      border: '1px solid rgba(45, 212, 191, 0.28)',
+                      fontSize: '0.77rem',
+                      color: 'var(--on-surface-variant)',
+                      lineHeight: 1.45,
+                    }}
+                  >
+                    <strong style={{ color: 'var(--primary)' }}>🔎 Effective Access Preview:</strong> Grants{' '}
+                    <strong style={{ color: '#fff' }}>{grantPerm === 'WRITE' ? 'READ & WRITE' : 'READ ONLY'}</strong> access to{' '}
+                    <strong style={{ color: '#fff' }}>
+                      {grantLevel === 'TENANT'
+                        ? `${activeOrganization?.name || 'Organization'} (all projects & environments)`
+                        : grantLevel === 'PROJECT'
+                          ? `Project "${projects.find(p => p.id === grantProjectId)?.name || 'Selected'}" (all environments & folders)`
+                          : grantLevel === 'ENVIRONMENT'
+                            ? `Environment "${grantEnv}" inside "${projects.find(p => p.id === grantProjectId)?.name || 'Selected'}"`
+                            : grantLevel === 'FOLDER' || grantLevel === 'SUBFOLDER'
+                              ? `Folder "${grantFolderPath || '/'}" (& nested subfolders) in ${grantEnv}`
+                              : `Single credential "${grantSecrets.find(s => s.id === grantSecretId)?.name || 'selected secret'}" in ${grantEnv}`}
+                    </strong>{' '}
+                    without permanent org/project membership, expiring automatically on{' '}
+                    <span style={{ fontFamily: 'var(--font-mono)', color: '#fde68a' }}>
+                      {grantExpiry ? new Date(grantExpiry).toLocaleString() : 'selected date'}
+                    </span>.
+                  </div>
+
                   <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', marginTop: 'var(--space-sm)' }}>
                     <button type="button" className="btn btn-ghost" onClick={() => setGrantModalOpen(false)}>Cancel</button>
                     <button type="submit" className="btn btn-primary" disabled={creatingGrant}>

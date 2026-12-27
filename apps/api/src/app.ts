@@ -9,7 +9,7 @@ import { config } from './config/env';
 import { isRedisConnected } from './config/redis';
 import { systemSettingsService } from './services/system-settings.service';
 import { globalIpRestrictionMiddleware } from './middlewares/ip-restriction';
-import { extractRequestClientIp } from './utils/ip-allowlist';
+import { extractRequestClientIp, isTrustedProxyIp } from './utils/ip-allowlist';
 import { runWithRequestContext } from './utils/request-context';
 import { getDynamicLogLevel, logger } from './utils/logger';
 import routes from './routes';
@@ -19,7 +19,9 @@ import { errorHandler } from './middlewares/error-handler';
 dotenv.config();
 
 const app = express();
-app.set('trust proxy', config.TRUST_PROXY);
+app.set('trust proxy', (ip: string) =>
+  isTrustedProxyIp(ip, systemSettingsService.get('TRUSTED_PROXIES', config.TRUST_PROXY)),
+);
 
 app.use((req, _res, next) => {
   runWithRequestContext(
@@ -40,14 +42,42 @@ app.use((req, res, next) => {
 
 const isHttps = (process.env.API_URL || '').startsWith('https://');
 
-// ─── SECURITY HEADERS (helmet) ───────────────────────────────────────────
-app.use(helmet({
+// ─── SECURITY HEADERS (helmet — strict on API routes, relaxed only on Swagger UI) ─
+const strictApiHelmet = helmet({
+  contentSecurityPolicy: {
+    directives: {
+      defaultSrc: ["'none'"],
+      scriptSrc: ["'none'"],
+      styleSrc: ["'none'"],
+      imgSrc: ["'self'", 'data:'],
+      connectSrc: ["'self'"],
+      fontSrc: ["'self'"],
+      objectSrc: ["'none'"],
+      frameSrc: ["'none'"],
+      baseUri: ["'none'"],
+      formAction: ["'none'"],
+      upgradeInsecureRequests: isHttps ? [] : null,
+    },
+  },
+  crossOriginEmbedderPolicy: false,
+  crossOriginOpenerPolicy: isHttps ? { policy: 'same-origin' } : false,
+  crossOriginResourcePolicy: { policy: 'same-origin' },
+  dnsPrefetchControl: { allow: false },
+  frameguard: { action: 'deny' },
+  hsts: isHttps ? { maxAge: 31536000, includeSubDomains: true, preload: true } : false,
+  ieNoOpen: true,
+  noSniff: true,
+  referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
+  xssFilter: true,
+});
+
+const swaggerHelmet = helmet({
   contentSecurityPolicy: {
     directives: {
       defaultSrc: ["'self'"],
       scriptSrc: ["'self'", "'unsafe-inline'"],
       styleSrc: ["'self'", "'unsafe-inline'"],
-      imgSrc: ["'self'", "data:"],
+      imgSrc: ["'self'", 'data:'],
       connectSrc: ["'self'"],
       fontSrc: ["'self'"],
       objectSrc: ["'none'"],
@@ -67,7 +97,14 @@ app.use(helmet({
   noSniff: true,
   referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
   xssFilter: true,
-}));
+});
+
+app.use((req, res, next) => {
+  if (req.path.startsWith('/api-docs') || req.path.startsWith('/docs')) {
+    return swaggerHelmet(req, res, next);
+  }
+  return strictApiHelmet(req, res, next);
+});
 
 // ─── RESPONSE COMPRESSION ───────────────────────────────────────────────
 app.use(compression({

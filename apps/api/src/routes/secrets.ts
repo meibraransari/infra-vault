@@ -14,6 +14,7 @@ import { Router } from 'express';
 import { authenticate } from '../middlewares/auth';
 import { rbacMiddleware, scopeMiddleware } from '../middlewares/rbac';
 import { rateLimitMiddleware } from '../middlewares/rate-limit';
+import { requireWritableControlPlane } from '../middlewares/read-only-mode';
 import {
   createSecret,
   listSecrets,
@@ -66,6 +67,7 @@ const router = Router();
 router.post(
   '/:tenantId/envs/:environment/secrets',
   authenticate,
+  requireWritableControlPlane as any,
   rbacMiddleware('admin') as any,
   rateLimitMiddleware(10, '60s') as any,
   createSecret as any,
@@ -190,6 +192,7 @@ router.get(
 router.put(
   '/:tenantId/envs/:environment/secrets/:secretName/rotate',
   authenticate,
+  requireWritableControlPlane as any,
   rbacMiddleware('admin') as any,
   rateLimitMiddleware(30, '60s') as any,
   rotateSecret as any,
@@ -231,6 +234,7 @@ router.put(
 router.delete(
   '/:tenantId/envs/:environment/secrets/:secretName',
   authenticate,
+  requireWritableControlPlane as any,
   rbacMiddleware('admin') as any,
   rateLimitMiddleware(30, '60s') as any,
   deleteSecret as any,

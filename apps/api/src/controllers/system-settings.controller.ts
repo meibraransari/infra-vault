@@ -3,6 +3,7 @@ import prisma from '../lib/prisma';
 import { config } from '../config/env';
 import { getRedisClient, isRedisConnected } from '../config/redis';
 import { encryptionService } from '../services/encryption';
+import { backupService } from '../services/backup.service';
 import { demoSeedService } from '../services/demo-seed.service';
 import { systemSettingsService } from '../services/system-settings.service';
 import { safeLogAuditEvent } from '../services/audit.service';
@@ -148,6 +149,14 @@ export async function getSystemInfo(_req: Request, res: Response): Promise<void>
         swaggerEnabled: systemSettingsService.getBoolean('ENABLE_SWAGGER', true),
         allowPasswordLogin: systemSettingsService.getBoolean('ALLOW_PASSWORD_LOGIN', true),
         requireTotp2fa: systemSettingsService.getBoolean('REQUIRE_TOTP_2FA', false),
+        requireStrongPassword: systemSettingsService.getBoolean('REQUIRE_STRONG_PASSWORD', false),
+        allowSelfJitApproval: systemSettingsService.getBoolean('ALLOW_SELF_JIT_APPROVAL', true),
+        vaultReadOnlyMode: systemSettingsService.getBoolean('VAULT_READ_ONLY_MODE', false),
+        auditAutoPruneEnabled: systemSettingsService.getBoolean('AUDIT_AUTO_PRUNE_ENABLED', false),
+        maxInternalShareDays: systemSettingsService.getNumber('MAX_INTERNAL_SHARE_DAYS', 365),
+        defaultRotationDays: systemSettingsService.getNumber('DEFAULT_ROTATION_DAYS', 90),
+        accessTokenTtlMinutes: systemSettingsService.getNumber('ACCESS_TOKEN_TTL_MINUTES', 1440),
+        trustedProxies: systemSettingsService.get('TRUSTED_PROXIES', config.TRUST_PROXY),
         smtpConfigured: Boolean(systemSettingsService.get('SMTP_HOST', '').trim()),
         otpConsoleFallback: systemSettingsService.getBoolean('OTP_CONSOLE_FALLBACK', true),
         enableConsoleLog: systemSettingsService.getBoolean('ENABLE_CONSOLE_LOG', true),
@@ -313,5 +322,74 @@ export async function testSystemSmtp(req: Request, res: Response): Promise<void>
       ok: false,
       message: err instanceof Error ? err.message : 'SMTP verification failed',
     });
+  }
+}
+
+/** POST /api/v1/system-settings/backup/export — Export encrypted .ivbackup snapshot (Superadmin OWNER only) */
+export async function exportBackupEndpoint(req: Request, res: Response): Promise<void> {
+  req.setTimeout(120_000);
+  res.setTimeout(120_000);
+  const authCtx = getAuthContext(req);
+  if (authCtx.actorType !== 'USER' || authCtx.role !== 'owner' || !(await assertCallerIsSuperadmin(authCtx.actorId))) {
+    res.status(403).json({ error: 'Forbidden: Only a Superadmin (OWNER) can export encrypted backups.' });
+    return;
+  }
+
+  const passphrase = typeof req.body?.passphrase === 'string' ? req.body.passphrase : '';
+  try {
+    const bundle = await backupService.exportEncryptedSnapshot(authCtx.actorId, authCtx.tenantId || null, passphrase);
+    res.setHeader('Cache-Control', 'no-store, max-age=0');
+    res.json(bundle);
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Backup export failed' });
+  }
+}
+
+/** POST /api/v1/system-settings/backup/restore — Restore encrypted .ivbackup snapshot (Superadmin OWNER only) */
+export async function restoreBackupEndpoint(req: Request, res: Response): Promise<void> {
+  req.setTimeout(120_000);
+  res.setTimeout(120_000);
+  const authCtx = getAuthContext(req);
+  if (authCtx.actorType !== 'USER' || authCtx.role !== 'owner' || !(await assertCallerIsSuperadmin(authCtx.actorId))) {
+    res.status(403).json({ error: 'Forbidden: Only a Superadmin (OWNER) can restore encrypted backups.' });
+    return;
+  }
+
+  const passphrase = typeof req.body?.passphrase === 'string' ? req.body.passphrase : '';
+  const confirmPhrase = typeof req.body?.confirmPhrase === 'string' ? req.body.confirmPhrase.trim() : '';
+  if (confirmPhrase !== 'RESTORE BACKUP') {
+    res.status(400).json({ error: 'Confirmation phrase "RESTORE BACKUP" is required.' });
+    return;
+  }
+
+  try {
+    const summary = await backupService.restoreEncryptedSnapshot(
+      authCtx.actorId,
+      authCtx.tenantId || null,
+      passphrase,
+      req.body?.bundle,
+    );
+    res.json({ success: true, summary });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Backup restore failed' });
+  }
+}
+
+/** POST /api/v1/system-settings/kek/rewrap — Migrate older Master KEK ciphertexts onto live KEK (Superadmin OWNER only) */
+export async function rewrapMasterKeyEndpoint(req: Request, res: Response): Promise<void> {
+  req.setTimeout(120_000);
+  res.setTimeout(120_000);
+  const authCtx = getAuthContext(req);
+  if (authCtx.actorType !== 'USER' || authCtx.role !== 'owner' || !(await assertCallerIsSuperadmin(authCtx.actorId))) {
+    res.status(403).json({ error: 'Forbidden: Only a Superadmin (OWNER) can re-wrap Master KEK records.' });
+    return;
+  }
+
+  const previousMasterKeyHex = typeof req.body?.previousMasterKeyHex === 'string' ? req.body.previousMasterKeyHex : '';
+  try {
+    const summary = await backupService.rewrapMasterKey(authCtx.actorId, authCtx.tenantId || null, previousMasterKeyHex);
+    res.json({ success: true, summary });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'KEK re-wrap failed' });
   }
 }

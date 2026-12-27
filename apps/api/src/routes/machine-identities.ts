@@ -9,6 +9,7 @@ import { Router } from 'express';
 import { authenticate } from '../middlewares/auth';
 import { rbacMiddleware } from '../middlewares/rbac';
 import { rateLimitMiddleware } from '../middlewares/rate-limit';
+import { requireWritableControlPlane } from '../middlewares/read-only-mode';
 import {
   createPassport,
   listPassports,
@@ -67,6 +68,7 @@ const router = Router();
 router.post(
   '/:tenantId/passports',
   authenticate,
+  requireWritableControlPlane as any,
   rbacMiddleware('admin', 'manage_identities') as any,
   rateLimitMiddleware(5, '60s') as any,
   createPassport as any,

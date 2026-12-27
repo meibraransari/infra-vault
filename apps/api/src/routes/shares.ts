@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { authenticate } from '../middlewares/auth';
 import { rbacMiddleware } from '../middlewares/rbac';
 import { rateLimitMiddleware } from '../middlewares/rate-limit';
+import { requireWritableControlPlane } from '../middlewares/read-only-mode';
 import {
   createScopeShare,
   getFolderShareSecretValue,
@@ -49,6 +50,7 @@ router.get(
 router.put(
   '/received/:shareId/value',
   authenticate,
+  requireWritableControlPlane as any,
   rateLimitMiddleware(30, '60s') as any,
   updateReceivedShareValue as any,
 );
@@ -72,6 +74,7 @@ router.get(
 router.put(
   '/folders/received/:folderShareId/secrets/:secretId/value',
   authenticate,
+  requireWritableControlPlane as any,
   rateLimitMiddleware(30, '60s') as any,
   updateFolderShareSecretValue as any,
 );
@@ -87,6 +90,7 @@ router.get(
 router.put(
   '/scopes/received/:scopeShareId/secrets/:secretId/value',
   authenticate,
+  requireWritableControlPlane as any,
   rateLimitMiddleware(30, '60s') as any,
   updateScopeShareSecretValue as any,
 );
@@ -94,16 +98,16 @@ router.put(
 // Admin share management within active organization
 router.get('/granted', authenticate, rbacMiddleware('admin', 'share_secrets') as any, listGrantedShares as any);
 router.get('/folders/granted', authenticate, rbacMiddleware('admin', 'share_secrets') as any, listGrantedFolderShares as any);
-router.patch('/folders/:folderShareId', authenticate, rbacMiddleware('admin', 'share_secrets') as any, updateFolderShare as any);
-router.post('/scopes', authenticate, rbacMiddleware('admin', 'share_secrets') as any, createScopeShare as any);
+router.patch('/folders/:folderShareId', authenticate, requireWritableControlPlane as any, rbacMiddleware('admin', 'share_secrets') as any, updateFolderShare as any);
+router.post('/scopes', authenticate, requireWritableControlPlane as any, rbacMiddleware('admin', 'share_secrets') as any, createScopeShare as any);
 router.post('/revoke-user', authenticate, rbacMiddleware('admin', 'share_secrets') as any, revokeAllSharesForUser as any);
 router.get('/scopes/granted', authenticate, rbacMiddleware('admin', 'share_secrets') as any, listGrantedScopeShares as any);
-router.patch('/scopes/:scopeShareId', authenticate, rbacMiddleware('admin', 'share_secrets') as any, updateScopeShare as any);
+router.patch('/scopes/:scopeShareId', authenticate, requireWritableControlPlane as any, rbacMiddleware('admin', 'share_secrets') as any, updateScopeShare as any);
 router.delete('/scopes/:scopeShareId', authenticate, rbacMiddleware('admin', 'share_secrets') as any, revokeScopeShare as any);
 router.get('/external/granted', authenticate, rbacMiddleware('admin', 'share_secrets') as any, listGrantedExternalLinks as any);
 router.delete('/folders/:folderShareId', authenticate, rbacMiddleware('admin', 'share_secrets') as any, revokeFolderShare as any);
 router.delete('/external/:linkId', authenticate, rbacMiddleware('admin', 'share_secrets') as any, revokeExternalLink as any);
-router.patch('/:shareId', authenticate, rbacMiddleware('admin', 'share_secrets') as any, updateCredentialShare as any);
+router.patch('/:shareId', authenticate, requireWritableControlPlane as any, rbacMiddleware('admin', 'share_secrets') as any, updateCredentialShare as any);
 router.delete('/:shareId', authenticate, rbacMiddleware('admin', 'share_secrets') as any, revokeCredentialShare as any);
 
 export default router;

@@ -30,6 +30,16 @@ function buildFolderScopeWhere(folderPath: string) {
   };
 }
 
+function assertInternalShareExpiryWithinLimit(expiresAt: Date): void {
+  const maxDays = systemSettingsService.getNumber('MAX_INTERNAL_SHARE_DAYS', 365);
+  if (maxDays > 0) {
+    const maxMs = maxDays * 24 * 60 * 60 * 1000;
+    if (expiresAt.getTime() - Date.now() > maxMs + 60_000) {
+      throw new Error(`Share expiry exceeds MAX_INTERNAL_SHARE_DAYS (${maxDays} days configured in System Settings).`);
+    }
+  }
+}
+
 export class ShareService {
   async createOrUpdateShare(params: {
     tenantId: string;
@@ -54,6 +64,7 @@ export class ShareService {
     if (targetUser.id === params.sharedByUserId) {
       throw new Error('Cannot share a credential with yourself');
     }
+    assertInternalShareExpiryWithinLimit(params.expiresAt);
 
     const secret = await prisma.secret.findFirst({
       where: {
@@ -209,6 +220,9 @@ export class ShareService {
     }
     if (existing.revokedAt) {
       throw new Error('Cannot update a revoked share');
+    }
+    if (updates.expiresAt) {
+      assertInternalShareExpiryWithinLimit(updates.expiresAt);
     }
 
     const updated = await prisma.credentialShare.update({
@@ -549,6 +563,7 @@ export class ShareService {
     });
     if (!targetUser) throw new Error('Target user not found');
     if (targetUser.id === params.sharedByUserId) throw new Error('Cannot share a folder with yourself');
+    assertInternalShareExpiryWithinLimit(params.expiresAt);
 
     const project = await prisma.project.findFirst({
       where: { id: params.projectId, tenantId: params.tenantId },
@@ -731,6 +746,9 @@ export class ShareService {
     });
     if (!existing) throw new Error('Folder share not found');
     if (existing.revokedAt) throw new Error('Cannot update a revoked folder share');
+    if (updates.expiresAt) {
+      assertInternalShareExpiryWithinLimit(updates.expiresAt);
+    }
 
     const updated = await prisma.folderShare.update({
       where: { id: existing.id },
@@ -958,6 +976,7 @@ export class ShareService {
     });
     if (!targetUser) throw new Error('Target user not found');
     if (targetUser.id === params.sharedByUserId) throw new Error('Cannot share scope with yourself');
+    assertInternalShareExpiryWithinLimit(params.expiresAt);
 
     let resolvedProjectId: string | null = null;
     let resolvedEnv: string | null = null;
@@ -1081,6 +1100,9 @@ export class ShareService {
     });
     if (!existing) throw new Error('Scope share not found');
     if (existing.revokedAt) throw new Error('Cannot update a revoked scope share');
+    if (updates.expiresAt) {
+      assertInternalShareExpiryWithinLimit(updates.expiresAt);
+    }
 
     const updated = await prisma.scopeShare.update({
       where: { id: existing.id },

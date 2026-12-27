@@ -22,6 +22,7 @@ type CardCategoryId =
   | 'network'
   | 'guardrails'
   | 'account'
+  | 'backup'
   | 'danger';
 
 interface CategoryMeta {
@@ -42,6 +43,7 @@ const SETTING_CARDS: CategoryMeta[] = [
   { id: 'network', icon: '🌐', title: 'Network & IP Access', subtitle: 'Global IP & Subnet Allowlist', systemSection: true },
   { id: 'guardrails', icon: '🔏', title: 'Vault Guardrails', subtitle: 'Org Metadata & Prod Rules' },
   { id: 'account', icon: '🔐', title: 'Password & Recovery', subtitle: 'Operator Auth & Codes' },
+  { id: 'backup', icon: '💾', title: 'Backup & KEK Recovery', subtitle: 'Encrypted .ivbackup & Re-Wrap', superadminOnly: true },
   { id: 'danger', icon: '☢️', title: 'Demo Data & Danger Zone', subtitle: 'Superadmin Only', superadminOnly: true },
 ];
 
@@ -142,6 +144,101 @@ export default function SettingsPage() {
   const [cleanConfirmText, setCleanConfirmText] = useState('');
   const [cleanFactoryReset, setCleanFactoryReset] = useState(false);
   const [cleaningAll, setCleaningAll] = useState(false);
+
+  // Encrypted Backup & Master KEK Re-Wrap (Superadmin OWNER only)
+  const [backupPassphrase, setBackupPassphrase] = useState('');
+  const [exportingBackup, setExportingBackup] = useState(false);
+  const [restorePassphrase, setRestorePassphrase] = useState('');
+  const [restoreConfirmText, setRestoreConfirmText] = useState('');
+  const [restoreBundleObj, setRestoreBundleObj] = useState<unknown>(null);
+  const [restoreFileName, setRestoreFileName] = useState('');
+  const [restoringBackup, setRestoringBackup] = useState(false);
+  const [prevKekHex, setPrevKekHex] = useState('');
+  const [rewrappingKek, setRewrappingKek] = useState(false);
+
+  function handleDiscardSystemSettings() {
+    const resetMap: Record<string, string> = {};
+    for (const item of systemSettings) {
+      resetMap[item.key] = item.value;
+    }
+    setDraftValues(resetMap);
+    addToast('Reverted unsaved system setting changes');
+  }
+
+  async function handleExportEncryptedBackup(e: React.FormEvent) {
+    e.preventDefault();
+    if (!accessToken || !isSuperadmin) return;
+    if (backupPassphrase.length < 12) {
+      addToast('Backup passphrase must be at least 12 characters', 'error');
+      return;
+    }
+    setExportingBackup(true);
+    try {
+      const bundle = await api.exportEncryptedBackup(accessToken, backupPassphrase);
+      const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `infra-vault-backup-${new Date().toISOString().slice(0, 10)}.ivbackup.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      setBackupPassphrase('');
+      addToast(`Exported encrypted backup (${bundle.counts.organizations} orgs, ${bundle.counts.secrets} secrets)`);
+    } catch (err: unknown) {
+      addToast((err as Error).message, 'error');
+    } finally {
+      setExportingBackup(false);
+    }
+  }
+
+  async function handleRestoreEncryptedBackup(e: React.FormEvent) {
+    e.preventDefault();
+    if (!accessToken || !isSuperadmin || !restoreBundleObj) return;
+    setRestoringBackup(true);
+    try {
+      const res = await api.restoreEncryptedBackup(accessToken, {
+        passphrase: restorePassphrase,
+        confirmPhrase: restoreConfirmText.trim(),
+        bundle: restoreBundleObj,
+      });
+      await refreshOrganizations();
+      const refreshed = await api.listSystemSettings(accessToken);
+      setSystemSettings(refreshed.data || []);
+      const map: Record<string, string> = {};
+      for (const item of refreshed.data || []) map[item.key] = item.value;
+      setDraftValues(map);
+      setRestorePassphrase('');
+      setRestoreConfirmText('');
+      setRestoreBundleObj(null);
+      setRestoreFileName('');
+      addToast(
+        `Restored backup: ${res.summary.restoredOrganizations} orgs, ${res.summary.restoredProjects} projects, ${res.summary.restoredSecrets} secrets`,
+      );
+    } catch (err: unknown) {
+      addToast((err as Error).message, 'error');
+    } finally {
+      setRestoringBackup(false);
+    }
+  }
+
+  async function handleRewrapKek(e: React.FormEvent) {
+    e.preventDefault();
+    if (!accessToken || !isSuperadmin) return;
+    setRewrappingKek(true);
+    try {
+      const res = await api.rewrapMasterKey(accessToken, prevKekHex.trim());
+      setPrevKekHex('');
+      addToast(
+        `KEK re-wrap complete: ${res.summary.rewrappedSecrets} secrets, ${res.summary.rewrappedVersions} versions, ${res.summary.rewrappedSettings} settings, ${res.summary.rewrappedTotpUsers} TOTP records updated (${res.summary.skippedAlreadyValid} already valid)`,
+      );
+    } catch (err: unknown) {
+      addToast((err as Error).message, 'error');
+    } finally {
+      setRewrappingKek(false);
+    }
+  }
 
   function openDemoConfirmModal() {
     setDemoConfirmAck(false);
@@ -1036,6 +1133,128 @@ export default function SettingsPage() {
         )}
       </div>
 
+      {/* Superadmin Only: Encrypted Control-Plane Backup, Restore & Master KEK Re-Wrap */}
+      {isSuperadmin && showCard('backup') && (
+        <div
+          className="card"
+          style={{
+            marginTop: 'var(--space-lg)',
+            borderColor: 'rgba(56, 220, 201, 0.35)',
+            background: 'linear-gradient(135deg, rgba(56, 220, 201, 0.05), rgba(15, 22, 34, 0.94))',
+          }}
+        >
+          <div className="section-header">
+            <div className="section-header-title">
+              <span className="section-icon">💾</span>
+              <div>
+                <h3 style={{ margin: 0, fontSize: '1rem' }}>Encrypted Disaster-Recovery Backup &amp; Master KEK Migration</h3>
+                <div style={{ fontSize: '0.75rem', color: 'var(--on-surface-variant)', marginTop: 2 }}>
+                  Export portable AES-256-GCM <code>.ivbackup.json</code> snapshots, restore onto clean stacks, or re-wrap legacy records after rotating <code>ENCRYPTION_MASTER_KEY</code>.
+                </div>
+              </div>
+            </div>
+            <span className="badge badge-primary">Superadmin Only</span>
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 'var(--space-md)' }}>
+            {/* Export Encrypted Backup */}
+            <form onSubmit={handleExportEncryptedBackup} className="surface-item" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: '0.75rem' }}>
+              <div>
+                <div style={{ fontWeight: 700, fontSize: '0.92rem', color: 'var(--primary)' }}>📤 Export Encrypted Snapshot</div>
+                <p style={{ fontSize: '0.77rem', color: 'var(--on-surface-variant)', margin: '0.35rem 0 0.6rem', lineHeight: 1.45 }}>
+                  Packages Organizations, Projects, Envs, Folders, Secrets &amp; Versions, RBAC roles, and Settings encrypted under a scrypt-derived AES-256-GCM passphrase.
+                </p>
+                <label className="form-label">Backup Passphrase (min 12 chars) *</label>
+                <PasswordInput
+                  placeholder="Strong disaster-recovery passphrase"
+                  value={backupPassphrase}
+                  onChange={e => setBackupPassphrase(e.target.value)}
+                  required
+                />
+              </div>
+              <button type="submit" className="btn btn-primary" disabled={exportingBackup || backupPassphrase.length < 12}>
+                {exportingBackup ? 'Encrypting Snapshot…' : '💾 Export .ivbackup.json'}
+              </button>
+            </form>
+
+            {/* Restore Encrypted Backup */}
+            <form onSubmit={handleRestoreEncryptedBackup} className="surface-item" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: '0.75rem' }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
+                <div style={{ fontWeight: 700, fontSize: '0.92rem', color: '#38bdf8' }}>📥 Restore Encrypted Snapshot</div>
+                <p style={{ fontSize: '0.77rem', color: 'var(--on-surface-variant)', margin: '0.1rem 0', lineHeight: 1.4 }}>
+                  Decrypts in RAM and restores missing orgs, vaults, versions, roles, and settings onto the live Master KEK.
+                </p>
+                <label className="form-label">Select .ivbackup.json File *</label>
+                <input
+                  type="file"
+                  accept=".json,.ivbackup,.ivbackup.json"
+                  className="form-input"
+                  style={{ fontSize: '0.75rem', padding: '0.35rem' }}
+                  onChange={e => {
+                    const f = e.target.files?.[0];
+                    if (!f) return;
+                    setRestoreFileName(f.name);
+                    void f.text().then(txt => {
+                      try {
+                        setRestoreBundleObj(JSON.parse(txt));
+                      } catch {
+                        addToast('Invalid JSON backup file', 'error');
+                      }
+                    });
+                  }}
+                />
+                {restoreFileName && (
+                  <div style={{ fontSize: '0.7rem', fontFamily: 'var(--font-mono)', color: 'var(--primary)' }}>
+                    Loaded: {restoreFileName}
+                  </div>
+                )}
+                <PasswordInput
+                  placeholder="Backup passphrase"
+                  value={restorePassphrase}
+                  onChange={e => setRestorePassphrase(e.target.value)}
+                  required
+                />
+                <input
+                  className="form-input"
+                  style={{ fontFamily: 'var(--font-mono)', fontSize: '0.78rem' }}
+                  placeholder='Type "RESTORE BACKUP" to confirm'
+                  value={restoreConfirmText}
+                  onChange={e => setRestoreConfirmText(e.target.value)}
+                  required
+                />
+              </div>
+              <button
+                type="submit"
+                className="btn btn-primary"
+                disabled={restoringBackup || !restoreBundleObj || restorePassphrase.length < 12 || restoreConfirmText.trim() !== 'RESTORE BACKUP'}
+              >
+                {restoringBackup ? 'Restoring Snapshot…' : '📥 Restore Snapshot'}
+              </button>
+            </form>
+
+            {/* Master KEK Re-Wrap Utility */}
+            <form onSubmit={handleRewrapKek} className="surface-item" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: '0.75rem' }}>
+              <div>
+                <div style={{ fontWeight: 700, fontSize: '0.92rem', color: '#fbbf24' }}>🔑 Master KEK Rotation Re-Wrap</div>
+                <p style={{ fontSize: '0.77rem', color: 'var(--on-surface-variant)', margin: '0.35rem 0 0.6rem', lineHeight: 1.45 }}>
+                  After updating <code>ENCRYPTION_MASTER_KEY</code> in <code>.env</code>, paste the previous 64-hex KEK here to seamlessly migrate DEKs, secret versions, TOTP keys, and encrypted settings onto the live key.
+                </p>
+                <label className="form-label">Previous 64-Hex Master KEK *</label>
+                <PasswordInput
+                  placeholder="64 hex characters (previous ENCRYPTION_MASTER_KEY)"
+                  value={prevKekHex}
+                  onChange={e => setPrevKekHex(e.target.value)}
+                  required
+                />
+              </div>
+              <button type="submit" className="btn btn-ghost" style={{ borderColor: 'rgba(245, 158, 11, 0.45)', color: '#fde68a' }} disabled={rewrappingKek || prevKekHex.trim().length !== 64}>
+                {rewrappingKek ? 'Re-Wrapping DEKs…' : '🔑 Migrate Records to Live KEK'}
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
       {/* Superadmin Only: Load Dummy Demo Data & Danger Zone (Clean All Data) */}
       {isSuperadmin && showCard('danger') && (
         <div
@@ -1359,6 +1578,50 @@ export default function SettingsPage() {
         onConfirmRegenerate={() => void handleRegenerateCodes()}
         onCloseCodes={() => setNewRecoveryCodes(null)}
       />
+
+      {/* Floating Sticky Unsaved-Changes Bar */}
+      {dirtyKeys.length > 0 && !systemRestricted && (
+        <div
+          style={{
+            position: 'sticky',
+            bottom: 16,
+            zIndex: 40,
+            marginTop: 'var(--space-lg)',
+            padding: '0.75rem 1.1rem',
+            borderRadius: 'var(--radius-lg)',
+            background: 'rgba(11, 20, 32, 0.96)',
+            border: '1px solid rgba(45, 212, 191, 0.45)',
+            boxShadow: '0 16px 40px rgba(0, 0, 0, 0.55)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 'var(--space-md)',
+            flexWrap: 'wrap',
+            backdropFilter: 'blur(10px)',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', fontSize: '0.84rem' }}>
+            <span className="badge badge-primary">{dirtyKeys.length} unsaved</span>
+            <span style={{ color: '#e2e8f0', fontWeight: 600 }}>
+              Pending control-plane setting changes ({dirtyKeys.slice(0, 3).join(', ')}
+              {dirtyKeys.length > 3 ? ` +${dirtyKeys.length - 3} more` : ''})
+            </span>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+            <button type="button" className="btn btn-ghost" onClick={handleDiscardSystemSettings} disabled={savingSystem}>
+              Discard Changes
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => void handleSaveSystemSettings()}
+              disabled={savingSystem}
+            >
+              {savingSystem ? 'Applying…' : `✓ Save & Apply Now (${dirtyKeys.length})`}
+            </button>
+          </div>
+        </div>
+      )}
     </>
   );
 }

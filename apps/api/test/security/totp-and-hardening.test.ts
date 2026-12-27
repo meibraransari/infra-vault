@@ -9,7 +9,14 @@ import {
   verifyTotpCode,
 } from '../../src/utils/totp';
 import { assertSafeWebhookTarget } from '../../src/services/webhook.service';
-import { isIpAllowed, normalizeClientIp, validateAllowlist } from '../../src/utils/ip-allowlist';
+import {
+  isIpAllowed,
+  isTrustedProxyIp,
+  normalizeClientIp,
+  validateAllowlist,
+  validateTrustedProxyList,
+} from '../../src/utils/ip-allowlist';
+import { EncryptionService } from '../../src/services/encryption';
 
 describe('Security: Offline TOTP, SSRF Guard & IP Allowlists', () => {
   it('generates and verifies RFC 6238 TOTP codes across base32 round-trip and QR data URL offline', async () => {
@@ -46,5 +53,43 @@ describe('Security: Offline TOTP, SSRF Guard & IP Allowlists', () => {
     expect(isIpAllowed('::ffff:192.168.1.44', check.normalized)).toBe(true);
     expect(isIpAllowed('10.0.0.5', check.normalized)).toBe(true);
     expect(isIpAllowed('172.16.0.10', check.normalized)).toBe(false);
+  });
+
+  it('validates and evaluates TRUSTED_PROXIES presets and CIDRs', () => {
+    const validCheck = validateTrustedProxyList('loopback, 172.18.0.0/16, 10.1.0.5');
+    expect(validCheck.valid).toBe(true);
+    expect(isTrustedProxyIp('127.0.0.1', 'loopback')).toBe(true);
+    expect(isTrustedProxyIp('172.18.0.2', 'loopback, 172.18.0.0/16')).toBe(true);
+    expect(isTrustedProxyIp('203.0.113.9', 'loopback, 172.18.0.0/16')).toBe(false);
+  });
+
+  it('supports KEK re-wrapping between previous and current 256-bit Master Keys', () => {
+    const oldKey = 'a'.repeat(64);
+    const newKey = 'b'.repeat(64);
+    const oldEnc = new EncryptionService(oldKey);
+    const newEnc = new EncryptionService(newKey);
+
+    const wrappedOld = oldEnc.encrypt('SUPER_SECRET_DB_PASS');
+    expect(
+      newEnc.decrypt(
+        wrappedOld.encryptedData,
+        wrappedOld.encryptedDek,
+        wrappedOld.iv,
+        wrappedOld.authTag,
+        wrappedOld.dekIv,
+        wrappedOld.dekAuthTag,
+      ).keyValid,
+    ).toBe(false);
+
+    const decryptedOld = oldEnc.decrypt(
+      wrappedOld.encryptedData,
+      wrappedOld.encryptedDek,
+      wrappedOld.iv,
+      wrappedOld.authTag,
+      wrappedOld.dekIv,
+      wrappedOld.dekAuthTag,
+    );
+    expect(decryptedOld.keyValid).toBe(true);
+    expect(decryptedOld.decryptedData).toBe('SUPER_SECRET_DB_PASS');
   });
 });

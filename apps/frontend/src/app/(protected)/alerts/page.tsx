@@ -111,6 +111,7 @@ const ALERT_EVENT_OPTIONS: SmoothMultiSelectOption[] = [
   { value: 'MEMBER_INVITE', label: 'MEMBER_INVITE', description: 'Organization member provisioned/invited', group: 'RBAC, Orgs & Settings' },
   { value: 'MEMBER_ROLE_UPDATE', label: 'MEMBER_ROLE_UPDATE', description: 'Member organization role updated', group: 'RBAC, Orgs & Settings' },
   { value: 'MEMBER_REMOVE', label: 'MEMBER_REMOVE', description: 'Member removed from organization', group: 'RBAC, Orgs & Settings' },
+  { value: 'SECURITY_DIGEST', label: 'SECURITY_DIGEST', description: 'Scheduled or manual rotation & expiring-share digest', group: 'RBAC, Orgs & Settings' },
   { value: 'ROLE_CREATE', label: 'ROLE_CREATE', description: 'Custom RBAC role created', group: 'RBAC, Orgs & Settings' },
   { value: 'ROLE_UPDATE', label: 'ROLE_UPDATE', description: 'Custom RBAC role updated', group: 'RBAC, Orgs & Settings' },
   { value: 'ROLE_DELETE', label: 'ROLE_DELETE', description: 'Custom RBAC role deleted', group: 'RBAC, Orgs & Settings' },
@@ -331,10 +332,32 @@ export default function AlertsPage() {
         icon={<IconBell size={20} />}
         description="Send real-time Slack, Google Chat, or HMAC-signed Custom/SIEM webhook alerts whenever credentials, folders, roles, shares, or settings are created, edited, updated, or deleted."
         actions={
-          <button type="button" className="btn btn-ghost" onClick={() => void loadWebhooks()} style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
-            <IconRefresh size={14} />
-            <span>Refresh</span>
-          </button>
+          <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+            {activeOrganization?.id && !restricted && (
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => {
+                  if (!accessToken || !activeOrganization?.id) return;
+                  void api
+                    .triggerSecurityDigest(accessToken, activeOrganization.id)
+                    .then(res => {
+                      addToast(
+                        `Digest sent (${res.summary.activeWebhooksCount} hooks): ${res.summary.overdueSecretsCount} overdue rotations, ${res.summary.dueSoonSecretsCount} due soon, ${res.summary.expiringSharesCount} expiring shares`,
+                      );
+                      void loadWebhooks();
+                    })
+                    .catch(err => addToast((err as Error).message, 'error'));
+                }}
+              >
+                <span>🔄 Send Security Digest Now</span>
+              </button>
+            )}
+            <button type="button" className="btn btn-ghost" onClick={() => void loadWebhooks()} style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
+              <IconRefresh size={14} />
+              <span>Refresh</span>
+            </button>
+          </div>
         }
       />
 

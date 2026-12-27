@@ -42,13 +42,13 @@ const AUTH_TAG_LENGTH = 16; // 128 bits
 export class EncryptionService {
   private kek: Buffer; // Key Encryption Key (Master Key)
 
-  constructor() {
-    const kekHex = process.env.KEK_KEY || process.env.ENCRYPTION_MASTER_KEY;
+  constructor(customKekHex?: string) {
+    const kekHex = customKekHex || process.env.KEK_KEY || process.env.ENCRYPTION_MASTER_KEY;
 
     if (!kekHex || kekHex.length < 32) {
-      if (process.env.NODE_ENV === 'production') {
+      if (customKekHex || process.env.NODE_ENV === 'production') {
         throw new Error(
-          '[EncryptionService] FATAL: KEK_KEY or ENCRYPTION_MASTER_KEY must be set (min 32 hex chars) in production.'
+          '[EncryptionService] FATAL: KEK_KEY or ENCRYPTION_MASTER_KEY must be set (min 32 hex chars).',
         );
       }
       // Development fallback — deterministic key for local testing only

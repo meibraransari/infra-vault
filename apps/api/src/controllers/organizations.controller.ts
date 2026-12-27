@@ -911,7 +911,9 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
         protectedEnvSecrets += 1;
       }
       if (s.version > 1) multiVersionSecrets += 1;
-      const rotDays = Number((s.metadata as Record<string, unknown> | null)?.rotationDays);
+      const metaRot = Number((s.metadata as Record<string, unknown> | null)?.rotationDays);
+      const defaultRot = systemSettingsService.getNumber('DEFAULT_ROTATION_DAYS', 90);
+      const rotDays = Number.isFinite(metaRot) && metaRot > 0 ? metaRot : defaultRot;
       if (Number.isFinite(rotDays) && rotDays > 0) {
         const ageDays = Math.floor((now.getTime() - s.updatedAt.getTime()) / (1000 * 60 * 60 * 24));
         const remaining = Math.ceil(rotDays - ageDays);

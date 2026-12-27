@@ -9,14 +9,11 @@ import UserAvatar from '@/components/UserAvatar';
 import {
   IconBuilding,
   IconChevronRight,
-  IconChevronsLeft,
-  IconChevronsRight,
   IconFolder,
   IconGitHub,
   IconLink,
   IconMenu,
   IconSearch,
-  IconShield,
 } from '@/components/kv-icons';
 
 const ROUTE_LABELS: Record<string, string> = {
@@ -98,34 +95,8 @@ export default function AppTopBar({
             <IconMenu size={16} />
           </button>
         )}
-        {onToggleSidebar && (
-          <button
-            type="button"
-            className="icon-btn hidden lg:inline-flex"
-            onClick={onToggleSidebar}
-            title={sidebarCollapsed ? 'Maximize sidebar' : 'Minimize sidebar'}
-            aria-label={sidebarCollapsed ? 'Maximize sidebar' : 'Minimize sidebar'}
-            style={{ border: '1px solid var(--border-subtle)' }}
-          >
-            {sidebarCollapsed ? <IconChevronsRight size={15} /> : <IconChevronsLeft size={15} />}
-          </button>
-        )}
-
-        <a
-          href="/dashboard"
-          onClick={e => {
-            e.preventDefault();
-            window.location.assign('/dashboard');
-          }}
-          title="Refresh & Go to Dashboard"
-          style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', fontWeight: 600, cursor: 'pointer' }}
-        >
-          <IconShield size={15} style={{ color: 'var(--primary)' }} />
-          <span>Infra Vault</span>
-        </a>
-        <IconChevronRight aria-hidden className="opacity-50" />
-        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem' }}>
-          <IconBuilding size={13} style={{ color: 'var(--outline)' }} />
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem', maxWidth: 225 }}>
+          <IconBuilding size={13} style={{ color: 'var(--outline)', flexShrink: 0 }} />
           <SmoothSelect
             ariaLabel="Active Organization"
             compact
@@ -135,12 +106,12 @@ export default function AppTopBar({
               value: org.id,
               label: `${org.name} (${org.role})`,
             }))}
-            style={{ width: 'auto', minWidth: 165 }}
+            style={{ width: 'auto', minWidth: 140, maxWidth: 205 }}
           />
         </div>
         <IconChevronRight aria-hidden className="opacity-50" />
-        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem' }}>
-          <IconFolder size={13} style={{ color: 'var(--outline)' }} />
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem', maxWidth: 225 }}>
+          <IconFolder size={13} style={{ color: 'var(--outline)', flexShrink: 0 }} />
           <SmoothSelect
             ariaLabel="Active Project"
             compact
@@ -151,7 +122,7 @@ export default function AppTopBar({
               { value: '', label: 'Select project…' },
               ...projects.map(p => ({ value: p.id, label: p.name })),
             ]}
-            style={{ width: 'auto', minWidth: 165 }}
+            style={{ width: 'auto', minWidth: 140, maxWidth: 205 }}
           />
         </div>
         <IconChevronRight aria-hidden className="opacity-50" />

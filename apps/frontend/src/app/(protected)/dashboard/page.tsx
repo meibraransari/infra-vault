@@ -5,6 +5,7 @@ import { BarChart, CHART_PALETTE, DonutPieChart, MiniSparkline, TrendAreaChart }
 import OrgAvatar from '@/components/OrgAvatar';
 import { useViewMode, ViewModeToggle } from '@/components/PageViewChrome';
 import SmoothSelect from '@/components/SmoothSelect';
+import { IconDashboard } from '@/components/kv-icons';
 import { useAuth } from '@/lib/auth-context';
 import { getCredentialTypeDef } from '@/lib/credential-types';
 import { useToast } from '@/lib/toast-context';
@@ -19,7 +20,6 @@ export default function DashboardPage() {
     activeOrganization,
     projects,
     activeProject,
-    switchOrganization,
     selectProject,
   } = useAuth();
   const { addToast } = useToast();
@@ -61,16 +61,6 @@ export default function DashboardPage() {
       .catch(() => setAuditEvents([]));
     api.listWebhooks(accessToken, activeOrganization.id).then(r => setWebhooks(r.data || [])).catch(() => setWebhooks([]));
   }, [accessToken, activeOrganization?.id, activeProject?.id]);
-
-  async function handleOrgSelect(orgId: string) {
-    if (!orgId || orgId === activeOrganization?.id) return;
-    try {
-      await switchOrganization(orgId, null);
-      addToast('Organization switched — choose a project below');
-    } catch (err: unknown) {
-      addToast((err as Error).message, 'error');
-    }
-  }
 
   const categoryPieData = useMemo(() => {
     if (!analytics?.vault.byCredentialType.length) return [];
@@ -214,8 +204,9 @@ export default function DashboardPage() {
   return (
     <>
       <AppPageHeader
-        kicker={`${activeOrganization?.name || 'Organization'}${activeProject ? ` › ${activeProject.name}` : ''}`}
-        title="📊 Enterprise Security & Operations Dashboard"
+        kicker="Security & Operations Telemetry"
+        title="Enterprise Security & Operations Dashboard"
+        icon={<IconDashboard size={20} />}
         description="Unified telemetry across organizations, encrypted vault secrets, micro-shares, RBAC, JIT approvals, machine passports, alerts, and HMAC audit trails."
         actions={
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
@@ -226,41 +217,45 @@ export default function DashboardPage() {
         }
       />
 
-      {/* Organization -> Project Selector Strip */}
+      {/* Compact Scope Bar (Org context comes from TopBar/Sidebar switcher) */}
       <div
         className="card"
         style={{
           marginBottom: 'var(--space-lg)',
-          padding: 'var(--space-md) var(--space-lg)',
-          background: 'linear-gradient(135deg, rgba(13, 148, 136, 0.09), rgba(22, 30, 44, 0.96))',
-          borderColor: activeProject ? 'var(--border-subtle)' : 'rgba(45, 212, 191, 0.38)',
+          padding: '0.7rem 1rem',
+          background: 'linear-gradient(135deg, rgba(13, 148, 136, 0.08), rgba(16, 23, 36, 0.96))',
+          borderColor: activeProject ? 'var(--border-subtle)' : 'rgba(45, 212, 191, 0.35)',
+          display: 'flex',
+          flexWrap: 'wrap',
+          gap: '0.75rem',
+          alignItems: 'center',
+          justifyContent: 'space-between',
         }}
       >
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--space-md)', alignItems: 'flex-end', justifyContent: 'space-between' }}>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--space-md)', flex: 1 }}>
-            <div style={{ minWidth: 220, flex: '1 1 220px' }}>
-              <label className="form-label" htmlFor="dash-org-select">1. Active Organization</label>
-              <SmoothSelect
-                id="dash-org-select"
-                value={activeOrganization?.id || ''}
-                onChange={handleOrgSelect}
-                options={organizations.map(org => ({
-                  value: org.id,
-                  label: `🏢 ${org.name} (${org.role})`,
-                }))}
-              />
-            </div>
-            <div style={{ minWidth: 240, flex: '1 1 240px' }}>
-              <label className="form-label" htmlFor="dash-proj-select">2. Scope Filter (Project or Whole Org)</label>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', flexWrap: 'wrap' }}>
+          <OrgAvatar
+            name={activeOrganization?.name}
+            icon={activeOrganization?.icon}
+            imageUrl={activeOrganization?.imageUrl}
+            size={28}
+          />
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+            <span style={{ fontWeight: 600, fontSize: '0.88rem', color: '#f8fafc' }}>
+              {activeOrganization?.name || 'Organization'}
+            </span>
+            <span className="badge badge-primary">{activeOrganization?.role || 'MEMBER'}</span>
+            <span style={{ color: 'var(--outline)', fontSize: '0.78rem' }}>›</span>
+            <div style={{ minWidth: 220 }}>
               <SmoothSelect
                 id="dash-proj-select"
+                compact
                 value={activeProject?.id || ''}
                 onChange={val => {
                   selectProject(val || null);
                   addToast(val ? 'Dashboard scoped to selected project' : 'Showing organization-wide analytics');
                 }}
                 options={[
-                  { value: '', label: `🌐 All Projects in ${activeOrganization?.name || 'Organization'} (${projects.length})` },
+                  { value: '', label: `🌐 All Projects (${projects.length})` },
                   ...projects.map(p => ({
                     value: p.id,
                     label: `📁 ${p.name}`,
@@ -270,11 +265,24 @@ export default function DashboardPage() {
               />
             </div>
           </div>
+        </div>
 
-          <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-            <Link href="/workspace" className="btn btn-ghost">🧭 Org & Project</Link>
-            <Link href="/alerts" className="btn btn-ghost">🔔 Alerts ({webhooks.length})</Link>
-          </div>
+        <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
+          {activeProject && (
+            <button
+              type="button"
+              className="btn btn-ghost"
+              style={{ padding: '0.35rem 0.7rem', fontSize: '0.78rem' }}
+              onClick={() => {
+                selectProject(null);
+                addToast('Showing organization-wide analytics');
+              }}
+            >
+              🌐 View Whole Org
+            </button>
+          )}
+          <Link href="/workspace" className="btn btn-ghost" style={{ padding: '0.35rem 0.75rem', fontSize: '0.78rem' }}>🧭 Switch Workspace</Link>
+          <Link href="/alerts" className="btn btn-ghost" style={{ padding: '0.35rem 0.75rem', fontSize: '0.78rem' }}>🔔 Alerts ({webhooks.length})</Link>
         </div>
       </div>
 

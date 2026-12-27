@@ -521,7 +521,8 @@ export default function SharesPage() {
     <>
       <AppPageHeader
         kicker="Micro-Level Access"
-        title="🔗 Shared Credentials & Folders"
+        title="Shared Credentials & Folders"
+        icon={<IconLink size={20} />}
         description="Unified multi-level, time-bound sharing across Tenants (Organizations), Projects, Environments, Folders, Sub-Folders, and Single Credentials."
       />
 

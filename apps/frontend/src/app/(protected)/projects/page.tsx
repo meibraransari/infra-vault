@@ -329,7 +329,8 @@ export default function OrgsAndProjectsPage() {
     <>
       <AppPageHeader
         kicker="Organization & Project Lifecycle"
-        title="🏢 Manage Organizations & Projects"
+        title="Manage Organizations & Projects"
+        icon={<IconBuilding size={20} />}
         description="View, rename, edit metadata, customize organization icons/images, and manage multi-project boundaries."
       />
 

@@ -96,7 +96,8 @@ export default function WorkspacePickerPage() {
     <>
       <AppPageHeader
         kicker="Organization & Project Switcher"
-        title="🧭 Org & Project Workspace"
+        title="Org & Project Workspace"
+        icon={<IconCompass size={20} />}
         description="Select your active Organization and Project using the single-line dropdowns below, or browse all organizations."
       />
 

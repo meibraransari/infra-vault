@@ -328,7 +328,7 @@ export default function AlertsPage() {
     <>
       <AppPageHeader
         kicker="Real-Time Security & Change Notifications"
-        title="🔔 Alert Channels & Webhooks"
+        title="Alert Channels & Webhooks"
         icon={<IconBell size={20} />}
         description="Send real-time Slack, Google Chat, or HMAC-signed Custom/SIEM webhook alerts whenever credentials, folders, roles, shares, or settings are created, edited, updated, or deleted."
         actions={

@@ -60,7 +60,7 @@ Welcome to the official end-to-end **Infra Vault** operations manual (`https://g
 
 - **🏠 Brand Home Link:** Clicking the top-left **Infra Vault Control Plane** logo refreshes and navigates directly to **`/dashboard`**.
 - **⚡ Quick Jump (`Ctrl+K` / `Cmd+K`):** Opens the global Command Palette from anywhere to jump instantly between pages.
-- **📐 Collapsible Left Sidebar:** Collapse or expand the left rail using the chevron icon; mobile viewports open a responsive drawer.
+- **📐 Collapsible Left Sidebar & Workspace Card:** Collapse or expand the left rail using the sidebar chevron; the top **Workspace Switcher Card** displays your active Organization icon/logo and Project cleanly and links directly to **`/workspace`** without TopBar duplication.
 - **📈 Executive Dashboard (`/dashboard`):** Shows cross-organization KPIs, **14-day Activity Trend Chart**, **Credential Breakdown Pie Chart**, **Lifecycle Environment Bar Chart**, **Alert Channels**, and recent security events.
 - **📊 Per-Page Dashboards (`?tab=dashboard`):** Every core page (**Org & Project**, **Vault Explorer**, **Shared With Me**, **Manage Orgs**, **Access & Roles**, **Audit Logs**, **Alerts**, **Runtime CLI**, and **Profile**) includes an interactive header tab switcher between **Workspace** and **Dashboard** analytics.
 - **⊞ Card View & ☰ Row View:** Use the top-right view toggle on supported pages to switch between multi-column cards and dense tables (persisted per page).

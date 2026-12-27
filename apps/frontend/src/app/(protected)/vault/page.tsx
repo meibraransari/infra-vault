@@ -1540,8 +1540,9 @@ export default function VaultExplorerPage() {
     return (
       <>
         <AppPageHeader
-          kicker={activeOrganization?.name || 'Vault Explorer'}
-          title={pageMode === 'dashboard' ? '📊 Vault Analytics Dashboard' : '🔐 Vault Explorer'}
+          kicker="Zero-Trust Secrets Vault"
+          title={pageMode === 'dashboard' ? 'Vault Analytics Dashboard' : 'Vault Explorer'}
+          icon={<IconLock size={20} />}
           description="Select an Organization and Project before browsing or storing credentials."
         />
         <PageModeTabs
@@ -1846,8 +1847,9 @@ export default function VaultExplorerPage() {
       )}
 
       <AppPageHeader
-        kicker={`${activeOrganization?.name || 'Organization'} › ${activeProject.name}`}
-        title="🔐 Vault Explorer"
+        kicker="Zero-Trust Secrets Vault"
+        title="Vault Explorer"
+        icon={<IconLock size={20} />}
         description="Manage AWS, GCP, Azure, PostgreSQL, Grafana, SSH, API keys, and environment variables across environments and server folders."
         actions={
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>

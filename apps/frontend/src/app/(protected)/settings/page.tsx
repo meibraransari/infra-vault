@@ -3,6 +3,7 @@
 import AppPageHeader from '@/components/AppPageHeader';
 import CloseButton from '@/components/CloseButton';
 import PasswordInput from '@/components/PasswordInput';
+import RecoveryCodesModal from '@/components/RecoveryCodesModal';
 import SmoothSelect from '@/components/SmoothSelect';
 import { IconCheck, IconSearch, IconSettings, IconSliders } from '@/components/kv-icons';
 import { useAuth } from '@/lib/auth-context';
@@ -127,6 +128,8 @@ export default function SettingsPage() {
   const [newPassword, setNewPassword] = useState('');
   const [changingPass, setChangingPass] = useState(false);
   const [newRecoveryCodes, setNewRecoveryCodes] = useState<string[] | null>(null);
+  const [recoveryConfirmOpen, setRecoveryConfirmOpen] = useState(false);
+  const [regeneratingCodes, setRegeneratingCodes] = useState(false);
 
   // Superadmin Demo Data & Danger Zone (explicit confirmations)
   const [loadingDemo, setLoadingDemo] = useState(false);
@@ -358,13 +361,16 @@ export default function SettingsPage() {
 
   async function handleRegenerateCodes() {
     if (!accessToken) return;
-    if (!confirm('Regenerate backup recovery codes? All previous unused recovery codes will be invalidated.')) return;
+    setRegeneratingCodes(true);
     try {
       const res = await api.regenerateRecoveryCodes(accessToken);
+      setRecoveryConfirmOpen(false);
       setNewRecoveryCodes(res.recoveryCodes);
-      addToast('New recovery codes generated');
+      addToast('New recovery codes generated — save or copy them now');
     } catch (err: unknown) {
       addToast((err as Error).message, 'error');
+    } finally {
+      setRegeneratingCodes(false);
     }
   }
 
@@ -986,65 +992,11 @@ export default function SettingsPage() {
                 <button type="submit" className="btn btn-primary" disabled={changingPass}>
                   {changingPass ? 'Updating…' : 'Update Password'}
                 </button>
-                <button type="button" className="btn btn-ghost" onClick={handleRegenerateCodes}>
+                <button type="button" className="btn btn-ghost" onClick={() => setRecoveryConfirmOpen(true)}>
                   🔄 Regenerate Recovery Codes
                 </button>
               </div>
             </form>
-
-            {newRecoveryCodes && (
-              <div style={{ marginTop: 'var(--space-md)', padding: '0.75rem', borderRadius: 'var(--radius-md)', background: 'var(--surface-container-low)', border: '1px solid var(--border-strong)' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 8, flexWrap: 'wrap' }}>
-                  <div style={{ fontSize: '0.75rem', color: 'var(--tertiary)', fontWeight: 600 }}>
-                    New Backup Recovery Codes (save offline):
-                  </div>
-                  <div style={{ display: 'flex', gap: 6 }}>
-                    <button
-                      type="button"
-                      className="btn btn-ghost"
-                      style={{ padding: '0.2rem 0.5rem', fontSize: '0.72rem' }}
-                      onClick={() => {
-                        const content = [
-                          'Infra Vault - Emergency Recovery Codes',
-                          `Account: ${user?.email || 'operator'}`,
-                          `Generated: ${new Date().toISOString()}`,
-                          '',
-                          'Keep these codes in a safe offline place. Each code can be used once:',
-                          ...newRecoveryCodes.map((c, i) => `${i + 1}. ${c}`),
-                          '',
-                        ].join('\n');
-                        const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
-                        const url = URL.createObjectURL(blob);
-                        const a = document.createElement('a');
-                        a.href = url;
-                        a.download = 'infravault-recovery-codes.txt';
-                        a.click();
-                        URL.revokeObjectURL(url);
-                        addToast('Downloaded infravault-recovery-codes.txt');
-                      }}
-                    >
-                      💾 Save Code
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-ghost"
-                      style={{ padding: '0.2rem 0.5rem', fontSize: '0.72rem' }}
-                      onClick={() => {
-                        navigator.clipboard?.writeText(newRecoveryCodes.join('\n')).catch(() => {});
-                        addToast('Copied recovery codes to clipboard');
-                      }}
-                    >
-                      📋 Copy All
-                    </button>
-                  </div>
-                </div>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
-                  {newRecoveryCodes.map(c => (
-                    <code key={c} style={{ fontSize: '0.76rem', color: 'var(--primary)' }}>{c}</code>
-                  ))}
-                </div>
-              </div>
-            )}
           </div>
         )}
 
@@ -1398,6 +1350,15 @@ export default function SettingsPage() {
           </div>
         </div>
       )}
+      <RecoveryCodesModal
+        confirmOpen={recoveryConfirmOpen}
+        codes={newRecoveryCodes}
+        accountEmail={user?.email}
+        busy={regeneratingCodes}
+        onCancelConfirm={() => setRecoveryConfirmOpen(false)}
+        onConfirmRegenerate={() => void handleRegenerateCodes()}
+        onCloseCodes={() => setNewRecoveryCodes(null)}
+      />
     </>
   );
 }

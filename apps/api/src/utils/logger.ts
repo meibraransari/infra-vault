@@ -76,6 +76,10 @@ export function setDynamicLogLevel(level: string): void {
   }
 }
 
+export function getDynamicLogLevel(): LogLevel {
+  return activeLogLevel;
+}
+
 export const logger = {
   info(message: string, meta?: any): void {
     if (LEVEL_WEIGHT[activeLogLevel] <= LEVEL_WEIGHT.INFO) {

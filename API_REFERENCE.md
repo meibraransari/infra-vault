@@ -316,7 +316,7 @@ All runtime flags below live in PostgreSQL (`system_setting` table) and **hot-re
 
 | Method | Path | Auth / Permission | Description |
 | :--- | :--- | :--- | :--- |
-| `GET` | `/api/v1/system-settings/public` | Public | Returns non-sensitive runtime flags (`ENABLE_SWAGGER`, `APP_NAME`, `ALLOW_PASSWORD_LOGIN`, `CLIPBOARD_CLEAR_SECONDS`, `MAX_EXTERNAL_SHARE_HOURS`, `MIN_PASSWORD_LENGTH`, `SESSION_IDLE_TIMEOUT_MINUTES`, `globalIpRestrictionEnabled`, `clientIp`) |
+| `GET` | `/api/v1/system-settings/public` | Public | Returns non-sensitive runtime flags (`ENABLE_SWAGGER`, `APP_NAME`, `ENABLE_CONSOLE_LOG`, `LOG_LEVEL`, `ALLOW_PASSWORD_LOGIN`, `REQUIRE_TOTP_2FA`, `CLIPBOARD_CLEAR_SECONDS`, `MAX_EXTERNAL_SHARE_HOURS`, `MIN_PASSWORD_LENGTH`, `SESSION_IDLE_TIMEOUT_MINUTES`, `globalIpRestrictionEnabled`, `clientIp`) |
 | `GET` | `/api/v1/system-settings/info` | Bearer | Returns live API diagnostics (version, Node version, uptime, RSS/heap), PostgreSQL 18 engine & latency + table counts, Redis ping latency, and security posture |
 | `GET` | `/api/v1/system-settings` | Bearer (`ADMIN` / `manage_system_settings`) | Lists all 26 `system_setting` rows grouped by `general`, `swagger`, `smtp`, `security`, `network` (secrets masked) |
 | `PUT` | `/api/v1/system-settings` | Bearer (`ADMIN` / `manage_system_settings`, 30/60s) | Saves `{ settings: { KEY: value } }` to PostgreSQL (validating CIDR/IP rules & encrypting secrets with AES-256-GCM) and hot-reloads RAM |

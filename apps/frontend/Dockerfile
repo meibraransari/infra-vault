@@ -28,10 +28,11 @@ ENV NEXT_TELEMETRY_DISABLED=1
 RUN addgroup --system --gid 1001 nodejs && \
     adduser --system --uid 1001 nextjs
 
-# Copy standalone build output
+# Copy standalone build output and level-aware HTTP request logger wrapper
 COPY --from=builder /app/public ./public
 COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
 COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
+COPY --from=builder --chown=nextjs:nodejs /app/server-wrapper.cjs ./server-wrapper.cjs
 
 USER nextjs
 
@@ -39,4 +40,4 @@ EXPOSE 8082
 ENV PORT=8082
 ENV HOSTNAME="0.0.0.0"
 
-CMD ["node", "server.js"]
+CMD ["node", "server-wrapper.cjs"]

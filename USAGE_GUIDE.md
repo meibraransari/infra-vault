@@ -225,7 +225,7 @@ Open **`Alerts`** (`/alerts`):
 Open **`Settings`** (`/settings` — changes save to PostgreSQL `system_setting` and **hot-reload immediately in RAM without container restarts**):
 
 - **5 Categorized Setting Cards (`26` total keys):**
-  1. **🧭 General & Runtime:** `APP_NAME`, `APP_BASE_URL`, `CORS_ORIGINS`, `ENABLE_CONSOLE_LOG`, `LOG_LEVEL`.
+  1. **🧭 General & Runtime:** `APP_NAME`, `APP_BASE_URL`, `CORS_ORIGINS`, **`ENABLE_CONSOLE_LOG`** & **`LOG_LEVEL`** (`DEBUG`, `INFO`, `WARN`, `ERROR` — hot-reloaded live across both `infra_vault_api` and `infra_vault_web` container stdout logs).
   2. **📘 Swagger OpenAPI UI:** Toggle `ENABLE_SWAGGER` (`/api-docs` & `/docs`) on/off live.
   3. **📧 SMTP Mail & OTP Policy:** `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS` *(AES-256-GCM encrypted at rest + `Reveal` button)*, `SMTP_FROM`, `OTP_CONSOLE_FALLBACK` + live **Verify SMTP** button.
   4. **🔒 Auth, Lockout & Security Policy:** `ALLOW_PASSWORD_LOGIN`, **`REQUIRE_TOTP_2FA`** *(with quick header button **📱 Force TOTP 2FA for All Users** enforcing offline QR enrollment at login)*, `MIN_PASSWORD_LENGTH`, `MAX_FAILED_LOGIN_ATTEMPTS`, `LOCKOUT_MINUTES`, `SESSION_IDLE_TIMEOUT_MINUTES`, `OTP_EXPIRY_MINUTES`, `CLIPBOARD_CLEAR_SECONDS`, `AUDIT_RETENTION_DAYS`, `MAX_EXTERNAL_SHARE_HOURS`.

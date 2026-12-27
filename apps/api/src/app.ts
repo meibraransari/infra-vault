@@ -11,7 +11,7 @@ import { systemSettingsService } from './services/system-settings.service';
 import { globalIpRestrictionMiddleware } from './middlewares/ip-restriction';
 import { extractRequestClientIp } from './utils/ip-allowlist';
 import { runWithRequestContext } from './utils/request-context';
-import { logger } from './utils/logger';
+import { getDynamicLogLevel, logger } from './utils/logger';
 import routes from './routes';
 import { errorHandler } from './middlewares/error-handler';
 
@@ -130,12 +130,32 @@ app.use((req, res, next) => {
   }
   const started = Date.now();
   res.on('finish', () => {
-    logger.info('[HTTP]', {
+    const status = res.statusCode;
+    const ua = typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : '';
+    const isInternalProbe =
+      status < 400 &&
+      (req.path === '/health' || (req.path === '/api/v1/system-settings/public' && ua === 'node'));
+    const meta = {
       method: req.method,
       path: req.originalUrl,
-      status: res.statusCode,
+      status,
       ms: Date.now() - started,
-    });
+      ...(getDynamicLogLevel() === 'DEBUG'
+        ? {
+            ip: extractRequestClientIp(req),
+            ua: ua || undefined,
+          }
+        : {}),
+    };
+    if (status >= 500) {
+      logger.error('[HTTP]', meta);
+    } else if (status >= 400) {
+      logger.warn('[HTTP]', meta);
+    } else if (isInternalProbe) {
+      logger.debug('[HTTP]', meta);
+    } else {
+      logger.info('[HTTP]', meta);
+    }
   });
   next();
 });

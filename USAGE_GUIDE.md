@@ -224,11 +224,11 @@ Open **`Alerts`** (`/alerts`):
 
 Open **`Settings`** (`/settings` — changes save to PostgreSQL `system_setting` and **hot-reload immediately in RAM without container restarts**):
 
-- **5 Categorized Setting Cards (`25` total keys):**
+- **5 Categorized Setting Cards (`26` total keys):**
   1. **🧭 General & Runtime:** `APP_NAME`, `APP_BASE_URL`, `CORS_ORIGINS`, `ENABLE_CONSOLE_LOG`, `LOG_LEVEL`.
   2. **📘 Swagger OpenAPI UI:** Toggle `ENABLE_SWAGGER` (`/api-docs` & `/docs`) on/off live.
   3. **📧 SMTP Mail & OTP Policy:** `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS` *(AES-256-GCM encrypted at rest + `Reveal` button)*, `SMTP_FROM`, `OTP_CONSOLE_FALLBACK` + live **Verify SMTP** button.
-  4. **🔒 Auth, Lockout & Security Policy:** `ALLOW_PASSWORD_LOGIN`, `MIN_PASSWORD_LENGTH`, `MAX_FAILED_LOGIN_ATTEMPTS`, `LOCKOUT_MINUTES`, `SESSION_IDLE_TIMEOUT_MINUTES`, `OTP_EXPIRY_MINUTES`, `CLIPBOARD_CLEAR_SECONDS`, `AUDIT_RETENTION_DAYS`, `MAX_EXTERNAL_SHARE_HOURS`.
+  4. **🔒 Auth, Lockout & Security Policy:** `ALLOW_PASSWORD_LOGIN`, **`REQUIRE_TOTP_2FA`** *(with quick header button **📱 Force TOTP 2FA for All Users** enforcing offline QR enrollment at login)*, `MIN_PASSWORD_LENGTH`, `MAX_FAILED_LOGIN_ATTEMPTS`, `LOCKOUT_MINUTES`, `SESSION_IDLE_TIMEOUT_MINUTES`, `OTP_EXPIRY_MINUTES`, `CLIPBOARD_CLEAR_SECONDS`, `AUDIT_RETENTION_DAYS`, `MAX_EXTERNAL_SHARE_HOURS`.
   5. **🌐 Network & IP / Subnet Restrictions:** Enable **`ENABLE_GLOBAL_IP_RESTRICTION`** and specify **`GLOBAL_ALLOWED_IPS`** (IPv4/IPv6/CIDR ranges, e.g. `192.168.1.0/24, 10.0.0.0/8`) with live client IP detection + toggle `ALLOW_INTERNAL_WEBHOOK_URLS`.
 - **🎭 Load Dummy Demo Data (`OWNER` Superadmin Only):** Enforces a **production-safety confirmation modal** (acknowledgment checkbox + typing `LOAD DEMO DATA`, verified server-side) before seeding **5 Organizations, 15 Projects, custom environments, nested folders, 210+ typed credentials, active multi-level shares, JIT requests, Machine Passports, and Alert webhooks** for demonstrations.
 - **☢️ Clean All Data — Danger Zone (`OWNER` Superadmin Only):** Requires a **2-step confirmation** (checkbox + typing `DELETE ALL DATA`) before wiping all data cleanly (with an option for full factory reset).
@@ -240,8 +240,8 @@ Open **`Settings`** (`/settings` — changes save to PostgreSQL `system_setting`
 Open your avatar chip in the top-right bar or navigate to **`/profile`**:
 - Customize your **Avatar** (upload image up to 300KB, paste URL, or select an Emoji/Initials badge — synced across TopBar, Sidebar, and Organization Members).
 - Update **Display Name**, **Job Title**, **Department**, **Phone**, **Timezone**, and **Bio**.
-- **📱 Enable Offline Authenticator App 2FA (TOTP):** Click **Enable Authenticator 2FA**, scan the locally generated QR code *(works 100% air-gapped)* or copy the Base32 key into Google Authenticator / Authy / 1Password, and verify with a 6-digit code. Once enabled, password logins require the 6-digit TOTP code (`requiresTotp`).
-- **🔐 Rotate Password & Sign Out Other Devices:** Updating your password or clicking **🚫 Sign Out All Other Sessions** increments your `token_epoch`, immediately invalidating all old access and refresh JWTs across other browsers/devices.
+- **📱 Enable Offline Authenticator App 2FA (TOTP):** Click **Enable Authenticator 2FA**, scan the locally generated QR code *(works 100% air-gapped)* or copy the Base32 key into Google Authenticator / Authy / 1Password, and verify with a 6-digit code. Once enabled, password logins require the 6-digit TOTP code (`requiresTotp`). When an Admin enables **`REQUIRE_TOTP_2FA`** in Settings, un-enrolled users are prompted to complete QR setup directly during sign-in and cannot disable 2FA.
+- **💻 My Recent Signed-In History (Max 5 Latest) & User-Only Sign Out All Other Sessions:** Under Password & Recovery Codes, inspect your account's latest 5 logins (IP address, browser/OS, auth method, active/revoked status, and `✓ This PC` badge). Click **🚫 Sign Out All Other Sessions (My Account)** to immediately sign out *your own account* from every other PC/browser without affecting other organization users or your current active browser.
 - **💾 Emergency Recovery Codes:** Regenerate and save 8 single-use codes via **💾 Save Code** (`infravault-recovery-codes.txt`).
 
 ---

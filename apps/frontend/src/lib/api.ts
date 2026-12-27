@@ -55,9 +55,13 @@ async function apiFetch<T>(path: string, opts: FetchOptions = {}): Promise<T> {
   if (!res.ok) {
     const err = new Error(data.error || `Request failed: ${res.status}`) as Error & {
       requiresTotp?: boolean;
+      requiresTotpSetup?: boolean;
+      totpSetup?: { secret: string; otpauthUrl: string; qrDataUrl: string; enrollToken: string };
       code?: string;
     };
     if (data?.requiresTotp) err.requiresTotp = true;
+    if (data?.requiresTotpSetup) err.requiresTotpSetup = true;
+    if (data?.totpSetup) err.totpSetup = data.totpSetup;
     if (data?.code) err.code = data.code;
     throw err;
   }
@@ -470,6 +474,7 @@ export interface AuditEntry {
   action: string;
   resourceType: string;
   resourceId: string;
+  ipAddress?: string | null;
   projectId?: string | null;
   project?: { id: string; name: string } | null;
   metadata: Record<string, unknown> | null;
@@ -546,6 +551,8 @@ export async function login(email: string, credentials: { password?: string; otp
   return apiFetch<{
     success: boolean;
     requiresTotp?: boolean;
+    requiresTotpSetup?: boolean;
+    totpSetup?: { secret: string; otpauthUrl: string; qrDataUrl: string; enrollToken: string };
     accessToken?: string;
     refreshToken?: string;
     message: string;
@@ -553,6 +560,7 @@ export async function login(email: string, credentials: { password?: string; otp
       id: string;
       email: string;
       totpEnabled?: boolean;
+      mustSetupTotp?: boolean;
       role: string;
       customRoleId?: string | null;
       customRoleName?: string | null;
@@ -564,6 +572,31 @@ export async function login(email: string, credentials: { password?: string; otp
   }>('/api/v1/auth/login', {
     method: 'POST',
     body: { email, ...credentials },
+  });
+}
+
+export async function completeForcedTotpEnrollment(enrollToken: string, code: string) {
+  return apiFetch<{
+    success: boolean;
+    accessToken: string;
+    refreshToken: string;
+    message: string;
+    user: {
+      id: string;
+      email: string;
+      totpEnabled?: boolean;
+      mustSetupTotp?: boolean;
+      role: string;
+      customRoleId?: string | null;
+      customRoleName?: string | null;
+      permissions?: string[];
+      tenantId: string;
+      mustChangePassword?: boolean;
+    };
+    tenants?: OrganizationSummary[];
+  }>('/api/v1/auth/totp/enroll-complete', {
+    method: 'POST',
+    body: { enrollToken, code },
   });
 }
 
@@ -617,6 +650,8 @@ export async function getMe(token: string) {
     bio?: string | null;
     avatarIcon?: string | null;
     avatarUrl?: string | null;
+    totpEnabled?: boolean;
+    mustSetupTotp?: boolean;
     recoveryCodesRemaining?: number;
     createdAt?: string | null;
     updatedAt?: string | null;
@@ -687,8 +722,35 @@ export async function disableTotp(token: string, input: { password?: string; cod
   });
 }
 
+export interface MyRecentSession {
+  id: string;
+  ipAddress: string;
+  userAgent: string;
+  authMethod: string;
+  activeTenantName?: string | null;
+  createdAt: string;
+  lastActiveAt: string;
+  expiresAt: string;
+  revokedAt?: string | null;
+  revokeReason?: string | null;
+  status: 'ACTIVE' | 'EXPIRED' | 'REVOKED';
+  isCurrent: boolean;
+}
+
+export async function getMySessions(token: string, limit = 5) {
+  return apiFetch<{ success: boolean; sessions: MyRecentSession[] }>(`/api/v1/auth/my-sessions?limit=${limit}`, {
+    token,
+  });
+}
+
 export async function revokeAllSessions(token: string) {
-  return apiFetch<{ success: boolean; message: string; accessToken?: string; refreshToken?: string }>('/api/v1/auth/sessions/revoke-all', {
+  return apiFetch<{
+    success: boolean;
+    revokedOtherCount?: number;
+    message: string;
+    accessToken?: string;
+    refreshToken?: string;
+  }>('/api/v1/auth/sessions/revoke-all', {
     method: 'POST',
     body: {},
     token,
@@ -1828,6 +1890,7 @@ export async function getPublicSystemSettings() {
     appBaseUrl: string;
     enableSwagger: boolean;
     allowPasswordLogin: boolean;
+    requireTotp2fa?: boolean;
     clipboardClearSeconds: number;
     maxExternalShareHours?: number;
     minPasswordLength?: number;

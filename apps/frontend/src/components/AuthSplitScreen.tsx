@@ -27,9 +27,11 @@ export default function AuthSplitScreen() {
   const [showSignupOtp, setShowSignupOtp] = useState(false);
   const [totpCode, setTotpCode] = useState('');
   const [requiresTotp, setRequiresTotp] = useState(false);
+  const [forcedTotpSetup, setForcedTotpSetup] = useState<{ secret: string; otpauthUrl: string; qrDataUrl: string; enrollToken: string } | null>(null);
+  const [enrollTotpCode, setEnrollTotpCode] = useState('');
   const [loading, setLoading] = useState(false);
 
-  const { login, register, isAuthenticated, isLoading } = useAuth();
+  const { login, register, applySession, isAuthenticated, isLoading } = useAuth();
   const { addToast } = useToast();
   const router = useRouter();
 
@@ -129,6 +131,10 @@ export default function AuthSplitScreen() {
         router.push('/dashboard');
       } else {
         if (res.requiresTotp) setRequiresTotp(true);
+        if (res.requiresTotpSetup && res.totpSetup) {
+          setForcedTotpSetup(res.totpSetup);
+          setEnrollTotpCode('');
+        }
         addToast(res.message, 'error');
       }
     } catch (err: unknown) {
@@ -160,12 +166,41 @@ export default function AuthSplitScreen() {
     if (!email || !otp) return;
     setLoading(true);
     try {
-      const res = await login(email, { otp });
+      const res = await login(email, { otp, ...(requiresTotp && totpCode.trim() ? { totpCode: totpCode.trim() } : {}) });
       if (res.success) {
         addToast('Signed in to Infra Vault');
         router.push('/dashboard');
       } else {
+        if (res.requiresTotp) setRequiresTotp(true);
+        if (res.requiresTotpSetup && res.totpSetup) {
+          setForcedTotpSetup(res.totpSetup);
+          setEnrollTotpCode('');
+        }
         addToast(res.message, 'error');
+      }
+    } catch (err: unknown) {
+      addToast((err as Error).message, 'error');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleCompleteForcedTotp(e: React.FormEvent) {
+    e.preventDefault();
+    if (!forcedTotpSetup || !enrollTotpCode.trim()) return;
+    setLoading(true);
+    try {
+      const res = await api.completeForcedTotpEnrollment(forcedTotpSetup.enrollToken, enrollTotpCode.trim());
+      if (res.success && res.accessToken && res.user) {
+        applySession({
+          accessToken: res.accessToken,
+          refreshToken: res.refreshToken,
+          user: res.user,
+          organizations: res.tenants || [],
+          activeProjectId: null,
+        });
+        addToast('Authenticator App 2FA enabled and signed in!');
+        router.push('/dashboard');
       }
     } catch (err: unknown) {
       addToast((err as Error).message, 'error');
@@ -255,6 +290,67 @@ export default function AuthSplitScreen() {
             {setupState === 'loading' ? (
               <div className="py-10 text-center font-mono text-xs text-[var(--primary-fixed-dim)]">
                 Checking Infra Vault status…
+              </div>
+            ) : forcedTotpSetup ? (
+              <div className="space-y-4">
+                <div>
+                  <p className="font-mono text-[11px] uppercase tracking-widest text-[var(--primary-fixed-dim)]">
+                    Mandatory 2FA Policy Active
+                  </p>
+                  <h2 className="mt-1 font-headline text-xl font-semibold text-white">
+                    📱 Setup Authenticator App 2FA
+                  </h2>
+                  <p className="mt-1 text-xs text-[var(--on-surface-variant)]">
+                    Administrator policy requires offline TOTP verification for all users. Scan this QR code in Google Authenticator, Authy, 1Password, or Bitwarden and verify with your 6-digit code.
+                  </p>
+                </div>
+
+                <div className="flex flex-col items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[#071019] p-3">
+                  <img
+                    src={forcedTotpSetup.qrDataUrl}
+                    alt="Mandatory TOTP QR Code"
+                    width={160}
+                    height={160}
+                    style={{ borderRadius: 8, background: '#f8fafc', padding: 6 }}
+                  />
+                  <div className="text-center">
+                    <div className="text-[11px] text-[var(--outline)]">Manual Setup Key (Base32)</div>
+                    <code className="font-mono text-xs text-[var(--primary)] break-all">{forcedTotpSetup.secret}</code>
+                  </div>
+                </div>
+
+                <form onSubmit={handleCompleteForcedTotp} className="space-y-3">
+                  <div>
+                    <label className="form-label" htmlFor="enroll-totp-code">6-Digit Verification Code</label>
+                    <input
+                      id="enroll-totp-code"
+                      type="text"
+                      inputMode="numeric"
+                      pattern="\d{6}"
+                      maxLength={6}
+                      className="form-input"
+                      placeholder="123456"
+                      value={enrollTotpCode}
+                      onChange={e => setEnrollTotpCode(e.target.value)}
+                      style={{ fontFamily: 'var(--font-mono)', letterSpacing: '0.18em' }}
+                      autoFocus
+                      required
+                    />
+                  </div>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      onClick={() => setForcedTotpSetup(null)}
+                      disabled={loading}
+                    >
+                      ← Back
+                    </button>
+                    <button type="submit" className="btn btn-primary" style={{ flex: 1 }} disabled={loading}>
+                      {loading ? 'Verifying…' : 'Verify & Sign In →'}
+                    </button>
+                  </div>
+                </form>
               </div>
             ) : recoveryCodes ? (
               <div className="space-y-4">
@@ -624,6 +720,24 @@ export default function AuthSplitScreen() {
                         </p>
                       )}
                     </div>
+                    {requiresTotp && (
+                      <div className="form-group" style={{ marginBottom: 0 }}>
+                        <label className="form-label" htmlFor="otp-totp">6-Digit Authenticator TOTP Code</label>
+                        <input
+                          id="otp-totp"
+                          type="text"
+                          inputMode="numeric"
+                          pattern="\d{6}"
+                          maxLength={6}
+                          className="form-input"
+                          placeholder="123456"
+                          value={totpCode}
+                          onChange={e => setTotpCode(e.target.value)}
+                          style={{ fontFamily: 'var(--font-mono)', letterSpacing: '0.18em' }}
+                          required
+                        />
+                      </div>
+                    )}
                     <button
                       type="submit"
                       className="btn btn-primary"

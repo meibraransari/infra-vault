@@ -238,6 +238,86 @@ class SessionManagerService {
     return jtis;
   }
 
+  async rotateCurrentSessionOnEpochBump(params: {
+    userId: string;
+    tenantId: string;
+    currentJti?: string;
+    newAccessJti: string;
+    newRefreshJti: string;
+    epoch: number;
+    ipAddress?: string | null;
+    userAgent?: string | null;
+    authMethod?: string;
+  }): Promise<void> {
+    if (params.currentJti) {
+      const current = await prisma.userSession.findUnique({
+        where: { jti: params.currentJti },
+        select: { id: true, userId: true, revokedAt: true },
+      });
+      if (current && current.userId === params.userId && !current.revokedAt) {
+        await prisma.userSession.update({
+          where: { id: current.id },
+          data: {
+            jti: params.newAccessJti,
+            refreshJti: params.newRefreshJti,
+            epoch: params.epoch,
+            lastActiveAt: new Date(),
+            ...(params.ipAddress ? { ipAddress: params.ipAddress.slice(0, 128) } : {}),
+            ...(params.userAgent ? { userAgent: params.userAgent.slice(0, 400) } : {}),
+          },
+        });
+        return;
+      }
+    }
+
+    await this.recordSession({
+      userId: params.userId,
+      tenantId: params.tenantId,
+      jti: params.newAccessJti,
+      refreshJti: params.newRefreshJti,
+      ipAddress: params.ipAddress,
+      userAgent: params.userAgent,
+      authMethod: params.authMethod || 'SESSION_ROTATION',
+      epoch: params.epoch,
+    });
+  }
+
+  async getMyRecentSessions(userId: string, currentJti?: string, limit = 5) {
+    const safeLimit = Math.min(5, Math.max(1, limit));
+    const rows = await prisma.userSession.findMany({
+      where: { userId },
+      include: {
+        tenant: { select: { id: true, name: true } },
+      },
+      orderBy: [{ createdAt: 'desc' }, { lastActiveAt: 'desc' }],
+      take: safeLimit,
+    });
+
+    const now = Date.now();
+    return rows.map(row => {
+      const isCurrent = Boolean(currentJti && row.jti === currentJti && !row.revokedAt);
+      const status: 'ACTIVE' | 'EXPIRED' | 'REVOKED' = row.revokedAt
+        ? 'REVOKED'
+        : row.expiresAt.getTime() <= now
+          ? 'EXPIRED'
+          : 'ACTIVE';
+      return {
+        id: row.id,
+        ipAddress: row.ipAddress || 'unknown',
+        userAgent: row.userAgent || 'Unknown Client',
+        authMethod: row.authMethod,
+        activeTenantName: row.tenant?.name || null,
+        createdAt: row.createdAt,
+        lastActiveAt: row.lastActiveAt,
+        expiresAt: row.expiresAt,
+        revokedAt: row.revokedAt,
+        revokeReason: row.revokeReason,
+        status,
+        isCurrent,
+      };
+    });
+  }
+
   async listOrgActiveSessions(tenantId: string, actor: SessionActor) {
     const actorUpper = (actor.orgRole || 'USER').toUpperCase();
     const actorPerms = actor.permissions || [];

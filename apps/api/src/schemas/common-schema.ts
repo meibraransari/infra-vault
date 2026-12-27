@@ -69,6 +69,11 @@ export const totpVerifySchema = z.object({
   code: z.string().trim().regex(/^\d{6}$/, 'TOTP code must be 6 digits'),
 });
 
+export const totpForcedEnrollSchema = z.object({
+  enrollToken: z.string().trim().min(20),
+  code: z.string().trim().regex(/^\d{6}$/, 'TOTP code must be 6 digits'),
+});
+
 export const totpDisableSchema = z.object({
   password: z.string().min(1).optional(),
   code: z.string().trim().regex(/^\d{6}$/, 'TOTP code must be 6 digits').optional(),

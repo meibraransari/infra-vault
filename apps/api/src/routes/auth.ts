@@ -10,8 +10,10 @@ import { rbacMiddleware } from '../middlewares/rbac';
 import { rateLimitMiddleware } from '../middlewares/rate-limit';
 import {
   changePassword,
+  completeForcedTotpEnrollment,
   disableTotp,
   enableTotp,
+  getMySessions,
   getSetupStatus,
   register,
   sendSignupOtp,
@@ -123,6 +125,7 @@ router.post('/otp/send', rateLimitMiddleware(5, '300s') as any, sendOtp as any);
  *         description: Invalid credentials or OTP
  */
 router.post('/login', rateLimitMiddleware(10, '300s') as any, login as any);
+router.post('/totp/enroll-complete', rateLimitMiddleware(15, '300s') as any, completeForcedTotpEnrollment as any);
 
 /**
  * @openapi
@@ -215,6 +218,7 @@ router.post('/recovery-codes/regenerate', authenticate, rateLimitMiddleware(5, '
 router.post('/totp/setup', authenticate, rateLimitMiddleware(10, '300s') as any, setupTotp as any);
 router.post('/totp/enable', authenticate, rateLimitMiddleware(15, '300s') as any, enableTotp as any);
 router.post('/totp/disable', authenticate, rateLimitMiddleware(10, '300s') as any, disableTotp as any);
+router.get('/my-sessions', authenticate, getMySessions as any);
 router.post('/sessions/revoke-all', authenticate, rateLimitMiddleware(10, '300s') as any, revokeAllSessions as any);
 
 /**

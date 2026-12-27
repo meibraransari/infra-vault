@@ -64,7 +64,10 @@ export default function ProfilePage() {
   const [totpVerifyCode, setTotpVerifyCode] = useState('');
   const [totpDisablePass, setTotpDisablePass] = useState('');
   const [totpBusy, setTotpBusy] = useState(false);
+  const [totpEnforcedByPolicy, setTotpEnforcedByPolicy] = useState(false);
   const [revokingSessions, setRevokingSessions] = useState(false);
+  const [mySessions, setMySessions] = useState<api.MyRecentSession[]>([]);
+  const [loadingMySessions, setLoadingMySessions] = useState(false);
 
   const detectedTz = useMemo(() => {
     try {
@@ -82,9 +85,25 @@ export default function ProfilePage() {
     }));
   }, [detectedTz, timezone]);
 
+  function loadMySessions(token: string) {
+    setLoadingMySessions(true);
+    api
+      .getMySessions(token, 5)
+      .then(res => setMySessions(res.sessions || []))
+      .catch(() => setMySessions([]))
+      .finally(() => setLoadingMySessions(false));
+  }
+
+  useEffect(() => {
+    api.getPublicSystemSettings()
+      .then(pub => setTotpEnforcedByPolicy(Boolean(pub.requireTotp2fa)))
+      .catch(() => {});
+  }, []);
+
   useEffect(() => {
     if (!accessToken) return;
     setLoading(true);
+    loadMySessions(accessToken);
     api
       .getUserProfile(accessToken)
       .then(res => {
@@ -163,6 +182,7 @@ export default function ProfilePage() {
       const res = await api.changePassword(accessToken, currentPassword, newPassword);
       if (res.accessToken) {
         updateTokens(res.accessToken, res.refreshToken || null);
+        loadMySessions(res.accessToken);
       }
       clearMustChangePassword();
       setCurrentPassword('');
@@ -197,7 +217,7 @@ export default function ProfilePage() {
     try {
       const res = await api.enableTotp(accessToken, totpVerifyCode.trim());
       setProfileMeta(prev => (prev ? { ...prev, totpEnabled: true } : prev));
-      updateLocalProfile({ totpEnabled: true });
+      updateLocalProfile({ totpEnabled: true, mustSetupTotp: false });
       setTotpSetupData(null);
       setTotpVerifyCode('');
       addToast(res.message);
@@ -235,6 +255,9 @@ export default function ProfilePage() {
       const res = await api.revokeAllSessions(accessToken);
       if (res.accessToken) {
         updateTokens(res.accessToken, res.refreshToken || null);
+        loadMySessions(res.accessToken);
+      } else {
+        loadMySessions(accessToken);
       }
       addToast(res.message);
     } catch (err: unknown) {
@@ -457,12 +480,92 @@ export default function ProfilePage() {
                     type="button"
                     className="btn btn-ghost"
                     disabled={revokingSessions}
+                    title="Immediately signs out all OTHER PCs and browsers for your account only, keeping this device signed in"
                     onClick={() => void handleRevokeAllSessions()}
                   >
-                    {revokingSessions ? 'Revoking…' : '🚫 Sign Out All Other Sessions'}
+                    {revokingSessions ? 'Revoking…' : '🚫 Sign Out All Other Sessions (My Account)'}
                   </button>
                 </div>
               </form>
+
+              {/* My Latest 5 Signed-In Sessions (Current User Dedicated) */}
+              <div style={{ marginTop: 'var(--space-lg)', paddingTop: 'var(--space-md)', borderTop: '1px solid var(--border-subtle)' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+                  <div>
+                    <div style={{ fontWeight: 700, fontSize: '0.88rem' }}>
+                      💻 My Recent Signed-In History (Max 5 Latest)
+                    </div>
+                    <div style={{ fontSize: '0.73rem', color: 'var(--outline)' }}>
+                      Dedicated to <code>{user?.email}</code> only. Use <strong>Sign Out All Other Sessions</strong> above to sign out from every other PC/browser.
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    style={{ padding: '0.25rem 0.6rem', fontSize: '0.72rem' }}
+                    disabled={loadingMySessions || !accessToken}
+                    onClick={() => accessToken && loadMySessions(accessToken)}
+                  >
+                    {loadingMySessions ? '…' : 'Refresh'}
+                  </button>
+                </div>
+                {mySessions.length === 0 ? (
+                  <div style={{ fontSize: '0.76rem', color: 'var(--outline)', padding: '0.4rem 0' }}>
+                    {loadingMySessions ? 'Loading your recent logins…' : 'No recorded login sessions found yet.'}
+                  </div>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
+                    {mySessions.map(s => (
+                      <div
+                        key={s.id}
+                        className="surface-item"
+                        style={{
+                          padding: '0.55rem 0.72rem',
+                          borderColor: s.isCurrent ? 'rgba(45, 212, 191, 0.45)' : undefined,
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          gap: '0.5rem',
+                          flexWrap: 'wrap',
+                        }}
+                      >
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
+                            <span className="badge badge-primary" style={{ fontFamily: 'var(--font-mono)', fontSize: '0.68rem' }}>
+                              🌐 {s.ipAddress}
+                            </span>
+                            <span className="badge" style={{ fontSize: '0.66rem', fontFamily: 'var(--font-mono)' }}>
+                              {s.authMethod}
+                            </span>
+                            {s.isCurrent ? (
+                              <span className="badge badge-success" style={{ fontSize: '0.65rem' }}>✓ This PC</span>
+                            ) : (
+                              <span
+                                className={`badge ${s.status === 'ACTIVE' ? 'badge-success' : s.status === 'REVOKED' ? 'badge-error' : 'badge-warning'}`}
+                                style={{ fontSize: '0.65rem' }}
+                              >
+                                {s.status}
+                              </span>
+                            )}
+                          </div>
+                          <div style={{ fontSize: '0.71rem', color: 'var(--on-surface-variant)', marginTop: 3, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 360 }} title={s.userAgent}>
+                            {s.userAgent}
+                          </div>
+                          {s.revokeReason && (
+                            <div style={{ fontSize: '0.68rem', color: 'var(--error)', marginTop: 2 }}>
+                              {s.revokeReason}
+                            </div>
+                          )}
+                        </div>
+                        <div style={{ textAlign: 'right', fontSize: '0.68rem', fontFamily: 'var(--font-mono)', color: 'var(--outline)' }}>
+                          <div>In: {new Date(s.createdAt).toLocaleString()}</div>
+                          <div>Active: {new Date(s.lastActiveAt).toLocaleString()}</div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
 
               {/* Offline RFC 6238 Authenticator 2FA (TOTP) */}
               <div style={{ marginTop: 'var(--space-lg)', paddingTop: 'var(--space-md)', borderTop: '1px solid var(--border-subtle)' }}>
@@ -479,20 +582,26 @@ export default function ProfilePage() {
                 </div>
 
                 {profileMeta?.totpEnabled ? (
-                  <form onSubmit={handleDisableTotp} style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', marginTop: 8 }}>
-                    <label className="form-label">Current Password (to disable Authenticator 2FA)</label>
-                    <PasswordInput
-                      placeholder="Enter account password to confirm"
-                      value={totpDisablePass}
-                      onChange={e => setTotpDisablePass(e.target.value)}
-                      required
-                    />
-                    <div>
-                      <button type="submit" className="vault-scope-btn danger" disabled={totpBusy}>
-                        {totpBusy ? 'Disabling…' : 'Disable Authenticator 2FA'}
-                      </button>
+                  totpEnforcedByPolicy ? (
+                    <div style={{ marginTop: 8, padding: '0.55rem 0.75rem', borderRadius: 'var(--radius-sm)', background: 'rgba(45, 212, 191, 0.08)', border: '1px solid rgba(45, 212, 191, 0.3)', fontSize: '0.76rem', color: 'var(--primary)' }}>
+                      🔒 Authenticator App 2FA is <strong>enforced globally by System Settings</strong> and cannot be disabled.
                     </div>
-                  </form>
+                  ) : (
+                    <form onSubmit={handleDisableTotp} style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', marginTop: 8 }}>
+                      <label className="form-label">Current Password (to disable Authenticator 2FA)</label>
+                      <PasswordInput
+                        placeholder="Enter account password to confirm"
+                        value={totpDisablePass}
+                        onChange={e => setTotpDisablePass(e.target.value)}
+                        required
+                      />
+                      <div>
+                        <button type="submit" className="vault-scope-btn danger" disabled={totpBusy}>
+                          {totpBusy ? 'Disabling…' : 'Disable Authenticator 2FA'}
+                        </button>
+                      </div>
+                    </form>
+                  )
                 ) : totpSetupData ? (
                   <form onSubmit={handleEnableTotp} style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem', marginTop: 10 }}>
                     <div style={{ display: 'flex', gap: '0.85rem', alignItems: 'center', flexWrap: 'wrap', padding: '0.75rem', borderRadius: 'var(--radius-md)', background: 'var(--surface-container-low)', border: '1px solid var(--border-subtle)' }}>

@@ -98,6 +98,7 @@ export async function listProjectAudit(req: Request, res: Response): Promise<voi
           action: true,
           resourceType: true,
           resourceId: true,
+          ipAddress: true,
           projectId: true,
           metadata: true,
           hmacHash: true,
@@ -125,6 +126,7 @@ export async function listProjectAudit(req: Request, res: Response): Promise<voi
     res.json({
       data: entries.map(entry => ({
         ...entry,
+        ipAddress: entry.ipAddress || ((entry.metadata as Record<string, unknown> | null)?.ipAddress as string | undefined) || null,
         actorEmail: entry.actorId ? emailMap.get(entry.actorId) || null : null,
       })),
       pagination: {
@@ -217,13 +219,14 @@ export async function exportOrgAudit(req: Request, res: Response): Promise<void>
     });
 
     if (format === 'csv') {
-      const header = ['id', 'timestamp', 'actorId', 'actorType', 'action', 'resourceType', 'resourceId', 'project', 'hmacHash', 'metadata'].join(',');
+      const header = ['id', 'timestamp', 'actorId', 'actorType', 'ipAddress', 'action', 'resourceType', 'resourceId', 'project', 'hmacHash', 'metadata'].join(',');
       const lines = entries.map(e =>
         [
           csvEscape(e.id),
           csvEscape(e.createdAt.toISOString()),
           csvEscape(e.actorId),
           csvEscape(e.actorType),
+          csvEscape(e.ipAddress || ((e.metadata as Record<string, unknown> | null)?.ipAddress as string | undefined) || ''),
           csvEscape(e.action),
           csvEscape(e.resourceType),
           csvEscape(e.resourceId),

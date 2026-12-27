@@ -586,6 +586,8 @@ export class AuthService {
   ): Promise<{
     success: boolean;
     requiresTotp?: boolean;
+    requiresTotpSetup?: boolean;
+    totpSetup?: { secret: string; otpauthUrl: string; qrDataUrl: string; enrollToken: string };
     accessToken?: string;
     refreshToken?: string;
     message: string;
@@ -601,6 +603,7 @@ export class AuthService {
       avatarIcon?: string | null;
       avatarUrl?: string | null;
       totpEnabled?: boolean;
+      mustSetupTotp?: boolean;
       role: string;
       customRoleId?: string | null;
       customRoleName?: string | null;
@@ -655,9 +658,10 @@ export class AuthService {
       return { success: false, message: 'Invalid credentials or user not found.' };
     }
 
+    const requireTotpPolicy = systemSettingsService.getBoolean('REQUIRE_TOTP_2FA', false);
     let verified = false;
     let usedRecoveryCode = false;
-    let authMethod: 'PASSWORD' | 'PASSWORD_TOTP' | 'OTP_OR_RECOVERY' = 'OTP_OR_RECOVERY';
+    let authMethod: 'PASSWORD' | 'PASSWORD_TOTP' | 'OTP_OR_RECOVERY' | 'OTP_TOTP' = 'OTP_OR_RECOVERY';
 
     if (creds.password) {
       if (!systemSettingsService.getBoolean('ALLOW_PASSWORD_LOGIN', true)) {
@@ -679,10 +683,23 @@ export class AuthService {
         }
       }
     } else if (creds.otp) {
-      authMethod = 'OTP_OR_RECOVERY';
+      authMethod = requireTotpPolicy && user.totpEnabled ? 'OTP_TOTP' : 'OTP_OR_RECOVERY';
       const otpCheck = await this.verifyOTPOrRecoveryCodeDetailed(emailLower, creds.otp);
       verified = otpCheck.valid;
       usedRecoveryCode = otpCheck.usedRecoveryCode;
+      if (verified && !usedRecoveryCode && requireTotpPolicy && user.totpEnabled && user.totpSecretEncrypted) {
+        if (!creds.totpCode) {
+          return {
+            success: false,
+            requiresTotp: true,
+            message: 'Authenticator App 2FA policy is active. Enter your 6-digit TOTP code to finish signing in.',
+          };
+        }
+        const totpSecret = this.decryptStoredTotpSecret(user.totpSecretEncrypted);
+        if (!totpSecret || !verifyTotpCode(totpSecret, creds.totpCode)) {
+          verified = false;
+        }
+      }
     }
 
     if (!verified) {
@@ -695,8 +712,10 @@ export class AuthService {
         action: lockState.lockedNow ? 'LOGIN_LOCKED' : 'LOGIN_FAILED',
         resourceType: 'AUTH',
         resourceId: emailLower,
+        ipAddress: creds.ipAddress,
         metadata: {
           method: authMethod,
+          ...(creds.ipAddress ? { ipAddress: creds.ipAddress } : {}),
           ...(lockState.lockedNow ? { lockoutMinutes: lockState.lockMinutes } : {}),
         },
       });
@@ -708,16 +727,34 @@ export class AuthService {
       }
       return {
         success: false,
-        requiresTotp: authMethod === 'PASSWORD_TOTP',
+        requiresTotp: authMethod === 'PASSWORD_TOTP' || authMethod === 'OTP_TOTP',
         message: authMethod === 'PASSWORD'
           ? 'Invalid email or password.'
-          : authMethod === 'PASSWORD_TOTP'
-            ? 'Invalid password or 6-digit TOTP code.'
+          : authMethod === 'PASSWORD_TOTP' || authMethod === 'OTP_TOTP'
+            ? 'Invalid credentials or 6-digit TOTP code.'
             : 'Invalid or expired OTP. Request a new one or use a recovery code.',
       };
     }
 
     await this.clearFailedLogins(emailLower);
+
+    // If System Settings enforces TOTP 2FA globally and user is not enrolled yet (and did not use emergency recovery code),
+    // initiate mandatory offline QR enrollment before issuing access tokens.
+    if (requireTotpPolicy && !user.totpEnabled && !usedRecoveryCode) {
+      const primaryTenantId = user.memberships[0]?.tenantId || undefined;
+      const setup = await this.initiateTotpSetup(user.id, primaryTenantId);
+      const enrollToken = jwt.sign(
+        { sub: user.id, email: user.email, purpose: 'totp_enroll' },
+        this.jwtSecret,
+        { expiresIn: '10m' },
+      );
+      return {
+        success: false,
+        requiresTotpSetup: true,
+        totpSetup: { ...setup, enrollToken },
+        message: 'Administrator policy requires 📱 Authenticator App 2FA. Scan the QR code and verify your 6-digit code to continue.',
+      };
+    }
 
     let effectiveEpoch = user.tokenEpoch;
     if (usedRecoveryCode) {
@@ -735,10 +772,56 @@ export class AuthService {
       effectiveEpoch = bumped.tokenEpoch;
     }
 
-    // Ensure user has at least one organization (or allow micro-share-only users)
+    return this.finalizeUserLoginSession({
+      user: {
+        id: user.id,
+        email: user.email,
+        displayName: user.displayName,
+        jobTitle: user.jobTitle,
+        department: user.department,
+        phone: user.phone,
+        timezone: user.timezone,
+        bio: user.bio,
+        avatarIcon: user.avatarIcon,
+        avatarUrl: user.avatarUrl,
+        totpEnabled: user.totpEnabled,
+        mustChangePassword: user.mustChangePassword,
+      },
+      emailLower,
+      authMethod: usedRecoveryCode ? 'RECOVERY_CODE' : authMethod,
+      usedRecoveryCode,
+      effectiveEpoch,
+      ipAddress: creds.ipAddress,
+      userAgent: creds.userAgent,
+    });
+  }
+
+  private async finalizeUserLoginSession(params: {
+    user: {
+      id: string;
+      email: string;
+      displayName?: string | null;
+      jobTitle?: string | null;
+      department?: string | null;
+      phone?: string | null;
+      timezone?: string | null;
+      bio?: string | null;
+      avatarIcon?: string | null;
+      avatarUrl?: string | null;
+      totpEnabled: boolean;
+      mustChangePassword: boolean;
+    };
+    emailLower: string;
+    authMethod: string;
+    usedRecoveryCode: boolean;
+    effectiveEpoch: number;
+    ipAddress?: string;
+    userAgent?: string;
+  }) {
+    const { user, emailLower, authMethod, usedRecoveryCode, effectiveEpoch, ipAddress, userAgent } = params;
+
     let orgs = await this.getUserOrganizations(user.id);
     if (orgs.length === 0) {
-      // Auto-provision personal workspace for share-only/invited users if they have no org
       const slugBase = slugifyName(emailLower.split('@')[0], 'workspace');
       const personalOrg = await prisma.tenant.create({
         data: {
@@ -778,9 +861,9 @@ export class AuthService {
       tenantId: primaryOrg.id,
       jti: accessJti,
       refreshJti,
-      ipAddress: creds.ipAddress,
-      userAgent: creds.userAgent,
-      authMethod: usedRecoveryCode ? 'RECOVERY_CODE' : authMethod,
+      ipAddress,
+      userAgent,
+      authMethod,
       epoch: effectiveEpoch,
     });
 
@@ -791,10 +874,16 @@ export class AuthService {
       action: 'LOGIN',
       resourceType: 'AUTH',
       resourceId: user.id,
-      metadata: { method: authMethod, email: user.email, recoveryCodeUsed: usedRecoveryCode },
+      ipAddress,
+      metadata: {
+        method: authMethod,
+        email: user.email,
+        recoveryCodeUsed: usedRecoveryCode,
+        ...(ipAddress ? { ipAddress } : {}),
+      },
     });
 
-    logger.audit('User logged in', { userId: user.id, tenantId: primaryOrg.id, method: authMethod });
+    logger.audit('User logged in', { userId: user.id, tenantId: primaryOrg.id, method: authMethod, ipAddress });
 
     return {
       success: true,
@@ -813,6 +902,7 @@ export class AuthService {
         avatarIcon: user.avatarIcon || null,
         avatarUrl: user.avatarUrl || null,
         totpEnabled: user.totpEnabled,
+        mustSetupTotp: systemSettingsService.getBoolean('REQUIRE_TOTP_2FA', false) && !user.totpEnabled,
         role: orgRole.toLowerCase(),
         customRoleId: primaryOrg.customRoleId || null,
         customRoleName: primaryOrg.customRoleName || null,
@@ -822,6 +912,79 @@ export class AuthService {
       },
       tenants: orgs,
     };
+  }
+
+  async completeForcedTotpEnrollment(
+    enrollToken: string,
+    code: string,
+    meta?: { ipAddress?: string; userAgent?: string },
+  ) {
+    let decoded: jwt.JwtPayload;
+    try {
+      decoded = jwt.verify(enrollToken, this.jwtSecret) as jwt.JwtPayload;
+    } catch {
+      return { success: false, message: 'Enrollment session expired. Please sign in again.' };
+    }
+
+    if (decoded?.purpose !== 'totp_enroll' || !decoded.sub) {
+      return { success: false, message: 'Invalid TOTP enrollment token.' };
+    }
+
+    const user = await prisma.user.findUnique({
+      where: { id: String(decoded.sub) },
+      select: {
+        id: true,
+        email: true,
+        displayName: true,
+        jobTitle: true,
+        department: true,
+        phone: true,
+        timezone: true,
+        bio: true,
+        avatarIcon: true,
+        avatarUrl: true,
+        tokenEpoch: true,
+        totpEnabled: true,
+        totpSecretEncrypted: true,
+        mustChangePassword: true,
+        memberships: { select: { tenantId: true }, take: 1, orderBy: { createdAt: 'asc' } },
+      },
+    });
+
+    if (!user || !user.totpSecretEncrypted) {
+      return { success: false, message: 'TOTP setup was not found. Please sign in again.' };
+    }
+
+    const secret = this.decryptStoredTotpSecret(user.totpSecretEncrypted);
+    if (!secret || !verifyTotpCode(secret, code)) {
+      return { success: false, message: 'Invalid 6-digit verification code. Check your authenticator clock.' };
+    }
+
+    await prisma.user.update({
+      where: { id: user.id },
+      data: { totpEnabled: true },
+    });
+
+    await safeLogAuditEvent({
+      tenantId: user.memberships[0]?.tenantId || null,
+      actorId: user.id,
+      actorType: 'USER',
+      action: 'TOTP_ENABLED',
+      resourceType: 'USER',
+      resourceId: user.id,
+      ipAddress: meta?.ipAddress,
+      metadata: { email: user.email, enforcedPolicy: true },
+    });
+
+    return this.finalizeUserLoginSession({
+      user: { ...user, totpEnabled: true },
+      emailLower: user.email,
+      authMethod: 'PASSWORD_TOTP_ENROLL',
+      usedRecoveryCode: false,
+      effectiveEpoch: user.tokenEpoch,
+      ipAddress: meta?.ipAddress,
+      userAgent: meta?.userAgent,
+    });
   }
 
   /**
@@ -1309,10 +1472,11 @@ export class AuthService {
         return { success: false, message: 'User not found or no longer a member of this organization' };
       }
 
-      if (decoded.epoch !== undefined && Number(decoded.epoch) !== membership.user.tokenEpoch) {
-        return { success: false, message: 'Session invalidated after security update. Please sign in again.' };
-      }
-      if (
+      if (decoded.epoch !== undefined) {
+        if (Number(decoded.epoch) !== membership.user.tokenEpoch) {
+          return { success: false, message: 'Session invalidated after security update. Please sign in again.' };
+        }
+      } else if (
         membership.user.tokensValidAfter &&
         decoded.iat &&
         decoded.iat * 1000 < membership.user.tokensValidAfter.getTime()
@@ -1488,8 +1652,15 @@ export class AuthService {
     userId: string,
     input: { password?: string; code?: string },
     tenantId?: string,
-    meta?: { ipAddress?: string; userAgent?: string },
+    meta?: { currentJti?: string; ipAddress?: string; userAgent?: string },
   ): Promise<{ success: boolean; message: string; accessToken?: string; refreshToken?: string }> {
+    if (systemSettingsService.getBoolean('REQUIRE_TOTP_2FA', false)) {
+      return {
+        success: false,
+        message: 'Cannot disable Authenticator App 2FA while System Settings enforces REQUIRE_TOTP_2FA for all users.',
+      };
+    }
+
     const user = await prisma.user.findUnique({
       where: { id: userId },
       select: { id: true, email: true, password: true, totpEnabled: true, totpSecretEncrypted: true },
@@ -1512,6 +1683,7 @@ export class AuthService {
       user.id,
       user.id,
       'Authenticator 2FA disabled',
+      meta?.currentJti,
     );
     for (const rj of revokedJtis) await this.revokeJti(rj);
 
@@ -1533,11 +1705,13 @@ export class AuthService {
       action: 'TOTP_DISABLED',
       resourceType: 'USER',
       resourceId: user.id,
+      ipAddress: meta?.ipAddress,
       metadata: { email: user.email },
     });
 
     const tokens = tenantId
       ? await this.issueCurrentOrgTokens(user.id, user.email, tenantId, updated.tokenEpoch, {
+          currentJti: meta?.currentJti,
           ipAddress: meta?.ipAddress,
           userAgent: meta?.userAgent,
           authMethod: 'TOTP_DISABLED_ROTATION',
@@ -1554,14 +1728,17 @@ export class AuthService {
   async revokeAllSessions(
     userId: string,
     tenantId?: string,
-    meta?: { ipAddress?: string; userAgent?: string },
-  ): Promise<{ success: boolean; message: string; accessToken?: string; refreshToken?: string }> {
+    meta?: { currentJti?: string; ipAddress?: string; userAgent?: string },
+  ): Promise<{ success: boolean; revokedOtherCount: number; message: string; accessToken?: string; refreshToken?: string }> {
     const revokedJtis = await sessionManagerService.revokeAllActiveForUser(
       userId,
       userId,
-      'User invoked Sign Out All Other Sessions',
+      'User invoked Sign Out All Other Sessions (this account only)',
+      meta?.currentJti,
     );
     for (const rj of revokedJtis) await this.revokeJti(rj);
+
+    const revokedOtherCount = Math.ceil(revokedJtis.length / 2);
 
     const user = await prisma.user.update({
       where: { id: userId },
@@ -1579,11 +1756,18 @@ export class AuthService {
       action: 'SESSIONS_REVOKED_ALL',
       resourceType: 'AUTH',
       resourceId: user.id,
-      metadata: { newEpoch: user.tokenEpoch },
+      ipAddress: meta?.ipAddress,
+      metadata: {
+        scope: 'SELF_USER_ONLY',
+        email: user.email,
+        revokedOtherSessions: revokedOtherCount,
+        newEpoch: user.tokenEpoch,
+      },
     });
 
     const tokens = tenantId
       ? await this.issueCurrentOrgTokens(user.id, user.email, tenantId, user.tokenEpoch, {
+          currentJti: meta?.currentJti,
           ipAddress: meta?.ipAddress,
           userAgent: meta?.userAgent,
           authMethod: 'SESSION_ROTATION',
@@ -1592,7 +1776,10 @@ export class AuthService {
 
     return {
       success: true,
-      message: 'All other active sessions were invalidated.',
+      revokedOtherCount,
+      message: revokedOtherCount > 0
+        ? `Signed out ${revokedOtherCount} other session(s) for your account. This browser remains active.`
+        : 'All prior tokens for your account were invalidated. This browser remains active.',
       ...(tokens || {}),
     };
   }
@@ -1602,7 +1789,7 @@ export class AuthService {
     email: string,
     tenantId: string,
     epoch: number,
-    meta?: { ipAddress?: string; userAgent?: string; authMethod?: string },
+    meta?: { currentJti?: string; ipAddress?: string; userAgent?: string; authMethod?: string },
   ) {
     const membership = await prisma.userTenant.findUnique({
       where: { userId_tenantId: { userId, tenantId } },
@@ -1617,15 +1804,16 @@ export class AuthService {
     const accessJti = randomUUID();
     const refreshJti = randomUUID();
 
-    await sessionManagerService.recordSession({
+    await sessionManagerService.rotateCurrentSessionOnEpochBump({
       userId,
       tenantId,
-      jti: accessJti,
-      refreshJti,
+      currentJti: meta?.currentJti,
+      newAccessJti: accessJti,
+      newRefreshJti: refreshJti,
+      epoch,
       ipAddress: meta?.ipAddress,
       userAgent: meta?.userAgent,
       authMethod: meta?.authMethod || 'SESSION_ROTATION',
-      epoch,
     });
 
     return {
@@ -1647,7 +1835,7 @@ export class AuthService {
     currentPassword: string,
     newPassword: string,
     tenantId?: string,
-    meta?: { ipAddress?: string; userAgent?: string },
+    meta?: { currentJti?: string; ipAddress?: string; userAgent?: string },
   ): Promise<{ success: boolean; message: string; accessToken?: string; refreshToken?: string }> {
     const user = await prisma.user.findUnique({
       where: { id: userId },
@@ -1667,6 +1855,7 @@ export class AuthService {
       user.id,
       user.id,
       'User password changed',
+      meta?.currentJti,
     );
     for (const rj of revokedJtis) await this.revokeJti(rj);
 
@@ -1689,11 +1878,13 @@ export class AuthService {
       action: 'PASSWORD_CHANGE',
       resourceType: 'USER',
       resourceId: user.id,
+      ipAddress: meta?.ipAddress,
       metadata: { email: user.email, invalidatedPriorSessions: true },
     });
 
     const tokens = tenantId
       ? await this.issueCurrentOrgTokens(user.id, user.email, tenantId, updated.tokenEpoch, {
+          currentJti: meta?.currentJti,
           ipAddress: meta?.ipAddress,
           userAgent: meta?.userAgent,
           authMethod: 'PASSWORD_CHANGE_ROTATION',

@@ -9,6 +9,8 @@ import { config } from './config/env';
 import { isRedisConnected } from './config/redis';
 import { systemSettingsService } from './services/system-settings.service';
 import { globalIpRestrictionMiddleware } from './middlewares/ip-restriction';
+import { extractRequestClientIp } from './utils/ip-allowlist';
+import { runWithRequestContext } from './utils/request-context';
 import { logger } from './utils/logger';
 import routes from './routes';
 import { errorHandler } from './middlewares/error-handler';
@@ -18,6 +20,16 @@ dotenv.config();
 
 const app = express();
 app.set('trust proxy', config.TRUST_PROXY);
+
+app.use((req, _res, next) => {
+  runWithRequestContext(
+    {
+      ipAddress: extractRequestClientIp(req),
+      userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : undefined,
+    },
+    () => next(),
+  );
+});
 
 // ─── TIMEOUTS (basic DoS protection) ───────────────────────────────────────
 app.use((req, res, next) => {

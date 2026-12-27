@@ -166,6 +166,15 @@ export const SYSTEM_SETTING_DEFINITIONS: SystemSettingDefinition[] = [
     defaultValue: () => 'true',
   },
   {
+    key: 'REQUIRE_TOTP_2FA',
+    category: 'security',
+    label: 'Enforce Authenticator App 2FA (Offline TOTP)',
+    description: 'Force every user to verify logins with an offline RFC 6238 Authenticator App TOTP code (un-enrolled users must scan and verify QR at login).',
+    valueType: 'boolean',
+    sortOrder: 302,
+    defaultValue: () => 'false',
+  },
+  {
     key: 'OTP_EXPIRY_MINUTES',
     category: 'security',
     label: 'OTP Code Lifetime (Minutes)',
@@ -539,6 +548,7 @@ class SystemSettingsService {
       appBaseUrl: this.get('APP_BASE_URL', ''),
       enableSwagger: this.getBoolean('ENABLE_SWAGGER', true),
       allowPasswordLogin: this.getBoolean('ALLOW_PASSWORD_LOGIN', true),
+      requireTotp2fa: this.getBoolean('REQUIRE_TOTP_2FA', false),
       clipboardClearSeconds: this.getNumber('CLIPBOARD_CLEAR_SECONDS', 30),
       maxExternalShareHours: this.getNumber('MAX_EXTERNAL_SHARE_HOURS', 168),
       minPasswordLength: this.getNumber('MIN_PASSWORD_LENGTH', 8),

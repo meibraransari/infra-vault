@@ -706,6 +706,46 @@ export default function SettingsPage() {
                   </div>
                 )}
 
+                {category === 'security' && (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                    {(() => {
+                      const enforced = (draftValues['REQUIRE_TOTP_2FA'] ?? 'false') === 'true';
+                      return (
+                        <button
+                          type="button"
+                          className={`btn ${enforced ? 'btn-primary' : 'btn-ghost'}`}
+                          style={{ fontSize: '0.78rem' }}
+                          disabled={savingSystem}
+                          onClick={async () => {
+                            if (!accessToken) return;
+                            const nextVal = enforced ? 'false' : 'true';
+                            updateDraft('REQUIRE_TOTP_2FA', nextVal);
+                            setSavingSystem(true);
+                            try {
+                              const res = await api.updateSystemSettings(accessToken, { REQUIRE_TOTP_2FA: nextVal });
+                              setSystemSettings(res.data || []);
+                              const refreshed: Record<string, string> = {};
+                              for (const item of res.data || []) refreshed[item.key] = item.value;
+                              setDraftValues(refreshed);
+                              addToast(
+                                nextVal === 'true'
+                                  ? '📱 Enforced Authenticator App 2FA (Offline TOTP) for ALL users'
+                                  : 'Disabled mandatory Authenticator App 2FA enforcement',
+                              );
+                            } catch (err: unknown) {
+                              addToast((err as Error).message, 'error');
+                            } finally {
+                              setSavingSystem(false);
+                            }
+                          }}
+                        >
+                          {enforced ? '🔒 TOTP 2FA Enforced (All Users)' : '📱 Force TOTP 2FA for All Users'}
+                        </button>
+                      );
+                    })()}
+                  </div>
+                )}
+
                 {category === 'network' && (
                   <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
                     {currentClientIp && (

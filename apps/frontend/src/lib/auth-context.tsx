@@ -15,6 +15,7 @@ interface User {
   avatarIcon?: string | null;
   avatarUrl?: string | null;
   totpEnabled?: boolean;
+  mustSetupTotp?: boolean;
   role: string;
   customRoleId?: string | null;
   customRoleName?: string | null;
@@ -42,6 +43,8 @@ interface AuthContextValue extends AuthState {
   login: (email: string, credentials: { password?: string; otp?: string; totpCode?: string }) => Promise<{
     success: boolean;
     requiresTotp?: boolean;
+    requiresTotpSetup?: boolean;
+    totpSetup?: { secret: string; otpauthUrl: string; qrDataUrl: string; enrollToken: string };
     message: string;
   }>;
   updateTokens: (accessToken: string, refreshToken?: string | null) => void;
@@ -177,6 +180,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               bio: me.bio ?? null,
               avatarIcon: me.avatarIcon ?? null,
               avatarUrl: me.avatarUrl ?? null,
+              totpEnabled: me.totpEnabled ?? false,
+              mustSetupTotp: me.mustSetupTotp ?? false,
               role: me.role,
               customRoleId: me.customRoleId ?? null,
               customRoleName: me.customRoleName ?? null,
@@ -213,6 +218,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                     bio: me.bio ?? null,
                     avatarIcon: me.avatarIcon ?? null,
                     avatarUrl: me.avatarUrl ?? null,
+                    totpEnabled: me.totpEnabled ?? false,
+                    mustSetupTotp: me.mustSetupTotp ?? false,
                     role: me.role,
                     customRoleId: me.customRoleId ?? null,
                     customRoleName: me.customRoleName ?? null,
@@ -374,10 +381,26 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             isAuthenticated: true,
           });
         }
-        return { success: result.success, requiresTotp: result.requiresTotp, message: result.message };
+        return {
+          success: result.success,
+          requiresTotp: result.requiresTotp,
+          requiresTotpSetup: result.requiresTotpSetup,
+          totpSetup: result.totpSetup,
+          message: result.message,
+        };
       } catch (err: unknown) {
-        const e = err as Error & { requiresTotp?: boolean };
-        return { success: false, requiresTotp: e.requiresTotp, message: e.message };
+        const e = err as Error & {
+          requiresTotp?: boolean;
+          requiresTotpSetup?: boolean;
+          totpSetup?: { secret: string; otpauthUrl: string; qrDataUrl: string; enrollToken: string };
+        };
+        return {
+          success: false,
+          requiresTotp: e.requiresTotp,
+          requiresTotpSetup: e.requiresTotpSetup,
+          totpSetup: e.totpSetup,
+          message: e.message,
+        };
       }
     },
     [],

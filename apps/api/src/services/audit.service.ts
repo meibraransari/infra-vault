@@ -2,6 +2,7 @@ import prisma from '../lib/prisma';
 import { config } from '../config/env';
 import { hashPassword } from '../utils/crypto';
 import { logger } from '../utils/logger';
+import { getRequestContext } from '../utils/request-context';
 import { webhookService } from './webhook.service';
 
 export interface AuditEventInput {
@@ -12,6 +13,7 @@ export interface AuditEventInput {
   action: string;
   resourceType: string;
   resourceId: string;
+  ipAddress?: string | null;
   metadata?: Record<string, unknown>;
 }
 
@@ -58,7 +60,21 @@ export async function logAuditEvent(input: AuditEventInput) {
   const tenantId = input.tenantId ?? null;
   const projectId = input.projectId ?? null;
   const actorType = input.actorType || 'USER';
-  const metadata = input.metadata || {};
+  const reqCtx = getRequestContext();
+  const resolvedIp = (input.ipAddress ?? reqCtx?.ipAddress ?? null) || null;
+  const rawMetadata = input.metadata || {};
+  const metadata =
+    resolvedIp && rawMetadata.ipAddress === undefined &&
+    (input.action.startsWith('LOGIN') ||
+      input.action === 'LOGOUT' ||
+      input.action === 'REGISTER' ||
+      input.action.startsWith('OTP_') ||
+      input.action.startsWith('SESSION') ||
+      input.action.startsWith('TOTP_') ||
+      input.action === 'PASSWORD_CHANGE' ||
+      input.action === 'PASSPORT_LOGIN')
+      ? { ...rawMetadata, ipAddress: resolvedIp }
+      : rawMetadata;
 
   const prevLog = await prisma.auditLog.findFirst({
     where: tenantId ? { tenantId } : { tenantId: null },
@@ -87,6 +103,7 @@ export async function logAuditEvent(input: AuditEventInput) {
       action: input.action,
       resourceType: input.resourceType,
       resourceId: input.resourceId,
+      ipAddress: resolvedIp,
       metadata: metadata as any,
       hmacHash: newHash,
     },
@@ -100,6 +117,7 @@ export async function logAuditEvent(input: AuditEventInput) {
       actorType,
       resourceType: input.resourceType,
       resourceId: input.resourceId,
+      ipAddress: resolvedIp,
       metadata,
     });
   }

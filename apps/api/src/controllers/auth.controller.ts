@@ -17,6 +17,8 @@ import jwt from 'jsonwebtoken';
 import { config } from '../config/env';
 import { authService } from '../services/user-auth';
 import { machineIdentityService } from '../services/machine-identity.service';
+import { sessionManagerService } from '../services/session-manager.service';
+import { systemSettingsService } from '../services/system-settings.service';
 import { safeLogAuditEvent } from '../services/audit.service';
 import { extractRequestClientIp, isIpAllowed } from '../utils/ip-allowlist';
 import {
@@ -28,6 +30,7 @@ import {
   registerRequestSchema,
   switchTenantRequestSchema,
   totpDisableSchema,
+  totpForcedEnrollSchema,
   totpVerifySchema,
   updateProfileSchema,
 } from '../schemas/common-schema';
@@ -111,7 +114,36 @@ export async function login(req: Request, res: Response): Promise<void> {
   const result = await authService.login(email, { otp, password, totpCode, ipAddress, userAgent });
 
   if (!result.success) {
-    res.status(400).json({ error: result.message, ...(result.requiresTotp ? { requiresTotp: true } : {}) });
+    res.status(400).json({
+      error: result.message,
+      ...(result.requiresTotp ? { requiresTotp: true } : {}),
+      ...(result.requiresTotpSetup ? { requiresTotpSetup: true, totpSetup: result.totpSetup } : {}),
+    });
+    return;
+  }
+
+  res.json(result);
+}
+
+/** POST /totp/enroll-complete — Verify forced 2FA QR enrollment during login */
+export async function completeForcedTotpEnrollment(req: Request, res: Response): Promise<void> {
+  const parsed = totpForcedEnrollSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Valid enrollment token and 6-digit TOTP code are required' });
+    return;
+  }
+
+  const result = await authService.completeForcedTotpEnrollment(
+    parsed.data.enrollToken,
+    parsed.data.code,
+    {
+      ipAddress: extractRequestClientIp(req),
+      userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : undefined,
+    },
+  );
+
+  if (!result.success) {
+    res.status(400).json({ error: result.message });
     return;
   }
 
@@ -288,6 +320,7 @@ export async function getMe(req: Request, res: Response): Promise<void> {
     avatarIcon: dbUser?.avatarIcon || null,
     avatarUrl: dbUser?.avatarUrl || null,
     totpEnabled: dbUser?.totpEnabled || false,
+    mustSetupTotp: systemSettingsService.getBoolean('REQUIRE_TOTP_2FA', false) && !(dbUser?.totpEnabled),
     recoveryCodesRemaining: dbUser?.recoveryCodes?.length ?? 0,
     createdAt: dbUser?.createdAt || null,
     updatedAt: dbUser?.updatedAt || null,
@@ -437,6 +470,7 @@ export async function changePassword(req: Request, res: Response): Promise<void>
     parsed.data.newPassword,
     user.tenantId,
     {
+      currentJti: user.jti ? String(user.jti) : undefined,
       ipAddress: extractRequestClientIp(req),
       userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : undefined,
     },
@@ -492,10 +526,32 @@ export async function disableTotp(req: Request, res: Response): Promise<void> {
     return;
   }
   const result = await authService.disableTotp(user.sub, parsed.data, user.tenantId, {
+    currentJti: user.jti ? String(user.jti) : undefined,
     ipAddress: extractRequestClientIp(req),
     userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : undefined,
   });
   res.status(result.success ? 200 : 400).json(result);
+}
+
+/** GET /my-sessions — Latest 5 signed-in sessions exclusively for the authenticated user */
+export async function getMySessions(req: Request, res: Response): Promise<void> {
+  const user = (req as any).user;
+  if (!user?.sub) {
+    res.status(401).json({ error: 'Unauthorized' });
+    return;
+  }
+  const rawLimit = Number(req.query.limit);
+  const limit = Number.isFinite(rawLimit) ? Math.min(5, Math.max(1, Math.floor(rawLimit))) : 5;
+  try {
+    const sessions = await sessionManagerService.getMyRecentSessions(
+      String(user.sub),
+      user.jti ? String(user.jti) : undefined,
+      limit,
+    );
+    res.json({ success: true, sessions });
+  } catch {
+    res.status(500).json({ error: 'Failed to load recent sessions' });
+  }
 }
 
 /** POST /sessions/revoke-all */
@@ -503,6 +559,7 @@ export async function revokeAllSessions(req: Request, res: Response): Promise<vo
   const user = (req as any).user;
   try {
     const result = await authService.revokeAllSessions(user.sub, user.tenantId, {
+      currentJti: user.jti ? String(user.jti) : undefined,
       ipAddress: extractRequestClientIp(req),
       userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : undefined,
     });

@@ -104,8 +104,27 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
             }}
           >
             <span>⚠️ Your account was provisioned with a temporary password. Change it now for security.</span>
-            <Link href="/settings" className="btn btn-primary" style={{ padding: '0.25rem 0.7rem', fontSize: '0.75rem' }}>
+            <Link href="/profile" className="btn btn-primary" style={{ padding: '0.25rem 0.7rem', fontSize: '0.75rem' }}>
               Change Password →
+            </Link>
+          </div>
+        )}
+        {user?.mustSetupTotp && (
+          <div
+            style={{
+              background: 'rgba(45, 212, 191, 0.12)',
+              borderBottom: '1px solid rgba(45, 212, 191, 0.35)',
+              padding: '0.55rem 2rem',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              gap: '1rem',
+              fontSize: '0.82rem',
+            }}
+          >
+            <span>📱 Administrator policy enforces <strong>Authenticator App 2FA (Offline TOTP)</strong> for all users. Enroll now to remain compliant.</span>
+            <Link href="/profile" className="btn btn-primary" style={{ padding: '0.25rem 0.7rem', fontSize: '0.75rem' }}>
+              Enable 2FA →
             </Link>
           </div>
         )}

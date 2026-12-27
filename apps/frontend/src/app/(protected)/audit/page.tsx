@@ -30,6 +30,8 @@ const ACTION_OPTIONS = [
   'TOTP_ENABLED',
   'TOTP_DISABLED',
   'SESSIONS_REVOKED_ALL',
+  'SESSION_KICK',
+  'SESSION_KICK_USER_ALL',
   'OFFBOARD_SHARES_REVOKED',
   'ORG_CREATE',
   'ORG_UPDATE',
@@ -407,6 +409,11 @@ export default function AuditPage() {
                   <div style={{ fontSize: '0.74rem', fontFamily: 'var(--font-mono)', color: 'var(--on-surface-variant)' }}>
                     {entry.resourceType}: {entry.resourceId}
                   </div>
+                  {entry.ipAddress && (
+                    <div style={{ fontSize: '0.71rem', fontFamily: 'var(--font-mono)', color: 'var(--primary)' }}>
+                      🌐 IP: {entry.ipAddress}
+                    </div>
+                  )}
                   <div style={{ fontSize: '0.72rem', color: 'var(--outline)' }}>
                     {entry.project?.name || 'Org-wide'} · {new Date(entry.createdAt).toLocaleString()}
                   </div>
@@ -430,6 +437,7 @@ export default function AuditPage() {
                   <th style={{ width: 36 }} aria-label="Expand" />
                   <th>Timestamp</th>
                   <th>Actor</th>
+                  <th>Source IP</th>
                   <th>Action</th>
                   <th>Resource</th>
                   <th>Project</th>
@@ -469,6 +477,15 @@ export default function AuditPage() {
                           <div>{entry.actorEmail || entry.actorId?.slice(0, 14) || 'system'}</div>
                           <div style={{ fontSize: '0.68rem', color: 'var(--outline)' }}>{entry.actorType}</div>
                         </td>
+                        <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.74rem', whiteSpace: 'nowrap' }}>
+                          {entry.ipAddress ? (
+                            <span className="badge badge-primary" style={{ fontSize: '0.7rem' }}>
+                              🌐 {entry.ipAddress}
+                            </span>
+                          ) : (
+                            <span style={{ color: 'var(--outline)' }}>—</span>
+                          )}
+                        </td>
                         <td>
                           <span className="badge badge-primary">{entry.action}</span>
                         </td>
@@ -500,7 +517,7 @@ export default function AuditPage() {
                       {isExpanded && (
                         <tr>
                           <td
-                            colSpan={8}
+                            colSpan={9}
                             style={{
                               padding: 'var(--space-md) var(--space-lg)',
                               background: 'rgba(10, 16, 26, 0.86)',
@@ -576,6 +593,13 @@ export default function AuditPage() {
                                 <div style={{ fontSize: '0.7rem', fontFamily: 'var(--font-mono)', color: 'var(--outline)', marginTop: 2, wordBreak: 'break-all' }}>
                                   {entry.actorType}
                                   {entry.actorId ? ` · ${entry.actorId}` : ''}
+                                </div>
+                              </div>
+
+                              <div className="surface-item" style={{ padding: '0.6rem 0.75rem' }}>
+                                <div className="form-label" style={{ marginBottom: 2 }}>Source IP Address</div>
+                                <div style={{ fontSize: '0.78rem', fontWeight: 600, fontFamily: 'var(--font-mono)', color: entry.ipAddress ? 'var(--primary)' : 'var(--outline)' }}>
+                                  {entry.ipAddress || '—'}
                                 </div>
                               </div>
 

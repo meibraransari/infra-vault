@@ -570,6 +570,7 @@ model AuditLog {
   action       String
   resourceType String
   resourceId   String
+  ipAddress    String?  @map("ip_address")
   metadata     Json?
   hmacHash     String?
   createdAt    DateTime @default(now())
@@ -582,6 +583,7 @@ model AuditLog {
 
   @@index([tenantId, createdAt])
   @@index([projectId, createdAt])
+  @@index([ipAddress])
 }
 
 // ==========================================

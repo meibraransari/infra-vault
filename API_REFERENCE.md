@@ -58,7 +58,8 @@ Every API response includes strict zero-trust headers:
 | `POST` | `/api/v1/auth/register` | Public *(locks after 1st user)* | 5 / 300s | Registers initial Owner (`{ email, password, otp? }`), creates default **Organization A** & **Project A** with `development`, `quality`, `staging`, `production`, returns 8 one-time recovery codes |
 | `POST` | `/api/v1/auth/signup/otp` | Public *(locks after 1st user)* | 5 / 300s | Generates 6-digit initial signup verification OTP (printed in API logs during bootstrap/dev; also sent via SMTP if configured) |
 | `POST` | `/api/v1/auth/otp/send` | Public | 5 / 300s | Generates 6-digit login OTP. In `production`, sends **via SMTP mail only** (returns `400` if SMTP is unconfigured and never logs the code); in `development`, prints OTP in API logs (and emails if SMTP is configured) |
-| `POST` | `/api/v1/auth/login` | Public | 10 / 300s | Sign in via `{ email, password, totpCode? }` or `{ email, otp }`; returns `{ requiresTotp: true }` if Authenticator 2FA is enabled and `totpCode` was omitted |
+| `POST` | `/api/v1/auth/login` | Public | 10 / 300s | Sign in via `{ email, password, totpCode? }` or `{ email, otp }`; returns `{ requiresTotp: true }` when 2FA is active or `{ requiresTotpSetup: true, totpSetup }` when `REQUIRE_TOTP_2FA=true` on an un-enrolled user |
+| `POST` | `/api/v1/auth/totp/enroll-complete` | Public | 15 / 300s | Completes forced offline QR enrollment `{ enrollToken, code }` during login, sets `totpEnabled=true`, logs `TOTP_ENABLED` + `LOGIN` with IP, and returns session JWTs |
 | `POST` | `/api/v1/auth/passport-login` | Public *(via Passport token)* | 20 / 60s | Exchanges Machine Identity Passport (`body.token` or `X-Passport-Token`) for a short-lived `Bearer` JWT (`expiresIn`: `15m`–`24h`) scoped to the machine's org & environments |
 | `POST` | `/api/v1/auth/refresh` | Public | 20 / 300s | Rotates `{ refreshToken }` (enforces `jti` blocklist + `token_epoch`) for fresh `accessToken` + `refreshToken` |
 | `POST` | `/api/v1/auth/logout` | Bearer | — | Revokes active `accessToken` and optional `{ refreshToken }` in Redis `jti` blocklist and logs `LOGOUT` audit event |
@@ -69,8 +70,9 @@ Every API response includes strict zero-trust headers:
 | `POST` | `/api/v1/auth/recovery-codes/regenerate` | Bearer | 5 / 300s | Generates 8 new backup recovery codes (invalidates unused previous codes) |
 | `POST` | `/api/v1/auth/totp/setup` | Bearer | 10 / 300s | Generates offline RFC 6238 secret & local PNG DataURL QR code (`TOTP_SETUP_INITIATED`) |
 | `POST` | `/api/v1/auth/totp/enable` | Bearer | 15 / 300s | Verifies 6-digit `{ code }` and activates Authenticator 2FA (`TOTP_ENABLED`) |
-| `POST` | `/api/v1/auth/totp/disable` | Bearer | 10 / 300s | Verifies `{ password }` or `{ code }`, disables TOTP, bumps `token_epoch`, and logs `TOTP_DISABLED` |
-| `POST` | `/api/v1/auth/sessions/revoke-all` | Bearer | 10 / 300s | Increments `token_epoch` to invalidate all prior access/refresh tokens (`SESSIONS_REVOKED_ALL`) |
+| `POST` | `/api/v1/auth/totp/disable` | Bearer | 10 / 300s | Verifies `{ password }` or `{ code }`, disables TOTP (blocked `400` if `REQUIRE_TOTP_2FA=true`), bumps `token_epoch`, and logs `TOTP_DISABLED` |
+| `GET` | `/api/v1/auth/my-sessions` | Bearer | — | Returns the authenticated user's own latest sessions (`?limit=5`, max 5) with IP, client, auth method, timestamps, and `isCurrent` |
+| `POST` | `/api/v1/auth/sessions/revoke-all` | Bearer | 10 / 300s | Revokes all OTHER active sessions belonging exclusively to the signed-in user, increments `token_epoch`, and rotates current session (`SESSIONS_REVOKED_ALL`) |
 | `POST` | `/api/v1/auth/switch-tenant` | Bearer | 30 / 300s | Switches active organization context `{ tenantId }` and issues freshly scoped JWTs |
 | `POST` | `/api/v1/auth/invite` | Bearer (`ADMIN`) | 20 / 300s | Invites/assigns an existing registered user `{ email, role }` to active organization |
 
@@ -316,17 +318,17 @@ All runtime flags below live in PostgreSQL (`system_setting` table) and **hot-re
 | :--- | :--- | :--- | :--- |
 | `GET` | `/api/v1/system-settings/public` | Public | Returns non-sensitive runtime flags (`ENABLE_SWAGGER`, `APP_NAME`, `ALLOW_PASSWORD_LOGIN`, `CLIPBOARD_CLEAR_SECONDS`, `MAX_EXTERNAL_SHARE_HOURS`, `MIN_PASSWORD_LENGTH`, `SESSION_IDLE_TIMEOUT_MINUTES`, `globalIpRestrictionEnabled`, `clientIp`) |
 | `GET` | `/api/v1/system-settings/info` | Bearer | Returns live API diagnostics (version, Node version, uptime, RSS/heap), PostgreSQL 18 engine & latency + table counts, Redis ping latency, and security posture |
-| `GET` | `/api/v1/system-settings` | Bearer (`ADMIN` / `manage_system_settings`) | Lists all 25 `system_setting` rows grouped by `general`, `swagger`, `smtp`, `security`, `network` (secrets masked) |
+| `GET` | `/api/v1/system-settings` | Bearer (`ADMIN` / `manage_system_settings`) | Lists all 26 `system_setting` rows grouped by `general`, `swagger`, `smtp`, `security`, `network` (secrets masked) |
 | `PUT` | `/api/v1/system-settings` | Bearer (`ADMIN` / `manage_system_settings`, 30/60s) | Saves `{ settings: { KEY: value } }` to PostgreSQL (validating CIDR/IP rules & encrypting secrets with AES-256-GCM) and hot-reloads RAM |
 | `POST` | `/api/v1/system-settings/:key/reveal` | Bearer (`ADMIN` / `manage_system_settings`, 20/60s) | Decrypts and reveals an encrypted system setting (audit logged `SYSTEM_SETTING_REVEAL`) |
 | `POST` | `/api/v1/system-settings/test-smtp` | Bearer (`ADMIN` / `manage_system_settings`) | Tests live Nodemailer SMTP settings and optionally dispatches a verification email `{ to? }` |
 | `POST` | `/api/v1/system-settings/demo-data` | Bearer (`OWNER` Superadmin only, 5/60s) | Requires `{ confirmDemoLoad: true, confirmPhrase: "LOAD DEMO DATA" }` to prevent accidental seeding in production; creates 5 demo orgs, 15 projects, and 210+ typed credentials |
 | `POST` | `/api/v1/system-settings/danger/clean-all-data` | Bearer (`OWNER` Superadmin only, 5/60s) | Requires 2-step confirmation `{ confirmStepOne: true, confirmPhrase: "DELETE ALL DATA", resetToFactory?: boolean }` to permanently wipe all org/vault/audit data |
 
-### Managed `system_setting` Keys (25 Total)
+### Managed `system_setting` Keys (26 Total)
 
 - **General (`general`):** `APP_NAME`, `APP_BASE_URL`, `CORS_ORIGINS`, `ENABLE_CONSOLE_LOG`, `LOG_LEVEL`
 - **Swagger (`swagger`):** `ENABLE_SWAGGER`
 - **SMTP (`smtp`):** `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS` *(encrypted)*, `SMTP_FROM`, `OTP_CONSOLE_FALLBACK`
-- **Security (`security`):** `ALLOW_PASSWORD_LOGIN`, `OTP_EXPIRY_MINUTES`, `CLIPBOARD_CLEAR_SECONDS`, `AUDIT_RETENTION_DAYS`, `MAX_EXTERNAL_SHARE_HOURS`, `MIN_PASSWORD_LENGTH`, `MAX_FAILED_LOGIN_ATTEMPTS`, `LOCKOUT_MINUTES`, `SESSION_IDLE_TIMEOUT_MINUTES`
+- **Security (`security`):** `ALLOW_PASSWORD_LOGIN`, `REQUIRE_TOTP_2FA`, `OTP_EXPIRY_MINUTES`, `CLIPBOARD_CLEAR_SECONDS`, `AUDIT_RETENTION_DAYS`, `MAX_EXTERNAL_SHARE_HOURS`, `MIN_PASSWORD_LENGTH`, `MAX_FAILED_LOGIN_ATTEMPTS`, `LOCKOUT_MINUTES`, `SESSION_IDLE_TIMEOUT_MINUTES`
 - **Network & IP Access (`network`):** `ENABLE_GLOBAL_IP_RESTRICTION`, `GLOBAL_ALLOWED_IPS` *(IPv4/IPv6 addresses & CIDR subnets)*, `ALLOW_INTERNAL_WEBHOOK_URLS`

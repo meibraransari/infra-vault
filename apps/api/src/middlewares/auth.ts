@@ -197,11 +197,11 @@ export const authenticate = async (
       return res.status(401).json({ error: 'Session invalidated: user account not found' });
     }
 
-    if (decoded.epoch !== undefined && Number(decoded.epoch) !== dbUser.tokenEpoch) {
-      return res.status(401).json({ error: 'Session invalidated after password or security update. Please sign in again.' });
-    }
-
-    if (dbUser.tokensValidAfter && decoded.iat && decoded.iat * 1000 < dbUser.tokensValidAfter.getTime()) {
+    if (decoded.epoch !== undefined) {
+      if (Number(decoded.epoch) !== dbUser.tokenEpoch) {
+        return res.status(401).json({ error: 'Session invalidated after password or security update. Please sign in again.' });
+      }
+    } else if (dbUser.tokensValidAfter && decoded.iat && decoded.iat * 1000 < dbUser.tokensValidAfter.getTime()) {
       return res.status(401).json({ error: 'Session invalidated after password or security update. Please sign in again.' });
     }
 

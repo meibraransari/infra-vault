@@ -406,7 +406,7 @@ export default function ProfilePage() {
                         addToast('Downloaded infravault-recovery-codes.txt');
                       }}
                     >
-                      📥 Download .txt
+                      💾 Save Code
                     </button>
                   </div>
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>

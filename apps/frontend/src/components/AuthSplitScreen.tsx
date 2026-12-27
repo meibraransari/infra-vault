@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation';
 import { useAuth } from '@/lib/auth-context';
 import { useToast } from '@/lib/toast-context';
 import * as api from '@/lib/api';
-import { IconGitHub } from '@/components/kv-icons';
+import { IconEye, IconEyeOff, IconGitHub } from '@/components/kv-icons';
 
 type LoginTab = 'password' | 'otp';
 
@@ -21,6 +21,10 @@ export default function AuthSplitScreen() {
   const [otpSent, setOtpSent] = useState(false);
   const [runtimeEnvInfo, setRuntimeEnvInfo] = useState<{ isProduction: boolean; smtpConfigured: boolean } | null>(null);
   const [recoveryCodes, setRecoveryCodes] = useState<string[] | null>(null);
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [showOtp, setShowOtp] = useState(false);
+  const [showSignupOtp, setShowSignupOtp] = useState(false);
   const [loading, setLoading] = useState(false);
 
   const { login, register, isAuthenticated, isLoading } = useAuth();
@@ -295,7 +299,7 @@ export default function AuthSplitScreen() {
                       addToast('Downloaded infravault-recovery-codes.txt');
                     }}
                   >
-                    📥 Download .txt
+                    💾 Save Code
                   </button>
                   <button
                     type="button"
@@ -365,43 +369,79 @@ export default function AuthSplitScreen() {
                       <label className="form-label" htmlFor="init-signup-otp">
                         Signup Verification OTP (printed in API log during signup)
                       </label>
-                      <input
-                        id="init-signup-otp"
-                        type="text"
-                        className="form-input"
-                        placeholder="6-digit OTP from API log or email"
-                        value={signupOtp}
-                        onChange={e => setSignupOtp(e.target.value)}
-                        style={{ fontFamily: 'var(--font-mono)', letterSpacing: '0.1em' }}
-                        required
-                      />
+                      <div className="flex gap-2">
+                        <input
+                          id="init-signup-otp"
+                          type={showSignupOtp ? 'text' : 'password'}
+                          className="form-input"
+                          placeholder="6-digit OTP from API log or email"
+                          value={signupOtp}
+                          onChange={e => setSignupOtp(e.target.value)}
+                          style={{ fontFamily: 'var(--font-mono)', letterSpacing: '0.1em' }}
+                          required
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowSignupOtp(v => !v)}
+                          title={showSignupOtp ? 'Hide OTP' : 'View OTP'}
+                          aria-label={showSignupOtp ? 'Hide OTP' : 'View OTP'}
+                          className="btn btn-ghost shrink-0"
+                          style={{ padding: '0 0.75rem' }}
+                        >
+                          {showSignupOtp ? <IconEyeOff size={16} /> : <IconEye size={16} />}
+                        </button>
+                      </div>
                     </div>
                   )}
                   <div className="form-group" style={{ marginBottom: 0 }}>
                     <label className="form-label" htmlFor="init-pass">Password (min 8 chars)</label>
-                    <input
-                      id="init-pass"
-                      type="password"
-                      className="form-input"
-                      placeholder="Minimum 8 characters"
-                      value={password}
-                      onChange={e => setPassword(e.target.value)}
-                      minLength={8}
-                      required
-                    />
+                    <div className="flex gap-2">
+                      <input
+                        id="init-pass"
+                        type={showPassword ? 'text' : 'password'}
+                        className="form-input"
+                        placeholder="Minimum 8 characters"
+                        value={password}
+                        onChange={e => setPassword(e.target.value)}
+                        minLength={8}
+                        required
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword(v => !v)}
+                        title={showPassword ? 'Hide password' : 'View password'}
+                        aria-label={showPassword ? 'Hide password' : 'View password'}
+                        className="btn btn-ghost shrink-0"
+                        style={{ padding: '0 0.75rem' }}
+                      >
+                        {showPassword ? <IconEyeOff size={16} /> : <IconEye size={16} />}
+                      </button>
+                    </div>
                   </div>
                   <div className="form-group" style={{ marginBottom: 0 }}>
                     <label className="form-label" htmlFor="init-confirm">Confirm Password</label>
-                    <input
-                      id="init-confirm"
-                      type="password"
-                      className="form-input"
-                      placeholder="Re-enter password"
-                      value={confirmPassword}
-                      onChange={e => setConfirmPassword(e.target.value)}
-                      minLength={8}
-                      required
-                    />
+                    <div className="flex gap-2">
+                      <input
+                        id="init-confirm"
+                        type={showConfirmPassword ? 'text' : 'password'}
+                        className="form-input"
+                        placeholder="Re-enter password"
+                        value={confirmPassword}
+                        onChange={e => setConfirmPassword(e.target.value)}
+                        minLength={8}
+                        required
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowConfirmPassword(v => !v)}
+                        title={showConfirmPassword ? 'Hide confirm password' : 'View confirm password'}
+                        aria-label={showConfirmPassword ? 'Hide confirm password' : 'View confirm password'}
+                        className="btn btn-ghost shrink-0"
+                        style={{ padding: '0 0.75rem' }}
+                      >
+                        {showConfirmPassword ? <IconEyeOff size={16} /> : <IconEye size={16} />}
+                      </button>
+                    </div>
                   </div>
                   <button
                     type="submit"
@@ -473,15 +513,27 @@ export default function AuthSplitScreen() {
                     </div>
                     <div className="form-group" style={{ marginBottom: 0 }}>
                       <label className="form-label" htmlFor="auth-password">Password</label>
-                      <input
-                        id="auth-password"
-                        type="password"
-                        className="form-input"
-                        placeholder="••••••••••••"
-                        value={password}
-                        onChange={e => setPassword(e.target.value)}
-                        required
-                      />
+                      <div className="flex gap-2">
+                        <input
+                          id="auth-password"
+                          type={showPassword ? 'text' : 'password'}
+                          className="form-input"
+                          placeholder="••••••••••••"
+                          value={password}
+                          onChange={e => setPassword(e.target.value)}
+                          required
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowPassword(v => !v)}
+                          title={showPassword ? 'Hide password' : 'View password'}
+                          aria-label={showPassword ? 'Hide password' : 'View password'}
+                          className="btn btn-ghost shrink-0"
+                          style={{ padding: '0 0.75rem' }}
+                        >
+                          {showPassword ? <IconEyeOff size={16} /> : <IconEye size={16} />}
+                        </button>
+                      </div>
                     </div>
                     <button
                       type="submit"
@@ -518,16 +570,28 @@ export default function AuthSplitScreen() {
                     </div>
                     <div className="form-group" style={{ marginBottom: 0 }}>
                       <label className="form-label" htmlFor="otp-code">6-Digit OTP or Recovery Code</label>
-                      <input
-                        id="otp-code"
-                        type="text"
-                        className="form-input"
-                        placeholder="123456 or A1B2C3D4"
-                        value={otp}
-                        onChange={e => setOtp(e.target.value)}
-                        style={{ fontFamily: 'var(--font-mono)', letterSpacing: '0.1em' }}
-                        required
-                      />
+                      <div className="flex gap-2">
+                        <input
+                          id="otp-code"
+                          type={showOtp ? 'text' : 'password'}
+                          className="form-input"
+                          placeholder="123456 or A1B2C3D4"
+                          value={otp}
+                          onChange={e => setOtp(e.target.value)}
+                          style={{ fontFamily: 'var(--font-mono)', letterSpacing: '0.1em' }}
+                          required
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowOtp(v => !v)}
+                          title={showOtp ? 'Hide OTP / code' : 'View OTP / code'}
+                          aria-label={showOtp ? 'Hide OTP / code' : 'View OTP / code'}
+                          className="btn btn-ghost shrink-0"
+                          style={{ padding: '0 0.75rem' }}
+                        >
+                          {showOtp ? <IconEyeOff size={16} /> : <IconEye size={16} />}
+                        </button>
+                      </div>
                       {runtimeEnvInfo && (
                         <p className="mt-1.5 text-[11px] text-[var(--on-surface-variant)]">
                           {runtimeEnvInfo.isProduction

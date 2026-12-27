@@ -978,7 +978,7 @@ export default function SettingsPage() {
                         addToast('Downloaded infravault-recovery-codes.txt');
                       }}
                     >
-                      📥 Download .txt
+                      💾 Save Code
                     </button>
                     <button
                       type="button"

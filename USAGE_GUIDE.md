@@ -44,7 +44,7 @@ Welcome to the official end-to-end **Infra Vault** operations manual (`https://g
    - Enter your **Email**, **Password** *(enforces `MIN_PASSWORD_LENGTH`)*, and click **Send Verification OTP**.
    - Check the API logs (`docker logs infra_vault_api` when `PRINT_OTP_IN_LOG=true` during initial signup) or your SMTP inbox for the 6-digit OTP code.
    - Click **Complete Initial Setup**.
-3. Infra Vault automatically provisions **Organization A** and **Project A** (with `Development`, `Quality`, `Staging`, `Production` environments), generates **8 single-use Recovery Codes** (click **Download `.txt`** to save `infravault-recovery-codes.txt`), and **permanently locks public self-registration**.
+3. Infra Vault automatically provisions **Organization A** and **Project A** (with `Development`, `Quality`, `Staging`, `Production` environments), generates **8 single-use Recovery Codes** (click **💾 Save Code** to save `infravault-recovery-codes.txt`), and **permanently locks public self-registration**.
 
 ### C. Signing In, OTP Behavior, Lockouts & Session Lifecycle
 - **Password + OTP / Recovery Code Sign-In:**

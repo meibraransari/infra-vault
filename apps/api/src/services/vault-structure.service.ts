@@ -363,6 +363,10 @@ export class VaultStructureService {
           where: { projectId, tenantId, environment: oldSlug },
           data: { environment: nextSlug },
         });
+        await tx.scopeShare.updateMany({
+          where: { projectId, tenantId, environment: oldSlug, scopeLevel: 'ENVIRONMENT' },
+          data: { environment: nextSlug },
+        });
       }
 
       return envRow;
@@ -433,6 +437,7 @@ export class VaultStructureService {
       }
 
       await tx.folderShare.deleteMany({ where: { tenantId, projectId, environment: slug } });
+      await tx.scopeShare.deleteMany({ where: { tenantId, projectId, environment: slug, scopeLevel: 'ENVIRONMENT' } });
       await tx.vaultFolder.deleteMany({ where: { tenantId, projectId, envSlug: slug } });
       await tx.vaultEnvironment.delete({ where: { id: existing.id } });
 

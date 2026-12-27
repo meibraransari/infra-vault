@@ -17,10 +17,10 @@ import { safeLogAuditEvent } from './audit.service';
 import { systemSettingsService } from './system-settings.service';
 import { cacheService } from './cache.service';
 
-function buildFolderScopeWhere(folderPath: string) {
+export function buildFolderScopeWhere(folderPath: string) {
   const normalized = folderPath.replace(/^\/+|\/+$/g, '').replace(/\/+/g, '/');
   if (!normalized) {
-    return {};
+    return null;
   }
   return {
     OR: [
@@ -30,7 +30,13 @@ function buildFolderScopeWhere(folderPath: string) {
   };
 }
 
-function assertInternalShareExpiryWithinLimit(expiresAt: Date): void {
+export function assertInternalShareExpiryWithinLimit(expiresAt: Date): void {
+  if (!(expiresAt instanceof Date) || Number.isNaN(expiresAt.getTime())) {
+    throw new Error('Invalid expiration date');
+  }
+  if (expiresAt.getTime() <= Date.now()) {
+    throw new Error('Share expiry must be in the future');
+  }
   const maxDays = systemSettingsService.getNumber('MAX_INTERNAL_SHARE_DAYS', 365);
   if (maxDays > 0) {
     const maxMs = maxDays * 24 * 60 * 60 * 1000;
@@ -38,6 +44,86 @@ function assertInternalShareExpiryWithinLimit(expiresAt: Date): void {
       throw new Error(`Share expiry exceeds MAX_INTERNAL_SHARE_DAYS (${maxDays} days configured in System Settings).`);
     }
   }
+}
+
+export function hasValidScopeShareBounds(ss: {
+  scopeLevel: string;
+  projectId: string | null;
+  environment: string | null;
+}): boolean {
+  if (ss.scopeLevel === 'TENANT') return true;
+  if (ss.scopeLevel === 'PROJECT') return Boolean(ss.projectId);
+  if (ss.scopeLevel === 'ENVIRONMENT') return Boolean(ss.projectId && ss.environment?.trim());
+  return false;
+}
+
+async function persistSharedSecretUpdate(
+  tx: Parameters<Parameters<typeof prisma.$transaction>[0]>[0],
+  secret: { id: string; version: number },
+  userId: string,
+  encrypted: ReturnType<typeof encryptionService.encrypt>,
+  changeNote: string,
+) {
+  await tx.secretVersion.updateMany({
+    where: { secretId: secret.id, isActive: true },
+    data: { isActive: false },
+  });
+
+  const latest = await tx.secretVersion.findFirst({
+    where: { secretId: secret.id },
+    orderBy: { version: 'desc' },
+    select: { version: true },
+  });
+  const nextVersion = Math.max(secret.version, latest?.version ?? 0) + 1;
+
+  const row = await tx.secret.update({
+    where: { id: secret.id },
+    data: {
+      encryptedData: encrypted.encryptedData,
+      encryptedDek: encrypted.encryptedDek,
+      algorithm: encrypted.algorithm,
+      iv: encrypted.iv,
+      authTag: encrypted.authTag,
+      dekIv: encrypted.dekIv,
+      dekAuthTag: encrypted.dekAuthTag,
+      version: nextVersion,
+    },
+    select: { id: true, name: true, credentialType: true, version: true, updatedAt: true },
+  });
+
+  await tx.secretVersion.upsert({
+    where: { secretId_version: { secretId: row.id, version: row.version } },
+    create: {
+      secretId: row.id,
+      version: row.version,
+      isActive: true,
+      credentialType: row.credentialType,
+      encryptedData: encrypted.encryptedData,
+      encryptedDek: encrypted.encryptedDek,
+      algorithm: encrypted.algorithm,
+      iv: encrypted.iv,
+      authTag: encrypted.authTag,
+      dekIv: encrypted.dekIv,
+      dekAuthTag: encrypted.dekAuthTag,
+      createdByUserId: userId,
+      changeNote,
+    },
+    update: {
+      isActive: true,
+      credentialType: row.credentialType,
+      encryptedData: encrypted.encryptedData,
+      encryptedDek: encrypted.encryptedDek,
+      algorithm: encrypted.algorithm,
+      iv: encrypted.iv,
+      authTag: encrypted.authTag,
+      dekIv: encrypted.dekIv,
+      dekAuthTag: encrypted.dekAuthTag,
+      createdByUserId: userId,
+      changeNote,
+    },
+  });
+
+  return row;
 }
 
 export class ShareService {
@@ -463,64 +549,9 @@ export class ShareService {
     const serialized = encodeSecretPayload(input.value, input.payload);
     const encrypted = encryptionService.encrypt(serialized);
 
-    const updated = await prisma.$transaction(async tx => {
-      await tx.secretVersion.updateMany({
-        where: { secretId: share.secret.id, isActive: true },
-        data: { isActive: false },
-      });
-
-      const latest = await tx.secretVersion.findFirst({
-        where: { secretId: share.secret.id },
-        orderBy: { version: 'desc' },
-        select: { version: true },
-      });
-      const nextVersion = Math.max(share.secret.version, latest?.version ?? 0) + 1;
-
-      const row = await tx.secret.update({
-        where: { id: share.secret.id },
-        data: {
-          encryptedData: encrypted.encryptedData,
-          encryptedDek: encrypted.encryptedDek,
-          algorithm: encrypted.algorithm,
-          iv: encrypted.iv,
-          authTag: encrypted.authTag,
-          dekIv: encrypted.dekIv,
-          dekAuthTag: encrypted.dekAuthTag,
-          version: nextVersion,
-        },
-        select: { id: true, name: true, credentialType: true, version: true, updatedAt: true },
-      });
-
-      await tx.secretVersion.upsert({
-        where: { secretId_version: { secretId: row.id, version: row.version } },
-        create: {
-          secretId: row.id,
-          version: row.version,
-          isActive: true,
-          credentialType: row.credentialType,
-          encryptedData: encrypted.encryptedData,
-          encryptedDek: encrypted.encryptedDek,
-          algorithm: encrypted.algorithm,
-          iv: encrypted.iv,
-          authTag: encrypted.authTag,
-          dekIv: encrypted.dekIv,
-          dekAuthTag: encrypted.dekAuthTag,
-          createdByUserId: userId,
-          changeNote: 'Updated via micro-share',
-        },
-        update: {
-          isActive: true,
-          encryptedData: encrypted.encryptedData,
-          encryptedDek: encrypted.encryptedDek,
-          iv: encrypted.iv,
-          authTag: encrypted.authTag,
-          dekIv: encrypted.dekIv,
-          dekAuthTag: encrypted.dekAuthTag,
-        },
-      });
-
-      return row;
-    });
+    const updated = await prisma.$transaction(tx =>
+      persistSharedSecretUpdate(tx, share.secret, userId, encrypted, 'Updated via micro-share'),
+    );
 
     await cacheService.deleteByPrefix(`secrets:${share.tenantId}:`);
     await cacheService.deleteByPrefix(`tenant-secrets:${share.tenantId}:`);
@@ -571,14 +602,21 @@ export class ShareService {
     });
     if (!project) throw new Error('Project not found');
 
+    const normalizedEnv = params.environment.trim().toLowerCase();
+    if (!normalizedEnv) {
+      throw new Error('Environment is required for folder share');
+    }
     const normalizedFolder = params.folderPath.replace(/^\/+|\/+$/g, '').replace(/\/+/g, '/');
+    if (!normalizedFolder) {
+      throw new Error('Folder path cannot be empty (use ENVIRONMENT scope share instead)');
+    }
 
     const share = await prisma.folderShare.upsert({
       where: {
         tenantId_projectId_environment_folderPath_sharedWithUserId: {
           tenantId: params.tenantId,
           projectId: project.id,
-          environment: params.environment,
+          environment: normalizedEnv,
           folderPath: normalizedFolder,
           sharedWithUserId: targetUser.id,
         },
@@ -586,7 +624,7 @@ export class ShareService {
       create: {
         tenantId: params.tenantId,
         projectId: project.id,
-        environment: params.environment,
+        environment: normalizedEnv,
         folderPath: normalizedFolder,
         sharedWithUserId: targetUser.id,
         sharedByUserId: params.sharedByUserId,
@@ -616,7 +654,7 @@ export class ShareService {
       resourceType: 'FOLDER_SHARE',
       resourceId: share.id,
       metadata: {
-        environment: params.environment,
+        environment: normalizedEnv,
         folderPath: normalizedFolder,
         sharedWithEmail: targetUser.email,
         permission: params.permission,
@@ -695,13 +733,16 @@ export class ShareService {
 
     const results = [];
     for (const fs of shares) {
+      const folderScopeWhere = buildFolderScopeWhere(fs.folderPath);
+      if (!folderScopeWhere) continue;
+
       const secrets = await prisma.secret.findMany({
         where: {
           tenantId: fs.tenantId,
           projectId: fs.projectId,
           environment: fs.environment,
           isDeleted: false,
-          ...buildFolderScopeWhere(fs.folderPath),
+          ...folderScopeWhere,
         },
         orderBy: [{ folderPath: 'asc' }, { name: 'asc' }],
         select: {
@@ -801,6 +842,9 @@ export class ShareService {
     if (fs.revokedAt) throw new Error('This folder share has been revoked');
     if (fs.expiresAt <= now) throw new Error('This folder share has expired');
 
+    const folderScopeWhere = buildFolderScopeWhere(fs.folderPath);
+    if (!folderScopeWhere) throw new Error('Credential not found in shared folder');
+
     const secret = await prisma.secret.findFirst({
       where: {
         id: secretId,
@@ -808,7 +852,7 @@ export class ShareService {
         projectId: fs.projectId,
         environment: fs.environment,
         isDeleted: false,
-        ...buildFolderScopeWhere(fs.folderPath),
+        ...folderScopeWhere,
       },
     });
     if (!secret) throw new Error('Credential not found in shared folder');
@@ -869,6 +913,9 @@ export class ShareService {
     if (fs.expiresAt <= now) throw new Error('This folder share has expired');
     if (fs.permission !== 'WRITE') throw new Error('Folder share is read-only');
 
+    const folderScopeWhere = buildFolderScopeWhere(fs.folderPath);
+    if (!folderScopeWhere) throw new Error('Credential not found in shared folder');
+
     const secret = await prisma.secret.findFirst({
       where: {
         id: secretId,
@@ -876,7 +923,7 @@ export class ShareService {
         projectId: fs.projectId,
         environment: fs.environment,
         isDeleted: false,
-        ...buildFolderScopeWhere(fs.folderPath),
+        ...folderScopeWhere,
       },
     });
     if (!secret) throw new Error('Credential not found in shared folder');
@@ -884,55 +931,9 @@ export class ShareService {
     const serialized = encodeSecretPayload(input.value, input.payload);
     const encrypted = encryptionService.encrypt(serialized);
 
-    const updated = await prisma.$transaction(async tx => {
-      await tx.secretVersion.updateMany({
-        where: { secretId: secret.id, isActive: true },
-        data: { isActive: false },
-      });
-      const latest = await tx.secretVersion.findFirst({
-        where: { secretId: secret.id },
-        orderBy: { version: 'desc' },
-        select: { version: true },
-      });
-      const nextVersion = Math.max(secret.version, latest?.version ?? 0) + 1;
-
-      const row = await tx.secret.update({
-        where: { id: secret.id },
-        data: {
-          encryptedData: encrypted.encryptedData,
-          encryptedDek: encrypted.encryptedDek,
-          algorithm: encrypted.algorithm,
-          iv: encrypted.iv,
-          authTag: encrypted.authTag,
-          dekIv: encrypted.dekIv,
-          dekAuthTag: encrypted.dekAuthTag,
-          version: nextVersion,
-        },
-        select: { id: true, name: true, credentialType: true, version: true, updatedAt: true },
-      });
-
-      await tx.secretVersion.upsert({
-        where: { secretId_version: { secretId: row.id, version: row.version } },
-        create: {
-          secretId: row.id,
-          version: row.version,
-          isActive: true,
-          credentialType: row.credentialType,
-          encryptedData: encrypted.encryptedData,
-          encryptedDek: encrypted.encryptedDek,
-          algorithm: encrypted.algorithm,
-          iv: encrypted.iv,
-          authTag: encrypted.authTag,
-          dekIv: encrypted.dekIv,
-          dekAuthTag: encrypted.dekAuthTag,
-          createdByUserId: userId,
-          changeNote: 'Updated via folder micro-share',
-        },
-        update: { isActive: true },
-      });
-
-      return row;
-    });
+    const updated = await prisma.$transaction(tx =>
+      persistSharedSecretUpdate(tx, secret, userId, encrypted, 'Updated via folder micro-share'),
+    );
 
     await cacheService.deleteByPrefix(`secrets:${fs.tenantId}:`);
     await cacheService.deleteByPrefix(`tenant-secrets:${fs.tenantId}:`);
@@ -1197,6 +1198,7 @@ export class ShareService {
 
     const results = [];
     for (const ss of shares) {
+      if (!hasValidScopeShareBounds(ss)) continue;
       const secrets = await prisma.secret.findMany({
         where: {
           tenantId: ss.tenantId,
@@ -1243,6 +1245,7 @@ export class ShareService {
     if (!ss) throw new Error('Scope share not found');
     if (ss.revokedAt) throw new Error('This scope share has been revoked');
     if (ss.expiresAt <= now) throw new Error('This scope share has expired');
+    if (!hasValidScopeShareBounds(ss)) throw new Error('Scope share configuration is invalid');
 
     const secret = await prisma.secret.findFirst({
       where: {
@@ -1317,6 +1320,7 @@ export class ShareService {
     if (ss.revokedAt) throw new Error('This scope share has been revoked');
     if (ss.expiresAt <= now) throw new Error('This scope share has expired');
     if (ss.permission !== 'WRITE') throw new Error('Scope share is read-only');
+    if (!hasValidScopeShareBounds(ss)) throw new Error('Scope share configuration is invalid');
 
     const secret = await prisma.secret.findFirst({
       where: {
@@ -1332,55 +1336,15 @@ export class ShareService {
     const serialized = encodeSecretPayload(input.value, input.payload);
     const encrypted = encryptionService.encrypt(serialized);
 
-    const updated = await prisma.$transaction(async tx => {
-      await tx.secretVersion.updateMany({
-        where: { secretId: secret.id, isActive: true },
-        data: { isActive: false },
-      });
-      const latest = await tx.secretVersion.findFirst({
-        where: { secretId: secret.id },
-        orderBy: { version: 'desc' },
-        select: { version: true },
-      });
-      const nextVersion = Math.max(secret.version, latest?.version ?? 0) + 1;
-
-      const row = await tx.secret.update({
-        where: { id: secret.id },
-        data: {
-          encryptedData: encrypted.encryptedData,
-          encryptedDek: encrypted.encryptedDek,
-          algorithm: encrypted.algorithm,
-          iv: encrypted.iv,
-          authTag: encrypted.authTag,
-          dekIv: encrypted.dekIv,
-          dekAuthTag: encrypted.dekAuthTag,
-          version: nextVersion,
-        },
-        select: { id: true, name: true, credentialType: true, version: true, updatedAt: true },
-      });
-
-      await tx.secretVersion.upsert({
-        where: { secretId_version: { secretId: row.id, version: row.version } },
-        create: {
-          secretId: row.id,
-          version: row.version,
-          isActive: true,
-          credentialType: row.credentialType,
-          encryptedData: encrypted.encryptedData,
-          encryptedDek: encrypted.encryptedDek,
-          algorithm: encrypted.algorithm,
-          iv: encrypted.iv,
-          authTag: encrypted.authTag,
-          dekIv: encrypted.dekIv,
-          dekAuthTag: encrypted.dekAuthTag,
-          createdByUserId: userId,
-          changeNote: `Updated via ${ss.scopeLevel.toLowerCase()} micro-share`,
-        },
-        update: { isActive: true },
-      });
-
-      return row;
-    });
+    const updated = await prisma.$transaction(tx =>
+      persistSharedSecretUpdate(
+        tx,
+        secret,
+        userId,
+        encrypted,
+        `Updated via ${ss.scopeLevel.toLowerCase()} micro-share`,
+      ),
+    );
 
     await prisma.scopeShare.update({
       where: { id: ss.id },
@@ -1433,6 +1397,12 @@ export class ShareService {
     if (!secret) throw new Error('Credential not found');
 
     const maxHours = systemSettingsService.getNumber('MAX_EXTERNAL_SHARE_HOURS', 168);
+    if (!(params.expiresAt instanceof Date) || Number.isNaN(params.expiresAt.getTime())) {
+      throw new Error('Invalid expiration date');
+    }
+    if (params.expiresAt.getTime() <= Date.now()) {
+      throw new Error('External share expiry must be in the future');
+    }
     if (maxHours > 0) {
       const maxExpiresAt = Date.now() + maxHours * 3600 * 1000 + 60_000;
       if (params.expiresAt.getTime() > maxExpiresAt) {
@@ -1620,6 +1590,21 @@ export class ShareService {
 
     if (link.pinHash) {
       if (!pin || !(await bcrypt.compare(pin, link.pinHash))) {
+        await safeLogAuditEvent({
+          tenantId: link.tenantId,
+          projectId: link.projectId,
+          actorId: 'external-link',
+          actorType: 'EXTERNAL_LINK',
+          action: 'EXTERNAL_LINK_PIN_FAILED',
+          resourceType: 'EXTERNAL_SHARE_LINK',
+          resourceId: link.id,
+          metadata: {
+            secretName: link.secret.name,
+            pinProvided: Boolean(pin),
+            viewCount: link.viewCount,
+            maxViews: link.maxViews,
+          },
+        });
         throw new Error('Invalid PIN code');
       }
     }

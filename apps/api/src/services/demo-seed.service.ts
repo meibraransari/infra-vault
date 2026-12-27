@@ -1054,6 +1054,7 @@ export class DemoSeedService {
       deletedCredentials,
       deletedCredShares,
       deletedFolderShares,
+      deletedScopeShares,
       deletedExtLinks,
       deletedAuditLogs,
       totalUsers,
@@ -1063,6 +1064,7 @@ export class DemoSeedService {
       prisma.secret.count(),
       prisma.credentialShare.count(),
       prisma.folderShare.count(),
+      prisma.scopeShare.count(),
       prisma.externalShareLink.count(),
       prisma.auditLog.count(),
       prisma.user.count(),
@@ -1071,6 +1073,7 @@ export class DemoSeedService {
     const txResult = await prisma.$transaction(async tx => {
       await tx.auditLog.deleteMany({});
       await tx.externalShareLink.deleteMany({});
+      await tx.scopeShare.deleteMany({});
       await tx.folderShare.deleteMany({});
       await tx.credentialShare.deleteMany({});
       await tx.secretVersion.deleteMany({});
@@ -1144,7 +1147,7 @@ export class DemoSeedService {
       deletedOrganizations,
       deletedProjects,
       deletedCredentials,
-      deletedShares: deletedCredShares + deletedFolderShares + deletedExtLinks,
+      deletedShares: deletedCredShares + deletedFolderShares + deletedScopeShares + deletedExtLinks,
       deletedAuditLogs,
       deletedUsers: resetToFactory ? totalUsers : Math.max(0, totalUsers - 1),
       resetToFactory,

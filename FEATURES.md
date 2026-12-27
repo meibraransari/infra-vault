@@ -54,7 +54,7 @@ This document details **every implemented capability** across Infra Vault's UI c
 
 ## 🔗 3. 6-Tier Micro-Sharing & Burn-After-Reading Drops (`/shares`, `/projects`, `/vault`, `/share/[token]`)
 
-- **🌐 All Sharing Levels Unified in One Place (`/shares` + `+ Grant Share (Any Level)`):** Grant, search, filter, extend, edit, and revoke time-bound `READ` or `WRITE` shares across every tier **without** granting permanent Organization or Project membership:
+- **🌐 All Sharing Levels Unified in One Place (`/shares` + `+ Grant Share (Any Level)`):** Grant, search, filter, extend, edit, and revoke time-bound `READ` or `WRITE` shares across every tier **without** granting permanent Organization or Project membership *(strict boundary enforcement prevents empty folder wildcard escalations, cascades environment renames/deletes across Folder & Scope shares cleanly, and refreshes full encrypted `SecretVersion` ciphertext on every `WRITE` share update)*:
   1. **🏢 Tenant (Organization) Level (`TENANT`):** Scoped access to all projects, environments, folders, and credentials inside an organization (`/projects` → **🔗 Share Org** or `/shares`).
   2. **📁 Project Level (`PROJECT`):** Scoped access to all environments and folders in a project (`/projects` → **🔗 Share Project** or `/shares`).
   3. **🌿 Environment Level (`ENVIRONMENT`):** Scoped access to all folders and secrets inside one environment (e.g. `production`).

@@ -245,7 +245,7 @@ Covers **Tenant (`TENANT`)**, **Project (`PROJECT`)**, **Environment (`ENVIRONME
 | Method | Path | Auth / Rate Limit | Description |
 | :--- | :--- | :--- | :--- |
 | `GET` | `/api/v1/public/share/:token` | Public (30/60s) | Returns share metadata (`credentialName`, `requiresPin`, `remainingViews`, `maxViews`, `expiresAt`) without revealing secret |
-| `POST` | `/api/v1/public/share/:token/reveal` | Public (15/60s) | Validates optional `{ pin }`, atomically decrements remaining views (`remainingViews`), decrypts value once, and logs `EXTERNAL_LINK_ACCESS` |
+| `POST` | `/api/v1/public/share/:token/reveal` | Public (15/60s) | Validates optional `{ pin }` (logging `EXTERNAL_LINK_PIN_FAILED` on invalid PIN before `403`), atomically decrements remaining views (`remainingViews`), decrypts value once, and logs `EXTERNAL_LINK_ACCESS` |
 
 ---
 

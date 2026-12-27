@@ -14,6 +14,35 @@ import {
 } from '../schemas/common-schema';
 import { ZodSchema } from '../schemas/secret-schema';
 
+function sendShareMutationError(res: Response, err: unknown, fallbackMessage: string): void {
+  const message = err instanceof Error ? err.message : '';
+  if (
+    message === 'Target user not found' ||
+    message === 'Credential not found' ||
+    message === 'Project not found' ||
+    message === 'Share not found' ||
+    message === 'Folder share not found' ||
+    message === 'Scope share not found' ||
+    message.includes('not found')
+  ) {
+    res.status(404).json({ error: message });
+    return;
+  }
+  if (
+    message.includes('Cannot share') ||
+    message.includes('Cannot update a revoked') ||
+    message.includes('required') ||
+    message.includes('cannot be empty') ||
+    message.includes('exceeds') ||
+    message.includes('Invalid expiration') ||
+    message.includes('must be in the future')
+  ) {
+    res.status(400).json({ error: message });
+    return;
+  }
+  res.status(500).json({ error: fallbackMessage });
+}
+
 /** POST /api/v1/vault/:projectId/secrets/:secretId/shares */
 export async function createCredentialShare(req: Request, res: Response): Promise<void> {
   const authCtx = getAuthContext(req);
@@ -55,15 +84,7 @@ export async function createCredentialShare(req: Request, res: Response): Promis
 
     res.status(201).json({ share });
   } catch (err: any) {
-    if (err.message === 'Target user not found' || err.message === 'Credential not found') {
-      res.status(404).json({ error: err.message });
-      return;
-    }
-    if (err.message === 'Cannot share a credential with yourself') {
-      res.status(400).json({ error: err.message });
-      return;
-    }
-    res.status(500).json({ error: 'Failed to create credential share' });
+    sendShareMutationError(res, err, 'Failed to create credential share');
   }
 }
 
@@ -182,15 +203,7 @@ export async function updateCredentialShare(req: Request, res: Response): Promis
     });
     res.json({ share });
   } catch (err: any) {
-    if (err.message === 'Share not found') {
-      res.status(404).json({ error: err.message });
-      return;
-    }
-    if (err.message === 'Cannot update a revoked share') {
-      res.status(400).json({ error: err.message });
-      return;
-    }
-    res.status(500).json({ error: 'Failed to update share' });
+    sendShareMutationError(res, err, 'Failed to update share');
   }
 }
 
@@ -376,15 +389,7 @@ export async function createFolderShare(req: Request, res: Response): Promise<vo
     });
     res.status(201).json({ share });
   } catch (err: any) {
-    if (err.message === 'Target user not found' || err.message === 'Project not found') {
-      res.status(404).json({ error: err.message });
-      return;
-    }
-    if (err.message === 'Cannot share a folder with yourself') {
-      res.status(400).json({ error: err.message });
-      return;
-    }
-    res.status(500).json({ error: 'Failed to create folder share' });
+    sendShareMutationError(res, err, 'Failed to create folder share');
   }
 }
 
@@ -435,15 +440,7 @@ export async function updateFolderShare(req: Request, res: Response): Promise<vo
     });
     res.json({ share });
   } catch (err: any) {
-    if (err.message === 'Folder share not found') {
-      res.status(404).json({ error: err.message });
-      return;
-    }
-    if (err.message === 'Cannot update a revoked folder share') {
-      res.status(400).json({ error: err.message });
-      return;
-    }
-    res.status(500).json({ error: 'Failed to update folder share' });
+    sendShareMutationError(res, err, 'Failed to update folder share');
   }
 }
 
@@ -586,15 +583,7 @@ export async function createScopeShare(req: Request, res: Response): Promise<voi
     });
     res.status(201).json({ share });
   } catch (err: any) {
-    if (err.message.includes('not found')) {
-      res.status(404).json({ error: err.message });
-      return;
-    }
-    if (err.message.includes('required') || err.message.includes('Cannot share')) {
-      res.status(400).json({ error: err.message });
-      return;
-    }
-    res.status(500).json({ error: 'Failed to create scope share' });
+    sendShareMutationError(res, err, 'Failed to create scope share');
   }
 }
 
@@ -644,15 +633,7 @@ export async function updateScopeShare(req: Request, res: Response): Promise<voi
     });
     res.json({ share });
   } catch (err: any) {
-    if (err.message === 'Scope share not found') {
-      res.status(404).json({ error: err.message });
-      return;
-    }
-    if (err.message === 'Cannot update a revoked scope share') {
-      res.status(400).json({ error: err.message });
-      return;
-    }
-    res.status(500).json({ error: 'Failed to update scope share' });
+    sendShareMutationError(res, err, 'Failed to update scope share');
   }
 }
 
@@ -806,11 +787,7 @@ export async function createExternalLink(req: Request, res: Response): Promise<v
     });
     res.status(201).json({ link });
   } catch (err: any) {
-    if (err.message === 'Credential not found') {
-      res.status(404).json({ error: err.message });
-      return;
-    }
-    res.status(500).json({ error: 'Failed to create external share link' });
+    sendShareMutationError(res, err, 'Failed to create external share link');
   }
 }
 

@@ -135,7 +135,7 @@ Open **`Shared With Me`** (`/shares`) to view and manage **all shared credential
 | **5** | **🗂️ Sub-Folder** | Strictly the selected nested path & children (`server-9/db/*`) | `/vault` → **🔗 Share Folder**, or `/shares` |
 | **6** | **🔑 Single Credential** | One exact credential (`Org › Project › Env › Folder › Key`) | `/vault` Row/Card → **🔗 Share**, or `/shares` |
 
-> ✅ **Zero Privilege Escalation:** Recipients **do not** become Organization or Project members when receiving any share above; they access **only** the granted scope until `expiresAt` or manual revocation. Any credential covered by an active share automatically shows **`🔗`** inside Vault Explorer.
+> ✅ **Zero Privilege Escalation & Strict Scope Isolation:** Recipients **do not** become Organization or Project members when receiving any share above; they access **only** the granted scope until `expiresAt` or manual revocation (empty/slash-only folder paths are rejected with `400` in favor of explicit `ENVIRONMENT` scope shares, and environment renames/deletions cascade automatically across both `FolderShare` and `ScopeShare`). Any credential covered by an active share automatically shows **`🔗`** inside Vault Explorer.
 >
 > 🔍 **Searchable Recipient Picker:** In every sharing modal (**Share Credential**, **Share Folder**, **Share Org / Project**, and **+ Grant Share**), open the **Recipient User** dropdown to browse all users grouped into **Active Organization Members** and **Other Platform Users**, or type any keyword (email, name, role, job title, or department) to filter instantly (`SHARE_RECIPIENTS_QUERY` audit logged).
 
@@ -213,7 +213,7 @@ Open **`Access & Roles` → `Machine Passports`** (`/access`) and **`Runtime CLI
 ## 📜 9. Forensic Audit Logs & HMAC Chain Verification
 
 Open **`Audit Logs`** (`/audit`):
-- **Server-Side Pagination & Filters:** Filter across `25/50/100` rows per page by **Action** (`CREATE`, `ACCESS_VALUE`, `UPDATE`, `VERSION_ACTIVATE`, `SHARE_*`, `FOLDER_SHARE_*`, `SCOPE_SHARE_*`, `AUDIT_VERIFY`, `AUDIT_EXPORT`, `WEBHOOK_PING`, `SMTP_TEST`, `LOGIN_LOCKED`, `LOGOUT`, etc.), **Project**, **Actor Type**, **Resource Type**, or **Date Range** (`CalendarPicker`).
+- **Server-Side Pagination & Filters:** Filter across `25/50/100` rows per page by **Action** (`CREATE`, `ACCESS_VALUE`, `UPDATE`, `VERSION_ACTIVATE`, `SHARE_*`, `FOLDER_SHARE_*`, `SCOPE_SHARE_*`, `EXTERNAL_LINK_PIN_FAILED`, `OTP_SEND`, `AUDIT_VERIFY`, `AUDIT_EXPORT`, `WEBHOOK_PING`, `SMTP_TEST`, `LOGIN_LOCKED`, `LOGOUT`, etc.), **Project**, **Actor Type**, **Resource Type**, or **Date Range** (`CalendarPicker`). Every authentication failure, PIN rejection, sharing mutation, folder/environment cascade, role update, and system action is recorded atomically.
 - **Inline Forensic Drawer:** Click **Inspect** on any entry (or toggle Card/Row View) to examine **Event ID**, **Local & UTC Timestamps**, **Actor ID/Email**, **HMAC-SHA256 Hash**, **Metadata Fields**, and **Copy Raw JSON**.
 - **Verify Cryptographic Integrity:** Click **Verify HMAC Chain** (`GET .../audit/verify`) to recompute canonical SHA-256 HMAC links from the genesis entry and verify zero tampering (`AUDIT_VERIFY` logged).
 - **Export Compliance Reports:** Click **Export CSV** or **Export JSON** (`AUDIT_EXPORT` logged).

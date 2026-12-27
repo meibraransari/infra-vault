@@ -92,9 +92,11 @@ const ALERT_EVENT_OPTIONS: SmoothMultiSelectOption[] = [
   { value: 'SCOPE_SHARE_REVOKE', label: 'SCOPE_SHARE_REVOKE', description: 'Tenant / Project / Environment scope share revoked', group: 'Sharing & External Drops' },
   { value: 'EXTERNAL_LINK_CREATE', label: 'EXTERNAL_LINK_CREATE', description: 'Burn-after-reading external share created', group: 'Sharing & External Drops' },
   { value: 'EXTERNAL_LINK_ACCESS', label: 'EXTERNAL_LINK_ACCESS', description: 'External burn-after-reading link opened', group: 'Sharing & External Drops' },
+  { value: 'EXTERNAL_LINK_PIN_FAILED', label: 'EXTERNAL_LINK_PIN_FAILED', description: 'Failed PIN attempt on external burn-after-reading link', group: 'Sharing & External Drops' },
   { value: 'EXTERNAL_LINK_REVOKE', label: 'EXTERNAL_LINK_REVOKE', description: 'External burn-after-reading link revoked', group: 'Sharing & External Drops' },
 
   { value: 'LOGIN', label: 'LOGIN', description: 'Operator signed in successfully', group: 'Auth, JIT & Passports' },
+  { value: 'OTP_SEND', label: 'OTP_SEND', description: 'One-time login verification code requested', group: 'Auth, JIT & Passports' },
   { value: 'LOGOUT', label: 'LOGOUT', description: 'Operator signed out and JWT session revoked', group: 'Auth, JIT & Passports' },
   { value: 'TOTP_ENABLED', label: 'TOTP_ENABLED', description: 'Offline Authenticator 2FA enabled on user account', group: 'Auth, JIT & Passports' },
   { value: 'TOTP_DISABLED', label: 'TOTP_DISABLED', description: 'Offline Authenticator 2FA disabled on user account', group: 'Auth, JIT & Passports' },

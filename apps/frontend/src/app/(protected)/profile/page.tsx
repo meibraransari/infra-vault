@@ -5,6 +5,7 @@ import { ProfilePageDashboard } from '@/components/dashboards/SecurityOpsDashboa
 import { PageModeTabs, usePageModeTab } from '@/components/PageViewChrome';
 import SmoothSelect from '@/components/SmoothSelect';
 import UserAvatar from '@/components/UserAvatar';
+import PasswordInput from '@/components/PasswordInput';
 import { IconCheck, IconClock, IconKey, IconRefresh, IconShield } from '@/components/kv-icons';
 import { useAuth } from '@/lib/auth-context';
 import { useToast } from '@/lib/toast-context';
@@ -37,6 +38,7 @@ export default function ProfilePage() {
     activeOrganization,
     clearMustChangePassword,
     updateLocalProfile,
+    updateTokens,
   } = useAuth();
   const { addToast } = useToast();
 
@@ -53,11 +55,16 @@ export default function ProfilePage() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
-  // Security / Password & Recovery
+  // Security / Password, TOTP & Recovery
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [changingPass, setChangingPass] = useState(false);
   const [newRecoveryCodes, setNewRecoveryCodes] = useState<string[] | null>(null);
+  const [totpSetupData, setTotpSetupData] = useState<{ secret: string; qrDataUrl: string } | null>(null);
+  const [totpVerifyCode, setTotpVerifyCode] = useState('');
+  const [totpDisablePass, setTotpDisablePass] = useState('');
+  const [totpBusy, setTotpBusy] = useState(false);
+  const [revokingSessions, setRevokingSessions] = useState(false);
 
   const detectedTz = useMemo(() => {
     try {
@@ -153,15 +160,87 @@ export default function ProfilePage() {
     if (!accessToken || !currentPassword || newPassword.length < 8) return;
     setChangingPass(true);
     try {
-      await api.changePassword(accessToken, currentPassword, newPassword);
+      const res = await api.changePassword(accessToken, currentPassword, newPassword);
+      if (res.accessToken) {
+        updateTokens(res.accessToken, res.refreshToken || null);
+      }
       clearMustChangePassword();
       setCurrentPassword('');
       setNewPassword('');
-      addToast('Password updated successfully');
+      addToast(res.message || 'Password updated and previous sessions invalidated');
     } catch (err: unknown) {
       addToast((err as Error).message, 'error');
     } finally {
       setChangingPass(false);
+    }
+  }
+
+  async function handleInitiateTotp() {
+    if (!accessToken) return;
+    setTotpBusy(true);
+    try {
+      const data = await api.setupTotp(accessToken);
+      setTotpSetupData({ secret: data.secret, qrDataUrl: data.qrDataUrl });
+      setTotpVerifyCode('');
+      addToast('Scan the QR code with your Authenticator app and enter the 6-digit code');
+    } catch (err: unknown) {
+      addToast((err as Error).message, 'error');
+    } finally {
+      setTotpBusy(false);
+    }
+  }
+
+  async function handleEnableTotp(e: React.FormEvent) {
+    e.preventDefault();
+    if (!accessToken || !totpVerifyCode.trim()) return;
+    setTotpBusy(true);
+    try {
+      const res = await api.enableTotp(accessToken, totpVerifyCode.trim());
+      setProfileMeta(prev => (prev ? { ...prev, totpEnabled: true } : prev));
+      updateLocalProfile({ totpEnabled: true });
+      setTotpSetupData(null);
+      setTotpVerifyCode('');
+      addToast(res.message);
+    } catch (err: unknown) {
+      addToast((err as Error).message, 'error');
+    } finally {
+      setTotpBusy(false);
+    }
+  }
+
+  async function handleDisableTotp(e: React.FormEvent) {
+    e.preventDefault();
+    if (!accessToken || !totpDisablePass.trim()) return;
+    setTotpBusy(true);
+    try {
+      const res = await api.disableTotp(accessToken, { password: totpDisablePass });
+      if (res.accessToken) {
+        updateTokens(res.accessToken, res.refreshToken || null);
+      }
+      setProfileMeta(prev => (prev ? { ...prev, totpEnabled: false } : prev));
+      updateLocalProfile({ totpEnabled: false });
+      setTotpDisablePass('');
+      addToast(res.message);
+    } catch (err: unknown) {
+      addToast((err as Error).message, 'error');
+    } finally {
+      setTotpBusy(false);
+    }
+  }
+
+  async function handleRevokeAllSessions() {
+    if (!accessToken) return;
+    setRevokingSessions(true);
+    try {
+      const res = await api.revokeAllSessions(accessToken);
+      if (res.accessToken) {
+        updateTokens(res.accessToken, res.refreshToken || null);
+      }
+      addToast(res.message);
+    } catch (err: unknown) {
+      addToast((err as Error).message, 'error');
+    } finally {
+      setRevokingSessions(false);
     }
   }
 
@@ -360,11 +439,11 @@ export default function ProfilePage() {
               <form onSubmit={handleChangePassword} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-sm)' }}>
                 <div>
                   <label className="form-label">Current Password</label>
-                  <input className="form-input" type="password" value={currentPassword} onChange={e => setCurrentPassword(e.target.value)} required />
+                  <PasswordInput value={currentPassword} onChange={e => setCurrentPassword(e.target.value)} required />
                 </div>
                 <div>
                   <label className="form-label">New Password (min 8 chars)</label>
-                  <input className="form-input" type="password" minLength={8} value={newPassword} onChange={e => setNewPassword(e.target.value)} required />
+                  <PasswordInput minLength={8} value={newPassword} onChange={e => setNewPassword(e.target.value)} required />
                 </div>
                 <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', marginTop: 4 }}>
                   <button type="submit" className="btn btn-primary" disabled={changingPass}>
@@ -374,8 +453,88 @@ export default function ProfilePage() {
                     <IconRefresh size={14} />
                     <span>Regenerate Recovery Codes</span>
                   </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    disabled={revokingSessions}
+                    onClick={() => void handleRevokeAllSessions()}
+                  >
+                    {revokingSessions ? 'Revoking…' : '🚫 Sign Out All Other Sessions'}
+                  </button>
                 </div>
               </form>
+
+              {/* Offline RFC 6238 Authenticator 2FA (TOTP) */}
+              <div style={{ marginTop: 'var(--space-lg)', paddingTop: 'var(--space-md)', borderTop: '1px solid var(--border-subtle)' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                  <div>
+                    <div style={{ fontWeight: 700, fontSize: '0.9rem' }}>📱 Authenticator App 2FA (Offline TOTP)</div>
+                    <div style={{ fontSize: '0.75rem', color: 'var(--outline)' }}>
+                      Works 100% air-gapped with Google Authenticator, Authy, 1Password, or Bitwarden.
+                    </div>
+                  </div>
+                  <span className={`badge ${profileMeta?.totpEnabled ? 'badge-success' : 'badge-warning'}`}>
+                    {profileMeta?.totpEnabled ? 'Enabled' : 'Disabled'}
+                  </span>
+                </div>
+
+                {profileMeta?.totpEnabled ? (
+                  <form onSubmit={handleDisableTotp} style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', marginTop: 8 }}>
+                    <label className="form-label">Current Password (to disable Authenticator 2FA)</label>
+                    <PasswordInput
+                      placeholder="Enter account password to confirm"
+                      value={totpDisablePass}
+                      onChange={e => setTotpDisablePass(e.target.value)}
+                      required
+                    />
+                    <div>
+                      <button type="submit" className="vault-scope-btn danger" disabled={totpBusy}>
+                        {totpBusy ? 'Disabling…' : 'Disable Authenticator 2FA'}
+                      </button>
+                    </div>
+                  </form>
+                ) : totpSetupData ? (
+                  <form onSubmit={handleEnableTotp} style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem', marginTop: 10 }}>
+                    <div style={{ display: 'flex', gap: '0.85rem', alignItems: 'center', flexWrap: 'wrap', padding: '0.75rem', borderRadius: 'var(--radius-md)', background: 'var(--surface-container-low)', border: '1px solid var(--border-subtle)' }}>
+                      <img
+                        src={totpSetupData.qrDataUrl}
+                        alt="TOTP QR Code"
+                        width={130}
+                        height={130}
+                        style={{ borderRadius: 8, background: '#f8fafc', padding: 4 }}
+                      />
+                      <div style={{ flex: 1, minWidth: 180 }}>
+                        <div style={{ fontSize: '0.74rem', color: 'var(--outline)', marginBottom: 4 }}>Manual Setup Key (Base32):</div>
+                        <code style={{ fontSize: '0.78rem', color: 'var(--primary)', wordBreak: 'break-all' }}>{totpSetupData.secret}</code>
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', gap: '0.5rem' }}>
+                      <input
+                        className="form-input"
+                        placeholder="Enter 6-digit code from app"
+                        maxLength={6}
+                        value={totpVerifyCode}
+                        onChange={e => setTotpVerifyCode(e.target.value)}
+                        style={{ fontFamily: 'var(--font-mono)', letterSpacing: '0.16em' }}
+                        required
+                      />
+                      <button type="submit" className="btn btn-primary" disabled={totpBusy}>
+                        {totpBusy ? 'Verifying…' : 'Verify & Enable'}
+                      </button>
+                    </div>
+                  </form>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    style={{ marginTop: 6 }}
+                    disabled={totpBusy}
+                    onClick={() => void handleInitiateTotp()}
+                  >
+                    {totpBusy ? 'Generating QR…' : '🔐 Enable Authenticator 2FA'}
+                  </button>
+                )}
+              </div>
 
               {newRecoveryCodes && (
                 <div style={{ marginTop: 'var(--space-md)', padding: '0.75rem', borderRadius: 'var(--radius-md)', background: 'var(--surface-container-low)', border: '1px solid var(--border-strong)' }}>

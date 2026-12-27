@@ -58,15 +58,19 @@ Every API response includes strict zero-trust headers:
 | `POST` | `/api/v1/auth/register` | Public *(locks after 1st user)* | 5 / 300s | Registers initial Owner (`{ email, password, otp? }`), creates default **Organization A** & **Project A** with `development`, `quality`, `staging`, `production`, returns 8 one-time recovery codes |
 | `POST` | `/api/v1/auth/signup/otp` | Public *(locks after 1st user)* | 5 / 300s | Generates 6-digit initial signup verification OTP (printed in API logs during bootstrap/dev; also sent via SMTP if configured) |
 | `POST` | `/api/v1/auth/otp/send` | Public | 5 / 300s | Generates 6-digit login OTP. In `production`, sends **via SMTP mail only** (returns `400` if SMTP is unconfigured and never logs the code); in `development`, prints OTP in API logs (and emails if SMTP is configured) |
-| `POST` | `/api/v1/auth/login` | Public | 10 / 300s | Sign in via `{ email, password }` or `{ email, otp }` (accepts 6-digit OTP or recovery code); returns `accessToken`, `refreshToken`, `organizations`, `mustChangePassword` |
+| `POST` | `/api/v1/auth/login` | Public | 10 / 300s | Sign in via `{ email, password, totpCode? }` or `{ email, otp }`; returns `{ requiresTotp: true }` if Authenticator 2FA is enabled and `totpCode` was omitted |
 | `POST` | `/api/v1/auth/passport-login` | Public *(via Passport token)* | 20 / 60s | Exchanges Machine Identity Passport (`body.token` or `X-Passport-Token`) for a short-lived `Bearer` JWT (`expiresIn`: `15m`–`24h`) scoped to the machine's org & environments |
-| `POST` | `/api/v1/auth/refresh` | Public | 20 / 300s | Rotates and exchanges `{ refreshToken }` (rejects revoked `jti` tokens) for fresh `accessToken` + `refreshToken` using live DB permissions |
+| `POST` | `/api/v1/auth/refresh` | Public | 20 / 300s | Rotates `{ refreshToken }` (enforces `jti` blocklist + `token_epoch`) for fresh `accessToken` + `refreshToken` |
 | `POST` | `/api/v1/auth/logout` | Bearer | — | Revokes active `accessToken` and optional `{ refreshToken }` in Redis `jti` blocklist and logs `LOGOUT` audit event |
-| `GET` | `/api/v1/auth/me` | Bearer | — | Returns authenticated user profile (`displayName`, `jobTitle`, `department`, `phone`, `timezone`, `bio`, `avatarIcon`, `avatarUrl`), organizations, visible projects, and live effective permissions |
-| `GET` | `/api/v1/auth/profile` | Bearer | — | Fetches full operator profile & avatar details plus remaining recovery codes count |
+| `GET` | `/api/v1/auth/me` | Bearer | — | Returns authenticated user profile (`displayName`, `jobTitle`, `department`, `phone`, `timezone`, `bio`, `avatarIcon`, `avatarUrl`, `totpEnabled`), organizations, visible projects, and live effective permissions |
+| `GET` | `/api/v1/auth/profile` | Bearer | — | Fetches full operator profile, `totpEnabled` status, and remaining recovery codes count |
 | `PATCH` | `/api/v1/auth/profile` | Bearer | 20 / 60s | Updates `displayName`, `jobTitle`, `department`, `phone`, `timezone`, `bio`, `avatarIcon` (emoji), or `avatarUrl` (HTTPS or base64 image up to ~300KB); audit logged `USER_PROFILE_UPDATE` |
-| `POST` | `/api/v1/auth/change-password` | Bearer | 10 / 300s | Updates `{ currentPassword, newPassword }` and clears `mustChangePassword` flag |
+| `POST` | `/api/v1/auth/change-password` | Bearer | 10 / 300s | Updates `{ currentPassword, newPassword }`, clears `mustChangePassword`, bumps `token_epoch` (invalidating old JWTs), and returns fresh tokens |
 | `POST` | `/api/v1/auth/recovery-codes/regenerate` | Bearer | 5 / 300s | Generates 8 new backup recovery codes (invalidates unused previous codes) |
+| `POST` | `/api/v1/auth/totp/setup` | Bearer | 10 / 300s | Generates offline RFC 6238 secret & local PNG DataURL QR code (`TOTP_SETUP_INITIATED`) |
+| `POST` | `/api/v1/auth/totp/enable` | Bearer | 15 / 300s | Verifies 6-digit `{ code }` and activates Authenticator 2FA (`TOTP_ENABLED`) |
+| `POST` | `/api/v1/auth/totp/disable` | Bearer | 10 / 300s | Verifies `{ password }` or `{ code }`, disables TOTP, bumps `token_epoch`, and logs `TOTP_DISABLED` |
+| `POST` | `/api/v1/auth/sessions/revoke-all` | Bearer | 10 / 300s | Increments `token_epoch` to invalidate all prior access/refresh tokens (`SESSIONS_REVOKED_ALL`) |
 | `POST` | `/api/v1/auth/switch-tenant` | Bearer | 30 / 300s | Switches active organization context `{ tenantId }` and issues freshly scoped JWTs |
 | `POST` | `/api/v1/auth/invite` | Bearer (`ADMIN`) | 20 / 300s | Invites/assigns an existing registered user `{ email, role }` to active organization |
 
@@ -167,6 +171,8 @@ Every API response includes strict zero-trust headers:
 | `GET` | `/api/v1/vault/:projectId/environments/:environment/secrets` | Bearer (`VIEWER`, 120/60s) | Lists credential metadata (optional `?folderPath=`). **Never returns encrypted blobs or plaintext** |
 | `POST` | `/api/v1/vault/:projectId/environments/:environment/secrets` | Bearer (`EDITOR`, 30/60s) | Encrypts credential in RAM with unique AES-256-GCM DEK (`{ name, credentialType, folderPath?, description?, value?, payload?, metadata? }`) and creates `v1` (`isActive: true`) |
 | `POST` | `/api/v1/vault/:projectId/environments/:environment/import` | Bearer (`EDITOR`, 20/60s) | Bulk imports parsed `.env` key=value entries (`entries[]`, up to 100 per batch) into optional `folderPath` |
+| `POST` | `/api/v1/vault/:projectId/secrets/bulk-move` | Bearer (`EDITOR`, 20/60s) | Moves selected `{ secretIds[], folderPath }` cleanly across folders with collision checks (`BULK_MOVE`) |
+| `POST` | `/api/v1/vault/:projectId/secrets/bulk-delete` | Bearer (`ADMIN`, 20/60s) | Soft-deletes selected `{ secretIds[] }` into Vault Trash (`BULK_DELETE`) |
 | `GET` | `/api/v1/vault/:projectId/secrets/:secretId/value` | Bearer (`VIEWER`, 60/60s) | Decrypts active credential value/payload in RAM (`?resolve=true` substitutes `${VAR}` placeholders) and logs `ACCESS_VALUE` audit event |
 | `PUT` | `/api/v1/vault/:projectId/secrets/:secretId` | Bearer (`EDITOR`, 30/60s) | Edits credential value/payload/location/description/note (`changeNote?`), creates next sequential `SecretVersion`, **activates it by default**, and logs `UPDATE` |
 | `DELETE` | `/api/v1/vault/:projectId/secrets/:secretId` | Bearer (`ADMIN` / `delete_secrets`, 30/60s) | Soft-deletes credential (`isDeleted=true`, renames slug cleanly to free namespace) and logs `DELETE` |
@@ -221,6 +227,7 @@ Covers **Tenant (`TENANT`)**, **Project (`PROJECT`)**, **Environment (`ENVIRONME
 | `DELETE` | `/api/v1/shares/folders/:folderShareId` | Bearer (`ADMIN` / `share_secrets`) | Revokes folder / sub-folder share |
 | `DELETE` | `/api/v1/shares/scopes/:scopeShareId` | Bearer (`ADMIN` / `share_secrets`) | Revokes Tenant / Project / Environment scope share |
 | `DELETE` | `/api/v1/shares/external/:linkId` | Bearer (`ADMIN` / `share_secrets`) | Revokes external burn-after-reading share link |
+| `POST` | `/api/v1/shares/revoke-user` | Bearer (`ADMIN` / `share_secrets`) | Offboarding kill-switch revoking all Credential, Folder, and Scope shares for `{ userId \| email, reason? }` (`OFFBOARD_SHARES_REVOKED`) |
 
 ### Public External Burn-After-Reading Drops (`/api/v1/public`)
 

@@ -3,6 +3,7 @@
 import AppPageHeader from '@/components/AppPageHeader';
 import CalendarPicker from '@/components/CalendarPicker';
 import CloseButton from '@/components/CloseButton';
+import PasswordInput from '@/components/PasswordInput';
 import { VaultPageDashboard } from '@/components/dashboards/VaultOrgDashboards';
 import { IconLock } from '@/components/kv-icons';
 import { PageModeTabs, usePageModeTab, useViewMode, ViewModeToggle } from '@/components/PageViewChrome';
@@ -170,6 +171,20 @@ function formatAgeLabel(iso: string): { label: string; stale: boolean } {
   if (days <= 0) return { label: 'Today', stale: false };
   if (days < 90) return { label: `${days}d ago`, stale: false };
   return { label: `⚠️ ${days}d (rotate)`, stale: true };
+}
+
+function getRotationBadge(updatedAt: string, metadata?: Record<string, unknown> | null): { text: string; overdue: boolean } | null {
+  const rawDays = Number(metadata?.rotationDays);
+  if (!Number.isFinite(rawDays) || rawDays <= 0) return null;
+  const ageDays = Math.floor((Date.now() - new Date(updatedAt).getTime()) / (1000 * 60 * 60 * 24));
+  const remaining = Math.ceil(rawDays - ageDays);
+  if (remaining <= 0) {
+    return { text: `⚠️ Rotation Overdue (${Math.abs(remaining)}d)`, overdue: true };
+  }
+  if (remaining <= 14) {
+    return { text: `🔄 Rotate in ${remaining}d`, overdue: false };
+  }
+  return null;
 }
 
 function buildConnectionSnippet(
@@ -382,6 +397,49 @@ export default function VaultExplorerPage() {
   const [showInlineEnvImport, setShowInlineEnvImport] = useState(false);
   const [importText, setImportText] = useState('');
   const [exportingEnv, setExportingEnv] = useState(false);
+
+  // Bulk multi-select state
+  const [selectedSecretIds, setSelectedSecretIds] = useState<string[]>([]);
+  const [bulkMoveOpen, setBulkMoveOpen] = useState(false);
+  const [bulkMoveTarget, setBulkMoveTarget] = useState('');
+  const [bulkBusy, setBulkBusy] = useState(false);
+
+  function toggleSelectSecret(id: string) {
+    setSelectedSecretIds(prev => (prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]));
+  }
+
+  async function handleBulkMove(e: React.FormEvent) {
+    e.preventDefault();
+    if (!accessToken || !activeProject?.id || selectedSecretIds.length === 0) return;
+    setBulkBusy(true);
+    try {
+      const res = await api.bulkMoveVaultCredentials(accessToken, activeProject.id, selectedSecretIds, bulkMoveTarget.trim());
+      addToast(`Moved ${res.movedCount} credential(s)${res.skipped.length ? ` (${res.skipped.length} skipped due to name collision)` : ''}`);
+      setBulkMoveOpen(false);
+      setSelectedSecretIds([]);
+      await Promise.all([refreshStructure(), refreshFolders(), loadCredentials()]);
+    } catch (err: unknown) {
+      addToast((err as Error).message, 'error');
+    } finally {
+      setBulkBusy(false);
+    }
+  }
+
+  async function handleBulkDelete() {
+    if (!accessToken || !activeProject?.id || selectedSecretIds.length === 0) return;
+    if (!confirm(`Move ${selectedSecretIds.length} selected credential(s) to Vault Trash? You can restore them anytime from Trash.`)) return;
+    setBulkBusy(true);
+    try {
+      const res = await api.bulkDeleteVaultCredentials(accessToken, activeProject.id, selectedSecretIds);
+      addToast(`Moved ${res.deletedCount} credential(s) to Vault Trash`);
+      setSelectedSecretIds([]);
+      await Promise.all([refreshStructure(), loadCredentials()]);
+    } catch (err: unknown) {
+      addToast((err as Error).message, 'error');
+    } finally {
+      setBulkBusy(false);
+    }
+  }
 
   useEffect(() => {
     return () => {
@@ -840,6 +898,7 @@ export default function VaultExplorerPage() {
 
   useEffect(() => {
     setVaultPage(1);
+    setSelectedSecretIds([]);
   }, [activeEnv, activeFolder, typeFilter, searchQuery, vaultPageSize]);
 
   useEffect(() => {
@@ -2643,6 +2702,54 @@ export default function VaultExplorerPage() {
                 </div>
               )}
 
+              {selectedSecretIds.length > 0 && (
+                <div
+                  style={{
+                    padding: '0.6rem 1.15rem',
+                    borderBottom: '1px solid rgba(45, 212, 191, 0.35)',
+                    background: 'rgba(13, 148, 136, 0.14)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: '0.6rem',
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <span style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--primary)' }}>
+                    ✓ {selectedSecretIds.length} credential(s) selected
+                  </span>
+                  <div style={{ display: 'inline-flex', gap: '0.45rem', flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      className="vault-scope-btn accent"
+                      disabled={bulkBusy}
+                      onClick={() => {
+                        setBulkMoveTarget(activeFolder !== '__ALL__' ? activeFolder : '');
+                        setBulkMoveOpen(true);
+                      }}
+                    >
+                      📂 Move to Folder
+                    </button>
+                    <button
+                      type="button"
+                      className="vault-scope-btn danger"
+                      disabled={bulkBusy}
+                      onClick={() => void handleBulkDelete()}
+                    >
+                      🗑️ Move Selected to Trash
+                    </button>
+                    <button
+                      type="button"
+                      className="vault-scope-btn"
+                      disabled={bulkBusy}
+                      onClick={() => setSelectedSecretIds([])}
+                    >
+                      Clear
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {loading ? (
                 <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 'var(--space-2xl)', color: 'var(--outline)', fontSize: '0.85rem' }}>
                   Decrypting vault index…
@@ -2691,15 +2798,26 @@ export default function VaultExplorerPage() {
                   {paginatedCredentials.map(item => {
                     const typeDef = getCredentialTypeDef(item.credentialType);
                     const age = formatAgeLabel(item.updatedAt);
+                    const rotBadge = getRotationBadge(item.updatedAt, item.metadata);
+                    const isChecked = selectedSecretIds.includes(item.id);
                     return (
-                      <div key={item.id} className="surface-item" style={{ padding: '0.9rem', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                      <div key={item.id} className="surface-item" style={{ padding: '0.9rem', display: 'flex', flexDirection: 'column', gap: '0.5rem', borderColor: isChecked ? 'var(--primary)' : undefined }}>
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.45rem' }}>
-                          <div style={{ minWidth: 0 }}>
-                            <div style={{ fontWeight: 700, fontFamily: 'var(--font-mono)', fontSize: '0.86rem', color: '#fff', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                              {item.name}
-                            </div>
-                            <div style={{ fontSize: '0.72rem', color: 'var(--outline)', marginTop: 2 }}>
-                              {item.folderPath ? `📂 ${item.folderPath}` : `🌿 ${item.environment}`}
+                          <div style={{ display: 'flex', alignItems: 'flex-start', gap: '0.45rem', minWidth: 0 }}>
+                            <input
+                              type="checkbox"
+                              checked={isChecked}
+                              onChange={() => toggleSelectSecret(item.id)}
+                              aria-label={`Select ${item.name}`}
+                              style={{ marginTop: 3, cursor: 'pointer' }}
+                            />
+                            <div style={{ minWidth: 0 }}>
+                              <div style={{ fontWeight: 700, fontFamily: 'var(--font-mono)', fontSize: '0.86rem', color: '#fff', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                {item.name}
+                              </div>
+                              <div style={{ fontSize: '0.72rem', color: 'var(--outline)', marginTop: 2 }}>
+                                {item.folderPath ? `📂 ${item.folderPath}` : `🌿 ${item.environment}`}
+                              </div>
                             </div>
                           </div>
                           <button
@@ -2724,8 +2842,8 @@ export default function VaultExplorerPage() {
                           >
                             {typeDef.emoji} {typeDef.shortLabel}
                           </span>
-                          <span style={{ fontSize: '0.71rem', color: item.isShared ? 'var(--primary)' : age.stale ? 'var(--tertiary)' : 'var(--outline)' }}>
-                            {item.isShared ? `🔗 Shared (${item.sharedCount})` : age.label}
+                          <span style={{ fontSize: '0.71rem', color: item.isShared ? 'var(--primary)' : rotBadge?.overdue ? 'var(--error)' : age.stale ? 'var(--tertiary)' : 'var(--outline)' }}>
+                            {item.isShared ? `🔗 Shared (${item.sharedCount})` : rotBadge ? rotBadge.text : age.label}
                           </span>
                         </div>
                         {item.description && (
@@ -2759,6 +2877,24 @@ export default function VaultExplorerPage() {
                   <table className="data-table">
                     <thead>
                       <tr>
+                        <th style={{ width: 32 }}>
+                          <input
+                            type="checkbox"
+                            checked={
+                              paginatedCredentials.length > 0 &&
+                              paginatedCredentials.every(c => selectedSecretIds.includes(c.id))
+                            }
+                            onChange={e => {
+                              if (e.target.checked) {
+                                setSelectedSecretIds(prev => Array.from(new Set([...prev, ...paginatedCredentials.map(c => c.id)])));
+                              } else {
+                                const pageSet = new Set(paginatedCredentials.map(c => c.id));
+                                setSelectedSecretIds(prev => prev.filter(id => !pageSet.has(id)));
+                              }
+                            }}
+                            aria-label="Select all on page"
+                          />
+                        </th>
                         <th>Credential</th>
                         <th>Type</th>
                         <th>Folder / Server</th>
@@ -2771,12 +2907,27 @@ export default function VaultExplorerPage() {
                       {paginatedCredentials.map(item => {
                         const typeDef = getCredentialTypeDef(item.credentialType);
                         const age = formatAgeLabel(item.updatedAt);
+                        const rotBadge = getRotationBadge(item.updatedAt, item.metadata);
+                        const isChecked = selectedSecretIds.includes(item.id);
                         return (
                           <tr key={item.id}>
+                            <td>
+                              <input
+                                type="checkbox"
+                                checked={isChecked}
+                                onChange={() => toggleSelectSecret(item.id)}
+                                aria-label={`Select ${item.name}`}
+                              />
+                            </td>
                             <td>
                               <div style={{ fontWeight: 600, fontFamily: 'var(--font-mono)', fontSize: '0.84rem', color: '#fff' }}>
                                 {item.name}
                               </div>
+                              {rotBadge && (
+                                <div style={{ fontSize: '0.7rem', color: rotBadge.overdue ? 'var(--error)' : 'var(--tertiary)', marginTop: 2, fontWeight: 600 }}>
+                                  {rotBadge.text}
+                                </div>
+                              )}
                               {item.description && (
                                 <div style={{ fontSize: '0.74rem', color: 'var(--outline)', marginTop: 2 }}>
                                   {item.description}
@@ -3727,7 +3878,7 @@ export default function VaultExplorerPage() {
                     </div>
                     <div>
                       <label className="form-label">Optional PIN Code (min 4 chars)</label>
-                      <input className="form-input" type="password" placeholder="Optional PIN" value={extPin} onChange={e => setExtPin(e.target.value)} />
+                      <PasswordInput placeholder="Optional PIN" value={extPin} onChange={e => setExtPin(e.target.value)} />
                     </div>
                   </div>
                   <div>
@@ -4188,6 +4339,43 @@ export default function VaultExplorerPage() {
                 {deletingEnv ? 'Deleting…' : 'Delete Environment'}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Bulk Move Folder Modal */}
+      {bulkMoveOpen && (
+        <div className="modal-overlay" onClick={() => !bulkBusy && setBulkMoveOpen(false)}>
+          <div className="modal" style={{ maxWidth: 460 }} onClick={e => e.stopPropagation()}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 'var(--space-md)' }}>
+              <h3 style={{ margin: 0 }}>📂 Move {selectedSecretIds.length} Credential(s)</h3>
+              <CloseButton onClick={() => !bulkBusy && setBulkMoveOpen(false)} />
+            </div>
+            <form onSubmit={handleBulkMove} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-sm)' }}>
+              <div>
+                <label className="form-label">Destination Folder Path (blank = Environment Root)</label>
+                <input
+                  className="form-input"
+                  list="vault-bulk-folder-list"
+                  placeholder="e.g. server-9/db"
+                  value={bulkMoveTarget}
+                  onChange={e => setBulkMoveTarget(e.target.value)}
+                />
+                <datalist id="vault-bulk-folder-list">
+                  {foldersInEnv.map(fp => (
+                    <option key={fp} value={fp} />
+                  ))}
+                </datalist>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', marginTop: 'var(--space-sm)' }}>
+                <button type="button" className="btn btn-ghost" disabled={bulkBusy} onClick={() => setBulkMoveOpen(false)}>
+                  Cancel
+                </button>
+                <button type="submit" className="btn btn-primary" disabled={bulkBusy}>
+                  {bulkBusy ? 'Moving…' : 'Move Credentials'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

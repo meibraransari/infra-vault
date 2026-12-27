@@ -2,6 +2,7 @@
 
 import AppPageHeader from '@/components/AppPageHeader';
 import CloseButton from '@/components/CloseButton';
+import PasswordInput from '@/components/PasswordInput';
 import { AccessPageDashboard } from '@/components/dashboards/SecurityOpsDashboards';
 import { PageModeTabs, usePageModeTab, useViewMode, ViewModeToggle } from '@/components/PageViewChrome';
 import SmoothMultiSelect, { type SmoothMultiSelectOption } from '@/components/SmoothMultiSelect';
@@ -352,11 +353,22 @@ export default function AccessManagementPage() {
 
   async function handleRemoveOrgMember(userId: string, email: string) {
     if (!accessToken || !activeOrganization?.id) return;
-    if (!confirm(`Remove ${email} from ${activeOrganization.name}?`)) return;
+    if (!confirm(`Remove ${email} from ${activeOrganization.name}?\n\nThis will also immediately revoke all active micro-shares held by this user in ${activeOrganization.name}.`)) return;
     try {
       await api.removeOrgMember(accessToken, activeOrganization.id, userId);
-      addToast('Member removed');
+      addToast('Member removed and active organization shares revoked');
       await loadAll();
+    } catch (err: unknown) {
+      addToast((err as Error).message, 'error');
+    }
+  }
+
+  async function handleRevokeMemberShares(userId: string, email: string) {
+    if (!accessToken || !activeOrganization?.id) return;
+    if (!confirm(`Revoke all active Credential, Folder, and Scope shares held by ${email} in ${activeOrganization.name}?`)) return;
+    try {
+      const res = await api.revokeAllSharesForUser(accessToken, { userId, reason: 'Admin offboarding share kill-switch' });
+      addToast(`Revoked ${res.totalRevoked} share(s) for ${email}`);
     } catch (err: unknown) {
       addToast((err as Error).message, 'error');
     }
@@ -803,7 +815,7 @@ export default function AccessManagementPage() {
               </div>
               <div>
                 <label className="form-label">Initial Password (if new user)</label>
-                <input className="form-input" type="password" placeholder="Min 8 chars (optional)" value={invitePassword} onChange={e => setInvitePassword(e.target.value)} />
+                <PasswordInput placeholder="Min 8 chars (optional)" value={invitePassword} onChange={e => setInvitePassword(e.target.value)} />
               </div>
               <button type="submit" className="btn btn-primary" disabled={inviting}>
                 {inviting ? 'Adding…' : '+ Add / Create User'}
@@ -879,6 +891,16 @@ export default function AccessManagementPage() {
                               >
                                 <IconKey size={13} />
                                 <span>Reset Password</span>
+                              </button>
+                            )}
+                            {isOrgAdmin && !isSelf && (
+                              <button
+                                type="button"
+                                className="vault-scope-btn"
+                                title="Revoke all Credential, Folder & Scope shares for this user"
+                                onClick={() => void handleRevokeMemberShares(m.userId, m.email)}
+                              >
+                                🧹 Revoke Shares
                               </button>
                             )}
                             {canRemove && (
@@ -986,6 +1008,16 @@ export default function AccessManagementPage() {
                           >
                             <IconKey size={13} />
                             <span>Reset Password</span>
+                          </button>
+                        )}
+                        {isOrgAdmin && !isSelf && (
+                          <button
+                            type="button"
+                            className="vault-scope-btn"
+                            title="Revoke all Credential, Folder & Scope shares for this user"
+                            onClick={() => void handleRevokeMemberShares(m.userId, m.email)}
+                          >
+                            🧹 Revoke Shares
                           </button>
                         )}
                         {canRemove && (
@@ -1641,9 +1673,7 @@ export default function AccessManagementPage() {
             <form onSubmit={handleResetMemberPassword} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-sm)' }}>
               <div>
                 <label className="form-label">New Temporary Password (min 8 chars)</label>
-                <input
-                  className="form-input"
-                  type="password"
+                <PasswordInput
                   minLength={8}
                   value={resetTempPass}
                   onChange={e => setResetTempPass(e.target.value)}

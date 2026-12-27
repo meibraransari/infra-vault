@@ -16,7 +16,7 @@ import { MachineIdentityService } from '../services/machine-identity.service';
 import { vaultStructureService } from '../services/vault-structure.service';
 import { cacheService } from '../services/cache.service';
 import { ZodSchema } from '../schemas/secret-schema';
-import { environmentSchema, secretNameSchema, tenantIdSchema, uuidSchema } from '../schemas/common-schema';
+import { environmentSchema, folderPathSchema, secretNameSchema, tenantIdSchema, uuidSchema } from '../schemas/common-schema';
 import { AuthContext } from '../middlewares/auth';
 import { getAuthContext } from '../utils/request';
 import { assertProjectAccess } from '../utils/project-access';
@@ -1299,5 +1299,189 @@ export async function getProjectRuntimeBundle(req: Request, res: Response): Prom
   } catch (err: any) {
     logger.error('[Vault:RuntimeBundle] Failed', { code: err?.code || 'unknown' });
     res.status(500).json({ error: 'Failed to assemble runtime secret bundle' });
+  }
+}
+
+/** POST /api/v1/vault/:projectId/secrets/bulk-move */
+export async function bulkMoveVaultCredentials(req: Request, res: Response): Promise<void> {
+  const authCtx = getAuthContext(req);
+  const projCheck = uuidSchema.safeParse(req.params.projectId);
+  if (!projCheck.success) {
+    res.status(400).json({ error: 'Invalid projectId' });
+    return;
+  }
+
+  const access = await assertProjectAccess(authCtx, projCheck.data, 'EDITOR');
+  if (!access.allowed) {
+    res.status(access.status).json({ error: access.error });
+    return;
+  }
+
+  const rawIds = Array.isArray(req.body?.secretIds) ? req.body.secretIds : [];
+  const secretIds: string[] = [];
+  for (const id of rawIds) {
+    const check = uuidSchema.safeParse(id);
+    if (check.success && !secretIds.includes(check.data)) {
+      secretIds.push(check.data);
+    }
+  }
+  if (secretIds.length === 0 || secretIds.length > 200) {
+    res.status(400).json({ error: 'Provide 1 to 200 valid secretIds' });
+    return;
+  }
+
+  const folderCheck = folderPathSchema.safeParse(typeof req.body?.folderPath === 'string' ? req.body.folderPath : '');
+  if (!folderCheck.success) {
+    res.status(400).json({ error: 'Invalid target folderPath' });
+    return;
+  }
+  const targetFolder = folderCheck.data;
+
+  try {
+    const targets = await prisma.secret.findMany({
+      where: {
+        id: { in: secretIds },
+        tenantId: access.tenantId,
+        projectId: access.projectId,
+        isDeleted: false,
+      },
+      select: { id: true, name: true, environment: true, folderPath: true },
+    });
+
+    if (targets.length === 0) {
+      res.status(404).json({ error: 'No matching credentials found' });
+      return;
+    }
+
+    // Ensure folder metadata exists if targetFolder is non-empty
+    if (targetFolder) {
+      const uniqueEnvs = Array.from(new Set(targets.map(t => t.environment)));
+      for (const envSlug of uniqueEnvs) {
+        await prisma.vaultFolder.upsert({
+          where: { projectId_envSlug_path: { projectId: access.projectId, envSlug, path: targetFolder } },
+          create: {
+            tenantId: access.tenantId,
+            projectId: access.projectId,
+            envSlug,
+            path: targetFolder,
+          },
+          update: {},
+        });
+      }
+    }
+
+    let movedCount = 0;
+    const skipped: string[] = [];
+    for (const s of targets) {
+      if (s.folderPath === targetFolder) continue;
+      const collision = await prisma.secret.findFirst({
+        where: {
+          tenantId: access.tenantId,
+          projectId: access.projectId,
+          environment: s.environment,
+          folderPath: targetFolder,
+          name: s.name,
+          isDeleted: false,
+          id: { not: s.id },
+        },
+        select: { id: true },
+      });
+      if (collision) {
+        skipped.push(s.name);
+        continue;
+      }
+      await prisma.secret.update({
+        where: { id: s.id },
+        data: { folderPath: targetFolder },
+      });
+      movedCount += 1;
+    }
+
+    await cacheService.deleteByPrefix(`secrets:${access.tenantId}:`);
+    await cacheService.deleteByPrefix(`tenant-secrets:${access.tenantId}:`);
+
+    await secretService.logAudit(
+      access.tenantId,
+      authCtx.actorId,
+      'BULK_MOVE',
+      access.projectId,
+      { targetFolder, movedCount, skipped },
+      authCtx.actorType,
+      'SECRET',
+      access.projectId,
+    );
+
+    res.json({ success: true, movedCount, skipped, targetFolder });
+  } catch {
+    res.status(500).json({ error: 'Failed to move credentials' });
+  }
+}
+
+/** POST /api/v1/vault/:projectId/secrets/bulk-delete */
+export async function bulkDeleteVaultCredentials(req: Request, res: Response): Promise<void> {
+  const authCtx = getAuthContext(req);
+  const projCheck = uuidSchema.safeParse(req.params.projectId);
+  if (!projCheck.success) {
+    res.status(400).json({ error: 'Invalid projectId' });
+    return;
+  }
+
+  const access = await assertProjectAccess(authCtx, projCheck.data, 'ADMIN');
+  if (!access.allowed) {
+    res.status(access.status).json({ error: access.error });
+    return;
+  }
+
+  const rawIds = Array.isArray(req.body?.secretIds) ? req.body.secretIds : [];
+  const secretIds: string[] = [];
+  for (const id of rawIds) {
+    const check = uuidSchema.safeParse(id);
+    if (check.success && !secretIds.includes(check.data)) {
+      secretIds.push(check.data);
+    }
+  }
+  if (secretIds.length === 0 || secretIds.length > 200) {
+    res.status(400).json({ error: 'Provide 1 to 200 valid secretIds' });
+    return;
+  }
+
+  try {
+    const targets = await prisma.secret.findMany({
+      where: {
+        id: { in: secretIds },
+        tenantId: access.tenantId,
+        projectId: access.projectId,
+        isDeleted: false,
+      },
+      select: { id: true, name: true },
+    });
+
+    if (targets.length === 0) {
+      res.status(404).json({ error: 'No matching active credentials found' });
+      return;
+    }
+
+    const del = await prisma.secret.updateMany({
+      where: { id: { in: targets.map(t => t.id) } },
+      data: { isDeleted: true, deletedAt: new Date() },
+    });
+
+    await cacheService.deleteByPrefix(`secrets:${access.tenantId}:`);
+    await cacheService.deleteByPrefix(`tenant-secrets:${access.tenantId}:`);
+
+    await secretService.logAudit(
+      access.tenantId,
+      authCtx.actorId,
+      'BULK_DELETE',
+      access.projectId,
+      { deletedCount: del.count, secretNames: targets.map(t => t.name).slice(0, 25) },
+      authCtx.actorType,
+      'SECRET',
+      access.projectId,
+    );
+
+    res.json({ success: true, deletedCount: del.count });
+  } catch {
+    res.status(500).json({ error: 'Failed to delete credentials' });
   }
 }

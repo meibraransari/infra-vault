@@ -189,11 +189,19 @@ export const authenticate = async (
 
     const dbUser = await prisma.user.findUnique({
       where: { id: decoded.sub },
-      select: { id: true, email: true },
+      select: { id: true, email: true, tokenEpoch: true, tokensValidAfter: true },
     });
 
     if (!dbUser) {
       return res.status(401).json({ error: 'Session invalidated: user account not found' });
+    }
+
+    if (decoded.epoch !== undefined && Number(decoded.epoch) !== dbUser.tokenEpoch) {
+      return res.status(401).json({ error: 'Session invalidated after password or security update. Please sign in again.' });
+    }
+
+    if (dbUser.tokensValidAfter && decoded.iat && decoded.iat * 1000 < dbUser.tokensValidAfter.getTime()) {
+      return res.status(401).json({ error: 'Session invalidated after password or security update. Please sign in again.' });
     }
 
     let liveRole = (decoded.role as string) || 'viewer';

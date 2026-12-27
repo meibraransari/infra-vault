@@ -48,7 +48,7 @@ function isAllowedWebhookUrl(rawUrl: string): boolean {
   }
 }
 
-async function assertSafeWebhookTarget(rawUrl: string): Promise<boolean> {
+export async function assertSafeWebhookTarget(rawUrl: string): Promise<boolean> {
   if (!isAllowedWebhookUrl(rawUrl)) return false;
   const allowInternal = systemSettingsService.getBoolean('ALLOW_INTERNAL_WEBHOOK_URLS', false);
   if (allowInternal) return true;

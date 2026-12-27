@@ -10,6 +10,8 @@ import { rbacMiddleware } from '../middlewares/rbac';
 import { rateLimitMiddleware } from '../middlewares/rate-limit';
 import {
   changePassword,
+  disableTotp,
+  enableTotp,
   getSetupStatus,
   register,
   sendSignupOtp,
@@ -22,6 +24,8 @@ import {
   getProfile,
   updateProfile,
   regenerateRecoveryCodes,
+  revokeAllSessions,
+  setupTotp,
   switchTenant,
   inviteUser,
 } from '../controllers/auth.controller';
@@ -208,6 +212,10 @@ router.get('/profile', authenticate, getProfile as any);
 router.patch('/profile', authenticate, rateLimitMiddleware(20, '60s') as any, updateProfile as any);
 router.post('/change-password', authenticate, rateLimitMiddleware(10, '300s') as any, changePassword as any);
 router.post('/recovery-codes/regenerate', authenticate, rateLimitMiddleware(5, '300s') as any, regenerateRecoveryCodes as any);
+router.post('/totp/setup', authenticate, rateLimitMiddleware(10, '300s') as any, setupTotp as any);
+router.post('/totp/enable', authenticate, rateLimitMiddleware(15, '300s') as any, enableTotp as any);
+router.post('/totp/disable', authenticate, rateLimitMiddleware(10, '300s') as any, disableTotp as any);
+router.post('/sessions/revoke-all', authenticate, rateLimitMiddleware(10, '300s') as any, revokeAllSessions as any);
 
 /**
  * @openapi

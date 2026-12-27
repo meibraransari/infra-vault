@@ -14,6 +14,7 @@ interface User {
   bio?: string | null;
   avatarIcon?: string | null;
   avatarUrl?: string | null;
+  totpEnabled?: boolean;
   role: string;
   customRoleId?: string | null;
   customRoleName?: string | null;
@@ -38,10 +39,12 @@ interface AuthContextValue extends AuthState {
   projects: api.ProjectSummary[];
   idleWarningSeconds: number | null;
   staySignedIn: () => void;
-  login: (email: string, credentials: { password?: string; otp?: string }) => Promise<{
+  login: (email: string, credentials: { password?: string; otp?: string; totpCode?: string }) => Promise<{
     success: boolean;
+    requiresTotp?: boolean;
     message: string;
   }>;
+  updateTokens: (accessToken: string, refreshToken?: string | null) => void;
   register: (email: string, password: string, organizationName?: string, otp?: string) => Promise<{
     success: boolean;
     message: string;
@@ -356,24 +359,37 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   ]);
 
   const loginFn = useCallback(
-    async (email: string, credentials: { password?: string; otp?: string }) => {
-      const result = await api.login(email, credentials);
-      if (result.success && result.accessToken && result.user) {
-        const orgs = result.tenants || [];
-        setState({
-          user: result.user,
-          organizations: orgs,
-          activeProjectId: null,
-          accessToken: result.accessToken,
-          refreshToken: result.refreshToken || null,
-          isLoading: false,
-          isAuthenticated: true,
-        });
+    async (email: string, credentials: { password?: string; otp?: string; totpCode?: string }) => {
+      try {
+        const result = await api.login(email, credentials);
+        if (result.success && result.accessToken && result.user) {
+          const orgs = result.tenants || [];
+          setState({
+            user: result.user,
+            organizations: orgs,
+            activeProjectId: null,
+            accessToken: result.accessToken,
+            refreshToken: result.refreshToken || null,
+            isLoading: false,
+            isAuthenticated: true,
+          });
+        }
+        return { success: result.success, requiresTotp: result.requiresTotp, message: result.message };
+      } catch (err: unknown) {
+        const e = err as Error & { requiresTotp?: boolean };
+        return { success: false, requiresTotp: e.requiresTotp, message: e.message };
       }
-      return { success: result.success, message: result.message };
     },
     [],
   );
+
+  const updateTokens = useCallback((accessToken: string, refreshToken?: string | null) => {
+    setState(prev => ({
+      ...prev,
+      accessToken,
+      ...(refreshToken !== undefined ? { refreshToken } : {}),
+    }));
+  }, []);
 
   const registerFn = useCallback(async (email: string, password: string, organizationName?: string, otp?: string) => {
     const result = await api.register(email, password, organizationName, otp);
@@ -490,6 +506,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         idleWarningSeconds,
         staySignedIn,
         login: loginFn,
+        updateTokens,
         register: registerFn,
         logout,
         switchOrganization,

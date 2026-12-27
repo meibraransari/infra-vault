@@ -4,7 +4,9 @@ import { rbacMiddleware } from '../middlewares/rbac';
 import { rateLimitMiddleware } from '../middlewares/rate-limit';
 import {
   activateVaultSecretVersion,
+  bulkDeleteVaultCredentials,
   bulkImportEnv,
+  bulkMoveVaultCredentials,
   createVaultCredential,
   deleteVaultCredential,
   generateSshKeypairTool,
@@ -88,6 +90,8 @@ router.get('/:projectId/summary', authenticate, getVaultSummary as any);
  */
 router.get('/:projectId/diff', authenticate, getVaultDiffMatrix as any);
 router.get('/:projectId/trash', authenticate, listVaultTrash as any);
+router.post('/:projectId/secrets/bulk-move', authenticate, rateLimitMiddleware(20, '60s') as any, bulkMoveVaultCredentials as any);
+router.post('/:projectId/secrets/bulk-delete', authenticate, rateLimitMiddleware(20, '60s') as any, bulkDeleteVaultCredentials as any);
 router.post('/:projectId/secrets/:secretId/restore', authenticate, restoreVaultCredential as any);
 router.delete('/:projectId/secrets/:secretId/purge', authenticate, purgeVaultCredential as any);
 

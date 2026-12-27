@@ -6,6 +6,7 @@ export const prisma = new PrismaClient();
 
 export async function resetDatabase() {
   await prisma.externalShareLink.deleteMany();
+  await prisma.scopeShare.deleteMany();
   await prisma.folderShare.deleteMany();
   await prisma.credentialShare.deleteMany();
   await prisma.accessRequest.deleteMany();

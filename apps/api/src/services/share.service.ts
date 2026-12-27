@@ -1653,6 +1653,61 @@ export class ShareService {
       payload: decoded.payload,
     };
   }
+
+  // ─── Offboarding / User Share Kill-Switch ─────────────────────────────────
+
+  async revokeAllSharesForUserInTenant(
+    tenantId: string,
+    targetUserId: string,
+    actorId: string,
+    reason = 'Admin revoked all user shares',
+  ) {
+    const now = new Date();
+    const [credRes, folderRes, scopeRes] = await prisma.$transaction([
+      prisma.credentialShare.updateMany({
+        where: { tenantId, sharedWithUserId: targetUserId, revokedAt: null },
+        data: { revokedAt: now, revokedBy: actorId },
+      }),
+      prisma.folderShare.updateMany({
+        where: { tenantId, sharedWithUserId: targetUserId, revokedAt: null },
+        data: { revokedAt: now, revokedBy: actorId },
+      }),
+      prisma.scopeShare.updateMany({
+        where: { tenantId, sharedWithUserId: targetUserId, revokedAt: null },
+        data: { revokedAt: now, revokedBy: actorId },
+      }),
+    ]);
+
+    const totalRevoked = credRes.count + folderRes.count + scopeRes.count;
+
+    if (totalRevoked > 0) {
+      await cacheService.deleteByPrefix(`secrets:${tenantId}:`);
+      await cacheService.deleteByPrefix(`tenant-secrets:${tenantId}:`);
+
+      await safeLogAuditEvent({
+        tenantId,
+        actorId,
+        actorType: 'USER',
+        action: 'OFFBOARD_SHARES_REVOKED',
+        resourceType: 'ORGANIZATION_MEMBER',
+        resourceId: targetUserId,
+        metadata: {
+          reason,
+          credentialSharesRevoked: credRes.count,
+          folderSharesRevoked: folderRes.count,
+          scopeSharesRevoked: scopeRes.count,
+          totalRevoked,
+        },
+      });
+    }
+
+    return {
+      totalRevoked,
+      credentialShares: credRes.count,
+      folderShares: folderRes.count,
+      scopeShares: scopeRes.count,
+    };
+  }
 }
 
 export const shareService = new ShareService();

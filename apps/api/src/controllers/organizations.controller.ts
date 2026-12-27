@@ -9,6 +9,7 @@ import { Request, Response } from 'express';
 import { SecretService } from '../services/secret-service';
 import { cacheService } from '../services/cache.service';
 import { authService } from '../services/user-auth';
+import { shareService } from '../services/share.service';
 import { safeLogAuditEvent } from '../services/audit.service';
 import prisma from '../lib/prisma';
 import { getAuthContext } from '../utils/request';
@@ -508,6 +509,16 @@ export async function removeOrgMember(req: Request, res: Response): Promise<void
       where: { userId_tenantId: { userId: userCheck.data, tenantId: tenantCheck.data } },
     });
 
+    const keepShares = req.query.keepShares === 'true';
+    const revokedSummary = keepShares
+      ? { totalRevoked: 0 }
+      : await shareService.revokeAllSharesForUserInTenant(
+          tenantCheck.data,
+          userCheck.data,
+          authCtx.actorId,
+          'Automatic offboarding share cleanup on member removal',
+        );
+
     await safeLogAuditEvent({
       tenantId: tenantCheck.data,
       actorId: authCtx.actorId,
@@ -515,10 +526,14 @@ export async function removeOrgMember(req: Request, res: Response): Promise<void
       action: 'MEMBER_REMOVE',
       resourceType: 'ORGANIZATION_MEMBER',
       resourceId: userCheck.data,
-      metadata: { email: existing.user.email, previousRole: existing.role },
+      metadata: {
+        email: existing.user.email,
+        previousRole: existing.role,
+        revokedSharesCount: revokedSummary.totalRevoked,
+      },
     });
 
-    res.json({ success: true });
+    res.json({ success: true, revokedSharesCount: revokedSummary.totalRevoked });
   } catch {
     res.status(500).json({ error: 'Failed to remove member' });
   }

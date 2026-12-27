@@ -25,6 +25,8 @@ export default function AuthSplitScreen() {
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [showOtp, setShowOtp] = useState(false);
   const [showSignupOtp, setShowSignupOtp] = useState(false);
+  const [totpCode, setTotpCode] = useState('');
+  const [requiresTotp, setRequiresTotp] = useState(false);
   const [loading, setLoading] = useState(false);
 
   const { login, register, isAuthenticated, isLoading } = useAuth();
@@ -121,11 +123,12 @@ export default function AuthSplitScreen() {
     if (!email || !password) return;
     setLoading(true);
     try {
-      const res = await login(email, { password });
+      const res = await login(email, { password, ...(requiresTotp && totpCode.trim() ? { totpCode: totpCode.trim() } : {}) });
       if (res.success) {
         addToast('Signed in to Infra Vault');
         router.push('/dashboard');
       } else {
+        if (res.requiresTotp) setRequiresTotp(true);
         addToast(res.message, 'error');
       }
     } catch (err: unknown) {
@@ -535,6 +538,25 @@ export default function AuthSplitScreen() {
                         </button>
                       </div>
                     </div>
+                    {requiresTotp && (
+                      <div className="form-group" style={{ marginBottom: 0 }}>
+                        <label className="form-label" htmlFor="auth-totp">6-Digit Authenticator TOTP Code</label>
+                        <input
+                          id="auth-totp"
+                          type="text"
+                          inputMode="numeric"
+                          pattern="\d{6}"
+                          maxLength={6}
+                          className="form-input"
+                          placeholder="123456"
+                          value={totpCode}
+                          onChange={e => setTotpCode(e.target.value)}
+                          style={{ fontFamily: 'var(--font-mono)', letterSpacing: '0.18em' }}
+                          autoFocus
+                          required
+                        />
+                      </div>
+                    )}
                     <button
                       type="submit"
                       className="btn btn-primary"

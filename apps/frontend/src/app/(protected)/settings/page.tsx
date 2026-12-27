@@ -2,6 +2,7 @@
 
 import AppPageHeader from '@/components/AppPageHeader';
 import CloseButton from '@/components/CloseButton';
+import PasswordInput from '@/components/PasswordInput';
 import SmoothSelect from '@/components/SmoothSelect';
 import { IconCheck, IconSearch, IconSettings, IconSliders } from '@/components/kv-icons';
 import { useAuth } from '@/lib/auth-context';
@@ -88,6 +89,7 @@ export default function SettingsPage() {
     activeOrganization,
     refreshOrganizations,
     applySession,
+    updateTokens,
     logout,
     clearMustChangePassword,
   } = useAuth();
@@ -339,11 +341,14 @@ export default function SettingsPage() {
     if (!accessToken || !currentPassword || newPassword.length < 8) return;
     setChangingPass(true);
     try {
-      await api.changePassword(accessToken, currentPassword, newPassword);
+      const res = await api.changePassword(accessToken, currentPassword, newPassword);
+      if (res.accessToken) {
+        updateTokens(res.accessToken, res.refreshToken || null);
+      }
       clearMustChangePassword();
       setCurrentPassword('');
       setNewPassword('');
-      addToast('Password changed successfully');
+      addToast(res.message || 'Password changed successfully');
     } catch (err: unknown) {
       addToast((err as Error).message, 'error');
     } finally {
@@ -931,11 +936,11 @@ export default function SettingsPage() {
             <form onSubmit={handleChangePassword} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-sm)' }}>
               <div>
                 <label className="form-label">Current Password</label>
-                <input className="form-input" type="password" value={currentPassword} onChange={e => setCurrentPassword(e.target.value)} required />
+                <PasswordInput value={currentPassword} onChange={e => setCurrentPassword(e.target.value)} required />
               </div>
               <div>
                 <label className="form-label">New Password (min 8 chars)</label>
-                <input className="form-input" type="password" minLength={8} value={newPassword} onChange={e => setNewPassword(e.target.value)} required />
+                <PasswordInput minLength={8} value={newPassword} onChange={e => setNewPassword(e.target.value)} required />
               </div>
               <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', marginTop: 4 }}>
                 <button type="submit" className="btn btn-primary" disabled={changingPass}>

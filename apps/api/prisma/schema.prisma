@@ -171,9 +171,13 @@ model User {
   bio                String?
   avatarIcon         String?  @map("avatar_icon")
   avatarUrl          String?  @map("avatar_url")
-  mustChangePassword Boolean  @default(false) @map("must_change_password")
-  recoveryCodes      String[]
-  createdAt          DateTime @default(now())
+  mustChangePassword  Boolean   @default(false) @map("must_change_password")
+  recoveryCodes       String[]
+  tokensValidAfter    DateTime? @map("tokens_valid_after")
+  tokenEpoch          Int       @default(1) @map("token_epoch")
+  totpEnabled         Boolean   @default(false) @map("totp_enabled")
+  totpSecretEncrypted String?   @map("totp_secret_encrypted")
+  createdAt           DateTime  @default(now())
   updatedAt          DateTime @updatedAt
 
   memberships             UserTenant[]

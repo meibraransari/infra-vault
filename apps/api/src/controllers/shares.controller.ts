@@ -1,4 +1,5 @@
 import { Request, Response } from 'express';
+import prisma from '../lib/prisma';
 import { shareService } from '../services/share.service';
 import { getAuthContext } from '../utils/request';
 import { assertProjectAccess } from '../utils/project-access';
@@ -905,5 +906,46 @@ export async function revealPublicShare(req: Request, res: Response): Promise<vo
     }
     const status = msg.includes('not found') ? 404 : 410;
     res.status(status).json({ error: msg });
+  }
+}
+
+/** POST /api/v1/shares/revoke-user */
+export async function revokeAllSharesForUser(req: Request, res: Response): Promise<void> {
+  const authCtx = getAuthContext(req);
+  if (authCtx.actorType !== 'USER' || !authCtx.tenantId) {
+    res.status(403).json({ error: 'Forbidden' });
+    return;
+  }
+
+  let targetUserId = typeof req.body?.userId === 'string' ? req.body.userId.trim() : '';
+  const targetEmail = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+
+  if (!targetUserId && targetEmail) {
+    const u = await prisma.user.findUnique({ where: { email: targetEmail }, select: { id: true } });
+    if (!u) {
+      res.status(404).json({ error: 'Target user not found' });
+      return;
+    }
+    targetUserId = u.id;
+  }
+
+  const idCheck = uuidSchema.safeParse(targetUserId);
+  if (!idCheck.success) {
+    res.status(400).json({ error: 'Valid userId or email is required' });
+    return;
+  }
+
+  try {
+    const summary = await shareService.revokeAllSharesForUserInTenant(
+      authCtx.tenantId,
+      idCheck.data,
+      authCtx.actorId,
+      typeof req.body?.reason === 'string' && req.body.reason.trim()
+        ? req.body.reason.trim()
+        : 'Manual admin user-share revocation',
+    );
+    res.json({ success: true, ...summary });
+  } catch {
+    res.status(500).json({ error: 'Failed to revoke user shares' });
   }
 }

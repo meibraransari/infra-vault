@@ -52,7 +52,7 @@
 - **🛡️ AES-256-GCM Envelope Encryption:** Each secret is encrypted in RAM with a unique DEK wrapped by `ENCRYPTION_MASTER_KEY`; plaintext never touches disk or logs.
 - **🔄 True Sequential Credential Versioning & Rollback:** Every edit creates `v1 → v2 → v3` with an optional **Change Note** and automatically promotes the new version as active. Open **History** (or click `vN Active`) to inspect decrypted historical snapshots in RAM or **Reactivate** any older version with one click.
 - **🗑️ Vault Trash & Safe Recovery (`/vault` → Trash):** Soft-deleted credentials can be browsed in Card or Row View, **Restored** (`SECRET_RESTORE`, auto-resolving any name collisions), or permanently **Purged** (`SECRET_PURGE`) with full RBAC & HMAC audit logging.
-- **🔑 Built-In Security Tools:** Server-side **Ed25519 SSH Keypair Generator** (`RAM`-only), client CSPRNG generator (`🎲`), configurable clipboard auto-clear (`CLIPBOARD_CLEAR_SECONDS`), copyable `psql`/`ssh`/`export` snippets, dynamic `${KEY}` reference resolution (`?resolve=true`), **Compare Envs** Diff Matrix with one-click promotion, `25/50/100` pagination, resizable description box, and `Ctrl+K` / `Cmd+K` Quick Jump Command Palette.
+- **🔑 Built-In Security Tools, Bulk Actions & Rotation Tracking:** Server-side **Ed25519 SSH Keypair Generator** (`RAM`-only), client CSPRNG generator (`🎲`), configurable clipboard auto-clear (`CLIPBOARD_CLEAR_SECONDS`), copyable `psql`/`ssh`/`export` snippets, dynamic `${KEY}` reference resolution (`?resolve=true`), **Compare Envs** Diff Matrix with one-click promotion, **Bulk Multi-Select** (Move Folder & Move to Trash), **Rotation Cadence Warnings** (`rotationDays`), `25/50/100` pagination, resizable description box, and `Ctrl+K` / `Cmd+K` Command Palette.
 
 ### 🔗 3. 6-Tier Micro-Sharing & Burn-After-Reading Drops (`/shares`, `/projects`, `/vault`, `/share/[token]`)
 - **🌐 All Sharing Levels Unified in One Place (`/shares` + `+ Grant Share (Any Level)`):** Grant, search, filter, extend, edit, and revoke time-bound `READ` or `WRITE` shares across every tier **without** granting permanent Organization or Project membership:
@@ -67,11 +67,12 @@
 
 ### 🛡️ 4. RBAC Role Manager, Zero-Trust Session Security, JIT Elevation & Machine Passports (`/access`, `/profile`, `/runtime-cli`)
 - **🏛️ Built-In Roles (`OWNER`, `ADMIN`, `AUDITOR`, `USER`) & 🎭 Custom Roles (`custom_role` + `builtin_role_override`):** Inspect, customize display names/colors/descriptions, or reset the 15-permission matrix per organization, and create bespoke roles across **5 permission groups** (*Projects, Vault, Sharing, Audit, Administration*).
-- **🔒 Hardened Auth, Brute-Force Lockout, Server-Side Logout & Idle Warning:**
-  - Strict `MIN_PASSWORD_LENGTH` enforcement on registration, member invites, password changes, and admin resets.
-  - Redis-backed failed-login lockout (`MAX_FAILED_LOGIN_ATTEMPTS` / `LOCKOUT_MINUTES`) with `LOGIN_LOCKED` audit + alert dispatch.
-  - Live DB + Redis `jti` revocation check on every Bearer token (`POST /api/v1/auth/logout` with refresh-token rotation) so sign-outs, role updates, or revocations take effect immediately.
-  - **60-Second Inactivity Countdown Modal (`SESSION_IDLE_TIMEOUT_MINUTES`):** Warns idle operators (`Stay Signed In` / `Sign Out Now`) before automatic sign-out.
+- **🔒 Hardened Auth, Offline TOTP 2FA, Session Epoch Invalidation & Member Offboarding:**
+  - Strict `MIN_PASSWORD_LENGTH` enforcement and **Password / OTP View toggles** (`PasswordInput`) across auth and admin modals.
+  - **Offline RFC 6238 Authenticator App 2FA (`TOTP`):** Generates air-gapped QR codes (`qrcode`) and encrypted secrets in PostgreSQL (`totp_secret_encrypted`) with login enforcement (`requiresTotp`) + emergency recovery fallback.
+  - **Session Epoch (`token_epoch` / `tokens_valid_after`) + Redis `jti` Blocklist:** Changing passwords, admin temporary resets, disabling TOTP, recovery-code sign-in, or clicking **Sign Out All Other Sessions** immediately invalidates all prior access and refresh JWTs (`POST /api/v1/auth/logout`, `/auth/sessions/revoke-all`).
+  - **Offboarding Share Kill-Switch (`OFFBOARD_SHARES_REVOKED`):** Removing an organization member automatically revokes all active Credential, Folder, and Scope shares held by that user (plus one-click `POST /api/v1/shares/revoke-user`).
+  - Redis brute-force lockouts (`LOGIN_LOCKED`) & **60-Second Inactivity Countdown Modal**.
 - **🙋 Just-In-Time (JIT) Elevation (`/access?tab=jit`):** Interactive 3-step JIT guide (`Request → Approve → Open JIT Vault`), shareable JIT Review URLs, automatic `ProjectMember.jit_expires_at` enforcement & `JIT_EXPIRE` cleanup/audit, and direct Vault deep-links upon approval.
 - **🔑 Machine Identity Passports, IP/CIDR Binding, API Login & Atomic Runtime Injection (`/access`, `/runtime-cli`, `scripts/iv-run.sh`):**
   - Provision one-time `bv_...` tokens using `SmoothMultiSelect` scope pickers (`*:read`, `production:read`, custom envs) and per-Passport **IP/CIDR allowlist binding** (`allowed_ips`, editable live via **Edit IPs**, audited on denial as `PASSPORT_IP_DENIED`).

@@ -53,7 +53,13 @@ async function apiFetch<T>(path: string, opts: FetchOptions = {}): Promise<T> {
   }
 
   if (!res.ok) {
-    throw new Error(data.error || `Request failed: ${res.status}`);
+    const err = new Error(data.error || `Request failed: ${res.status}`) as Error & {
+      requiresTotp?: boolean;
+      code?: string;
+    };
+    if (data?.requiresTotp) err.requiresTotp = true;
+    if (data?.code) err.code = data.code;
+    throw err;
   }
 
   return data as T;
@@ -229,6 +235,7 @@ export interface UserProfile {
   bio?: string | null;
   avatarIcon?: string | null;
   avatarUrl?: string | null;
+  totpEnabled?: boolean;
   mustChangePassword?: boolean;
   recoveryCodesRemaining?: number;
   createdAt?: string | null;
@@ -535,15 +542,17 @@ export async function sendOtp(email: string) {
   });
 }
 
-export async function login(email: string, credentials: { password?: string; otp?: string }) {
+export async function login(email: string, credentials: { password?: string; otp?: string; totpCode?: string }) {
   return apiFetch<{
     success: boolean;
+    requiresTotp?: boolean;
     accessToken?: string;
     refreshToken?: string;
     message: string;
     user?: {
       id: string;
       email: string;
+      totpEnabled?: boolean;
       role: string;
       customRoleId?: string | null;
       customRoleName?: string | null;
@@ -647,9 +656,41 @@ export async function updateUserProfile(
 }
 
 export async function changePassword(token: string, currentPassword: string, newPassword: string) {
-  return apiFetch<{ success: boolean; message: string }>('/api/v1/auth/change-password', {
+  return apiFetch<{ success: boolean; message: string; accessToken?: string; refreshToken?: string }>('/api/v1/auth/change-password', {
     method: 'POST',
     body: { currentPassword, newPassword },
+    token,
+  });
+}
+
+export async function setupTotp(token: string) {
+  return apiFetch<{ secret: string; otpauthUrl: string; qrDataUrl: string }>('/api/v1/auth/totp/setup', {
+    method: 'POST',
+    body: {},
+    token,
+  });
+}
+
+export async function enableTotp(token: string, code: string) {
+  return apiFetch<{ success: boolean; message: string }>('/api/v1/auth/totp/enable', {
+    method: 'POST',
+    body: { code },
+    token,
+  });
+}
+
+export async function disableTotp(token: string, input: { password?: string; code?: string }) {
+  return apiFetch<{ success: boolean; message: string; accessToken?: string; refreshToken?: string }>('/api/v1/auth/totp/disable', {
+    method: 'POST',
+    body: input,
+    token,
+  });
+}
+
+export async function revokeAllSessions(token: string) {
+  return apiFetch<{ success: boolean; message: string; accessToken?: string; refreshToken?: string }>('/api/v1/auth/sessions/revoke-all', {
+    method: 'POST',
+    body: {},
     token,
   });
 }
@@ -1149,6 +1190,27 @@ export async function updateVaultCredential(
     body: input,
     token,
   });
+}
+
+export async function bulkMoveVaultCredentials(token: string, projectId: string, secretIds: string[], folderPath: string) {
+  return apiFetch<{ success: boolean; movedCount: number; skipped: string[]; targetFolder: string }>(
+    `/api/v1/vault/${projectId}/secrets/bulk-move`,
+    { method: 'POST', body: { secretIds, folderPath }, token },
+  );
+}
+
+export async function bulkDeleteVaultCredentials(token: string, projectId: string, secretIds: string[]) {
+  return apiFetch<{ success: boolean; deletedCount: number }>(
+    `/api/v1/vault/${projectId}/secrets/bulk-delete`,
+    { method: 'POST', body: { secretIds }, token },
+  );
+}
+
+export async function revokeAllSharesForUser(token: string, input: { userId?: string; email?: string; reason?: string }) {
+  return apiFetch<{ success: boolean; totalRevoked: number; credentialShares: number; folderShares: number; scopeShares: number }>(
+    '/api/v1/shares/revoke-user',
+    { method: 'POST', body: input, token },
+  );
 }
 
 export interface TrashSecretItem {

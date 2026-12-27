@@ -63,6 +63,8 @@ const ALERT_EVENT_OPTIONS: SmoothMultiSelectOption[] = [
   { value: 'ACCESS_VALUE', label: 'ACCESS_VALUE', description: 'Decrypted plaintext credential viewed/fetched', group: 'Vault Credentials' },
   { value: 'RUNTIME_BUNDLE_FETCH', label: 'RUNTIME_BUNDLE_FETCH', description: 'Batch runtime secret bundle injected via iv-run.sh / API', group: 'Vault Credentials' },
   { value: 'BULK_IMPORT', label: 'BULK_IMPORT', description: '.env batch import executed', group: 'Vault Credentials' },
+  { value: 'BULK_MOVE', label: 'BULK_MOVE', description: 'Bulk credentials moved between folders', group: 'Vault Credentials' },
+  { value: 'BULK_DELETE', label: 'BULK_DELETE', description: 'Bulk credentials moved to Vault Trash', group: 'Vault Credentials' },
 
   { value: 'ENV_CREATE', label: 'ENV_CREATE', description: 'Environment created', group: 'Environments & Folders' },
   { value: 'ENV_RENAME', label: 'ENV_RENAME', description: 'Environment slug renamed', group: 'Environments & Folders' },
@@ -93,6 +95,10 @@ const ALERT_EVENT_OPTIONS: SmoothMultiSelectOption[] = [
 
   { value: 'LOGIN', label: 'LOGIN', description: 'Operator signed in successfully', group: 'Auth, JIT & Passports' },
   { value: 'LOGOUT', label: 'LOGOUT', description: 'Operator signed out and JWT session revoked', group: 'Auth, JIT & Passports' },
+  { value: 'TOTP_ENABLED', label: 'TOTP_ENABLED', description: 'Offline Authenticator 2FA enabled on user account', group: 'Auth, JIT & Passports' },
+  { value: 'TOTP_DISABLED', label: 'TOTP_DISABLED', description: 'Offline Authenticator 2FA disabled on user account', group: 'Auth, JIT & Passports' },
+  { value: 'SESSIONS_REVOKED_ALL', label: 'SESSIONS_REVOKED_ALL', description: 'User invalidated all active JWT sessions globally', group: 'Auth, JIT & Passports' },
+  { value: 'OFFBOARD_SHARES_REVOKED', label: 'OFFBOARD_SHARES_REVOKED', description: 'All org shares revoked for offboarded user', group: 'Sharing & External Drops' },
   { value: 'LOGIN_FAILED', label: 'LOGIN_FAILED', description: 'Failed login or OTP attempt', group: 'Auth, JIT & Passports' },
   { value: 'LOGIN_LOCKED', label: 'LOGIN_LOCKED', description: 'Account temporarily locked after repeated failed attempts', group: 'Auth, JIT & Passports' },
   { value: 'PASSPORT_LOGIN', label: 'PASSPORT_LOGIN', description: 'Machine Passport API login exchanged', group: 'Auth, JIT & Passports' },

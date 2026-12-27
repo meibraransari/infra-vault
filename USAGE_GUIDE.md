@@ -114,6 +114,7 @@ Click **`+ Add Credential`** to open the scrollable **35-Type Category Picker** 
   - Click **History** (or the `vN Active` badge) to open the forensic version timeline, **Inspect** any past version's decrypted payload in RAM, or click **Reactivate** to promote an older version back to active status cleanly.
 - **Compare Envs (`Environment Diff Matrix`):**
   - Click **⚖️ Compare Envs** to compare credential existence and drift across `Development`, `Quality`, `Staging`, `Production`, or custom environments side by side — and click **+ Add to Env** to promote missing keys into another environment.
+- **📦 Bulk Multi-Select Actions & 🔄 Rotation Cadence Badges:** Select checkboxes across credential cards/rows to **📂 Move to Folder** (`BULK_MOVE`) or **🗑️ Move Selected to Trash** (`BULK_DELETE`) in batch; credentials with `rotationDays` metadata display `🔄 Rotate in Xd` / `⚠️ Rotation Overdue` warnings automatically.
 - **🗑️ Vault Trash & Restore Bin:**
   - Deleting a credential performs a soft delete (`isDeleted=true`) into **Trash** (`/vault` Trash button).
   - Switch between **Card View** and **Row View** inside Trash to **♻️ Restore** a deleted credential back to its folder (auto-resolving name collisions cleanly) or **🔥 Purge Permanently** (with audit logging).
@@ -148,7 +149,7 @@ Open **`Shared With Me`** (`/shares`) to view and manage **all shared credential
 
 Open **`Access & Roles`** (`/access`):
 
-1. **👥 Organization Members:** Provision new user accounts (optionally setting a temporary password with forced change on first login), assign Built-In or Custom Roles, reset passwords, or remove members.
+1. **👥 Organization Members & Offboarding Kill-Switch:** Provision new user accounts (with **Password View** toggles and temporary forced-change passwords), assign Built-In or Custom Roles, reset passwords *(automatically invalidating all prior sessions)*, revoke all active org shares in one click (**🧹 Revoke Shares**), or remove members *(automatically revoking all their active Credential, Folder, and Scope shares and logging `OFFBOARD_SHARES_REVOKED`)*.
 2. **🎭 Role Manager (`15` Granular Permissions):**
    - **🏛️ Built-In Roles (`OWNER`, `ADMIN`, `AUDITOR`, `USER`):** Click **View** to inspect all 15 permissions across **Projects**, **Vault**, **Sharing**, **Audit**, and **Administration**; click **Edit** to customize display name, color, description, or permission overrides per organization (`builtin_role_override`), or **Reset to Default**.
    - **✨ Custom Roles (`custom_role`):** Create roles such as *SRE On-Call* or *CI Auditor* selecting any combination of the 15 permissions.
@@ -227,12 +228,14 @@ Open **`Settings`** (`/settings` — changes save to PostgreSQL `system_setting`
 
 ---
 
-## 👤 12. Operator Profile, Avatars & Recovery Codes
+## 👤 12. Operator Profile, Offline TOTP 2FA, Avatars & Recovery Codes
 
 Open your avatar chip in the top-right bar or navigate to **`/profile`**:
 - Customize your **Avatar** (upload image up to 300KB, paste URL, or select an Emoji/Initials badge — synced across TopBar, Sidebar, and Organization Members).
 - Update **Display Name**, **Job Title**, **Department**, **Phone**, **Timezone**, and **Bio**.
-- Rotate your **Account Password** (enforcing `MIN_PASSWORD_LENGTH`) or **Regenerate & Download `.txt` Emergency Recovery Codes**.
+- **📱 Enable Offline Authenticator App 2FA (TOTP):** Click **Enable Authenticator 2FA**, scan the locally generated QR code *(works 100% air-gapped)* or copy the Base32 key into Google Authenticator / Authy / 1Password, and verify with a 6-digit code. Once enabled, password logins require the 6-digit TOTP code (`requiresTotp`).
+- **🔐 Rotate Password & Sign Out Other Devices:** Updating your password or clicking **🚫 Sign Out All Other Sessions** increments your `token_epoch`, immediately invalidating all old access and refresh JWTs across other browsers/devices.
+- **💾 Emergency Recovery Codes:** Regenerate and save 8 single-use codes via **💾 Save Code** (`infravault-recovery-codes.txt`).
 
 ---
 

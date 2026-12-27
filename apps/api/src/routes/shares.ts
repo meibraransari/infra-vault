@@ -14,6 +14,7 @@ import {
   listReceivedFolderShares,
   listReceivedScopeShares,
   listReceivedShares,
+  revokeAllSharesForUser,
   revokeCredentialShare,
   revokeExternalLink,
   revokeFolderShare,
@@ -95,6 +96,7 @@ router.get('/granted', authenticate, rbacMiddleware('admin', 'share_secrets') as
 router.get('/folders/granted', authenticate, rbacMiddleware('admin', 'share_secrets') as any, listGrantedFolderShares as any);
 router.patch('/folders/:folderShareId', authenticate, rbacMiddleware('admin', 'share_secrets') as any, updateFolderShare as any);
 router.post('/scopes', authenticate, rbacMiddleware('admin', 'share_secrets') as any, createScopeShare as any);
+router.post('/revoke-user', authenticate, rbacMiddleware('admin', 'share_secrets') as any, revokeAllSharesForUser as any);
 router.get('/scopes/granted', authenticate, rbacMiddleware('admin', 'share_secrets') as any, listGrantedScopeShares as any);
 router.patch('/scopes/:scopeShareId', authenticate, rbacMiddleware('admin', 'share_secrets') as any, updateScopeShare as any);
 router.delete('/scopes/:scopeShareId', authenticate, rbacMiddleware('admin', 'share_secrets') as any, revokeScopeShare as any);

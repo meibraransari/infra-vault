@@ -59,10 +59,22 @@ export const loginRequestSchema = z
     email: emailSchema,
     otp: z.string().trim().min(6).max(64).optional(),
     password: z.string().min(1).max(256).optional(),
+    totpCode: z.string().trim().regex(/^\d{6}$/, 'TOTP code must be 6 digits').optional(),
   })
   .refine(data => Boolean(data.otp || data.password), {
     message: 'Either password or otp is required',
   });
+
+export const totpVerifySchema = z.object({
+  code: z.string().trim().regex(/^\d{6}$/, 'TOTP code must be 6 digits'),
+});
+
+export const totpDisableSchema = z.object({
+  password: z.string().min(1).optional(),
+  code: z.string().trim().regex(/^\d{6}$/, 'TOTP code must be 6 digits').optional(),
+}).refine(d => Boolean(d.password || d.code), {
+  message: 'Provide your password or current 6-digit TOTP code',
+});
 
 export const refreshRequestSchema = z.object({
   refreshToken: z.string().trim().min(20),

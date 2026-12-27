@@ -21,6 +21,13 @@ import { logger } from '../utils/logger';
 import { safeLogAuditEvent } from './audit.service';
 import { systemSettingsService } from './system-settings.service';
 import { builtinRolesService } from './builtin-roles.service';
+import { encryptionService } from './encryption';
+import {
+  buildOtpAuthUri,
+  generateOfflineQrDataUrl,
+  generateTotpSecret,
+  verifyTotpCode,
+} from '../utils/totp';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -35,6 +42,7 @@ export interface JWTPayload {
   role: string;
   tenantId: string;
   permissions: string[];
+  epoch?: number;
   exp?: number;
   iat?: number;
 }
@@ -568,9 +576,10 @@ export class AuthService {
    */
   async login(
     email: string,
-    otpOrCredentials: string | { otp?: string; password?: string },
+    otpOrCredentials: string | { otp?: string; password?: string; totpCode?: string },
   ): Promise<{
     success: boolean;
+    requiresTotp?: boolean;
     accessToken?: string;
     refreshToken?: string;
     message: string;
@@ -585,6 +594,7 @@ export class AuthService {
       bio?: string | null;
       avatarIcon?: string | null;
       avatarUrl?: string | null;
+      totpEnabled?: boolean;
       role: string;
       customRoleId?: string | null;
       customRoleName?: string | null;
@@ -620,6 +630,9 @@ export class AuthService {
         bio: true,
         avatarIcon: true,
         avatarUrl: true,
+        tokenEpoch: true,
+        totpEnabled: true,
+        totpSecretEncrypted: true,
         mustChangePassword: true,
         memberships: {
           select: {
@@ -637,17 +650,33 @@ export class AuthService {
     }
 
     let verified = false;
-    let authMethod: 'PASSWORD' | 'OTP_OR_RECOVERY' = 'OTP_OR_RECOVERY';
+    let usedRecoveryCode = false;
+    let authMethod: 'PASSWORD' | 'PASSWORD_TOTP' | 'OTP_OR_RECOVERY' = 'OTP_OR_RECOVERY';
 
     if (creds.password) {
       if (!systemSettingsService.getBoolean('ALLOW_PASSWORD_LOGIN', true)) {
         return { success: false, message: 'Password login is disabled by System Settings. Use OTP or a recovery code.' };
       }
-      authMethod = 'PASSWORD';
+      authMethod = user.totpEnabled ? 'PASSWORD_TOTP' : 'PASSWORD';
       verified = await bcrypt.compare(creds.password, user.password);
+      if (verified && user.totpEnabled && user.totpSecretEncrypted) {
+        if (!creds.totpCode) {
+          return {
+            success: false,
+            requiresTotp: true,
+            message: 'Enter your 6-digit Authenticator TOTP code to finish signing in.',
+          };
+        }
+        const totpSecret = this.decryptStoredTotpSecret(user.totpSecretEncrypted);
+        if (!totpSecret || !verifyTotpCode(totpSecret, creds.totpCode)) {
+          verified = false;
+        }
+      }
     } else if (creds.otp) {
       authMethod = 'OTP_OR_RECOVERY';
-      verified = await this.verifyOTPOrRecoveryCode(emailLower, creds.otp);
+      const otpCheck = await this.verifyOTPOrRecoveryCodeDetailed(emailLower, creds.otp);
+      verified = otpCheck.valid;
+      usedRecoveryCode = otpCheck.usedRecoveryCode;
     }
 
     if (!verified) {
@@ -673,13 +702,26 @@ export class AuthService {
       }
       return {
         success: false,
+        requiresTotp: authMethod === 'PASSWORD_TOTP',
         message: authMethod === 'PASSWORD'
           ? 'Invalid email or password.'
-          : 'Invalid or expired OTP. Request a new one or use a recovery code.',
+          : authMethod === 'PASSWORD_TOTP'
+            ? 'Invalid password or 6-digit TOTP code.'
+            : 'Invalid or expired OTP. Request a new one or use a recovery code.',
       };
     }
 
     await this.clearFailedLogins(emailLower);
+
+    let effectiveEpoch = user.tokenEpoch;
+    if (usedRecoveryCode) {
+      const bumped = await prisma.user.update({
+        where: { id: user.id },
+        data: { tokenEpoch: { increment: 1 }, tokensValidAfter: new Date() },
+        select: { tokenEpoch: true },
+      });
+      effectiveEpoch = bumped.tokenEpoch;
+    }
 
     // Ensure user has at least one organization (or allow micro-share-only users)
     let orgs = await this.getUserOrganizations(user.id);
@@ -710,9 +752,10 @@ export class AuthService {
       role: jwtRole,
       tenantId: primaryOrg.id,
       permissions,
+      epoch: effectiveEpoch,
     });
 
-    const refreshToken = this.generateRefreshToken(user.id, primaryOrg.id);
+    const refreshToken = this.generateRefreshToken(user.id, primaryOrg.id, effectiveEpoch);
 
     await safeLogAuditEvent({
       tenantId: primaryOrg.id,
@@ -721,7 +764,7 @@ export class AuthService {
       action: 'LOGIN',
       resourceType: 'AUTH',
       resourceId: user.id,
-      metadata: { method: authMethod, email: user.email },
+      metadata: { method: authMethod, email: user.email, recoveryCodeUsed: usedRecoveryCode },
     });
 
     logger.audit('User logged in', { userId: user.id, tenantId: primaryOrg.id, method: authMethod });
@@ -742,6 +785,7 @@ export class AuthService {
         bio: user.bio || null,
         avatarIcon: user.avatarIcon || null,
         avatarUrl: user.avatarUrl || null,
+        totpEnabled: user.totpEnabled,
         role: orgRole.toLowerCase(),
         customRoleId: primaryOrg.customRoleId || null,
         customRoleName: primaryOrg.customRoleName || null,
@@ -849,7 +893,7 @@ export class AuthService {
     const membership = await prisma.userTenant.findUnique({
       where: { userId_tenantId: { userId, tenantId: targetTenantId } },
       include: {
-        user: { select: { email: true } },
+        user: { select: { email: true, tokenEpoch: true } },
         customRole: { select: { id: true, name: true, baseRole: true, permissions: true } },
       },
     });
@@ -869,9 +913,10 @@ export class AuthService {
       role: mapOrgRoleToJwtRole(effectiveOrgRole),
       tenantId: targetTenantId,
       permissions,
+      epoch: membership.user.tokenEpoch,
     });
 
-    const refreshToken = this.generateRefreshToken(userId, targetTenantId);
+    const refreshToken = this.generateRefreshToken(userId, targetTenantId, membership.user.tokenEpoch);
 
     await safeLogAuditEvent({
       tenantId: targetTenantId,
@@ -1127,12 +1172,35 @@ export class AuthService {
     };
   }
 
+  private encryptTotpSecret(secretBase32: string): string {
+    return JSON.stringify(encryptionService.encrypt(secretBase32));
+  }
+
+  private decryptStoredTotpSecret(raw: string | null | undefined): string | null {
+    if (!raw) return null;
+    try {
+      const parsed = JSON.parse(raw);
+      const res = encryptionService.decrypt(
+        parsed.encryptedData,
+        parsed.encryptedDek,
+        parsed.iv,
+        parsed.authTag,
+        parsed.dekIv,
+        parsed.dekAuthTag,
+      );
+      return res.keyValid ? res.decryptedData : null;
+    } catch {
+      return null;
+    }
+  }
+
   private generateAccessToken(ctx: {
     userId: string;
     email: string;
     role: string;
     tenantId: string;
     permissions: string[];
+    epoch?: number;
   }): string {
     const payload: JWTPayload = {
       sub: ctx.userId,
@@ -1140,14 +1208,15 @@ export class AuthService {
       role: ctx.role,
       tenantId: ctx.tenantId,
       permissions: ctx.permissions,
+      ...(ctx.epoch !== undefined ? { epoch: ctx.epoch } : {}),
     };
 
     return jwt.sign(payload, this.jwtSecret, { expiresIn: '2h', jwtid: randomUUID() });
   }
 
-  private generateRefreshToken(userId: string, tenantId: string): string {
+  private generateRefreshToken(userId: string, tenantId: string, epoch?: number): string {
     return jwt.sign(
-      { sub: userId, tenantId, type: 'refresh' },
+      { sub: userId, tenantId, type: 'refresh', ...(epoch !== undefined ? { epoch } : {}) },
       this.refreshSecret,
       { expiresIn: '7d', jwtid: randomUUID() },
     );
@@ -1165,6 +1234,8 @@ export class AuthService {
         tenantId: string;
         type: string;
         jti?: string;
+        epoch?: number;
+        iat?: number;
         exp?: number;
       };
 
@@ -1179,13 +1250,24 @@ export class AuthService {
       const membership = await prisma.userTenant.findUnique({
         where: { userId_tenantId: { userId: decoded.sub, tenantId: decoded.tenantId } },
         include: {
-          user: { select: { id: true, email: true } },
+          user: { select: { id: true, email: true, tokenEpoch: true, tokensValidAfter: true } },
           customRole: { select: { permissions: true, baseRole: true } },
         },
       });
 
       if (!membership) {
         return { success: false, message: 'User not found or no longer a member of this organization' };
+      }
+
+      if (decoded.epoch !== undefined && Number(decoded.epoch) !== membership.user.tokenEpoch) {
+        return { success: false, message: 'Session invalidated after security update. Please sign in again.' };
+      }
+      if (
+        membership.user.tokensValidAfter &&
+        decoded.iat &&
+        decoded.iat * 1000 < membership.user.tokensValidAfter.getTime()
+      ) {
+        return { success: false, message: 'Session invalidated after security update. Please sign in again.' };
       }
 
       if (decoded.jti) {
@@ -1203,9 +1285,10 @@ export class AuthService {
         role: mapOrgRoleToJwtRole(effectiveOrgRole),
         tenantId: decoded.tenantId,
         permissions,
+        epoch: membership.user.tokenEpoch,
       });
 
-      const newRefreshToken = this.generateRefreshToken(membership.user.id, decoded.tenantId);
+      const newRefreshToken = this.generateRefreshToken(membership.user.id, decoded.tenantId, membership.user.tokenEpoch);
 
       return {
         success: true,
@@ -1219,15 +1302,23 @@ export class AuthService {
   }
 
   private async verifyOTPOrRecoveryCode(email: string, code: string): Promise<boolean> {
+    const res = await this.verifyOTPOrRecoveryCodeDetailed(email, code);
+    return res.valid;
+  }
+
+  private async verifyOTPOrRecoveryCodeDetailed(
+    email: string,
+    code: string,
+  ): Promise<{ valid: boolean; usedRecoveryCode: boolean }> {
     const userOtp = this.otpStore.get(email);
     if (userOtp) {
       if (userOtp.expires.getTime() < Date.now()) {
         this.otpStore.delete(email);
-        return false;
+        return { valid: false, usedRecoveryCode: false };
       }
       if (userOtp.otp === code) {
         this.otpStore.delete(email);
-        return true;
+        return { valid: true, usedRecoveryCode: false };
       }
     }
 
@@ -1247,13 +1338,189 @@ export class AuthService {
             data: { recoveryCodes: updatedCodes },
           });
           logger.audit('Recovery code used', { userId: user.id });
-          return true;
+          return { valid: true, usedRecoveryCode: true };
         }
       }
     }
 
     this.otpStore.delete(email);
-    return false;
+    return { valid: false, usedRecoveryCode: false };
+  }
+
+  async initiateTotpSetup(userId: string, tenantId?: string) {
+    const user = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true, email: true, totpEnabled: true },
+    });
+    if (!user) throw new Error('User not found');
+
+    const secret = generateTotpSecret();
+    const issuer = systemSettingsService.get('APP_NAME', 'Infra Vault');
+    const otpauthUrl = buildOtpAuthUri(user.email, issuer, secret);
+    const qrDataUrl = await generateOfflineQrDataUrl(otpauthUrl);
+    const encrypted = this.encryptTotpSecret(secret);
+
+    await prisma.user.update({
+      where: { id: user.id },
+      data: { totpSecretEncrypted: encrypted, totpEnabled: false },
+    });
+
+    await safeLogAuditEvent({
+      tenantId: tenantId || null,
+      actorId: user.id,
+      actorType: 'USER',
+      action: 'TOTP_SETUP_INITIATED',
+      resourceType: 'USER',
+      resourceId: user.id,
+      metadata: { email: user.email },
+    });
+
+    return { secret, otpauthUrl, qrDataUrl };
+  }
+
+  async enableTotp(userId: string, code: string, tenantId?: string): Promise<{ success: boolean; message: string }> {
+    const user = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true, email: true, totpSecretEncrypted: true },
+    });
+    if (!user || !user.totpSecretEncrypted) {
+      return { success: false, message: 'Initiate TOTP setup first before verifying.' };
+    }
+
+    const secret = this.decryptStoredTotpSecret(user.totpSecretEncrypted);
+    if (!secret || !verifyTotpCode(secret, code)) {
+      return { success: false, message: 'Invalid 6-digit authenticator code.' };
+    }
+
+    await prisma.user.update({
+      where: { id: user.id },
+      data: { totpEnabled: true },
+    });
+
+    await safeLogAuditEvent({
+      tenantId: tenantId || null,
+      actorId: user.id,
+      actorType: 'USER',
+      action: 'TOTP_ENABLED',
+      resourceType: 'USER',
+      resourceId: user.id,
+      metadata: { email: user.email },
+    });
+
+    return { success: true, message: 'Authenticator 2FA enabled.' };
+  }
+
+  async disableTotp(
+    userId: string,
+    input: { password?: string; code?: string },
+    tenantId?: string,
+  ): Promise<{ success: boolean; message: string; accessToken?: string; refreshToken?: string }> {
+    const user = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true, email: true, password: true, totpEnabled: true, totpSecretEncrypted: true },
+    });
+    if (!user) return { success: false, message: 'User not found' };
+
+    let verified = false;
+    if (input.password) {
+      verified = await bcrypt.compare(input.password, user.password);
+    } else if (input.code && user.totpSecretEncrypted) {
+      const secret = this.decryptStoredTotpSecret(user.totpSecretEncrypted);
+      verified = Boolean(secret && verifyTotpCode(secret, input.code));
+    }
+
+    if (!verified) {
+      return { success: false, message: 'Verification failed: invalid password or TOTP code.' };
+    }
+
+    const updated = await prisma.user.update({
+      where: { id: user.id },
+      data: {
+        totpEnabled: false,
+        totpSecretEncrypted: null,
+        tokenEpoch: { increment: 1 },
+        tokensValidAfter: new Date(),
+      },
+      select: { tokenEpoch: true },
+    });
+
+    await safeLogAuditEvent({
+      tenantId: tenantId || null,
+      actorId: user.id,
+      actorType: 'USER',
+      action: 'TOTP_DISABLED',
+      resourceType: 'USER',
+      resourceId: user.id,
+      metadata: { email: user.email },
+    });
+
+    const tokens = tenantId
+      ? await this.issueCurrentOrgTokens(user.id, user.email, tenantId, updated.tokenEpoch)
+      : undefined;
+
+    return {
+      success: true,
+      message: 'Authenticator 2FA disabled and other sessions invalidated.',
+      ...(tokens || {}),
+    };
+  }
+
+  async revokeAllSessions(
+    userId: string,
+    tenantId?: string,
+  ): Promise<{ success: boolean; message: string; accessToken?: string; refreshToken?: string }> {
+    const user = await prisma.user.update({
+      where: { id: userId },
+      data: {
+        tokenEpoch: { increment: 1 },
+        tokensValidAfter: new Date(),
+      },
+      select: { id: true, email: true, tokenEpoch: true },
+    });
+
+    await safeLogAuditEvent({
+      tenantId: tenantId || null,
+      actorId: user.id,
+      actorType: 'USER',
+      action: 'SESSIONS_REVOKED_ALL',
+      resourceType: 'AUTH',
+      resourceId: user.id,
+      metadata: { newEpoch: user.tokenEpoch },
+    });
+
+    const tokens = tenantId
+      ? await this.issueCurrentOrgTokens(user.id, user.email, tenantId, user.tokenEpoch)
+      : undefined;
+
+    return {
+      success: true,
+      message: 'All other active sessions were invalidated.',
+      ...(tokens || {}),
+    };
+  }
+
+  private async issueCurrentOrgTokens(userId: string, email: string, tenantId: string, epoch: number) {
+    const membership = await prisma.userTenant.findUnique({
+      where: { userId_tenantId: { userId, tenantId } },
+      include: { customRole: { select: { baseRole: true, permissions: true } } },
+    });
+    if (!membership) return undefined;
+    const effectiveOrgRole = membership.customRole ? membership.customRole.baseRole : membership.role;
+    const permissions = membership.customRole
+      ? membership.customRole.permissions
+      : await builtinRolesService.getEffectiveRolePermissions(tenantId, membership.role);
+
+    return {
+      accessToken: this.generateAccessToken({
+        userId,
+        email,
+        role: mapOrgRoleToJwtRole(effectiveOrgRole),
+        tenantId,
+        permissions,
+        epoch,
+      }),
+      refreshToken: this.generateRefreshToken(userId, tenantId, epoch),
+    };
   }
 
   async changePassword(
@@ -1261,7 +1528,7 @@ export class AuthService {
     currentPassword: string,
     newPassword: string,
     tenantId?: string,
-  ): Promise<{ success: boolean; message: string }> {
+  ): Promise<{ success: boolean; message: string; accessToken?: string; refreshToken?: string }> {
     const user = await prisma.user.findUnique({
       where: { id: userId },
       select: { id: true, email: true, password: true },
@@ -1277,9 +1544,15 @@ export class AuthService {
     }
 
     const hashedPassword = await bcrypt.hash(newPassword, 12);
-    await prisma.user.update({
+    const updated = await prisma.user.update({
       where: { id: user.id },
-      data: { password: hashedPassword, mustChangePassword: false },
+      data: {
+        password: hashedPassword,
+        mustChangePassword: false,
+        tokenEpoch: { increment: 1 },
+        tokensValidAfter: new Date(),
+      },
+      select: { tokenEpoch: true },
     });
 
     await safeLogAuditEvent({
@@ -1289,10 +1562,18 @@ export class AuthService {
       action: 'PASSWORD_CHANGE',
       resourceType: 'USER',
       resourceId: user.id,
-      metadata: { email: user.email },
+      metadata: { email: user.email, invalidatedPriorSessions: true },
     });
 
-    return { success: true, message: 'Password updated successfully' };
+    const tokens = tenantId
+      ? await this.issueCurrentOrgTokens(user.id, user.email, tenantId, updated.tokenEpoch)
+      : undefined;
+
+    return {
+      success: true,
+      message: 'Password updated and all previous sessions invalidated.',
+      ...(tokens || {}),
+    };
   }
 
   async regenerateRecoveryCodes(userId: string, tenantId?: string): Promise<string[]> {
@@ -1346,6 +1627,8 @@ export class AuthService {
       data: {
         password: hashedPassword,
         mustChangePassword: true,
+        tokenEpoch: { increment: 1 },
+        tokensValidAfter: new Date(),
       },
     });
 
@@ -1356,12 +1639,12 @@ export class AuthService {
       action: 'MEMBER_PASSWORD_RESET',
       resourceType: 'ORGANIZATION_MEMBER',
       resourceId: targetUserId,
-      metadata: { email: targetUser.email },
+      metadata: { email: targetUser.email, invalidatedPriorSessions: true },
     });
 
     return {
       success: true,
-      message: `Temporary password set for ${targetUser.email}. They must change it on next login.`,
+      message: `Temporary password set for ${targetUser.email}. Prior sessions invalidated; must change password on next login.`,
     };
   }
 

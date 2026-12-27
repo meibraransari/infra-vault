@@ -27,6 +27,8 @@ import {
   refreshRequestSchema,
   registerRequestSchema,
   switchTenantRequestSchema,
+  totpDisableSchema,
+  totpVerifySchema,
   updateProfileSchema,
 } from '../schemas/common-schema';
 import prisma from '../lib/prisma';
@@ -103,11 +105,11 @@ export async function login(req: Request, res: Response): Promise<void> {
     return;
   }
 
-  const { email, otp, password } = parsed.data;
-  const result = await authService.login(email, { otp, password });
+  const { email, otp, password, totpCode } = parsed.data;
+  const result = await authService.login(email, { otp, password, totpCode });
 
   if (!result.success) {
-    res.status(400).json({ error: result.message });
+    res.status(400).json({ error: result.message, ...(result.requiresTotp ? { requiresTotp: true } : {}) });
     return;
   }
 
@@ -261,6 +263,7 @@ export async function getMe(req: Request, res: Response): Promise<void> {
           bio: true,
           avatarIcon: true,
           avatarUrl: true,
+          totpEnabled: true,
           recoveryCodes: true,
           createdAt: true,
           updatedAt: true,
@@ -279,6 +282,7 @@ export async function getMe(req: Request, res: Response): Promise<void> {
     bio: dbUser?.bio || null,
     avatarIcon: dbUser?.avatarIcon || null,
     avatarUrl: dbUser?.avatarUrl || null,
+    totpEnabled: dbUser?.totpEnabled || false,
     recoveryCodesRemaining: dbUser?.recoveryCodes?.length ?? 0,
     createdAt: dbUser?.createdAt || null,
     updatedAt: dbUser?.updatedAt || null,
@@ -314,6 +318,7 @@ export async function getProfile(req: Request, res: Response): Promise<void> {
         bio: true,
         avatarIcon: true,
         avatarUrl: true,
+        totpEnabled: true,
         mustChangePassword: true,
         recoveryCodes: true,
         createdAt: true,
@@ -377,6 +382,7 @@ export async function updateProfile(req: Request, res: Response): Promise<void> 
         bio: true,
         avatarIcon: true,
         avatarUrl: true,
+        totpEnabled: true,
         mustChangePassword: true,
         recoveryCodes: true,
         createdAt: true,
@@ -441,6 +447,53 @@ export async function regenerateRecoveryCodes(req: Request, res: Response): Prom
     res.json({ recoveryCodes });
   } catch {
     res.status(500).json({ error: 'Failed to regenerate recovery codes' });
+  }
+}
+
+/** POST /totp/setup */
+export async function setupTotp(req: Request, res: Response): Promise<void> {
+  const user = (req as any).user;
+  try {
+    const data = await authService.initiateTotpSetup(user.sub, user.tenantId);
+    res.setHeader('Cache-Control', 'no-store, max-age=0');
+    res.json(data);
+  } catch {
+    res.status(500).json({ error: 'Failed to initiate TOTP setup' });
+  }
+}
+
+/** POST /totp/enable */
+export async function enableTotp(req: Request, res: Response): Promise<void> {
+  const user = (req as any).user;
+  const parsed = totpVerifySchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid 6-digit TOTP code' });
+    return;
+  }
+  const result = await authService.enableTotp(user.sub, parsed.data.code, user.tenantId);
+  res.status(result.success ? 200 : 400).json(result);
+}
+
+/** POST /totp/disable */
+export async function disableTotp(req: Request, res: Response): Promise<void> {
+  const user = (req as any).user;
+  const parsed = totpDisableSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Provide password or current 6-digit TOTP code' });
+    return;
+  }
+  const result = await authService.disableTotp(user.sub, parsed.data, user.tenantId);
+  res.status(result.success ? 200 : 400).json(result);
+}
+
+/** POST /sessions/revoke-all */
+export async function revokeAllSessions(req: Request, res: Response): Promise<void> {
+  const user = (req as any).user;
+  try {
+    const result = await authService.revokeAllSessions(user.sub, user.tenantId);
+    res.json(result);
+  } catch {
+    res.status(500).json({ error: 'Failed to revoke sessions' });
   }
 }
 

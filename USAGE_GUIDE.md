@@ -136,6 +136,8 @@ Open **`Shared With Me`** (`/shares`) to view and manage **all shared credential
 | **6** | **🔑 Single Credential** | One exact credential (`Org › Project › Env › Folder › Key`) | `/vault` Row/Card → **🔗 Share**, or `/shares` |
 
 > ✅ **Zero Privilege Escalation:** Recipients **do not** become Organization or Project members when receiving any share above; they access **only** the granted scope until `expiresAt` or manual revocation. Any credential covered by an active share automatically shows **`🔗`** inside Vault Explorer.
+>
+> 🔍 **Searchable Recipient Picker:** In every sharing modal (**Share Credential**, **Share Folder**, **Share Org / Project**, and **+ Grant Share**), open the **Recipient User** dropdown to browse all users grouped into **Active Organization Members** and **Other Platform Users**, or type any keyword (email, name, role, job title, or department) to filter instantly (`SHARE_RECIPIENTS_QUERY` audit logged).
 
 ### B. Managing, Filtering, Editing & Consuming Shares (`/shares`)
 - **Unified Search & Level Filter:** Filter shares by **`All Sharing Levels`** or any individual level, and search by credential name, shared-by/recipient email, organization, project, environment, or folder path (`server-9/db`).

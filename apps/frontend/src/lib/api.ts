@@ -1563,6 +1563,34 @@ export async function updateFolderShareSecretValue(
   });
 }
 
+// ─── Share Recipient Directory (Searchable Dropdown) ───────────────────────
+
+export interface ShareRecipientOption {
+  id: string;
+  email: string;
+  displayName?: string | null;
+  jobTitle?: string | null;
+  department?: string | null;
+  avatarIcon?: string | null;
+  inOrganization: boolean;
+  orgRole?: string | null;
+}
+
+export async function listShareRecipients(
+  token: string,
+  options?: { q?: string; projectId?: string; limit?: number },
+) {
+  const params = new URLSearchParams();
+  if (options?.q?.trim()) params.set('q', options.q.trim());
+  if (options?.projectId) params.set('projectId', options.projectId);
+  if (options?.limit) params.set('limit', String(options.limit));
+  const qs = params.toString();
+  return apiFetch<{ data: ShareRecipientOption[] }>(
+    `/api/v1/shares/recipients${qs ? `?${qs}` : ''}`,
+    { token },
+  );
+}
+
 // ─── Tenant / Project / Environment Scope Shares ─────────────────────────
 
 export async function createScopeShare(

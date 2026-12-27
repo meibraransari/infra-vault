@@ -15,6 +15,7 @@ import {
   listReceivedFolderShares,
   listReceivedScopeShares,
   listReceivedShares,
+  listShareRecipients,
   revokeAllSharesForUser,
   revokeCredentialShare,
   revokeExternalLink,
@@ -94,6 +95,9 @@ router.put(
   rateLimitMiddleware(30, '60s') as any,
   updateScopeShareSecretValue as any,
 );
+
+// Admin / Project-Admin share recipient directory search (supports keyword filtering & audit logging)
+router.get('/recipients', authenticate, rateLimitMiddleware(60, '60s') as any, listShareRecipients as any);
 
 // Admin share management within active organization
 router.get('/granted', authenticate, rbacMiddleware('admin', 'share_secrets') as any, listGrantedShares as any);

@@ -6,6 +6,7 @@ import CloseButton from '@/components/CloseButton';
 import { SharesPageDashboard } from '@/components/dashboards/VaultOrgDashboards';
 import { IconLink } from '@/components/kv-icons';
 import { PageModeTabs, usePageModeTab, useViewMode, ViewModeToggle } from '@/components/PageViewChrome';
+import RecipientSelect from '@/components/RecipientSelect';
 import SmoothSelect from '@/components/SmoothSelect';
 import { useAuth } from '@/lib/auth-context';
 import { useToast } from '@/lib/toast-context';
@@ -1412,14 +1413,12 @@ export default function SharesPage() {
 
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 175px', gap: 'var(--space-sm)' }}>
                     <div>
-                      <label className="form-label">Recipient User Email *</label>
-                      <input
-                        className="form-input"
-                        type="email"
-                        placeholder="user9@company.com"
+                      <label className="form-label" htmlFor="unified-grant-recipient">Recipient User *</label>
+                      <RecipientSelect
+                        id="unified-grant-recipient"
+                        projectId={grantLevel !== 'TENANT' ? grantProjectId : undefined}
                         value={grantEmail}
-                        onChange={e => setGrantEmail(e.target.value)}
-                        required
+                        onChange={setGrantEmail}
                       />
                     </div>
                     <div>
@@ -1478,7 +1477,7 @@ export default function SharesPage() {
 
                   <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', marginTop: 'var(--space-sm)' }}>
                     <button type="button" className="btn btn-ghost" onClick={() => setGrantModalOpen(false)}>Cancel</button>
-                    <button type="submit" className="btn btn-primary" disabled={creatingGrant}>
+                    <button type="submit" className="btn btn-primary" disabled={creatingGrant || !grantEmail}>
                       {creatingGrant ? 'Granting…' : '🔗 Grant Share'}
                     </button>
                   </div>

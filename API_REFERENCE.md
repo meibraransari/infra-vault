@@ -216,6 +216,7 @@ Covers **Tenant (`TENANT`)**, **Project (`PROJECT`)**, **Environment (`ENVIRONME
 
 | Method | Path | Auth / Rate Limit | Description |
 | :--- | :--- | :--- | :--- |
+| `GET` | `/api/v1/shares/recipients` | Bearer (`ADMIN` / `share_secrets` / Project `ADMIN`, 60/60s) | Keyword-searchable user directory (`?q=<keyword>&projectId=<optional>&limit=150`) sorted with active organization members first and cross-org users below (excludes caller, logs `SHARE_RECIPIENTS_QUERY`) |
 | `GET` | `/api/v1/shares/received` | Bearer (any authenticated user) | Lists active, unexpired individual credentials shared with caller (no org/project membership required) |
 | `GET` | `/api/v1/shares/received/:shareId/value` | Bearer (60/60s) | Decrypts shared credential value (`lastAccessedAt` updated, audit logged `SHARE_ACCESS`) |
 | `PUT` | `/api/v1/shares/received/:shareId/value` | Bearer (30/60s) | Updates shared credential value/payload if share permission is `WRITE` (creates new active version, audit logged `SHARE_UPDATE`) |

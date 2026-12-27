@@ -75,6 +75,7 @@ const ALERT_EVENT_OPTIONS: SmoothMultiSelectOption[] = [
   { value: 'FOLDER_UPDATE', label: 'FOLDER_UPDATE', description: 'Folder server metadata updated', group: 'Environments & Folders' },
   { value: 'FOLDER_DELETE', label: 'FOLDER_DELETE', description: 'Folder deleted', group: 'Environments & Folders' },
 
+  { value: 'SHARE_RECIPIENTS_QUERY', label: 'SHARE_RECIPIENTS_QUERY', description: 'Recipient user directory queried during sharing', group: 'Sharing & External Drops' },
   { value: 'SHARE_CREATE', label: 'SHARE_CREATE', description: 'Micro-level user credential share granted', group: 'Sharing & External Drops' },
   { value: 'SHARE_ACCESS', label: 'SHARE_ACCESS', description: 'Micro-level user credential share decrypted/viewed', group: 'Sharing & External Drops' },
   { value: 'SHARE_UPDATE', label: 'SHARE_UPDATE', description: 'User share permission/expiry/value updated', group: 'Sharing & External Drops' },

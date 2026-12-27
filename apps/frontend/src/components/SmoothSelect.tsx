@@ -21,6 +21,8 @@ interface SmoothSelectProps {
   placeholder?: string;
   disabled?: boolean;
   searchable?: boolean;
+  searchPlaceholder?: string;
+  onSearchChange?: (query: string) => void;
   minWidth?: number | string;
   compact?: boolean;
   className?: string;
@@ -36,6 +38,8 @@ export default function SmoothSelect({
   placeholder = 'Select…',
   disabled = false,
   searchable,
+  searchPlaceholder = 'Filter options…',
+  onSearchChange,
   compact = false,
   className = '',
   style,
@@ -97,6 +101,7 @@ export default function SmoothSelect({
   useEffect(() => {
     if (!open) {
       setSearch('');
+      onSearchChange?.('');
       return;
     }
     updatePosition();
@@ -168,8 +173,12 @@ export default function SmoothSelect({
                 <input
                   type="text"
                   value={search}
-                  onChange={e => setSearch(e.target.value)}
-                  placeholder="Filter options…"
+                  onChange={e => {
+                    const nextVal = e.target.value;
+                    setSearch(nextVal);
+                    onSearchChange?.(nextVal);
+                  }}
+                  placeholder={searchPlaceholder}
                   autoFocus
                 />
               </div>

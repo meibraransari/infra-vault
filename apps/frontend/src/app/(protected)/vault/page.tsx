@@ -7,6 +7,7 @@ import PasswordInput from '@/components/PasswordInput';
 import { VaultPageDashboard } from '@/components/dashboards/VaultOrgDashboards';
 import { IconLock } from '@/components/kv-icons';
 import { PageModeTabs, usePageModeTab, useViewMode, ViewModeToggle } from '@/components/PageViewChrome';
+import RecipientSelect from '@/components/RecipientSelect';
 import SmoothSelect from '@/components/SmoothSelect';
 import { useAuth } from '@/lib/auth-context';
 import { useToast } from '@/lib/toast-context';
@@ -3826,8 +3827,13 @@ export default function VaultExplorerPage() {
                 <form onSubmit={handleCreateShare} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-sm)', padding: 'var(--space-md)', borderRadius: 'var(--radius-md)', background: 'var(--surface-container-low)', border: '1px solid var(--border-subtle)', marginBottom: 'var(--space-lg)' }}>
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 170px', gap: 'var(--space-sm)' }}>
                     <div>
-                      <label className="form-label">Recipient User Email *</label>
-                      <input className="form-input" type="email" placeholder="user9@company.com" value={shareEmail} onChange={e => setShareEmail(e.target.value)} required />
+                      <label className="form-label" htmlFor="vault-share-recipient">Recipient User *</label>
+                      <RecipientSelect
+                        id="vault-share-recipient"
+                        projectId={activeProject?.id}
+                        value={shareEmail}
+                        onChange={setShareEmail}
+                      />
                     </div>
                     <div>
                       <label className="form-label">Access Level *</label>
@@ -3994,8 +4000,13 @@ export default function VaultExplorerPage() {
             </div>
             <form onSubmit={handleCreateFolderShare} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-sm)' }}>
               <div>
-                <label className="form-label">Recipient Email *</label>
-                <input className="form-input" type="email" placeholder="user9@company.com" value={folderShareEmail} onChange={e => setFolderShareEmail(e.target.value)} required />
+                <label className="form-label" htmlFor="vault-folder-share-recipient">Recipient User *</label>
+                <RecipientSelect
+                  id="vault-folder-share-recipient"
+                  projectId={activeProject?.id}
+                  value={folderShareEmail}
+                  onChange={setFolderShareEmail}
+                />
               </div>
               <div>
                 <label className="form-label">Permission</label>
@@ -4024,7 +4035,7 @@ export default function VaultExplorerPage() {
               </div>
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', marginTop: '0.5rem' }}>
                 <button type="button" className="btn btn-ghost" onClick={() => setFolderShareOpen(false)}>Cancel</button>
-                <button type="submit" className="btn btn-primary" disabled={sharingFolder}>
+                <button type="submit" className="btn btn-primary" disabled={sharingFolder || !folderShareEmail}>
                   {sharingFolder ? 'Sharing…' : 'Grant Folder Share'}
                 </button>
               </div>

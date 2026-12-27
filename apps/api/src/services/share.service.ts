@@ -1730,6 +1730,86 @@ export class ShareService {
       scopeShares: scopeRes.count,
     };
   }
+
+  async listShareRecipients(params: {
+    tenantId: string;
+    actorId: string;
+    query?: string;
+    limit?: number;
+  }) {
+    const cleanQuery = String(params.query || '').trim();
+    const limit = Math.min(250, Math.max(10, Number(params.limit) || 150));
+
+    const whereClause: any = {
+      id: { not: params.actorId },
+    };
+
+    if (cleanQuery) {
+      whereClause.OR = [
+        { email: { contains: cleanQuery, mode: 'insensitive' } },
+        { displayName: { contains: cleanQuery, mode: 'insensitive' } },
+        { jobTitle: { contains: cleanQuery, mode: 'insensitive' } },
+        { department: { contains: cleanQuery, mode: 'insensitive' } },
+      ];
+    }
+
+    const users = await prisma.user.findMany({
+      where: whereClause,
+      take: limit,
+      orderBy: [{ email: 'asc' }],
+      select: {
+        id: true,
+        email: true,
+        displayName: true,
+        jobTitle: true,
+        department: true,
+        avatarIcon: true,
+        memberships: {
+          where: { tenantId: params.tenantId },
+          take: 1,
+          select: {
+            role: true,
+            customRole: { select: { name: true } },
+          },
+        },
+      },
+    });
+
+    const formatted = users.map(u => {
+      const m = u.memberships[0];
+      return {
+        id: u.id,
+        email: u.email,
+        displayName: u.displayName,
+        jobTitle: u.jobTitle,
+        department: u.department,
+        avatarIcon: u.avatarIcon,
+        inOrganization: Boolean(m),
+        orgRole: m ? m.customRole?.name || m.role : null,
+      };
+    });
+
+    // Sort active organization members first, then external platform users
+    formatted.sort((a, b) => {
+      if (a.inOrganization !== b.inOrganization) return a.inOrganization ? -1 : 1;
+      return a.email.localeCompare(b.email);
+    });
+
+    await safeLogAuditEvent({
+      tenantId: params.tenantId,
+      actorId: params.actorId,
+      actorType: 'USER',
+      action: 'SHARE_RECIPIENTS_QUERY',
+      resourceType: 'USER_DIRECTORY',
+      resourceId: params.tenantId,
+      metadata: {
+        query: cleanQuery || null,
+        resultCount: formatted.length,
+      },
+    });
+
+    return formatted;
+  }
 }
 
 export const shareService = new ShareService();

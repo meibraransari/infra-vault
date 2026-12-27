@@ -7,6 +7,7 @@ import { ManageOrgsPageDashboard } from '@/components/dashboards/VaultOrgDashboa
 import { IconBuilding } from '@/components/kv-icons';
 import OrgAvatar from '@/components/OrgAvatar';
 import { PageModeTabs, usePageModeTab } from '@/components/PageViewChrome';
+import RecipientSelect from '@/components/RecipientSelect';
 import SmoothSelect from '@/components/SmoothSelect';
 import { useAuth } from '@/lib/auth-context';
 import { useToast } from '@/lib/toast-context';
@@ -833,8 +834,13 @@ export default function OrgsAndProjectsPage() {
             <form onSubmit={handleCreateScopeShare} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-sm)' }}>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 165px', gap: '0.5rem' }}>
                 <div>
-                  <label className="form-label">Recipient Email *</label>
-                  <input className="form-input" type="email" placeholder="user9@company.com" value={scopeEmail} onChange={e => setScopeEmail(e.target.value)} required />
+                  <label className="form-label" htmlFor="scope-share-recipient">Recipient User *</label>
+                  <RecipientSelect
+                    id="scope-share-recipient"
+                    projectId={scopeShareTarget.projectId}
+                    value={scopeEmail}
+                    onChange={setScopeEmail}
+                  />
                 </div>
                 <div>
                   <label className="form-label">Permission *</label>
@@ -858,7 +864,7 @@ export default function OrgsAndProjectsPage() {
               </div>
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', marginTop: 'var(--space-sm)' }}>
                 <button type="button" className="btn btn-ghost" onClick={() => setScopeShareTarget(null)}>Cancel</button>
-                <button type="submit" className="btn btn-primary" disabled={sharingScope}>
+                <button type="submit" className="btn btn-primary" disabled={sharingScope || !scopeEmail}>
                   {sharingScope ? 'Sharing…' : '🔗 Grant Scope Share'}
                 </button>
               </div>

@@ -949,3 +949,59 @@ export async function revokeAllSharesForUser(req: Request, res: Response): Promi
     res.status(500).json({ error: 'Failed to revoke user shares' });
   }
 }
+
+/** GET /api/v1/shares/recipients?q=<keyword>&projectId=<optionalUuid> */
+export async function listShareRecipients(req: Request, res: Response): Promise<void> {
+  const authCtx = getAuthContext(req);
+  if (authCtx.actorType !== 'USER' || !authCtx.tenantId) {
+    res.status(403).json({ error: 'Forbidden' });
+    return;
+  }
+
+  // Allow Org OWNER/ADMIN, custom role with share_secrets, OR Project ADMIN on a specific/any org project
+  const userRole = String((req as any).user?.role || '').toLowerCase();
+  const perms: string[] = Array.isArray(authCtx.permissions) ? authCtx.permissions : [];
+  let authorized = userRole === 'owner' || userRole === 'admin' || perms.includes('share_secrets');
+
+  if (!authorized) {
+    const rawProjectId = typeof req.query.projectId === 'string' ? req.query.projectId.trim() : '';
+    if (rawProjectId) {
+      const pCheck = uuidSchema.safeParse(rawProjectId);
+      if (pCheck.success) {
+        const projAccess = await assertProjectAccess(authCtx, pCheck.data, 'ADMIN');
+        authorized = projAccess.allowed;
+      }
+    } else {
+      const pmAdmin = await prisma.projectMember.findFirst({
+        where: {
+          userId: authCtx.actorId,
+          role: 'ADMIN',
+          project: { tenantId: authCtx.tenantId },
+          OR: [{ jitExpiresAt: null }, { jitExpiresAt: { gt: new Date() } }],
+        },
+        select: { id: true },
+      });
+      authorized = Boolean(pmAdmin);
+    }
+  }
+
+  if (!authorized) {
+    res.status(403).json({ error: 'Forbidden: Sharing privileges required to list recipients' });
+    return;
+  }
+
+  const q = typeof req.query.q === 'string' ? req.query.q.slice(0, 120) : '';
+  const limit = Number(req.query.limit) || 150;
+
+  try {
+    const recipients = await shareService.listShareRecipients({
+      tenantId: authCtx.tenantId,
+      actorId: authCtx.actorId,
+      query: q,
+      limit,
+    });
+    res.json({ data: recipients });
+  } catch {
+    res.status(500).json({ error: 'Failed to load share recipients' });
+  }
+}

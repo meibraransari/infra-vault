@@ -118,6 +118,11 @@ export default function AccessManagementPage() {
   const [sessionSearch, setSessionSearch] = useState('');
   const [loadingSessions, setLoadingSessions] = useState(false);
   const [kickingSessionId, setKickingSessionId] = useState<string | null>(null);
+  const [kickConfirmTarget, setKickConfirmTarget] = useState<
+    | { mode: 'single'; session: api.OrgActiveSession }
+    | { mode: 'all'; session: api.OrgActiveSession; activeCountForUser: number }
+    | null
+  >(null);
   const [vaultEnvs, setVaultEnvs] = useState<api.VaultEnvironmentItem[]>([]);
   const [passportName, setPassportName] = useState('');
   const [passportScopes, setPassportScopes] = useState<string[]>(['development:read', 'production:read']);
@@ -592,32 +597,38 @@ export default function AccessManagementPage() {
     }
   }
 
-  async function handleKickSingleSession(session: api.OrgActiveSession) {
-    if (!accessToken || !activeOrganization?.id) return;
-    if (!confirm(`Kick out active session for ${session.email} (${session.ipAddress})? They will be logged out immediately.`)) {
-      return;
-    }
-    setKickingSessionId(session.id);
-    try {
-      await api.kickOrgSession(accessToken, activeOrganization.id, session.id);
-      addToast(`Kicked out session for ${session.email} (${session.ipAddress})`);
-      await loadAll();
-    } catch (err: unknown) {
-      addToast((err as Error).message, 'error');
-    } finally {
-      setKickingSessionId(null);
-    }
+  function requestKickSingleSession(session: api.OrgActiveSession) {
+    setKickConfirmTarget({ mode: 'single', session });
   }
 
-  async function handleKickAllUserSessions(targetUserId: string, email: string) {
-    if (!accessToken || !activeOrganization?.id) return;
-    if (!confirm(`Kick out ALL active sessions for ${email}? Every device and IP logged into this account will be terminated.`)) {
+  function requestKickAllUserSessions(session: api.OrgActiveSession) {
+    const activeCountForUser = sessions.filter(item => item.userId === session.userId).length;
+    setKickConfirmTarget({ mode: 'all', session, activeCountForUser });
+  }
+
+  async function executeKickConfirm() {
+    if (!accessToken || !activeOrganization?.id || !kickConfirmTarget) return;
+    const target = kickConfirmTarget;
+    if (target.mode === 'single') {
+      setKickingSessionId(target.session.id);
+      try {
+        await api.kickOrgSession(accessToken, activeOrganization.id, target.session.id);
+        addToast(`Kicked out session for ${target.session.email} (${target.session.ipAddress})`);
+        setKickConfirmTarget(null);
+        await loadAll();
+      } catch (err: unknown) {
+        addToast((err as Error).message, 'error');
+      } finally {
+        setKickingSessionId(null);
+      }
       return;
     }
-    setKickingSessionId(`user:${targetUserId}`);
+
+    setKickingSessionId(`user:${target.session.userId}`);
     try {
-      const res = await api.kickOrgUserAllSessions(accessToken, activeOrganization.id, targetUserId);
-      addToast(`Terminated ${res.revokedCount} active session(s) for ${email}`);
+      const res = await api.kickOrgUserAllSessions(accessToken, activeOrganization.id, target.session.userId);
+      addToast(`Terminated ${res.revokedCount} active session(s) for ${target.session.email}`);
+      setKickConfirmTarget(null);
       await loadAll();
     } catch (err: unknown) {
       addToast((err as Error).message, 'error');
@@ -1789,10 +1800,21 @@ export default function AccessManagementPage() {
                           style={{ flex: 1, opacity: s.canKick ? 1 : 0.45 }}
                           disabled={!s.canKick || kickingSessionId === s.id}
                           title={s.kickBlockedReason || `Kick session ${s.id}`}
-                          onClick={() => void handleKickSingleSession(s)}
+                          onClick={() => requestKickSingleSession(s)}
                         >
-                          {kickingSessionId === s.id ? 'Kicking…' : s.isCurrent ? 'Current Session' : !s.canKick ? '🔒 Protected Role' : '👢 Kick Session'}
+                          {kickingSessionId === s.id ? 'Kicking…' : s.isCurrent ? 'Current Session' : !s.canKick ? '🔒 Protected Role' : '👢 Kick Out'}
                         </button>
+                        {!s.isCurrent && s.canKick && (
+                          <button
+                            type="button"
+                            className="vault-scope-btn"
+                            disabled={kickingSessionId === `user:${s.userId}`}
+                            title={`Kick all active sessions for ${s.email}`}
+                            onClick={() => requestKickAllUserSessions(s)}
+                          >
+                            🧹 Kick All
+                          </button>
+                        )}
                       </div>
                     )}
                   </div>
@@ -1893,7 +1915,7 @@ export default function AccessManagementPage() {
                                 style={{ opacity: s.canKick ? 1 : 0.45 }}
                                 disabled={!s.canKick || kickingSessionId === s.id}
                                 title={s.kickBlockedReason || `Kick session (${s.ipAddress})`}
-                                onClick={() => void handleKickSingleSession(s)}
+                                onClick={() => requestKickSingleSession(s)}
                               >
                                 {kickingSessionId === s.id
                                   ? 'Kicking…'
@@ -1909,7 +1931,7 @@ export default function AccessManagementPage() {
                                   className="vault-scope-btn"
                                   disabled={kickingSessionId === `user:${s.userId}`}
                                   title={`Kick all sessions for ${s.email}`}
-                                  onClick={() => void handleKickAllUserSessions(s.userId, s.email)}
+                                  onClick={() => requestKickAllUserSessions(s)}
                                 >
                                   🧹 Kick All
                                 </button>
@@ -2281,6 +2303,177 @@ export default function AccessManagementPage() {
                 </div>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Professional Session Kick-Out Confirmation Modal */}
+      {kickConfirmTarget && (
+        <div
+          className="modal-overlay"
+          onClick={() => !kickingSessionId && setKickConfirmTarget(null)}
+        >
+          <div
+            className="modal"
+            style={{
+              maxWidth: 500,
+              borderColor: 'rgba(244, 63, 94, 0.42)',
+              boxShadow: '0 24px 64px rgba(0, 0, 0, 0.65)',
+            }}
+            onClick={e => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.75rem', marginBottom: 'var(--space-md)' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.7rem' }}>
+                <span
+                  aria-hidden
+                  style={{
+                    width: 38,
+                    height: 38,
+                    borderRadius: 'var(--radius-md)',
+                    background: 'rgba(244, 63, 94, 0.16)',
+                    border: '1px solid rgba(244, 63, 94, 0.38)',
+                    display: 'grid',
+                    placeItems: 'center',
+                    fontSize: '1.1rem',
+                    flexShrink: 0,
+                  }}
+                >
+                  {kickConfirmTarget.mode === 'all' ? '🧹' : '👢'}
+                </span>
+                <div>
+                  <h3 style={{ margin: 0, fontSize: '1.05rem', color: '#ffe4e6' }}>
+                    {kickConfirmTarget.mode === 'all'
+                      ? 'Terminate All Operator Sessions'
+                      : 'Kick Out Active Session'}
+                  </h3>
+                  <div style={{ fontSize: '0.74rem', color: 'var(--outline)', marginTop: 2 }}>
+                    RBAC-enforced immediate session &amp; token revocation
+                  </div>
+                </div>
+              </div>
+              <CloseButton onClick={() => !kickingSessionId && setKickConfirmTarget(null)} />
+            </div>
+
+            <div
+              className="surface-item"
+              style={{
+                padding: '0.85rem 0.95rem',
+                marginBottom: 'var(--space-md)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '0.6rem',
+                background: 'rgba(15, 23, 42, 0.8)',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', minWidth: 0 }}>
+                  <UserAvatar
+                    name={kickConfirmTarget.session.displayName}
+                    email={kickConfirmTarget.session.email}
+                    avatarIcon={kickConfirmTarget.session.avatarIcon}
+                    avatarUrl={kickConfirmTarget.session.avatarUrl}
+                    size={30}
+                  />
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontWeight: 600, fontSize: '0.86rem', color: '#f8fafc', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {kickConfirmTarget.session.displayName || kickConfirmTarget.session.email}
+                    </div>
+                    <div style={{ fontFamily: 'var(--font-mono)', fontSize: '0.72rem', color: 'var(--outline)' }}>
+                      {kickConfirmTarget.session.email}
+                    </div>
+                  </div>
+                </div>
+                <span
+                  className={`badge ${
+                    kickConfirmTarget.session.orgRole === 'OWNER'
+                      ? 'badge-warning'
+                      : kickConfirmTarget.session.orgRole === 'ADMIN'
+                        ? 'badge-primary'
+                        : ''
+                  }`}
+                >
+                  {kickConfirmTarget.session.customRoleName
+                    ? `🎭 ${kickConfirmTarget.session.customRoleName}`
+                    : kickConfirmTarget.session.orgRole}
+                </span>
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))', gap: '0.45rem', paddingTop: '0.45rem', borderTop: '1px solid var(--border-subtle)', fontSize: '0.75rem' }}>
+                <div>
+                  <span style={{ color: 'var(--outline)', display: 'block', fontSize: '0.67rem', textTransform: 'uppercase' }}>Source IP Address</span>
+                  <span style={{ fontFamily: 'var(--font-mono)', color: 'var(--primary)', fontWeight: 600 }}>
+                    🌐 {kickConfirmTarget.session.ipAddress}
+                  </span>
+                </div>
+                <div>
+                  <span style={{ color: 'var(--outline)', display: 'block', fontSize: '0.67rem', textTransform: 'uppercase' }}>Device &amp; Auth</span>
+                  <span style={{ color: 'var(--on-surface)' }}>
+                    💻 {summarizeUserAgent(kickConfirmTarget.session.userAgent)} · {kickConfirmTarget.session.authMethod}
+                  </span>
+                </div>
+                <div>
+                  <span style={{ color: 'var(--outline)', display: 'block', fontSize: '0.67rem', textTransform: 'uppercase' }}>Last Active</span>
+                  <span style={{ fontFamily: 'var(--font-mono)', color: 'var(--on-surface-variant)' }}>
+                    {new Date(kickConfirmTarget.session.lastActiveAt).toLocaleString()}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div
+              style={{
+                padding: '0.75rem 0.9rem',
+                borderRadius: 'var(--radius-md)',
+                background: 'rgba(244, 63, 94, 0.1)',
+                border: '1px solid rgba(244, 63, 94, 0.32)',
+                fontSize: '0.79rem',
+                lineHeight: 1.5,
+                color: '#fecdd3',
+                marginBottom: 'var(--space-md)',
+              }}
+            >
+              {kickConfirmTarget.mode === 'all' ? (
+                <>
+                  Every active session for <strong>{kickConfirmTarget.session.email}</strong> (
+                  <strong>{kickConfirmTarget.activeCountForUser}</strong> live session(s) across all IPs and browsers) will be signed out immediately, JWT epochs incremented, and recorded under{' '}
+                  <code>SESSION_KICK_USER_ALL</code>.
+                </>
+              ) : (
+                <>
+                  This session from <code>{kickConfirmTarget.session.ipAddress}</code> will be logged out immediately. Access &amp; refresh tokens are blacklisted in Redis and audited under{' '}
+                  <code>SESSION_KICK</code>.
+                </>
+              )}
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.55rem', paddingTop: 'var(--space-sm)', borderTop: '1px solid var(--border-subtle)' }}>
+              <button
+                type="button"
+                className="btn btn-ghost"
+                disabled={Boolean(kickingSessionId)}
+                onClick={() => setKickConfirmTarget(null)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn"
+                disabled={Boolean(kickingSessionId)}
+                onClick={() => void executeKickConfirm()}
+                style={{
+                  background: 'linear-gradient(135deg, #be123c, #e11d48)',
+                  color: '#fff',
+                  border: '1px solid rgba(251, 113, 133, 0.45)',
+                  opacity: kickingSessionId ? 0.65 : 1,
+                }}
+              >
+                {kickingSessionId
+                  ? 'Terminating…'
+                  : kickConfirmTarget.mode === 'all'
+                    ? `🧹 Terminate All (${kickConfirmTarget.activeCountForUser})`
+                    : '👢 Confirm Kick Out'}
+              </button>
+            </div>
           </div>
         </div>
       )}

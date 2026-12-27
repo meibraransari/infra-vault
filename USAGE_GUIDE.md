@@ -165,7 +165,7 @@ Open **`Access & Roles`** (`/access`):
    - **Role-Hierarchy Kickout Rules:**
      - **`USER` (Least Privilege):** Can view only their own active sessions and cannot kick out other users.
      - **`AUDITOR`:** Read-only session visibility across organization members (cannot terminate sessions).
-     - **`ADMIN`:** Can click **👢 Kick Out** on a single device/IP session or **🧹 Kick All** for `USER`, `AUDITOR`, and other `ADMIN` accounts *(cannot kick `OWNER` sessions)*.
+     - **`ADMIN`:** Can click **👢 Kick Out** on a single device/IP session or **🧹 Kick All** for `USER`, `AUDITOR`, and other `ADMIN` accounts *(opens a detailed session-termination confirmation modal displaying source IP, device, auth method, and audit trail action; cannot kick `OWNER` sessions)*.
      - **`OWNER`:** Can inspect and kick out any active session across all roles including other `OWNER` sessions (kicked users are immediately rejected with `401` on their next API request and signed out).
 
 ---

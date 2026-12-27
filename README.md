@@ -134,12 +134,16 @@ Express API (:8081)
 Auto-detects your host LAN IPv4 address, generates cryptographic secrets if missing, configures `CORS_ORIGINS` and `API_URL`, builds the containers, runs all 10 Prisma migrations, and waits for health checks:
 
 ```bash
+git clone https://github.com/meibraransari/infra-vault.git
+cd infra-vault
 bash scripts/start-lan.sh
 ```
 
 ### 🐳 Option 2: Standard Docker Compose
 
 ```bash
+git clone https://github.com/meibraransari/infra-vault.git
+cd infra-vault
 cp .env.example .env
 # Generate strong random secrets with `bash scripts/generate-secrets.sh` and update .env
 docker compose up -d --build

@@ -32,7 +32,7 @@ This document details **every implemented capability** across Infra Vault's UI c
 - **🧭 Guided 1-2-3 Workspace Flow (`/workspace`):** Color-coded round step indicators (**① Select Organization** → **② Select Project** → **③ Open Vault**) paired with single-line dropdown switchers and a cross-org directory.
 - **🏢 Organization & Project Lifecycle (`/projects`):** Manage metadata (`ownerTeam`, `stack`, `region`, `criticality`, `repoUrl`), rename/edit/delete orgs & projects, customize organization emojis or upload custom logos (`OrgAvatar`), and trigger direct **🔗 Share Org** / **🔗 Share Project** flows.
 - **🌿 Environment Manager (`/vault`):** Pre-configured `Development`, `Quality`, `Staging`, and `Production` environments plus unlimited custom environments with icons/emojis, colors, protection locks, cascading slug renames, and deletion guards.
-- **📂 Linux/Windows-Style Nested Folders (`/vault`):** Create arbitrary nested paths (`server-9`, `server-9/db`, `aws/prod/rds`), inspect infrastructure metadata (`serverHost`, `serviceType`, `ownerTeam`, `notes`), rename/move folders cleanly across credentials & active shares, and resize/collapse the Infrastructure Tree pane.
+- **📂 Linux/Windows-Style Nested Folders (`/vault`):** Create arbitrary nested paths (`server-9`, `server-9/db`, `aws/prod/rds`) displayed in a **hierarchical vector-icon tree** (crisp open/closed SVG folder badges, vertical tree guide rails, clear medium-sized typography, and inline quick actions for Subfolder, View, Rename/Move, and Delete), inspect infrastructure metadata (`serverHost`, `serviceType`, `ownerTeam`, `notes`), rename/move folders cleanly across credentials & active shares, and resize/collapse the Infrastructure Tree pane.
 
 ---
 

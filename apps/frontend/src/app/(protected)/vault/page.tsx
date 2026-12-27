@@ -5,7 +5,13 @@ import CalendarPicker from '@/components/CalendarPicker';
 import CloseButton from '@/components/CloseButton';
 import PasswordInput from '@/components/PasswordInput';
 import { VaultPageDashboard } from '@/components/dashboards/VaultOrgDashboards';
-import { IconLock } from '@/components/kv-icons';
+import {
+  IconChevronDown,
+  IconChevronRight,
+  IconFolder,
+  IconFolderOpen,
+  IconLock,
+} from '@/components/kv-icons';
 import { PageModeTabs, usePageModeTab, useViewMode, ViewModeToggle } from '@/components/PageViewChrome';
 import RecipientSelect from '@/components/RecipientSelect';
 import SmoothSelect from '@/components/SmoothSelect';
@@ -1589,27 +1595,18 @@ export default function VaultExplorerPage() {
       const isSelected = activeFolder === node.path;
       return (
         <div key={node.path} style={{ display: 'flex', flexDirection: 'column', gap: '0.12rem' }}>
-          <div className={`vault-tree-row${isSelected ? ' is-active' : ''}`} style={{ paddingLeft: depth * 12 + 2 }}>
+          <div className={`vault-tree-row${isSelected ? ' is-active' : ''}`}>
             {hasChildren ? (
               <button
                 type="button"
+                className="vault-tree-chevron"
                 title={expanded ? 'Collapse subfolder' : 'Expand subfolder'}
                 onClick={() => toggleFolderExpanded(node.path)}
-                style={{
-                  background: 'none',
-                  border: 'none',
-                  cursor: 'pointer',
-                  color: 'var(--outline)',
-                  fontSize: '0.68rem',
-                  padding: '0 2px',
-                  width: 14,
-                  flexShrink: 0,
-                }}
               >
-                {expanded ? '▾' : '▸'}
+                {expanded ? <IconChevronDown size={14} /> : <IconChevronRight size={14} />}
               </button>
             ) : (
-              <span style={{ width: 14, flexShrink: 0, fontSize: '0.62rem', color: 'var(--border-strong)', textAlign: 'center' }}>└</span>
+              <span className="vault-tree-leaf-guide" aria-hidden="true" />
             )}
             <button
               type="button"
@@ -1619,22 +1616,47 @@ export default function VaultExplorerPage() {
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'space-between',
-                gap: '0.35rem',
+                gap: '0.5rem',
                 textAlign: 'left',
-                padding: '0.26rem 0.35rem',
+                padding: '0.28rem 0.45rem 0.28rem 0.15rem',
                 borderRadius: 'var(--radius-sm)',
                 border: 'none',
                 background: 'transparent',
-                color: isSelected ? '#fff' : 'var(--on-surface-variant)',
-                fontSize: '0.75rem',
+                color: isSelected ? '#ffffff' : 'var(--on-surface)',
+                fontSize: '0.84rem',
                 fontFamily: 'var(--font-mono)',
-                fontWeight: isSelected ? 600 : 400,
+                fontWeight: isSelected ? 600 : 500,
                 cursor: 'pointer',
                 minWidth: 0,
               }}
             >
-              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                {hasChildren && expanded ? '📂' : '📁'} {node.name}
+              <span
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '0.5rem',
+                  overflow: 'hidden',
+                  minWidth: 0,
+                }}
+              >
+                <span className="vault-folder-icon-wrap" aria-hidden="true">
+                  {hasChildren && expanded ? <IconFolderOpen size={15} /> : <IconFolder size={15} />}
+                </span>
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {node.name}
+                </span>
+                {hasChildren && !expanded && (
+                  <span
+                    style={{
+                      fontSize: '0.68rem',
+                      color: 'var(--outline)',
+                      fontWeight: 400,
+                      flexShrink: 0,
+                    }}
+                  >
+                    ({node.children.length})
+                  </span>
+                )}
               </span>
               {node.totalSecrets > 0 && (
                 <span className="vault-count-pill">{node.totalSecrets}</span>
@@ -1647,7 +1669,7 @@ export default function VaultExplorerPage() {
                 title={`Create subfolder inside ${node.path}`}
                 onClick={() => openCreateFolderModal(node.path)}
               >
-                <IconFolderPlus size={12} />
+                <IconFolderPlus size={13} />
               </button>
               <button
                 type="button"
@@ -1655,7 +1677,7 @@ export default function VaultExplorerPage() {
                 title={`View folder ${node.path}`}
                 onClick={() => void handleViewFolder(node.path)}
               >
-                <IconEye size={12} />
+                <IconEye size={13} />
               </button>
               <button
                 type="button"
@@ -1663,7 +1685,7 @@ export default function VaultExplorerPage() {
                 title={`Rename / Move / Edit folder ${node.path}`}
                 onClick={() => void openEditFolderByPath(node.path)}
               >
-                <IconPencil size={12} />
+                <IconPencil size={13} />
               </button>
               <button
                 type="button"
@@ -1671,12 +1693,12 @@ export default function VaultExplorerPage() {
                 title={`Delete folder ${node.path}`}
                 onClick={() => void openDeleteFolderByPath(node.path)}
               >
-                <IconTrash size={12} />
+                <IconTrash size={13} />
               </button>
             </div>
           </div>
           {hasChildren && expanded && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.12rem' }}>
+            <div className="vault-tree-branch" data-depth={depth + 1}>
               {renderTreeFolderNodes(node.children, depth + 1)}
             </div>
           )}
@@ -1714,31 +1736,44 @@ export default function VaultExplorerPage() {
             }}
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', minWidth: 0 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', minWidth: 0 }}>
                 {hasChildren ? (
                   <button
                     type="button"
                     onClick={() => toggleFolderExpanded(node.path)}
                     title={expanded ? 'Collapse subfolders' : 'Expand subfolders'}
+                    className="vault-tree-chevron"
                     style={{
                       background: 'var(--surface-container-high)',
                       border: '1px solid var(--border-subtle)',
-                      borderRadius: 4,
-                      cursor: 'pointer',
+                      width: 24,
+                      height: 24,
                       color: 'var(--on-surface)',
-                      fontSize: '0.72rem',
-                      padding: '2px 6px',
                     }}
                   >
-                    {expanded ? '▾' : '▸'}
+                    {expanded ? <IconChevronDown size={14} /> : <IconChevronRight size={14} />}
                   </button>
                 ) : (
-                  <span style={{ fontSize: '0.8rem', color: 'var(--outline)', paddingLeft: 4 }}>📁</span>
+                  <span style={{ width: 24, display: 'inline-flex', justifyContent: 'center' }} aria-hidden="true">
+                    <span className="vault-tree-leaf-guide" />
+                  </span>
                 )}
+                <span
+                  className="vault-folder-icon-wrap"
+                  style={{
+                    width: 28,
+                    height: 28,
+                    ...(node.path === activeFolder
+                      ? { background: 'rgba(45, 212, 191, 0.16)', borderColor: 'rgba(45, 212, 191, 0.42)', color: 'var(--primary)' }
+                      : {}),
+                  }}
+                  aria-hidden="true"
+                >
+                  {hasChildren && expanded ? <IconFolderOpen size={16} /> : <IconFolder size={16} />}
+                </span>
                 <div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
-                    <strong style={{ fontFamily: 'var(--font-mono)', fontSize: '0.85rem' }}>
-                      {hasChildren ? (expanded ? '📂 ' : '📁 ') : ''}
+                    <strong style={{ fontFamily: 'var(--font-mono)', fontSize: '0.9rem' }}>
                       {node.name}
                     </strong>
                     {depth > 0 && (
@@ -2539,9 +2574,9 @@ export default function VaultExplorerPage() {
                         type="button"
                         onClick={() => setActiveFolder('__ALL__')}
                         className={`vault-scope-btn ${activeFolder === '__ALL__' ? 'accent' : ''}`}
-                        style={{ padding: '0.22rem 0.55rem', fontSize: '0.73rem' }}
+                        style={{ padding: '0.28rem 0.65rem', fontSize: '0.78rem' }}
                       >
-                        <span>📂</span>
+                        <IconFolderOpen size={14} />
                         <span>All folders</span>
                       </button>
                     </div>
@@ -2549,25 +2584,15 @@ export default function VaultExplorerPage() {
                       type="button"
                       onClick={() => openCreateFolderModal(activeFolder !== '__ALL__' ? activeFolder : '')}
                       className="vault-scope-btn accent"
-                      style={{ padding: '0.22rem 0.6rem', fontSize: '0.72rem' }}
+                      style={{ padding: '0.28rem 0.68rem', fontSize: '0.76rem' }}
                     >
-                      <IconFolderPlus size={12} />
+                      <IconFolderPlus size={13} />
                       <span>{activeFolder !== '__ALL__' ? `Subfolder in ${activeFolder.split('/').pop()}` : 'New Folder'}</span>
                     </button>
                   </div>
 
                   {folderTree.length > 0 && (
-                    <div
-                      style={{
-                        maxHeight: 165,
-                        overflowY: 'auto',
-                        paddingLeft: '0.4rem',
-                        borderLeft: '2px solid rgba(45, 212, 191, 0.22)',
-                        display: 'flex',
-                        flexDirection: 'column',
-                        gap: '0.15rem',
-                      }}
-                    >
+                    <div className="vault-tree-container">
                       {renderTreeFolderNodes(folderTree, 0)}
                     </div>
                   )}

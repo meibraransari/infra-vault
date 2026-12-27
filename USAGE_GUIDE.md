@@ -92,7 +92,7 @@ Open **`Vault Explorer`** (`/vault`) and follow the top numbered **① Select En
 - **Environment Actions (`👁️ Details`, `✏️ Edit`, `🗑️ Delete`):** Configure environment display name, **slug** *(cascades cleanly across all folders, secrets, and folder shares)*, **Emoji Icon**, **Color tag**, **Protection Lock** *(prevents accidental deletion unless forced)*, and cluster metadata (`region`, `cluster`, `deploymentUrl`, `ownerTeam`).
 
 ### B. Nested Server Folders & Sub-Folders
-- Create Linux/Windows-style nested paths under any environment (`server-9`, `server-9/db`, `server-9/db/replica`, `aws/prod/rds`).
+- Create Linux/Windows-style nested paths under any environment (`server-9`, `server-9/db`, `server-9/db/replica`, `aws/prod/rds`), rendered with **crisp vector folder badges, expandable chevrons, and vertical hierarchy connector rails**.
 - Click **View Folder** to inspect server metadata (`serverHost`, `serviceType`, `ownerTeam`, `notes`), **Rename / Move** to relocate a folder tree across all child secrets and folder shares cleanly, **+ Subfolder** to nest deeper, or **🔗 Share Folder** to share that folder/sub-folder directly.
 
 ### C. Adding & Decrypting 35 Typed Credentials

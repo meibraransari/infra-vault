@@ -92,7 +92,7 @@ export default function SmoothSelect({
     const openUpward = spaceBelow < 210 && spaceAbove > spaceBelow;
     const maxHeight = Math.max(150, Math.min(340, openUpward ? spaceAbove : spaceBelow));
     const estimatedActualHeight = Math.min(desiredHeight, maxHeight);
-    const width = Math.max(rect.width, 190);
+    const width = Math.min(window.innerWidth - 24, Math.max(rect.width, 220));
     const left = Math.min(rect.left, window.innerWidth - width - 12);
     const top = openUpward ? Math.max(12, rect.top - estimatedActualHeight - 6) : rect.bottom + 6;
     setCoords({ top, left: Math.max(12, left), width, maxHeight });

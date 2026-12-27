@@ -95,7 +95,7 @@ export default function AppTopBar({
             <IconMenu size={16} />
           </button>
         )}
-        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem', maxWidth: 225 }}>
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', minWidth: 0, maxWidth: '100%' }}>
           <IconBuilding size={13} style={{ color: 'var(--outline)', flexShrink: 0 }} />
           <SmoothSelect
             ariaLabel="Active Organization"
@@ -106,11 +106,11 @@ export default function AppTopBar({
               value: org.id,
               label: `${org.name} (${org.role})`,
             }))}
-            style={{ width: 'auto', minWidth: 140, maxWidth: 205 }}
+            style={{ width: 'fit-content', minWidth: 0, maxWidth: 'min(480px, 46vw)' }}
           />
         </div>
         <IconChevronRight aria-hidden className="opacity-50" />
-        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem', maxWidth: 225 }}>
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', minWidth: 0, maxWidth: '100%' }}>
           <IconFolder size={13} style={{ color: 'var(--outline)', flexShrink: 0 }} />
           <SmoothSelect
             ariaLabel="Active Project"
@@ -122,7 +122,7 @@ export default function AppTopBar({
               { value: '', label: 'Select project…' },
               ...projects.map(p => ({ value: p.id, label: p.name })),
             ]}
-            style={{ width: 'auto', minWidth: 140, maxWidth: 205 }}
+            style={{ width: 'fit-content', minWidth: 0, maxWidth: 'min(420px, 40vw)' }}
           />
         </div>
         <IconChevronRight aria-hidden className="opacity-50" />

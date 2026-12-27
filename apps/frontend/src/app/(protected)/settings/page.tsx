@@ -472,11 +472,16 @@ export default function SettingsPage() {
   }
 
   function countForCard(id: CardCategoryId): number | null {
-    if (id === 'all') return systemSettings.length + 2;
+    if (id === 'all') {
+      return systemSettings.length + 6 + 2 + (isSuperadmin ? 5 : 0);
+    }
     if (id === 'general' || id === 'swagger' || id === 'smtp' || id === 'security' || id === 'network') {
       return systemSettings.filter(s => s.category === id).length;
     }
     if (id === 'guardrails') return 6;
+    if (id === 'account') return 2;
+    if (id === 'backup') return 3;
+    if (id === 'danger') return 2;
     return null;
   }
 
@@ -632,7 +637,7 @@ export default function SettingsPage() {
                   gap: '0.2rem',
                 }}
               >
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.35rem' }}>
+                <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '0.45rem' }}>
                   <span style={{ fontSize: '0.84rem', fontWeight: 600 }}>
                     {card.icon} {card.title}
                   </span>
@@ -641,8 +646,9 @@ export default function SettingsPage() {
                       style={{
                         fontSize: '0.68rem',
                         fontWeight: 700,
-                        padding: '0.08rem 0.42rem',
+                        padding: '0.08rem 0.45rem',
                         borderRadius: 999,
+                        flexShrink: 0,
                         background: isSelected ? '#10b981' : 'var(--surface-container-high)',
                         color: isSelected ? '#052e16' : 'var(--on-surface-variant)',
                       }}

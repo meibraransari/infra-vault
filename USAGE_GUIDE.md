@@ -237,7 +237,7 @@ Open **`Alerts`** (`/alerts`):
 
 Open **`Settings`** (`/settings` — changes save to PostgreSQL `system_setting` and **hot-reload immediately in RAM without container restarts**):
 
-- **Categorized Setting Cards (`34` total keys + Floating Sticky Save/Discard Bar):**
+- **Categorized Setting Cards (with Live Count Badges + Floating Sticky Save/Discard Bar):** Every card displays its live item count pill (`All Settings`, `General & Hub` `5`, `Swagger OpenAPI` `1`, `Email Delivery` `7`, `Security & Auth` `17`, `Network & IP Access` `4`, `Vault Guardrails` `6`, `Password & Recovery` `2`, `Backup & KEK Recovery` `3`, `Demo Data & Danger Zone` `2`):
   1. **🧭 General & Runtime:** `APP_NAME`, `APP_BASE_URL`, `CORS_ORIGINS`, **`ENABLE_CONSOLE_LOG`** & **`LOG_LEVEL`** (`DEBUG`, `INFO`, `WARN`, `ERROR` — hot-reloaded live across both `infra_vault_api` and `infra_vault_web` container stdout logs).
   2. **📘 Swagger OpenAPI UI:** Toggle `ENABLE_SWAGGER` (`/api-docs` & `/docs`) on/off live.
   3. **📧 SMTP Mail & OTP Policy:** `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS` *(AES-256-GCM encrypted at rest + `Reveal` button)*, `SMTP_FROM`, `OTP_CONSOLE_FALLBACK` + live **Verify SMTP** button.

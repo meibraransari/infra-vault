@@ -1,0 +1,81 @@
+Infra Vault Source-Available Non-Resale License (IV-SANR 1.0)
+Copyright (c) 2026 Ibrar Ansari (https://github.com/meibraransari/infra-vault)
+
+================================================================================
+1. PURPOSE
+================================================================================
+This Software is published openly so anyone may study, self-host, run, and
+improve it freely for personal, educational, or internal organizational
+operations, while strictly preventing third parties from selling, reselling, or
+monetizing the Software or modified derivatives as a commercial product or paid
+hosted service.
+
+================================================================================
+2. PERMITTED USES (FREE TO USE, SELF-HOST & MODIFY)
+================================================================================
+Subject to the conditions and restrictions in Sections 3, 4, and 5, You are
+hereby granted a worldwide, royalty-free, non-exclusive license to:
+
+  a) Use, download, install, and self-host the Software freely for personal,
+     educational, research, or internal infrastructure/DevOps operations;
+  b) Inspect, study, and modify the source code to adapt it for Your own
+     personal or internal organizational use;
+  c) Share unmodified or modified copies publicly in source or binary form
+     strictly free of charge, provided all recipients remain bound by this
+     same License and retain all copyright and license notices.
+
+================================================================================
+3. RESTRICTIONS (NO SELLING, NO PAID SAAS / MANAGED HOSTING)
+================================================================================
+You MAY NOT, whether directly or indirectly, in whole or in part:
+
+  a) Sell, resell, rent, lease, sublicense for money or commercial
+     consideration, or charge any fee for the Software, any modified version,
+     fork, derivative work, or rebranded distribution of the Software;
+  b) Offer, host, operate, or provide the Software (or any modified version or
+     derivative work based on the Software) as a paid, commercial, or
+     subscription-based Software-as-a-Service (SaaS), managed service, hosted
+     cloud platform, or commercial appliance to third parties;
+  c) Distribute the Software or derivative works inside a commercial product,
+     paid bundle, or proprietary closed-source offering without separate prior
+     written commercial authorization signed by the Licensor (Ibrar Ansari);
+  d) Remove, obscure, or alter any copyright notice, attribution, repository
+     reference (https://github.com/meibraransari/infra-vault), or this LICENSE
+     file in any copy or derivative work.
+
+For clarity: Using Infra Vault internally inside a business or organization to
+manage your own team's infrastructure secrets at zero charge is PERMITTED.
+Selling Infra Vault, selling a modified/rebranded version of Infra Vault, or
+charging third parties/customers to use or host Infra Vault is STRICTLY
+PROHIBITED unless you obtain separate written permission from the Licensor.
+
+================================================================================
+4. CONTRIBUTIONS
+================================================================================
+Any contribution intentionally submitted by You for inclusion in this repository
+shall be governed by the terms and conditions of this License, without any
+additional terms or conditions, unless expressly stated otherwise in writing.
+
+================================================================================
+5. NOTICE OF NON-OSI SOURCE-AVAILABLE STATUS & TERMINATION
+================================================================================
+This License is a Source-Available Non-Resale license rather than an OSI-approved
+permissive license (such as MIT or Apache-2.0) specifically because Section 3
+prohibits commercial resale and paid hosting.
+
+Any violation of Section 3 automatically and immediately terminates all rights
+granted to You under this License.
+
+================================================================================
+6. DISCLAIMER OF WARRANTY & LIMITATION OF LIABILITY
+================================================================================
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE, NON-INFRINGEMENT, OR DATA SECURITY.
+
+IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY CLAIM,
+DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, LOSS OF CREDENTIALS, DATA LOSS, OR BUSINESS
+INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+CONTRACT, STRICT LIABILITY, OR TORT, ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.

@@ -11,6 +11,7 @@
   <img src="https://img.shields.io/badge/Redis-8.12-DC382D" alt="Redis 8.12" />
   <img src="https://img.shields.io/badge/Encryption-AES--256--GCM-10B981" alt="AES-256-GCM" />
   <img src="https://img.shields.io/badge/Runtime-100%25%20Offline%20%2F%20Air--Gapped-0EA5E9" alt="Air-Gapped Ready" />
+  <img src="https://img.shields.io/badge/License-Non--Resale%20(IV--SANR%201.0)-F59E0B" alt="Source-Available Non-Resale License" />
 </div>
 
 ---
@@ -128,6 +129,9 @@ Express API (:8081)
 ├── README.md                     # Project overview, feature summary & setup guide
 ├── USAGE_GUIDE.md                # Complete A-to-Z user, admin, security & CLI manual
 ├── API_REFERENCE.md              # Full REST API, schema & Runtime CLI specification
+├── CONTRIBUTING.md               # Contributor guidelines & security PR checklist
+├── CODE_OF_CONDUCT.md            # Community standards & moderation guidelines
+├── LICENSE                       # Infra Vault Source-Available Non-Resale License (No Selling / No Paid SaaS)
 ├── apps/
 │   ├── api/
 │   │   ├── Dockerfile            # API multi-stage production container (port 8081)
@@ -237,3 +241,12 @@ curl -X POST http://192.168.1.11:8081/api/v1/auth/passport-login \
   -H "Content-Type: application/json" \
   -d '{"token":"bv_xxxxxxxx","expiresIn":"1h"}'
 ```
+
+---
+
+## 🤝 Contributing, Community & 📜 License
+
+- **🛠️ Contributions:** Bug reports, security hardening, and pull requests are welcome — please read [`CONTRIBUTING.md`](./CONTRIBUTING.md) first for local setup steps and our security/audit/migration checklist.
+- **🤝 Code of Conduct:** Participation in this project is governed by our [`CODE_OF_CONDUCT.md`](./CODE_OF_CONDUCT.md).
+- **📜 License ([`LICENSE`](./LICENSE)):** Released under the **Infra Vault Source-Available Non-Resale License (IV-SANR 1.0)** — Copyright © 2026 **Ibrar Ansari**. Everyone is **free to use, self-host, run internally, inspect, and modify** Infra Vault, **but nobody may sell Infra Vault, modified versions/forks, or offer it as a paid SaaS or commercial hosted service** without separate written authorization.
+

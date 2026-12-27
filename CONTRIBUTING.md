@@ -1,0 +1,105 @@
+# 🛠️ Contributing to Infra Vault
+
+Thank you for your interest in contributing to **Infra Vault** ([github.com/meibraransari/infra-vault](https://github.com/meibraransari/infra-vault))!  
+We welcome bug fixes, security hardening, UI/UX refinements, credential templates, runtime CLI improvements, and documentation updates.
+
+> 📜 **Important Licensing Note:** All contributions submitted to this repository are licensed under the project's [**Source-Available Non-Resale License (`LICENSE`)**](./LICENSE). Everyone is free to use, self-host, modify, and contribute to Infra Vault, **but nobody may sell Infra Vault, modified versions, or paid hosted/SaaS services based on it**.
+
+---
+
+## 🔒 1. Reporting Security Vulnerabilities
+
+**Please do NOT report security vulnerabilities in public GitHub Issues or Pull Requests.**
+
+If you discover a cryptographic flaw, authentication bypass, RBAC escalation, SSRF vector, or secret-leak risk:
+1. Report it privately to the maintainer (**Ibrar Ansari**) via GitHub Private Vulnerability Reporting on [github.com/meibraransari/infra-vault/security](https://github.com/meibraransari/infra-vault/security) or direct maintainer contact.
+2. Include clear reproduction steps, affected endpoints/files, and potential impact.
+3. Never commit or paste real API tokens, `.env` secrets, private keys, or customer credentials into issues, tests, or commits.
+
+---
+
+## 🚀 2. Setting Up Your Development Environment
+
+### Prerequisites
+- **Docker** & **Docker Compose** (PostgreSQL 18 & Redis 8.12 run automatically in containers)
+- **Node.js 18+** / **20+** & **npm** (for local linting or TypeScript checks)
+- **Git** & **Bash**
+
+### Quick Local Clone & Clean Stack Verification
+```bash
+git clone https://github.com/meibraransari/infra-vault.git
+cd infra-vault
+
+# Option A: Automated LAN + secret setup & Docker startup
+bash scripts/start-lan.sh
+
+# Option B: Manual .env setup + clean build
+cp .env.example .env
+bash scripts/generate-secrets.sh   # Replace CHANGE_ME_* values in .env
+docker compose down -v && docker compose up -d --build --wait
+```
+
+Always check API startup logs after database or backend changes to verify every migration applies cleanly from scratch:
+```bash
+docker logs infra_vault_api
+```
+
+---
+
+## 🏗️ 3. Architecture & Mandatory Engineering Checklist
+
+Before opening a Pull Request, verify that your changes respect all core Infra Vault invariants:
+
+### ✅ Security, RBAC & Isolation
+- Every protected API route uses `authenticate` (`jti` revocation check + live DB user/role check) and `rbacMiddleware(...)` / `assertProjectAccess(...)`.
+- Never return decrypted secret plaintext or KEKs/DEKs in list endpoints, error logs, or browser-cacheable responses (`Cache-Control: no-store`).
+- Cross-tenant and non-member boundaries must remain airtight; micro-level shares (`TENANT`, `PROJECT`, `ENVIRONMENT`, `FOLDER`, `SUBFOLDER`, `CREDENTIAL`) must never escalate into Organization or Project memberships.
+- Outbound HTTP requests (such as alert webhooks) must preserve DNS-resolution SSRF checks and `redirect: 'error'`.
+
+### ✅ Complete Audit Trail Coverage
+- **Every state-changing, read/reveal, export, verification, sharing, JIT, role, passport, and settings action must record an HMAC-chained audit entry** via `safeLogAuditEvent(...)` or `secretService.logAudit(...)`.
+- Add new audit action names to the filter & webhook subscription lists in [audit/page.tsx](./apps/frontend/src/app/(protected)/audit/page.tsx) and [alerts/page.tsx](./apps/frontend/src/app/(protected)/alerts/page.tsx).
+
+### ✅ Prisma Schema & From-Scratch Migrations
+- If you modify `apps/api/prisma/schema.prisma`, you **must** generate/add a tracked SQL migration folder inside `apps/api/prisma/migrations/<timestamp>_<name>/migration.sql`.
+- Test from a completely empty database (`docker compose down -v && docker compose up -d --build --wait`) and confirm `All migrations have been successfully applied.` appears in `docker logs infra_vault_api`.
+
+### ✅ 100% Offline / Air-Gapped Packaging
+- **Do NOT add external CDN links** (`https://fonts.googleapis.com`, `cdn.jsdelivr.net`, `unpkg.com`, etc.) in CSS, HTML, or Next.js components.
+- Fonts and assets must be bundled locally (e.g., via `@fontsource/*` packages or static assets in `apps/frontend/public/`).
+
+### ✅ Code Quality & Style
+- Keep routes thin (`apps/api/src/routes/`), validation strict with Zod (`apps/api/src/schemas/`), business logic inside `apps/api/src/services/`, and shared helpers free of duplication.
+- Preserve responsive layouts, dark-glass theme tokens in `globals.css`, accessible buttons, and both **Card View** and **Row View** parity where applicable.
+
+---
+
+## 📝 4. Pull Request & Commit Workflow
+
+1. **Fork & Branch** from `main`:
+   ```bash
+   git checkout -b feat/your-feature-name
+   ```
+2. **Use Conventional Commits:**
+   - `feat:` new feature (e.g., `feat: add SSH key passphrase rotation`)
+   - `fix:` bug fix (e.g., `fix: handle root folder path scope filter`)
+   - `security:` security hardening fix
+   - `docs:` updates to `README.md`, `USAGE_GUIDE.md`, `API_REFERENCE.md`
+   - `chore:` build, Dockerfile, or maintenance updates
+3. **Update Documentation:**
+   - Update [`README.md`](./README.md) for major features or architecture changes.
+   - Update [`USAGE_GUIDE.md`](./USAGE_GUIDE.md) for any new UI workflows or settings.
+   - Update [`API_REFERENCE.md`](./API_REFERENCE.md) for any new/modified REST endpoints or parameters.
+4. **Verify Before Submitting:**
+   ```bash
+   # TypeScript builds inside containers cleanly + zero migration errors
+   docker compose down -v && docker compose up -d --build --wait
+   docker logs infra_vault_api
+   ```
+5. **Open a Pull Request** describing what changed, why, migration notes (if any), and screenshots for UI changes.
+
+---
+
+## 📜 5. Code of Conduct
+
+All participants are expected to follow our [**Code of Conduct (`CODE_OF_CONDUCT.md`)**](./CODE_OF_CONDUCT.md). Thank you for helping keep Infra Vault secure, reliable, and open for everyone to self-host!

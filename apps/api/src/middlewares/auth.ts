@@ -27,6 +27,7 @@ export interface AuthContext {
   orgRole?: string;
   customRoleId?: string | null;
   customRoleName?: string | null;
+  jti?: string;
   scopes?: string[];
   permissions?: string[];
 }
@@ -204,6 +205,31 @@ export const authenticate = async (
       return res.status(401).json({ error: 'Session invalidated after password or security update. Please sign in again.' });
     }
 
+    const tokenJti = decoded.jti ? String(decoded.jti) : undefined;
+    if (tokenJti) {
+      const trackedSession = await prisma.userSession.findUnique({
+        where: { jti: tokenJti },
+        select: { id: true, revokedAt: true, expiresAt: true, lastActiveAt: true },
+      });
+      if (trackedSession) {
+        if (trackedSession.revokedAt || trackedSession.expiresAt < new Date()) {
+          return res.status(401).json({ error: 'Session was terminated by an administrator. Please sign in again.' });
+        }
+        if (Date.now() - trackedSession.lastActiveAt.getTime() > 60_000) {
+          const liveIp = extractRequestClientIp(req);
+          void prisma.userSession
+            .update({
+              where: { id: trackedSession.id },
+              data: {
+                lastActiveAt: new Date(),
+                ...(liveIp ? { ipAddress: liveIp.slice(0, 128) } : {}),
+              },
+            })
+            .catch(() => {});
+        }
+      }
+    }
+
     let liveRole = (decoded.role as string) || 'viewer';
     let liveOrgRole = 'USER';
     let liveCustomRoleId: string | null = null;
@@ -253,6 +279,7 @@ export const authenticate = async (
       orgRole: liveOrgRole,
       customRoleId: liveCustomRoleId,
       customRoleName: liveCustomRoleName,
+      jti: tokenJti,
       permissions: livePermissions,
     };
 
@@ -264,6 +291,7 @@ export const authenticate = async (
       orgRole: liveOrgRole,
       customRoleId: liveCustomRoleId,
       customRoleName: liveCustomRoleName,
+      jti: tokenJti,
       permissions: livePermissions,
     };
     (req as any).tenantId = decoded.tenantId;

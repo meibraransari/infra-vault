@@ -73,6 +73,7 @@ model Tenant {
   externalShareLinks ExternalShareLink[]
   accessRequests     AccessRequest[]
   webhooks           WebhookEndpoint[]
+  sessions           UserSession[]
 
   @@index([slug])
 }
@@ -192,6 +193,36 @@ model User {
   createdExternalLinks    ExternalShareLink[]
   requestedAccess         AccessRequest[]     @relation("RequestedAccessUser")
   reviewedAccess          AccessRequest[]     @relation("ReviewedAccessUser")
+  sessions                UserSession[]
+}
+
+// ==========================================
+// ACTIVE USER SESSIONS (Session Manager)
+// ==========================================
+model UserSession {
+  id           String    @id @default(uuid())
+  userId       String    @map("user_id")
+  tenantId     String?   @map("tenant_id")
+  jti          String    @unique
+  refreshJti   String?   @unique @map("refresh_jti")
+  ipAddress    String?   @map("ip_address")
+  userAgent    String?   @map("user_agent")
+  authMethod   String    @default("PASSWORD") @map("auth_method")
+  epoch        Int       @default(1)
+  lastActiveAt DateTime  @default(now()) @map("last_active_at")
+  expiresAt    DateTime  @map("expires_at")
+  revokedAt    DateTime? @map("revoked_at")
+  revokedBy    String?   @map("revoked_by")
+  revokeReason String?   @map("revoke_reason")
+  createdAt    DateTime  @default(now()) @map("created_at")
+
+  user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tenant       Tenant?   @relation(fields: [tenantId], references: [id], onDelete: SetNull)
+
+  @@index([userId, revokedAt])
+  @@index([tenantId, revokedAt, lastActiveAt])
+  @@index([expiresAt])
+  @@map("user_session")
 }
 
 // ==========================================

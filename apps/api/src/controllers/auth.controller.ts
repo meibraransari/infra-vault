@@ -106,7 +106,9 @@ export async function login(req: Request, res: Response): Promise<void> {
   }
 
   const { email, otp, password, totpCode } = parsed.data;
-  const result = await authService.login(email, { otp, password, totpCode });
+  const ipAddress = extractRequestClientIp(req);
+  const userAgent = typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : undefined;
+  const result = await authService.login(email, { otp, password, totpCode, ipAddress, userAgent });
 
   if (!result.success) {
     res.status(400).json({ error: result.message, ...(result.requiresTotp ? { requiresTotp: true } : {}) });
@@ -211,7 +213,10 @@ export async function refreshToken(req: Request, res: Response): Promise<void> {
     return;
   }
 
-  const result = await authService.refreshAccessToken(parsed.data.refreshToken);
+  const result = await authService.refreshAccessToken(parsed.data.refreshToken, {
+    ipAddress: extractRequestClientIp(req),
+    userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : undefined,
+  });
 
   if (!result.success) {
     res.status(401).json({ error: result.message });
@@ -431,6 +436,10 @@ export async function changePassword(req: Request, res: Response): Promise<void>
     parsed.data.currentPassword,
     parsed.data.newPassword,
     user.tenantId,
+    {
+      ipAddress: extractRequestClientIp(req),
+      userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : undefined,
+    },
   );
   if (!result.success) {
     res.status(400).json({ error: result.message });
@@ -482,7 +491,10 @@ export async function disableTotp(req: Request, res: Response): Promise<void> {
     res.status(400).json({ error: 'Provide password or current 6-digit TOTP code' });
     return;
   }
-  const result = await authService.disableTotp(user.sub, parsed.data, user.tenantId);
+  const result = await authService.disableTotp(user.sub, parsed.data, user.tenantId, {
+    ipAddress: extractRequestClientIp(req),
+    userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : undefined,
+  });
   res.status(result.success ? 200 : 400).json(result);
 }
 
@@ -490,7 +502,10 @@ export async function disableTotp(req: Request, res: Response): Promise<void> {
 export async function revokeAllSessions(req: Request, res: Response): Promise<void> {
   const user = (req as any).user;
   try {
-    const result = await authService.revokeAllSessions(user.sub, user.tenantId);
+    const result = await authService.revokeAllSessions(user.sub, user.tenantId, {
+      ipAddress: extractRequestClientIp(req),
+      userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : undefined,
+    });
     res.json(result);
   } catch {
     res.status(500).json({ error: 'Failed to revoke sessions' });
@@ -507,7 +522,11 @@ export async function switchTenant(req: Request, res: Response): Promise<void> {
   }
 
   const { tenantId } = parsed.data;
-  const result = await authService.switchTenant(user.sub, tenantId);
+  const result = await authService.switchTenant(user.sub, tenantId, {
+    currentJti: user.jti ? String(user.jti) : undefined,
+    ipAddress: extractRequestClientIp(req),
+    userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : undefined,
+  });
 
   if (!result.success) {
     res.status(403).json({ error: result.message });

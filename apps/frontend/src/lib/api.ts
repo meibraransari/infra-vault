@@ -807,6 +807,54 @@ export async function listOrgMembers(token: string, orgId: string) {
   return apiFetch<{ data: OrgMember[] }>(`/api/v1/organizations/${orgId}/members`, { token });
 }
 
+export interface OrgActiveSession {
+  id: string;
+  userId: string;
+  email: string;
+  displayName?: string | null;
+  jobTitle?: string | null;
+  avatarIcon?: string | null;
+  avatarUrl?: string | null;
+  totpEnabled?: boolean;
+  orgRole: string;
+  customRoleName?: string | null;
+  customRoleColor?: string | null;
+  activeTenantId?: string | null;
+  activeTenantName?: string | null;
+  ipAddress: string;
+  userAgent: string;
+  authMethod: string;
+  createdAt: string;
+  lastActiveAt: string;
+  expiresAt: string;
+  isCurrent: boolean;
+  canKick: boolean;
+  kickBlockedReason?: string | null;
+}
+
+export async function listOrgSessions(token: string, orgId: string) {
+  return apiFetch<{
+    success: boolean;
+    scope: 'organization' | 'self';
+    canKickAny: boolean;
+    sessions: OrgActiveSession[];
+  }>(`/api/v1/organizations/${orgId}/sessions`, { token });
+}
+
+export async function kickOrgSession(token: string, orgId: string, sessionId: string) {
+  return apiFetch<{ success: boolean; session: { id: string; userId: string; email: string; ipAddress: string | null } }>(
+    `/api/v1/organizations/${orgId}/sessions/${sessionId}`,
+    { method: 'DELETE', token },
+  );
+}
+
+export async function kickOrgUserAllSessions(token: string, orgId: string, userId: string) {
+  return apiFetch<{ success: boolean; revokedCount: number; targetEmail?: string }>(
+    `/api/v1/organizations/${orgId}/sessions/user/${userId}/kick-all`,
+    { method: 'POST', token },
+  );
+}
+
 export async function addOrgMember(
   token: string,
   orgId: string,

@@ -29,11 +29,39 @@ import * as api from '@/lib/api';
 import Link from 'next/link';
 import { useEffect, useMemo, useState } from 'react';
 
+function summarizeUserAgent(ua: string): string {
+  const s = (ua || '').toLowerCase();
+  if (!s || s === 'unknown client') return 'Unknown Client';
+  if (s.includes('curl/')) return 'curl CLI';
+  if (s.includes('node') || s.includes('undici')) return 'Node.js / API Client';
+  const browser = s.includes('edg/')
+    ? 'Edge'
+    : s.includes('chrome/') || s.includes('crios/')
+      ? 'Chrome'
+      : s.includes('firefox/')
+        ? 'Firefox'
+        : s.includes('safari/') && !s.includes('chrome')
+          ? 'Safari'
+          : 'Browser';
+  const os = s.includes('windows')
+    ? 'Windows'
+    : s.includes('mac os') || s.includes('macintosh')
+      ? 'macOS'
+      : s.includes('android')
+        ? 'Android'
+        : s.includes('iphone') || s.includes('ipad')
+          ? 'iOS'
+          : s.includes('linux')
+            ? 'Linux'
+            : 'Device';
+  return `${browser} · ${os}`;
+}
+
 export default function AccessManagementPage() {
   const { accessToken, activeOrganization, activeProject, projects, user, hasPermission, refreshOrganizations } = useAuth();
   const { addToast } = useToast();
 
-  const [tab, setTab] = useState<'org' | 'roles' | 'project' | 'jit' | 'passports'>('org');
+  const [tab, setTab] = useState<'org' | 'roles' | 'project' | 'jit' | 'passports' | 'sessions'>('org');
   const { mode: pageMode, setMode: setPageMode, observer: pageTabObserver } = usePageModeTab('workspace');
   const [accessViewMode, setAccessViewMode] = useViewMode('infravault_view_access_list', 'row');
 
@@ -82,6 +110,14 @@ export default function AccessManagementPage() {
 
   // Machine Identities
   const [passports, setPassports] = useState<api.MachineIdentity[]>([]);
+
+  // Active Session Manager
+  const [sessions, setSessions] = useState<api.OrgActiveSession[]>([]);
+  const [sessionScope, setSessionScope] = useState<'organization' | 'self'>('self');
+  const [canKickAnySession, setCanKickAnySession] = useState(false);
+  const [sessionSearch, setSessionSearch] = useState('');
+  const [loadingSessions, setLoadingSessions] = useState(false);
+  const [kickingSessionId, setKickingSessionId] = useState<string | null>(null);
   const [vaultEnvs, setVaultEnvs] = useState<api.VaultEnvironmentItem[]>([]);
   const [passportName, setPassportName] = useState('');
   const [passportScopes, setPassportScopes] = useState<string[]>(['development:read', 'production:read']);
@@ -118,6 +154,18 @@ export default function AccessManagementPage() {
       });
     api.listPassports(accessToken, activeOrganization.id).then(r => setPassports(r.data || [])).catch(() => setPassports([]));
     api.listAccessRequests(accessToken, activeOrganization.id).then(r => setAccessRequests(r.data || [])).catch(() => setAccessRequests([]));
+    setLoadingSessions(true);
+    api
+      .listOrgSessions(accessToken, activeOrganization.id)
+      .then(r => {
+        setSessions(r.sessions || []);
+        setSessionScope(r.scope || 'self');
+        setCanKickAnySession(Boolean(r.canKickAny));
+      })
+      .catch(() => {
+        setSessions([]);
+      })
+      .finally(() => setLoadingSessions(false));
     if (activeProject?.id) {
       api
         .listProjectMembers(accessToken, activeOrganization.id, activeProject.id)
@@ -189,7 +237,7 @@ export default function AccessManagementPage() {
     const params = new URLSearchParams(window.location.search);
     const reqTab = params.get('tab');
     const reqId = params.get('requestId');
-    if (reqTab === 'org' || reqTab === 'roles' || reqTab === 'project' || reqTab === 'jit' || reqTab === 'passports') {
+    if (reqTab === 'org' || reqTab === 'roles' || reqTab === 'project' || reqTab === 'jit' || reqTab === 'passports' || reqTab === 'sessions') {
       setTab(reqTab);
     } else if (reqId) {
       setTab('jit');
@@ -544,6 +592,55 @@ export default function AccessManagementPage() {
     }
   }
 
+  async function handleKickSingleSession(session: api.OrgActiveSession) {
+    if (!accessToken || !activeOrganization?.id) return;
+    if (!confirm(`Kick out active session for ${session.email} (${session.ipAddress})? They will be logged out immediately.`)) {
+      return;
+    }
+    setKickingSessionId(session.id);
+    try {
+      await api.kickOrgSession(accessToken, activeOrganization.id, session.id);
+      addToast(`Kicked out session for ${session.email} (${session.ipAddress})`);
+      await loadAll();
+    } catch (err: unknown) {
+      addToast((err as Error).message, 'error');
+    } finally {
+      setKickingSessionId(null);
+    }
+  }
+
+  async function handleKickAllUserSessions(targetUserId: string, email: string) {
+    if (!accessToken || !activeOrganization?.id) return;
+    if (!confirm(`Kick out ALL active sessions for ${email}? Every device and IP logged into this account will be terminated.`)) {
+      return;
+    }
+    setKickingSessionId(`user:${targetUserId}`);
+    try {
+      const res = await api.kickOrgUserAllSessions(accessToken, activeOrganization.id, targetUserId);
+      addToast(`Terminated ${res.revokedCount} active session(s) for ${email}`);
+      await loadAll();
+    } catch (err: unknown) {
+      addToast((err as Error).message, 'error');
+    } finally {
+      setKickingSessionId(null);
+    }
+  }
+
+  const filteredSessions = useMemo(() => {
+    const q = sessionSearch.trim().toLowerCase();
+    if (!q) return sessions;
+    return sessions.filter(
+      s =>
+        s.email.toLowerCase().includes(q) ||
+        (s.displayName || '').toLowerCase().includes(q) ||
+        s.ipAddress.toLowerCase().includes(q) ||
+        s.orgRole.toLowerCase().includes(q) ||
+        (s.customRoleName || '').toLowerCase().includes(q) ||
+        s.authMethod.toLowerCase().includes(q) ||
+        s.userAgent.toLowerCase().includes(q),
+    );
+  }, [sessions, sessionSearch]);
+
   const pendingJitCount = accessRequests.filter(r => r.status === 'PENDING').length;
 
   return (
@@ -562,7 +659,7 @@ export default function AccessManagementPage() {
         primaryLabel="Access & Roles"
         primaryIcon={<IconShield size={15} />}
         rightSlot={
-          pageMode === 'workspace' && (tab === 'org' || tab === 'passports') ? (
+          pageMode === 'workspace' && (tab === 'org' || tab === 'passports' || tab === 'sessions') ? (
             <ViewModeToggle value={accessViewMode} onChange={setAccessViewMode} />
           ) : undefined
         }
@@ -605,6 +702,10 @@ export default function AccessManagementPage() {
           <IconKey size={14} />
           <span>Machine Passports</span>
           <span className="tab-count">{passports.filter(p => p.isActive).length}</span>
+        </button>
+        <button type="button" role="tab" aria-selected={tab === 'sessions'} className={`tab-pill ${tab === 'sessions' ? 'active' : ''}`} onClick={() => setTab('sessions')}>
+          <span>🖥️ Session Manager</span>
+          <span className="tab-count">{sessions.length}</span>
         </button>
       </div>
 
@@ -1569,6 +1670,260 @@ export default function AccessManagementPage() {
                 ))}
               </tbody>
             </table>
+            )}
+          </div>
+        </div>
+      )}
+
+      {tab === 'sessions' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-lg)' }}>
+          <div className="card" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 'var(--space-md)', flexWrap: 'wrap' }}>
+            <div style={{ flex: '1 1 340px' }}>
+              <h3 style={{ margin: 0, fontSize: '1rem' }}>
+                🖥️ Live Logged-In Sessions — {activeOrganization?.name}
+              </h3>
+              <p style={{ margin: '0.25rem 0 0', fontSize: '0.8rem', color: 'var(--outline)' }}>
+                {sessionScope === 'organization'
+                  ? canKickAnySession
+                    ? 'Inspect active operators, source IP addresses, devices, and auth methods. Kickout obeys RBAC hierarchy: ADMIN can terminate USER/AUDITOR/ADMIN sessions; only OWNER can kick OWNER sessions.'
+                    : 'Read-only auditor visibility of logged-in member sessions and source IPs. Session kickout requires ADMIN or OWNER role.'
+                  : 'Least-privilege view: Only your own active sessions are displayed. Administrators (ADMIN / OWNER) can inspect all members and terminate sessions.'}
+              </p>
+            </div>
+            <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
+              <input
+                className="form-input"
+                style={{ width: 250, fontSize: '0.8rem' }}
+                placeholder="Search email, IP, role, browser…"
+                value={sessionSearch}
+                onChange={e => setSessionSearch(e.target.value)}
+              />
+              <button
+                type="button"
+                className="btn btn-ghost"
+                disabled={loadingSessions}
+                onClick={() => void loadAll()}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}
+              >
+                <IconRefresh size={14} />
+                <span>{loadingSessions ? 'Refreshing…' : 'Refresh'}</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
+            {filteredSessions.length === 0 ? (
+              <div className="empty-state" style={{ padding: 'var(--space-xl)', textAlign: 'center' }}>
+                <p style={{ margin: 0, color: 'var(--outline)', fontSize: '0.84rem' }}>
+                  {loadingSessions ? 'Loading active sessions…' : 'No matching active sessions found.'}
+                </p>
+              </div>
+            ) : accessViewMode === 'card' ? (
+              <div className="entity-cards-grid" style={{ padding: 'var(--space-lg)' }}>
+                {filteredSessions.map(s => (
+                  <div
+                    key={s.id}
+                    className="surface-item"
+                    style={{
+                      padding: '0.95rem',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '0.55rem',
+                      borderColor: s.isCurrent ? 'rgba(45, 212, 191, 0.45)' : undefined,
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', minWidth: 0 }}>
+                        <UserAvatar
+                          name={s.displayName}
+                          email={s.email}
+                          avatarIcon={s.avatarIcon}
+                          avatarUrl={s.avatarUrl}
+                          size={30}
+                        />
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontWeight: 600, fontSize: '0.85rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {s.displayName || s.email}
+                          </div>
+                          {s.displayName && (
+                            <div style={{ fontFamily: 'var(--font-mono)', fontSize: '0.7rem', color: 'var(--outline)' }}>{s.email}</div>
+                          )}
+                        </div>
+                      </div>
+                      <span
+                        className={`badge ${s.orgRole === 'OWNER' ? 'badge-warning' : s.orgRole === 'ADMIN' ? 'badge-primary' : ''}`}
+                        style={s.customRoleColor ? { borderColor: `${s.customRoleColor}66`, color: s.customRoleColor } : undefined}
+                      >
+                        {s.customRoleName ? `🎭 ${s.customRoleName}` : s.orgRole}
+                      </span>
+                    </div>
+
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem', alignItems: 'center' }}>
+                      <span className="badge badge-primary" style={{ fontFamily: 'var(--font-mono)', fontSize: '0.71rem' }}>
+                        🌐 {s.ipAddress}
+                      </span>
+                      <span className="badge" style={{ fontSize: '0.68rem' }}>
+                        {s.authMethod}
+                      </span>
+                      {s.isCurrent && (
+                        <span className="badge badge-success" style={{ fontSize: '0.68rem' }}>
+                          ✓ This Browser
+                        </span>
+                      )}
+                    </div>
+
+                    <div style={{ fontSize: '0.74rem', color: 'var(--on-surface-variant)' }} title={s.userAgent}>
+                      💻 {summarizeUserAgent(s.userAgent)}
+                      {s.activeTenantName ? ` · 🏢 ${s.activeTenantName}` : ''}
+                    </div>
+
+                    <div style={{ fontSize: '0.7rem', color: 'var(--outline)', fontFamily: 'var(--font-mono)' }}>
+                      Signed in: {new Date(s.createdAt).toLocaleString()} · Active: {new Date(s.lastActiveAt).toLocaleString()}
+                    </div>
+
+                    {canKickAnySession && (
+                      <div style={{ display: 'flex', gap: '0.4rem', marginTop: 'auto', paddingTop: 4 }}>
+                        <button
+                          type="button"
+                          className="vault-scope-btn danger"
+                          style={{ flex: 1, opacity: s.canKick ? 1 : 0.45 }}
+                          disabled={!s.canKick || kickingSessionId === s.id}
+                          title={s.kickBlockedReason || `Kick session ${s.id}`}
+                          onClick={() => void handleKickSingleSession(s)}
+                        >
+                          {kickingSessionId === s.id ? 'Kicking…' : s.isCurrent ? 'Current Session' : !s.canKick ? '🔒 Protected Role' : '👢 Kick Session'}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div style={{ overflowX: 'auto' }}>
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Operator &amp; Role</th>
+                      <th>IP Address</th>
+                      <th>Device / Client</th>
+                      <th>Auth Method</th>
+                      <th>Last Active / Signed In</th>
+                      <th style={{ textAlign: 'right' }}>Session Control</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredSessions.map(s => (
+                      <tr key={s.id} style={s.isCurrent ? { background: 'rgba(45, 212, 191, 0.05)' } : undefined}>
+                        <td>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem' }}>
+                            <UserAvatar
+                              name={s.displayName}
+                              email={s.email}
+                              avatarIcon={s.avatarIcon}
+                              avatarUrl={s.avatarUrl}
+                              size={28}
+                            />
+                            <div>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
+                                <span style={{ fontWeight: 600, fontSize: '0.84rem' }}>{s.displayName || s.email}</span>
+                                <span
+                                  className={`badge ${s.orgRole === 'OWNER' ? 'badge-warning' : s.orgRole === 'ADMIN' ? 'badge-primary' : ''}`}
+                                  style={{
+                                    fontSize: '0.66rem',
+                                    ...(s.customRoleColor ? { borderColor: `${s.customRoleColor}66`, color: s.customRoleColor } : {}),
+                                  }}
+                                >
+                                  {s.customRoleName ? `🎭 ${s.customRoleName}` : s.orgRole}
+                                </span>
+                                {s.isCurrent && (
+                                  <span className="badge badge-success" style={{ fontSize: '0.65rem' }}>
+                                    Current Session
+                                  </span>
+                                )}
+                              </div>
+                              <div style={{ fontFamily: 'var(--font-mono)', fontSize: '0.72rem', color: 'var(--outline)' }}>
+                                {s.email}
+                                {s.activeTenantName ? ` · 🏢 ${s.activeTenantName}` : ''}
+                              </div>
+                            </div>
+                          </div>
+                        </td>
+                        <td>
+                          <span className="badge badge-primary" style={{ fontFamily: 'var(--font-mono)', fontSize: '0.74rem' }}>
+                            🌐 {s.ipAddress}
+                          </span>
+                        </td>
+                        <td>
+                          <div style={{ fontSize: '0.8rem', fontWeight: 500 }}>{summarizeUserAgent(s.userAgent)}</div>
+                          <div
+                            style={{
+                              fontSize: '0.69rem',
+                              color: 'var(--outline)',
+                              fontFamily: 'var(--font-mono)',
+                              maxWidth: 230,
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                            }}
+                            title={s.userAgent}
+                          >
+                            {s.userAgent}
+                          </div>
+                        </td>
+                        <td>
+                          <span className="badge" style={{ fontFamily: 'var(--font-mono)', fontSize: '0.7rem' }}>
+                            {s.authMethod}
+                          </span>
+                          {s.totpEnabled && (
+                            <div style={{ fontSize: '0.68rem', color: 'var(--primary)', marginTop: 2 }}>📱 TOTP 2FA</div>
+                          )}
+                        </td>
+                        <td style={{ fontSize: '0.74rem', fontFamily: 'var(--font-mono)', color: 'var(--on-surface-variant)' }}>
+                          <div>Active: {new Date(s.lastActiveAt).toLocaleString()}</div>
+                          <div style={{ fontSize: '0.69rem', color: 'var(--outline)' }}>
+                            In: {new Date(s.createdAt).toLocaleString()}
+                          </div>
+                        </td>
+                        <td style={{ textAlign: 'right' }}>
+                          {canKickAnySession ? (
+                            <div style={{ display: 'inline-flex', gap: '0.35rem', alignItems: 'center' }}>
+                              <button
+                                type="button"
+                                className="vault-scope-btn danger"
+                                style={{ opacity: s.canKick ? 1 : 0.45 }}
+                                disabled={!s.canKick || kickingSessionId === s.id}
+                                title={s.kickBlockedReason || `Kick session (${s.ipAddress})`}
+                                onClick={() => void handleKickSingleSession(s)}
+                              >
+                                {kickingSessionId === s.id
+                                  ? 'Kicking…'
+                                  : s.isCurrent
+                                    ? 'This Device'
+                                    : !s.canKick
+                                      ? '🔒 Higher Role'
+                                      : '👢 Kick Out'}
+                              </button>
+                              {!s.isCurrent && s.canKick && (
+                                <button
+                                  type="button"
+                                  className="vault-scope-btn"
+                                  disabled={kickingSessionId === `user:${s.userId}`}
+                                  title={`Kick all sessions for ${s.email}`}
+                                  onClick={() => void handleKickAllUserSessions(s.userId, s.email)}
+                                >
+                                  🧹 Kick All
+                                </button>
+                              )}
+                            </div>
+                          ) : (
+                            <span style={{ fontSize: '0.72rem', color: 'var(--outline)' }}>Read-only</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             )}
           </div>
         </div>

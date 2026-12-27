@@ -9,7 +9,10 @@ import {
   getOrganizationAnalytics,
   getOrganizationDetails,
   getTenantSettings,
+  kickOrgSession,
+  kickOrgUserAllSessions,
   listOrgMembers,
+  listOrgSessions,
   listOrganizations,
   listTenantSecrets,
   removeOrgMember,
@@ -80,6 +83,11 @@ router.post('/organizations/:tenantId/members', authenticate, rbacMiddleware('ad
 router.patch('/organizations/:tenantId/members/:userId', authenticate, rbacMiddleware('admin', 'invite_users') as any, updateOrgMemberRole as any);
 router.post('/organizations/:tenantId/members/:userId/reset-password', authenticate, rbacMiddleware('admin', 'invite_users') as any, resetOrgMemberPassword as any);
 router.delete('/organizations/:tenantId/members/:userId', authenticate, rbacMiddleware('admin', 'invite_users') as any, removeOrgMember as any);
+
+// Active Session Manager (Role-Hierarchy Kickout & IP Visibility)
+router.get('/organizations/:tenantId/sessions', authenticate, rbacMiddleware('viewer') as any, listOrgSessions as any);
+router.delete('/organizations/:tenantId/sessions/:sessionId', authenticate, rbacMiddleware('admin', 'invite_users') as any, kickOrgSession as any);
+router.post('/organizations/:tenantId/sessions/user/:userId/kick-all', authenticate, rbacMiddleware('admin', 'invite_users') as any, kickOrgUserAllSessions as any);
 
 // Custom Role Manager
 router.get('/organizations/:tenantId/roles', authenticate, rbacMiddleware('viewer') as any, listOrgRoles as any);

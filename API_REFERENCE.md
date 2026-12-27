@@ -100,7 +100,15 @@ Every API response includes strict zero-trust headers:
 | `POST` | `/api/v1/organizations/:tenantId/members` | Bearer (`ADMIN` / `invite_users`) | Adds existing user OR provisions brand-new user account `{ email, role, customRoleId?, password? }` (sets `mustChangePassword=true` for provisioned passwords) |
 | `PATCH` | `/api/v1/organizations/:tenantId/members/:userId` | Bearer (`ADMIN` / `invite_users`) | Updates member role `{ role, customRoleId }` (only `OWNER` can assign/modify `OWNER`) |
 | `POST` | `/api/v1/organizations/:tenantId/members/:userId/reset-password` | Bearer (`ADMIN` / `invite_users`) | Sets temporary password `{ password }` and enforces `mustChangePassword=true` on next login |
-| `DELETE` | `/api/v1/organizations/:tenantId/members/:userId` | Bearer (`ADMIN` / `invite_users`) | Removes member from organization and revokes access |
+| `DELETE` | `/api/v1/organizations/:tenantId/members/:userId` | Bearer (`ADMIN` / `invite_users`) | Removes member from organization, revokes active sessions, and revokes access |
+
+### 🖥️ Organization Session Manager (`/api/v1/organizations/:tenantId/sessions`)
+
+| Method | Path | Auth / Permission | Description |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/api/v1/organizations/:tenantId/sessions` | Bearer (`VIEWER`; org-wide for `AUDITOR`/`ADMIN`/`OWNER`) | Lists active `user_session` entries with `ipAddress`, `userAgent`, `authMethod`, `lastActiveAt`, `isCurrent`, and `canKick` (`USER` sees self only) |
+| `DELETE` | `/api/v1/organizations/:tenantId/sessions/:sessionId` | Bearer (`ADMIN` / `invite_users`) | Terminates a specific session (`SESSION_KICK`), revoking both access & refresh `jti` (`ADMIN` blocked from kicking `OWNER` -> `403`) |
+| `POST` | `/api/v1/organizations/:tenantId/sessions/user/:userId/kick-all` | Bearer (`ADMIN` / `invite_users`) | Terminates all active sessions for `{userId}` (`SESSION_KICK_USER_ALL`) and increments `token_epoch` (`403` for least roles or `ADMIN` targeting `OWNER`) |
 
 ### Built-In & Custom Role Manager
 

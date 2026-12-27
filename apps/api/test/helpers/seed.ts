@@ -17,6 +17,7 @@ export async function resetDatabase() {
   await prisma.machineIdentity.deleteMany();
   await prisma.projectMember.deleteMany();
   await prisma.project.deleteMany();
+  await prisma.userSession.deleteMany();
   await prisma.userTenant.deleteMany();
   await prisma.user.deleteMany();
   await prisma.tenant.deleteMany();

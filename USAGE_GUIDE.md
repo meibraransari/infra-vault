@@ -158,6 +158,13 @@ Open **`Access & Roles`** (`/access`):
    - **Step 1 (Request):** Any member submits `{ Project, Requested Role, Duration Hours, Reason }`, generating a shareable **JIT Review URL**.
    - **Step 2 (Approve / Deny):** An org Admin approves or denies; approval sets `ProjectMember.jit_expires_at` and produces a direct **JIT Vault Access URL**.
    - **Step 3 (Auto-Expiry):** Every protected API request enforces `jit_expires_at` live and automatically downgrades/cleans expired JIT grants (`JIT_EXPIRE` audit log).
+5. **🖥️ Session Manager & Role-Based Kickout (`/access?tab=sessions`):**
+   - View every logged-in operator in the active organization with their **source IP address**, **device/browser summary**, **auth method** (`PASSWORD`, `PASSWORD_TOTP`, `OTP_OR_RECOVERY`, `RECOVERY_CODE`), **signed-in time**, and **last active time** (toggleable between **Row View** and **Card View**, with live search by email/IP/role).
+   - **Role-Hierarchy Kickout Rules:**
+     - **`USER` (Least Privilege):** Can view only their own active sessions and cannot kick out other users.
+     - **`AUDITOR`:** Read-only session visibility across organization members (cannot terminate sessions).
+     - **`ADMIN`:** Can click **👢 Kick Out** on a single device/IP session or **🧹 Kick All** for `USER`, `AUDITOR`, and other `ADMIN` accounts *(cannot kick `OWNER` sessions)*.
+     - **`OWNER`:** Can inspect and kick out any active session across all roles including other `OWNER` sessions (kicked users are immediately rejected with `401` on their next API request and signed out).
 
 ---
 

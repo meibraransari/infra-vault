@@ -21,6 +21,7 @@ import { logger } from '../utils/logger';
 import { safeLogAuditEvent } from './audit.service';
 import { systemSettingsService } from './system-settings.service';
 import { builtinRolesService } from './builtin-roles.service';
+import { sessionManagerService } from './session-manager.service';
 import { encryptionService } from './encryption';
 import {
   buildOtpAuthUri,
@@ -204,18 +205,23 @@ export class AuthService {
       { raw: params.accessToken, secret: this.jwtSecret },
       { raw: params.refreshToken, secret: this.refreshSecret },
     ];
+    const revokedJtis: string[] = [];
 
     for (const item of tokens) {
       if (!item.raw) continue;
       try {
         const decoded = jwt.verify(item.raw, item.secret) as jwt.JwtPayload;
         if (decoded?.jti) {
-          await this.revokeJti(String(decoded.jti), decoded.exp);
+          const jtiStr = String(decoded.jti);
+          revokedJtis.push(jtiStr);
+          await this.revokeJti(jtiStr, decoded.exp);
         }
       } catch {
         // Ignore already-expired or malformed token during logout
       }
     }
+
+    await sessionManagerService.markRevokedByTokenJtis(revokedJtis, params.actorId, 'User signed out');
 
     await safeLogAuditEvent({
       tenantId: params.tenantId || null,
@@ -576,7 +582,7 @@ export class AuthService {
    */
   async login(
     email: string,
-    otpOrCredentials: string | { otp?: string; password?: string; totpCode?: string },
+    otpOrCredentials: string | { otp?: string; password?: string; totpCode?: string; ipAddress?: string; userAgent?: string },
   ): Promise<{
     success: boolean;
     requiresTotp?: boolean;
@@ -715,6 +721,12 @@ export class AuthService {
 
     let effectiveEpoch = user.tokenEpoch;
     if (usedRecoveryCode) {
+      const priorJtis = await sessionManagerService.revokeAllActiveForUser(
+        user.id,
+        user.id,
+        'Emergency recovery code used',
+      );
+      for (const pj of priorJtis) await this.revokeJti(pj);
       const bumped = await prisma.user.update({
         where: { id: user.id },
         data: { tokenEpoch: { increment: 1 }, tokensValidAfter: new Date() },
@@ -746,6 +758,9 @@ export class AuthService {
     const jwtRole = mapOrgRoleToJwtRole(orgRole);
     const permissions = primaryOrg.permissions || ROLE_PERMISSIONS[orgRole] || ROLE_PERMISSIONS.USER;
 
+    const accessJti = randomUUID();
+    const refreshJti = randomUUID();
+
     const accessToken = this.generateAccessToken({
       userId: user.id,
       email: user.email,
@@ -753,9 +768,21 @@ export class AuthService {
       tenantId: primaryOrg.id,
       permissions,
       epoch: effectiveEpoch,
+      jti: accessJti,
     });
 
-    const refreshToken = this.generateRefreshToken(user.id, primaryOrg.id, effectiveEpoch);
+    const refreshToken = this.generateRefreshToken(user.id, primaryOrg.id, effectiveEpoch, refreshJti);
+
+    await sessionManagerService.recordSession({
+      userId: user.id,
+      tenantId: primaryOrg.id,
+      jti: accessJti,
+      refreshJti,
+      ipAddress: creds.ipAddress,
+      userAgent: creds.userAgent,
+      authMethod: usedRecoveryCode ? 'RECOVERY_CODE' : authMethod,
+      epoch: effectiveEpoch,
+    });
 
     await safeLogAuditEvent({
       tenantId: primaryOrg.id,
@@ -883,7 +910,11 @@ export class AuthService {
   /**
    * Switch active organization context — issue a new JWT scoped to the target organization.
    */
-  async switchTenant(userId: string, targetTenantId: string): Promise<{
+  async switchTenant(
+    userId: string,
+    targetTenantId: string,
+    meta?: { currentJti?: string; ipAddress?: string; userAgent?: string },
+  ): Promise<{
     success: boolean;
     accessToken?: string;
     refreshToken?: string;
@@ -907,6 +938,9 @@ export class AuthService {
       ? membership.customRole.permissions
       : await builtinRolesService.getEffectiveRolePermissions(targetTenantId, membership.role);
 
+    const newAccessJti = randomUUID();
+    const newRefreshJti = randomUUID();
+
     const accessToken = this.generateAccessToken({
       userId,
       email: membership.user.email,
@@ -914,9 +948,21 @@ export class AuthService {
       tenantId: targetTenantId,
       permissions,
       epoch: membership.user.tokenEpoch,
+      jti: newAccessJti,
     });
 
-    const refreshToken = this.generateRefreshToken(userId, targetTenantId, membership.user.tokenEpoch);
+    const refreshToken = this.generateRefreshToken(userId, targetTenantId, membership.user.tokenEpoch, newRefreshJti);
+
+    await sessionManagerService.updateOnTenantSwitch({
+      currentJti: meta?.currentJti,
+      userId,
+      newTenantId: targetTenantId,
+      newAccessJti,
+      newRefreshJti,
+      ipAddress: meta?.ipAddress,
+      userAgent: meta?.userAgent,
+      epoch: membership.user.tokenEpoch,
+    });
 
     await safeLogAuditEvent({
       tenantId: targetTenantId,
@@ -1201,6 +1247,7 @@ export class AuthService {
     tenantId: string;
     permissions: string[];
     epoch?: number;
+    jti?: string;
   }): string {
     const payload: JWTPayload = {
       sub: ctx.userId,
@@ -1211,18 +1258,21 @@ export class AuthService {
       ...(ctx.epoch !== undefined ? { epoch: ctx.epoch } : {}),
     };
 
-    return jwt.sign(payload, this.jwtSecret, { expiresIn: '2h', jwtid: randomUUID() });
+    return jwt.sign(payload, this.jwtSecret, { expiresIn: '2h', jwtid: ctx.jti || randomUUID() });
   }
 
-  private generateRefreshToken(userId: string, tenantId: string, epoch?: number): string {
+  private generateRefreshToken(userId: string, tenantId: string, epoch?: number, jti?: string): string {
     return jwt.sign(
       { sub: userId, tenantId, type: 'refresh', ...(epoch !== undefined ? { epoch } : {}) },
       this.refreshSecret,
-      { expiresIn: '7d', jwtid: randomUUID() },
+      { expiresIn: '7d', jwtid: jti || randomUUID() },
     );
   }
 
-  async refreshAccessToken(refreshToken: string): Promise<{
+  async refreshAccessToken(
+    refreshToken: string,
+    meta?: { ipAddress?: string; userAgent?: string },
+  ): Promise<{
     success: boolean;
     accessToken?: string;
     refreshToken?: string;
@@ -1270,6 +1320,24 @@ export class AuthService {
         return { success: false, message: 'Session invalidated after security update. Please sign in again.' };
       }
 
+      const newAccessJti = randomUUID();
+      const newRefreshJti = randomUUID();
+
+      const sessionStatus = await sessionManagerService.rotateOrCreateOnRefresh({
+        oldRefreshJti: decoded.jti,
+        userId: membership.user.id,
+        tenantId: decoded.tenantId,
+        newAccessJti,
+        newRefreshJti,
+        ipAddress: meta?.ipAddress,
+        userAgent: meta?.userAgent,
+        epoch: membership.user.tokenEpoch,
+      });
+
+      if (sessionStatus.revoked) {
+        return { success: false, message: 'Session was terminated by an administrator. Please sign in again.' };
+      }
+
       if (decoded.jti) {
         await this.revokeJti(decoded.jti, decoded.exp);
       }
@@ -1286,9 +1354,15 @@ export class AuthService {
         tenantId: decoded.tenantId,
         permissions,
         epoch: membership.user.tokenEpoch,
+        jti: newAccessJti,
       });
 
-      const newRefreshToken = this.generateRefreshToken(membership.user.id, decoded.tenantId, membership.user.tokenEpoch);
+      const newRefreshToken = this.generateRefreshToken(
+        membership.user.id,
+        decoded.tenantId,
+        membership.user.tokenEpoch,
+        newRefreshJti,
+      );
 
       return {
         success: true,
@@ -1414,6 +1488,7 @@ export class AuthService {
     userId: string,
     input: { password?: string; code?: string },
     tenantId?: string,
+    meta?: { ipAddress?: string; userAgent?: string },
   ): Promise<{ success: boolean; message: string; accessToken?: string; refreshToken?: string }> {
     const user = await prisma.user.findUnique({
       where: { id: userId },
@@ -1432,6 +1507,13 @@ export class AuthService {
     if (!verified) {
       return { success: false, message: 'Verification failed: invalid password or TOTP code.' };
     }
+
+    const revokedJtis = await sessionManagerService.revokeAllActiveForUser(
+      user.id,
+      user.id,
+      'Authenticator 2FA disabled',
+    );
+    for (const rj of revokedJtis) await this.revokeJti(rj);
 
     const updated = await prisma.user.update({
       where: { id: user.id },
@@ -1455,7 +1537,11 @@ export class AuthService {
     });
 
     const tokens = tenantId
-      ? await this.issueCurrentOrgTokens(user.id, user.email, tenantId, updated.tokenEpoch)
+      ? await this.issueCurrentOrgTokens(user.id, user.email, tenantId, updated.tokenEpoch, {
+          ipAddress: meta?.ipAddress,
+          userAgent: meta?.userAgent,
+          authMethod: 'TOTP_DISABLED_ROTATION',
+        })
       : undefined;
 
     return {
@@ -1468,7 +1554,15 @@ export class AuthService {
   async revokeAllSessions(
     userId: string,
     tenantId?: string,
+    meta?: { ipAddress?: string; userAgent?: string },
   ): Promise<{ success: boolean; message: string; accessToken?: string; refreshToken?: string }> {
+    const revokedJtis = await sessionManagerService.revokeAllActiveForUser(
+      userId,
+      userId,
+      'User invoked Sign Out All Other Sessions',
+    );
+    for (const rj of revokedJtis) await this.revokeJti(rj);
+
     const user = await prisma.user.update({
       where: { id: userId },
       data: {
@@ -1489,7 +1583,11 @@ export class AuthService {
     });
 
     const tokens = tenantId
-      ? await this.issueCurrentOrgTokens(user.id, user.email, tenantId, user.tokenEpoch)
+      ? await this.issueCurrentOrgTokens(user.id, user.email, tenantId, user.tokenEpoch, {
+          ipAddress: meta?.ipAddress,
+          userAgent: meta?.userAgent,
+          authMethod: 'SESSION_ROTATION',
+        })
       : undefined;
 
     return {
@@ -1499,7 +1597,13 @@ export class AuthService {
     };
   }
 
-  private async issueCurrentOrgTokens(userId: string, email: string, tenantId: string, epoch: number) {
+  private async issueCurrentOrgTokens(
+    userId: string,
+    email: string,
+    tenantId: string,
+    epoch: number,
+    meta?: { ipAddress?: string; userAgent?: string; authMethod?: string },
+  ) {
     const membership = await prisma.userTenant.findUnique({
       where: { userId_tenantId: { userId, tenantId } },
       include: { customRole: { select: { baseRole: true, permissions: true } } },
@@ -1510,6 +1614,20 @@ export class AuthService {
       ? membership.customRole.permissions
       : await builtinRolesService.getEffectiveRolePermissions(tenantId, membership.role);
 
+    const accessJti = randomUUID();
+    const refreshJti = randomUUID();
+
+    await sessionManagerService.recordSession({
+      userId,
+      tenantId,
+      jti: accessJti,
+      refreshJti,
+      ipAddress: meta?.ipAddress,
+      userAgent: meta?.userAgent,
+      authMethod: meta?.authMethod || 'SESSION_ROTATION',
+      epoch,
+    });
+
     return {
       accessToken: this.generateAccessToken({
         userId,
@@ -1518,8 +1636,9 @@ export class AuthService {
         tenantId,
         permissions,
         epoch,
+        jti: accessJti,
       }),
-      refreshToken: this.generateRefreshToken(userId, tenantId, epoch),
+      refreshToken: this.generateRefreshToken(userId, tenantId, epoch, refreshJti),
     };
   }
 
@@ -1528,6 +1647,7 @@ export class AuthService {
     currentPassword: string,
     newPassword: string,
     tenantId?: string,
+    meta?: { ipAddress?: string; userAgent?: string },
   ): Promise<{ success: boolean; message: string; accessToken?: string; refreshToken?: string }> {
     const user = await prisma.user.findUnique({
       where: { id: userId },
@@ -1542,6 +1662,13 @@ export class AuthService {
     if (!newPassword || newPassword.length < minPwdLen) {
       return { success: false, message: `New password must be at least ${minPwdLen} characters.` };
     }
+
+    const revokedJtis = await sessionManagerService.revokeAllActiveForUser(
+      user.id,
+      user.id,
+      'User password changed',
+    );
+    for (const rj of revokedJtis) await this.revokeJti(rj);
 
     const hashedPassword = await bcrypt.hash(newPassword, 12);
     const updated = await prisma.user.update({
@@ -1566,7 +1693,11 @@ export class AuthService {
     });
 
     const tokens = tenantId
-      ? await this.issueCurrentOrgTokens(user.id, user.email, tenantId, updated.tokenEpoch)
+      ? await this.issueCurrentOrgTokens(user.id, user.email, tenantId, updated.tokenEpoch, {
+          ipAddress: meta?.ipAddress,
+          userAgent: meta?.userAgent,
+          authMethod: 'PASSWORD_CHANGE_ROTATION',
+        })
       : undefined;
 
     return {
@@ -1620,6 +1751,13 @@ export class AuthService {
     if (!targetUser) {
       return { success: false, message: 'User not found' };
     }
+
+    const revokedJtis = await sessionManagerService.revokeAllActiveForUser(
+      targetUserId,
+      actorId,
+      'Administrator reset temporary password',
+    );
+    for (const rj of revokedJtis) await this.revokeJti(rj);
 
     const hashedPassword = await bcrypt.hash(tempPassword, 12);
     await prisma.user.update({

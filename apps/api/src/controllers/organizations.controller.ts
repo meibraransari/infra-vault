@@ -10,6 +10,7 @@ import { SecretService } from '../services/secret-service';
 import { cacheService } from '../services/cache.service';
 import { authService } from '../services/user-auth';
 import { shareService } from '../services/share.service';
+import { sessionManagerService } from '../services/session-manager.service';
 import { safeLogAuditEvent } from '../services/audit.service';
 import prisma from '../lib/prisma';
 import { getAuthContext } from '../utils/request';
@@ -507,6 +508,19 @@ export async function removeOrgMember(req: Request, res: Response): Promise<void
 
     await prisma.userTenant.delete({
       where: { userId_tenantId: { userId: userCheck.data, tenantId: tenantCheck.data } },
+    });
+
+    const kickedJtis = await sessionManagerService.revokeAllActiveForUser(
+      userCheck.data,
+      authCtx.actorId,
+      'Organization membership removed',
+    );
+    for (const jti of kickedJtis) {
+      await authService.revokeJti(jti);
+    }
+    await prisma.user.update({
+      where: { id: userCheck.data },
+      data: { tokenEpoch: { increment: 1 }, tokensValidAfter: new Date() },
     });
 
     const keepShares = req.query.keepShares === 'true';
@@ -1141,5 +1155,125 @@ export async function listTenantSecrets(req: Request, res: Response): Promise<vo
   } catch {
     logger.error('[Organizations:Secrets] Read failed', { tenantId: tenantCheck.data });
     res.status(500).json({ error: 'Failed to read secrets' });
+  }
+}
+
+/** GET /api/v1/organizations/:tenantId/sessions */
+export async function listOrgSessions(req: Request, res: Response): Promise<void> {
+  const { tenantId } = req.params;
+  const authCtx = getAuthContext(req);
+  const tenantCheck = tenantIdSchema.safeParse(tenantId);
+
+  if (!tenantCheck.success) {
+    res.status(400).json({ error: 'Invalid organization ID' });
+    return;
+  }
+  if (authCtx.actorType !== 'USER') {
+    res.status(403).json({ error: 'Only human users can view session manager' });
+    return;
+  }
+  if (authCtx.tenantId && authCtx.tenantId !== tenantCheck.data) {
+    res.status(403).json({ error: 'Cross-organization access blocked' });
+    return;
+  }
+
+  try {
+    const data = await sessionManagerService.listOrgActiveSessions(tenantCheck.data, {
+      actorId: authCtx.actorId,
+      orgRole: authCtx.orgRole,
+      permissions: authCtx.permissions,
+      currentJti: authCtx.jti,
+    });
+    res.json({ success: true, ...data });
+  } catch {
+    res.status(500).json({ error: 'Failed to list active sessions' });
+  }
+}
+
+/** DELETE /api/v1/organizations/:tenantId/sessions/:sessionId */
+export async function kickOrgSession(req: Request, res: Response): Promise<void> {
+  const { tenantId, sessionId } = req.params;
+  const authCtx = getAuthContext(req);
+  const tenantCheck = tenantIdSchema.safeParse(tenantId);
+  const sessionCheck = uuidSchema.safeParse(sessionId);
+
+  if (!tenantCheck.success || !sessionCheck.success) {
+    res.status(400).json({ error: 'Invalid organization or session ID' });
+    return;
+  }
+  if (authCtx.actorType !== 'USER') {
+    res.status(403).json({ error: 'Forbidden' });
+    return;
+  }
+  if (authCtx.tenantId && authCtx.tenantId !== tenantCheck.data) {
+    res.status(403).json({ error: 'Cross-organization access blocked' });
+    return;
+  }
+
+  try {
+    const result = await sessionManagerService.kickSingleSession(
+      tenantCheck.data,
+      sessionCheck.data,
+      {
+        actorId: authCtx.actorId,
+        orgRole: authCtx.orgRole,
+        permissions: authCtx.permissions,
+        currentJti: authCtx.jti,
+      },
+      jti => authService.revokeJti(jti),
+    );
+    if (result.status !== 200) {
+      res.status(result.status).json({ error: result.error || 'Failed to kick session' });
+      return;
+    }
+    res.json({ success: true, session: result.session });
+  } catch {
+    res.status(500).json({ error: 'Failed to terminate session' });
+  }
+}
+
+/** POST /api/v1/organizations/:tenantId/sessions/user/:userId/kick-all */
+export async function kickOrgUserAllSessions(req: Request, res: Response): Promise<void> {
+  const { tenantId, userId } = req.params;
+  const authCtx = getAuthContext(req);
+  const tenantCheck = tenantIdSchema.safeParse(tenantId);
+  const userCheck = uuidSchema.safeParse(userId);
+
+  if (!tenantCheck.success || !userCheck.success) {
+    res.status(400).json({ error: 'Invalid organization or user ID' });
+    return;
+  }
+  if (authCtx.actorType !== 'USER') {
+    res.status(403).json({ error: 'Forbidden' });
+    return;
+  }
+  if (authCtx.tenantId && authCtx.tenantId !== tenantCheck.data) {
+    res.status(403).json({ error: 'Cross-organization access blocked' });
+    return;
+  }
+
+  try {
+    const result = await sessionManagerService.kickAllSessionsForUser(
+      tenantCheck.data,
+      userCheck.data,
+      {
+        actorId: authCtx.actorId,
+        orgRole: authCtx.orgRole,
+        permissions: authCtx.permissions,
+        currentJti: authCtx.jti,
+      },
+      jti => authService.revokeJti(jti),
+    );
+    if (result.status !== 200) {
+      res.status(result.status).json({ error: result.error || 'Failed to kick user sessions' });
+      return;
+    }
+    res.json({
+      success: true,
+      revokedCount: result.revokedCount ?? 0,
+      targetEmail: result.targetEmail,
+    });
+  } catch {
+    res.status(500).json({ error: 'Failed to terminate user sessions' });
   }
 }

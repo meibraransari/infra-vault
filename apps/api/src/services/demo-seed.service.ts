@@ -1088,11 +1088,15 @@ export class DemoSeedService {
       await tx.tenant.deleteMany({});
 
       if (resetToFactory) {
+        await tx.userSession.deleteMany({});
         await tx.systemSetting.deleteMany({});
         await tx.user.deleteMany({});
         return null;
       }
 
+      await tx.userSession.deleteMany({
+        where: { userId: { not: superAdminUserId } },
+      });
       await tx.user.deleteMany({
         where: { id: { not: superAdminUserId } },
       });

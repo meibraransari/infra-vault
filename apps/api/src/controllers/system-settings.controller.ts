@@ -195,6 +195,15 @@ export async function loadDemoDataEndpoint(req: Request, res: Response): Promise
     return;
   }
 
+  const confirmDemoLoad = req.body?.confirmDemoLoad === true;
+  const confirmPhrase = typeof req.body?.confirmPhrase === 'string' ? req.body.confirmPhrase.trim() : '';
+  if (!confirmDemoLoad || confirmPhrase !== 'LOAD DEMO DATA') {
+    res.status(400).json({
+      error: 'Explicit confirmation required: confirmDemoLoad=true and confirmPhrase="LOAD DEMO DATA".',
+    });
+    return;
+  }
+
   try {
     const summary = await demoSeedService.loadDemoData(authCtx.actorId);
     res.status(201).json({

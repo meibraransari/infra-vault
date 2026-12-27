@@ -126,8 +126,11 @@ export default function SettingsPage() {
   const [changingPass, setChangingPass] = useState(false);
   const [newRecoveryCodes, setNewRecoveryCodes] = useState<string[] | null>(null);
 
-  // Superadmin Demo Data & Danger Zone (2-step confirmation)
+  // Superadmin Demo Data & Danger Zone (explicit confirmations)
   const [loadingDemo, setLoadingDemo] = useState(false);
+  const [demoModalOpen, setDemoModalOpen] = useState(false);
+  const [demoConfirmAck, setDemoConfirmAck] = useState(false);
+  const [demoConfirmText, setDemoConfirmText] = useState('');
   const [demoSummary, setDemoSummary] = useState<api.DemoLoadSummary | null>(null);
   const [cleanModalStep, setCleanModalStep] = useState<0 | 1 | 2>(0);
   const [cleanConfirmAck, setCleanConfirmAck] = useState(false);
@@ -135,12 +138,23 @@ export default function SettingsPage() {
   const [cleanFactoryReset, setCleanFactoryReset] = useState(false);
   const [cleaningAll, setCleaningAll] = useState(false);
 
-  async function handleLoadDemoData() {
-    if (!accessToken || !isSuperadmin) return;
+  function openDemoConfirmModal() {
+    setDemoConfirmAck(false);
+    setDemoConfirmText('');
+    setDemoModalOpen(true);
+  }
+
+  async function handleLoadDemoData(e: React.FormEvent) {
+    e.preventDefault();
+    if (!accessToken || !isSuperadmin || !demoConfirmAck || demoConfirmText.trim() !== 'LOAD DEMO DATA') return;
     setLoadingDemo(true);
     try {
-      const res = await api.loadDemoData(accessToken);
+      const res = await api.loadDemoData(accessToken, {
+        confirmDemoLoad: true,
+        confirmPhrase: demoConfirmText.trim(),
+      });
       setDemoSummary(res.summary);
+      setDemoModalOpen(false);
       await refreshOrganizations();
       addToast(
         `Loaded demo dataset: ${res.summary.organizationsCreated} orgs, ${res.summary.projectsCreated} projects, ${res.summary.credentialsCreated} credentials`,
@@ -1090,9 +1104,9 @@ export default function SettingsPage() {
                   type="button"
                   className="btn btn-primary"
                   disabled={loadingDemo || cleaningAll}
-                  onClick={() => void handleLoadDemoData()}
+                  onClick={openDemoConfirmModal}
                 >
-                  {loadingDemo ? 'Seeding Demo Environment…' : '🎭 Load Demo Data'}
+                  {loadingDemo ? 'Seeding Demo Environment…' : '🎭 Load Demo Data…'}
                 </button>
               </div>
             </div>
@@ -1156,6 +1170,80 @@ export default function SettingsPage() {
               </span>
             </div>
           )}
+        </div>
+      )}
+
+      {/* Confirmation Modal for Load Dummy Demo Data */}
+      {demoModalOpen && (
+        <div className="modal-overlay" onClick={() => !loadingDemo && setDemoModalOpen(false)}>
+          <div className="modal" style={{ maxWidth: 520, borderColor: 'rgba(245, 158, 11, 0.45)' }} onClick={e => e.stopPropagation()}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', marginBottom: 8 }}>
+              <h3 style={{ margin: 0, color: '#fbbf24' }}>⚠️ Confirm: Inject Dummy Demo Data?</h3>
+              <CloseButton onClick={() => !loadingDemo && setDemoModalOpen(false)} />
+            </div>
+
+            <form onSubmit={handleLoadDemoData} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-md)' }}>
+              <div
+                style={{
+                  padding: '0.75rem 0.9rem',
+                  borderRadius: 'var(--radius-md)',
+                  background: 'rgba(245, 158, 11, 0.1)',
+                  border: '1px solid rgba(245, 158, 11, 0.35)',
+                  fontSize: '0.8rem',
+                  color: '#fde68a',
+                  lineHeight: 1.5,
+                }}
+              >
+                <strong>Production Safety Check:</strong> This will create <strong>5 sample Organizations</strong>,{' '}
+                <strong>15 sample Projects</strong>, <strong>210+ dummy credentials</strong>, sample demo user accounts, shares, and alert channels in this database. Avoid running this on an active production instance.
+              </div>
+
+              <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.82rem', cursor: 'pointer', color: 'var(--on-surface)' }}>
+                <input
+                  type="checkbox"
+                  checked={demoConfirmAck}
+                  onChange={e => setDemoConfirmAck(e.target.checked)}
+                />
+                I confirm this is a non-production or sandbox workspace and want to inject demo data.
+              </label>
+
+              <div>
+                <label className="form-label" style={{ color: '#fbbf24' }}>
+                  Type <code>LOAD DEMO DATA</code> to confirm *
+                </label>
+                <input
+                  className="form-input"
+                  style={{ fontFamily: 'var(--font-mono)', borderColor: 'rgba(245, 158, 11, 0.45)' }}
+                  placeholder="LOAD DEMO DATA"
+                  value={demoConfirmText}
+                  onChange={e => setDemoConfirmText(e.target.value)}
+                  autoFocus
+                  required
+                />
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', paddingTop: 'var(--space-sm)', borderTop: '1px solid var(--border-subtle)' }}>
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  disabled={loadingDemo}
+                  onClick={() => setDemoModalOpen(false)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="btn btn-primary"
+                  disabled={loadingDemo || !demoConfirmAck || demoConfirmText.trim() !== 'LOAD DEMO DATA'}
+                  style={{
+                    opacity: loadingDemo || !demoConfirmAck || demoConfirmText.trim() !== 'LOAD DEMO DATA' ? 0.45 : 1,
+                  }}
+                >
+                  {loadingDemo ? 'Seeding Demo Data…' : '🎭 Confirm & Inject Demo Data'}
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
       )}
 

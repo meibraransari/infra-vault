@@ -305,7 +305,7 @@ All runtime flags below live in PostgreSQL (`system_setting` table) and **hot-re
 | `PUT` | `/api/v1/system-settings` | Bearer (`ADMIN` / `manage_system_settings`, 30/60s) | Saves `{ settings: { KEY: value } }` to PostgreSQL (validating CIDR/IP rules & encrypting secrets with AES-256-GCM) and hot-reloads RAM |
 | `POST` | `/api/v1/system-settings/:key/reveal` | Bearer (`ADMIN` / `manage_system_settings`, 20/60s) | Decrypts and reveals an encrypted system setting (audit logged `SYSTEM_SETTING_REVEAL`) |
 | `POST` | `/api/v1/system-settings/test-smtp` | Bearer (`ADMIN` / `manage_system_settings`) | Tests live Nodemailer SMTP settings and optionally dispatches a verification email `{ to? }` |
-| `POST` | `/api/v1/system-settings/demo-data` | Bearer (`OWNER` Superadmin only, 5/60s) | Seeds large multi-organization demo dataset (**5 orgs, 15 projects, 210 AES-256-GCM encrypted credentials/keys**, nested folders, shares, JIT requests, passports, alerts) |
+| `POST` | `/api/v1/system-settings/demo-data` | Bearer (`OWNER` Superadmin only, 5/60s) | Requires `{ confirmDemoLoad: true, confirmPhrase: "LOAD DEMO DATA" }` to prevent accidental seeding in production; creates 5 demo orgs, 15 projects, and 210+ typed credentials |
 | `POST` | `/api/v1/system-settings/danger/clean-all-data` | Bearer (`OWNER` Superadmin only, 5/60s) | Requires 2-step confirmation `{ confirmStepOne: true, confirmPhrase: "DELETE ALL DATA", resetToFactory?: boolean }` to permanently wipe all org/vault/audit data |
 
 ### Managed `system_setting` Keys (25 Total)

@@ -1780,12 +1780,15 @@ export interface DemoLoadSummary {
   webhooksCreated: number;
 }
 
-export async function loadDemoData(token: string) {
+export async function loadDemoData(
+  token: string,
+  confirmation: { confirmDemoLoad: boolean; confirmPhrase: string },
+) {
   return apiFetch<{ success: boolean; message: string; summary: DemoLoadSummary }>(
     '/api/v1/system-settings/demo-data',
     {
       method: 'POST',
-      body: {},
+      body: confirmation,
       token,
     },
   );

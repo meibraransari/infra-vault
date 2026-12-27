@@ -222,7 +222,7 @@ Open **`Settings`** (`/settings` — changes save to PostgreSQL `system_setting`
   3. **📧 SMTP Mail & OTP Policy:** `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS` *(AES-256-GCM encrypted at rest + `Reveal` button)*, `SMTP_FROM`, `OTP_CONSOLE_FALLBACK` + live **Verify SMTP** button.
   4. **🔒 Auth, Lockout & Security Policy:** `ALLOW_PASSWORD_LOGIN`, `MIN_PASSWORD_LENGTH`, `MAX_FAILED_LOGIN_ATTEMPTS`, `LOCKOUT_MINUTES`, `SESSION_IDLE_TIMEOUT_MINUTES`, `OTP_EXPIRY_MINUTES`, `CLIPBOARD_CLEAR_SECONDS`, `AUDIT_RETENTION_DAYS`, `MAX_EXTERNAL_SHARE_HOURS`.
   5. **🌐 Network & IP / Subnet Restrictions:** Enable **`ENABLE_GLOBAL_IP_RESTRICTION`** and specify **`GLOBAL_ALLOWED_IPS`** (IPv4/IPv6/CIDR ranges, e.g. `192.168.1.0/24, 10.0.0.0/8`) with live client IP detection + toggle `ALLOW_INTERNAL_WEBHOOK_URLS`.
-- **🎭 Load Dummy Demo Data (`OWNER` Superadmin Only):** Seeds **5 Organizations, 15 Projects, custom environments, nested folders, 210+ typed credentials, active multi-level shares, JIT requests, Machine Passports, and Alert webhooks** for demonstrations.
+- **🎭 Load Dummy Demo Data (`OWNER` Superadmin Only):** Enforces a **production-safety confirmation modal** (acknowledgment checkbox + typing `LOAD DEMO DATA`, verified server-side) before seeding **5 Organizations, 15 Projects, custom environments, nested folders, 210+ typed credentials, active multi-level shares, JIT requests, Machine Passports, and Alert webhooks** for demonstrations.
 - **☢️ Clean All Data — Danger Zone (`OWNER` Superadmin Only):** Requires a **2-step confirmation** (checkbox + typing `DELETE ALL DATA`) before wiping all data cleanly (with an option for full factory reset).
 
 ---

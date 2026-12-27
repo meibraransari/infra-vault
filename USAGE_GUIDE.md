@@ -248,7 +248,11 @@ Open your avatar chip in the top-right bar or navigate to **`/profile`**:
 
 ## 🖥️ 13. Live System Info & Troubleshooting
 
-Open **`System Info`** (`/system-info`) to inspect live API uptime/memory, PostgreSQL 18 engine version & latency, Redis 8 latency, table counts, encryption status, and active password/lockout/idle security policies.
+Open **`System Info`** (`/system-info`) to inspect:
+- **⚡ Control Plane API (`infra_vault_api`):** Node.js version, platform, uptime, RSS/heap memory, and base URL.
+- **🌐 Web Frontend (`infra_vault_web`):** Live HTTP container probe health & latency, active container port (`8082`), **`ENABLE_CONSOLE_LOG`** status (`ENABLED` / `MUTED`), and active **`LOG_LEVEL`**.
+- **🗄️ PostgreSQL 18 & Redis 8:** Engine version, live ping latencies, and 8 real-time table counts (**Orgs**, **Projects**, **Users**, **Credentials**, **Custom Roles**, **Settings**, **Active Sessions**, and **TOTP 2FA Users**).
+- **📱 2FA, Session & IP Guardrails + Encryption Subsystems:** **`REQUIRE_TOTP_2FA`** enforcement status (`ENFORCED` / `OPTIONAL`), TOTP enrollment coverage, live operator sessions, Global IP/CIDR allowlist state, AES-256-GCM DEK/KEK cipher status, HMAC audit signer state, and password/lockout/idle security policies.
 
 ### Common Troubleshooting
 | Symptom | Cause & Fix |

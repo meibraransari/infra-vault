@@ -29,6 +29,8 @@ export async function getSystemInfo(_req: Request, res: Response): Promise<void>
     organizations: 0,
     projects: 0,
     users: 0,
+    totpEnrolledUsers: 0,
+    activeSessions: 0,
     secrets: 0,
     customRoles: 0,
     auditLogs: 0,
@@ -42,10 +44,13 @@ export async function getSystemInfo(_req: Request, res: Response): Promise<void>
     pgVersion = verRows?.[0]?.version?.split(',')[0] || 'PostgreSQL';
     pgStatus = 'HEALTHY';
 
-    const [orgs, projects, users, secrets, customRoles, auditLogs, sysSettings] = await Promise.all([
+    const now = new Date();
+    const [orgs, projects, users, totpEnrolledUsers, activeSessions, secrets, customRoles, auditLogs, sysSettings] = await Promise.all([
       prisma.tenant.count(),
       prisma.project.count(),
       prisma.user.count(),
+      prisma.user.count({ where: { totpEnabled: true } }),
+      prisma.userSession.count({ where: { revokedAt: null, expiresAt: { gt: now } } }),
       prisma.secret.count({ where: { isDeleted: false } }),
       prisma.customRole.count(),
       prisma.auditLog.count(),
@@ -55,6 +60,8 @@ export async function getSystemInfo(_req: Request, res: Response): Promise<void>
       organizations: orgs,
       projects,
       users,
+      totpEnrolledUsers,
+      activeSessions,
       secrets,
       customRoles,
       auditLogs,
@@ -81,6 +88,22 @@ export async function getSystemInfo(_req: Request, res: Response): Promise<void>
     redisStatus = 'DEGRADED';
   }
 
+  // Probe Web Frontend container health
+  let webStatus: 'HEALTHY' | 'DEGRADED' = 'DEGRADED';
+  let webLatencyMs: number | null = null;
+  const webInternalUrl = (process.env.WEB_INTERNAL_URL || 'http://frontend:8082').trim().replace(/\/+$/, '');
+  try {
+    const w0 = Date.now();
+    const webRes = await fetch(`${webInternalUrl}/login`, {
+      method: 'GET',
+      signal: AbortSignal.timeout(1500),
+    });
+    webLatencyMs = Date.now() - w0;
+    webStatus = webRes.ok ? 'HEALTHY' : 'DEGRADED';
+  } catch {
+    webStatus = 'DEGRADED';
+  }
+
   res.json({
     timestamp: new Date().toISOString(),
     overallStatus: pgStatus === 'HEALTHY' && redisStatus === 'HEALTHY' ? 'HEALTHY' : 'DEGRADED',
@@ -100,6 +123,14 @@ export async function getSystemInfo(_req: Request, res: Response): Promise<void>
         },
         baseUrl: systemSettingsService.get('APP_BASE_URL', config.API_URL || ''),
       },
+      web: {
+        status: webStatus,
+        latencyMs: webLatencyMs,
+        url: webInternalUrl,
+        port: Number(process.env.FRONTEND_PORT || 8082),
+        consoleLogEnabled: systemSettingsService.getBoolean('ENABLE_CONSOLE_LOG', true),
+        logLevel: systemSettingsService.get('LOG_LEVEL', 'INFO'),
+      },
       database: {
         status: pgStatus,
         engine: pgVersion,
@@ -116,8 +147,10 @@ export async function getSystemInfo(_req: Request, res: Response): Promise<void>
         hmacAuditChain: Boolean(config.AUDIT_HMAC_SECRET || config.ENCRYPTION_MASTER_KEY),
         swaggerEnabled: systemSettingsService.getBoolean('ENABLE_SWAGGER', true),
         allowPasswordLogin: systemSettingsService.getBoolean('ALLOW_PASSWORD_LOGIN', true),
+        requireTotp2fa: systemSettingsService.getBoolean('REQUIRE_TOTP_2FA', false),
         smtpConfigured: Boolean(systemSettingsService.get('SMTP_HOST', '').trim()),
         otpConsoleFallback: systemSettingsService.getBoolean('OTP_CONSOLE_FALLBACK', true),
+        enableConsoleLog: systemSettingsService.getBoolean('ENABLE_CONSOLE_LOG', true),
         logLevel: systemSettingsService.get('LOG_LEVEL', 'INFO'),
         globalIpRestrictionEnabled: systemSettingsService.getBoolean('ENABLE_GLOBAL_IP_RESTRICTION', false),
         globalAllowedIpCount: parseAllowlistEntries(systemSettingsService.get('GLOBAL_ALLOWED_IPS', '')).length,

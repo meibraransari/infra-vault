@@ -18,8 +18,9 @@ function formatUptime(seconds: number): string {
   return `${s}s`;
 }
 
-function StatusPill({ status }: { status: 'HEALTHY' | 'DEGRADED' | 'ENABLED' | 'DISABLED' }) {
-  const good = status === 'HEALTHY' || status === 'ENABLED';
+function StatusPill({ status }: { status: 'HEALTHY' | 'DEGRADED' | 'ENABLED' | 'DISABLED' | 'ENFORCED' | 'OPTIONAL' | 'MUTED' }) {
+  const good = status === 'HEALTHY' || status === 'ENABLED' || status === 'ENFORCED';
+  const warn = status === 'OPTIONAL' || status === 'MUTED';
   return (
     <span
       style={{
@@ -34,9 +35,9 @@ function StatusPill({ status }: { status: 'HEALTHY' | 'DEGRADED' | 'ENABLED' | '
         padding: '0.2rem 0.65rem',
         borderRadius: 999,
         fontFamily: 'var(--font-mono)',
-        background: good ? 'rgba(16, 185, 129, 0.16)' : 'rgba(244, 63, 94, 0.16)',
-        color: good ? '#34d399' : '#fb7185',
-        border: good ? '1px solid rgba(16, 185, 129, 0.35)' : '1px solid rgba(244, 63, 94, 0.35)',
+        background: good ? 'rgba(16, 185, 129, 0.16)' : warn ? 'rgba(245, 158, 11, 0.16)' : 'rgba(244, 63, 94, 0.16)',
+        color: good ? '#34d399' : warn ? '#fbbf24' : '#fb7185',
+        border: good ? '1px solid rgba(16, 185, 129, 0.35)' : warn ? '1px solid rgba(245, 158, 11, 0.35)' : '1px solid rgba(244, 63, 94, 0.35)',
       }}
     >
       <span
@@ -242,7 +243,7 @@ export default function SystemInfoPage() {
               </span>
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '0.55rem' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: '0.55rem' }}>
               {[
                 { label: 'Orgs', count: info.services.database.counts.organizations },
                 { label: 'Projects', count: info.services.database.counts.projects },
@@ -250,6 +251,8 @@ export default function SystemInfoPage() {
                 { label: 'Credentials', count: info.services.database.counts.secrets },
                 { label: 'Custom Roles', count: info.services.database.counts.customRoles },
                 { label: 'Settings', count: info.services.database.counts.systemSettings },
+                { label: 'Active Sessions', count: info.services.database.counts.activeSessions ?? 0 },
+                { label: 'TOTP 2FA Users', count: info.services.database.counts.totpEnrolledUsers ?? 0 },
               ].map(tile => (
                 <div
                   key={tile.label}
@@ -271,6 +274,73 @@ export default function SystemInfoPage() {
                   </strong>
                 </div>
               ))}
+            </div>
+          </div>
+
+          {/* Web Frontend Container */}
+          {info.services.web && (
+            <div className="card">
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: '0.75rem',
+                  paddingBottom: 'var(--space-sm)',
+                  marginBottom: 'var(--space-xs)',
+                  borderBottom: '1px solid var(--border-subtle)',
+                }}
+              >
+                <h3 style={{ margin: 0, fontSize: '1rem' }}>🌐 Web Frontend (infra_vault_web)</h3>
+                <StatusPill status={info.services.web.status} />
+              </div>
+              <div>
+                <MetricRow label="Next.js Probe Latency" value={`${info.services.web.latencyMs ?? '—'} ms`} mono />
+                <MetricRow label="Container Port" value={`:${info.services.web.port}`} mono />
+                <MetricRow
+                  label="Container Console Logging"
+                  value={<StatusPill status={info.services.web.consoleLogEnabled ? 'ENABLED' : 'MUTED'} />}
+                />
+                <MetricRow label="Active Log Level" value={info.services.web.logLevel} mono />
+              </div>
+            </div>
+          )}
+
+          {/* 2FA, Session & IP Guardrails */}
+          <div className="card">
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: '0.75rem',
+                paddingBottom: 'var(--space-sm)',
+                marginBottom: 'var(--space-xs)',
+                borderBottom: '1px solid var(--border-subtle)',
+              }}
+            >
+              <h3 style={{ margin: 0, fontSize: '1rem' }}>📱 2FA, Session &amp; IP Guardrails</h3>
+              <StatusPill status={info.services.security.requireTotp2fa ? 'ENFORCED' : 'OPTIONAL'} />
+            </div>
+            <div>
+              <MetricRow
+                label="Authenticator App 2FA (TOTP)"
+                value={<StatusPill status={info.services.security.requireTotp2fa ? 'ENFORCED' : 'OPTIONAL'} />}
+              />
+              <MetricRow
+                label="TOTP Enrolled Operators"
+                value={`${info.services.database.counts.totpEnrolledUsers ?? 0} / ${info.services.database.counts.users}`}
+                mono
+              />
+              <MetricRow label="Live Operator Sessions" value={info.services.database.counts.activeSessions ?? 0} mono />
+              <MetricRow
+                label="Global IP Restriction"
+                value={
+                  info.services.security.globalIpRestrictionEnabled
+                    ? `Active (${info.services.security.globalAllowedIpCount ?? 0} CIDRs)`
+                    : 'Disabled'
+                }
+              />
             </div>
           </div>
 
@@ -316,6 +386,14 @@ export default function SystemInfoPage() {
               <MetricRow label="Envelope Cipher" value={info.services.security.encryptionAlgorithm} mono />
               <MetricRow label="HMAC Audit Signer" value={info.services.security.hmacAuditChain ? 'Active' : 'Missing Key'} />
               <MetricRow label="Password Login" value={info.services.security.allowPasswordLogin ? 'Enabled' : 'Disabled'} />
+              <MetricRow
+                label="Require Offline TOTP 2FA"
+                value={info.services.security.requireTotp2fa ? 'Enforced' : 'Optional'}
+              />
+              <MetricRow
+                label="Container Console Logging"
+                value={info.services.security.enableConsoleLog === false ? 'Muted' : 'Enabled'}
+              />
               <MetricRow
                 label="Password &amp; Brute-Force Policy"
                 value={`Min ${info.services.security.minPasswordLength ?? 8} chars · Lock ${info.services.security.maxFailedLoginAttempts ?? 5} fails / ${info.services.security.lockoutMinutes ?? 15}m`}

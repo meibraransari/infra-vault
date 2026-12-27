@@ -299,6 +299,14 @@ export interface SystemInfoResponse {
       memoryMb: { rss: number; heapUsed: number; heapTotal: number };
       baseUrl: string;
     };
+    web?: {
+      status: 'HEALTHY' | 'DEGRADED';
+      latencyMs: number | null;
+      url: string;
+      port: number;
+      consoleLogEnabled: boolean;
+      logLevel: string;
+    };
     database: {
       status: 'HEALTHY' | 'DEGRADED';
       engine: string;
@@ -311,6 +319,8 @@ export interface SystemInfoResponse {
         customRoles: number;
         auditLogs: number;
         systemSettings: number;
+        totpEnrolledUsers?: number;
+        activeSessions?: number;
       };
     };
     redis: {
@@ -323,8 +333,10 @@ export interface SystemInfoResponse {
       hmacAuditChain: boolean;
       swaggerEnabled: boolean;
       allowPasswordLogin: boolean;
+      requireTotp2fa?: boolean;
       smtpConfigured: boolean;
       otpConsoleFallback: boolean;
+      enableConsoleLog?: boolean;
       logLevel: string;
       globalIpRestrictionEnabled?: boolean;
       globalAllowedIpCount?: number;
@@ -2038,6 +2050,8 @@ export interface OrganizationAnalyticsResponse {
     secretsCount: number;
     versionsCount: number;
     multiVersionSecretsCount: number;
+    rotationOverdueCount?: number;
+    rotationDueSoonCount?: number;
     environmentsCount: number;
     foldersCount: number;
     protectedEnvSecretsCount: number;
@@ -2059,12 +2073,14 @@ export interface OrganizationAnalyticsResponse {
   shares: {
     receivedCredCount: number;
     receivedFolderCount: number;
+    receivedScopeCount?: number;
     grantedTotal: number;
     grantedActive: number;
     expiringSoon48h: number;
     revoked: number;
     expired: number;
     folderSharesActive: number;
+    scopeSharesActive?: number;
     externalLinksActive: number;
     externalLinksTotal: number;
     externalLinksTotalViews: number;
@@ -2072,6 +2088,12 @@ export interface OrganizationAnalyticsResponse {
   };
   access: {
     membersCount: number;
+    totpEnrolledCount?: number;
+    totpPendingCount?: number;
+    requireTotp2fa?: boolean;
+    activeSessionsCount?: number;
+    uniqueActiveIpsCount?: number;
+    sessionsByAuthMethod?: Array<{ method: string; count: number }>;
     customRolesCount: number;
     builtinRolesCount: number;
     projectMembersCount: number;
@@ -2098,6 +2120,8 @@ export interface OrganizationAnalyticsResponse {
     recent24hCount: number;
     securityAlerts24h: number;
     machineAuth24h: number;
+    uniqueSourceIpsCount?: number;
+    topSourceIps?: Array<{ ip: string; count: number }>;
     chainStatus: 'present' | 'empty';
     byAction: Array<{ action: string; count: number }>;
     byActorType: Array<{ actorType: string; count: number }>;

@@ -157,15 +157,15 @@ export default function DashboardPage() {
         href: '/vault',
         dashHref: '/vault?tab=dashboard',
         primaryStat: `${v?.secretsCount ?? 0} Keys · ${v?.versionsCount ?? 0} Versions`,
-        secondaryStat: `${v?.environmentsCount ?? 0} envs · ${v?.foldersCount ?? 0} folders · ${v?.protectedEnvSecretsCount ?? 0} prod keys`,
+        secondaryStat: `${v?.environmentsCount ?? 0} envs · ${v?.foldersCount ?? 0} folders · ${(v?.rotationOverdueCount ?? 0) > 0 ? `${v?.rotationOverdueCount} rotation overdue` : `${v?.protectedEnvSecretsCount ?? 0} prod keys`}`,
         badge: 'AES-256-GCM',
       },
       {
         title: '🔗 Micro-Shares & External Drops',
         href: '/shares',
         dashHref: '/shares?tab=dashboard',
-        primaryStat: `${(s?.grantedActive ?? 0) + (s?.folderSharesActive ?? 0)} Granted · ${s?.receivedCredCount ?? receivedShares.length} Received`,
-        secondaryStat: `${s?.expiringSoon48h ?? 0} expiring <48h · ${s?.externalLinksActive ?? 0} burn links`,
+        primaryStat: `${(s?.grantedActive ?? 0) + (s?.folderSharesActive ?? 0) + (s?.scopeSharesActive ?? 0)} Granted · ${(s?.receivedCredCount ?? receivedShares.length) + (s?.receivedFolderCount ?? 0) + (s?.receivedScopeCount ?? 0)} Received`,
+        secondaryStat: `${s?.scopeSharesActive ?? 0} scope grants · ${s?.expiringSoon48h ?? 0} expiring <48h · ${s?.externalLinksActive ?? 0} burn links`,
         badge: 'Time-Bound',
       },
       {
@@ -180,8 +180,8 @@ export default function DashboardPage() {
         title: '🛡️ Access, Roles, JIT & Passports',
         href: '/access',
         dashHref: '/access?tab=dashboard',
-        primaryStat: `${a?.membersCount ?? 0} Members · ${a?.customRolesCount ?? 0} Custom Roles`,
-        secondaryStat: `${a?.jitPending ?? 0} JIT pending · ${a?.passportsActive ?? 0} passports (${a?.passportsIpBound ?? 0} IP-bound)`,
+        primaryStat: `${a?.membersCount ?? 0} Members · ${a?.activeSessionsCount ?? 0} Live Sessions`,
+        secondaryStat: `2FA: ${a?.totpEnrolledCount ?? 0}/${a?.membersCount ?? 0}${a?.requireTotp2fa ? ' (Enforced)' : ''} · ${a?.passportsActive ?? 0} passports · ${a?.jitPending ?? 0} JIT`,
         badge: 'Zero-Trust',
       },
       {
@@ -189,7 +189,7 @@ export default function DashboardPage() {
         href: '/audit',
         dashHref: '/audit?tab=dashboard',
         primaryStat: `${au?.totalCount ?? 0} Total Events (${au?.recent24hCount ?? 0} / 24h)`,
-        secondaryStat: `Chain: ${au?.chainStatus === 'present' ? 'HMAC Active' : 'Ready'} · ${au?.securityAlerts24h ?? 0} alerts (24h)`,
+        secondaryStat: `${au?.uniqueSourceIpsCount ?? 0} source IPs · ${au?.securityAlerts24h ?? 0} alerts (24h)`,
         badge: 'HMAC-SHA256',
       },
       {
@@ -297,8 +297,8 @@ export default function DashboardPage() {
             <MiniSparkline values={auditTrendSeries[1]?.values || []} color="#38bdf8" />
           </div>
           <div className="stat-value">{analytics?.vault.secretsCount ?? 0}</div>
-          <div className="stat-delta positive">
-            {analytics?.vault.versionsCount ?? 0} versions · {analytics?.vault.foldersCount ?? 0} folders
+          <div className={`stat-delta ${(analytics?.vault.rotationOverdueCount ?? 0) > 0 ? 'negative' : 'positive'}`}>
+            {analytics?.vault.versionsCount ?? 0} versions · {analytics?.vault.rotationOverdueCount ?? 0} rotation overdue
           </div>
         </div>
 
@@ -307,19 +307,28 @@ export default function DashboardPage() {
             <div className="stat-label">🔗 Shares &amp; Links</div>
             <MiniSparkline values={auditTrendSeries[3]?.values || []} color="#f59e0b" />
           </div>
-          <div className="stat-value">{(analytics?.shares.grantedActive ?? 0) + (analytics?.shares.receivedCredCount ?? receivedShares.length)}</div>
+          <div className="stat-value">
+            {(analytics?.shares.grantedActive ?? 0) +
+              (analytics?.shares.scopeSharesActive ?? 0) +
+              (analytics?.shares.receivedCredCount ?? receivedShares.length)}
+          </div>
           <div className="stat-delta neutral">
-            {analytics?.shares.expiringSoon48h ?? 0} expiring &lt;48h · {analytics?.shares.externalLinksActive ?? 0} burn links
+            {analytics?.shares.scopeSharesActive ?? 0} scopes · {analytics?.shares.expiringSoon48h ?? 0} exp &lt;48h · {analytics?.shares.externalLinksActive ?? 0} burn links
           </div>
         </div>
 
         <div className="stat-card">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <div className="stat-label">🛡️ RBAC &amp; Passports</div>
+            <div className="stat-label">🛡️ RBAC, 2FA &amp; Sessions</div>
           </div>
-          <div className="stat-value">{analytics?.access.membersCount ?? 0}</div>
-          <div className="stat-delta neutral">
-            {analytics?.access.passportsActive ?? 0} passports ({analytics?.access.passportsIpBound ?? 0} IP-bound) · {analytics?.access.jitPending ?? 0} JIT pending
+          <div className="stat-value">
+            {analytics?.access.membersCount ?? 0}{' '}
+            <span style={{ fontSize: '0.78rem', fontWeight: 500, color: 'var(--on-surface-variant)' }}>
+              ({analytics?.access.activeSessionsCount ?? 0} live)
+            </span>
+          </div>
+          <div className={`stat-delta ${analytics?.access.requireTotp2fa ? 'positive' : 'neutral'}`}>
+            2FA {analytics?.access.totpEnrolledCount ?? 0}/{analytics?.access.membersCount ?? 0} · {analytics?.access.passportsActive ?? 0} passports · {analytics?.access.jitPending ?? 0} JIT
           </div>
         </div>
 

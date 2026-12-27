@@ -328,6 +328,13 @@ export function VaultPageDashboard({
           <div className="stat-value">{v?.byCredentialType.length ?? 0}</div>
           <div className="stat-delta neutral">Out of 35 supported types</div>
         </div>
+        <div className="stat-card">
+          <div className="stat-label">🔄 Rotation Cadence</div>
+          <div className="stat-value">{(v?.rotationOverdueCount ?? 0) + (v?.rotationDueSoonCount ?? 0)}</div>
+          <div className={`stat-delta ${(v?.rotationOverdueCount ?? 0) > 0 ? 'negative' : 'neutral'}`}>
+            {v?.rotationOverdueCount ?? 0} overdue · {v?.rotationDueSoonCount ?? 0} due &lt;14d
+          </div>
+        </div>
       </div>
 
       <TrendAreaChart
@@ -496,13 +503,21 @@ export function SharesPageDashboard({
       <div className="stats-grid" style={{ marginBottom: 0 }}>
         <div className="stat-card">
           <div className="stat-label">📥 Shared With Me</div>
-          <div className="stat-value">{received.length + receivedFolders.length}</div>
-          <div className="stat-delta neutral">{received.length} keys · {receivedFolders.length} folders</div>
+          <div className="stat-value">{received.length + receivedFolders.length + (analytics?.shares.receivedScopeCount ?? 0)}</div>
+          <div className="stat-delta neutral">
+            {received.length} keys · {receivedFolders.length} folders · {analytics?.shares.receivedScopeCount ?? 0} scopes
+          </div>
         </div>
         <div className="stat-card">
           <div className="stat-label">📤 Active Org Grants</div>
-          <div className="stat-value">{activeGranted.length + grantedFolders.filter(f => !f.revokedAt && new Date(f.expiresAt).getTime() > now).length}</div>
-          <div className="stat-delta neutral">{analytics?.shares.expiringSoon48h ?? 0} expiring &lt;48h</div>
+          <div className="stat-value">
+            {activeGranted.length +
+              grantedFolders.filter(f => !f.revokedAt && new Date(f.expiresAt).getTime() > now).length +
+              (analytics?.shares.scopeSharesActive ?? 0)}
+          </div>
+          <div className="stat-delta neutral">
+            {analytics?.shares.scopeSharesActive ?? 0} scope grants · {analytics?.shares.expiringSoon48h ?? 0} expiring &lt;48h
+          </div>
         </div>
         <div className="stat-card">
           <div className="stat-label">🔥 External Burn Links</div>

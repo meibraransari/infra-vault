@@ -101,6 +101,42 @@ export function AccessPageDashboard({
           <div className="stat-value">{analytics?.access.passportsActive ?? passports.filter(p => p.isActive).length}</div>
           <div className="stat-delta positive">{analytics?.access.passportsIpBound ?? 0} IP-restricted</div>
         </div>
+        <div className="stat-card">
+          <div className="stat-label">🖥️ Active Live Sessions</div>
+          <div className="stat-value">{analytics?.access.activeSessionsCount ?? 0}</div>
+          <div className="stat-delta neutral">{analytics?.access.uniqueActiveIpsCount ?? 0} unique source IPs</div>
+        </div>
+        <div className="stat-card">
+          <div className="stat-label">📱 Offline TOTP 2FA</div>
+          <div className="stat-value">
+            {analytics?.access.totpEnrolledCount ?? 0} / {analytics?.access.membersCount ?? orgMembers.length}
+          </div>
+          <div className={`stat-delta ${analytics?.access.requireTotp2fa ? 'positive' : 'neutral'}`}>
+            {analytics?.access.requireTotp2fa ? 'Enforced org-wide' : 'Optional policy'} · {analytics?.access.totpPendingCount ?? 0} pending
+          </div>
+        </div>
+      </div>
+
+      <div className="charts-grid-2">
+        <DonutPieChart
+          title="🔑 Live Sessions by Auth Method"
+          subtitle="Active non-revoked operator sessions grouped by login mechanism"
+          data={(analytics?.access.sessionsByAuthMethod ?? []).map((item, i) => ({
+            label: item.method,
+            value: item.count,
+            color: CHART_PALETTE[i % CHART_PALETTE.length],
+          }))}
+          centerLabel="Sessions"
+        />
+        <DonutPieChart
+          title="📱 Authenticator App 2FA Adoption"
+          subtitle={analytics?.access.requireTotp2fa ? 'Enforced via REQUIRE_TOTP_2FA setting' : 'Enrollment across organization members'}
+          data={[
+            { label: 'TOTP Enrolled', value: analytics?.access.totpEnrolledCount ?? 0, color: CHART_PALETTE[0] },
+            { label: 'Not Yet Enrolled', value: analytics?.access.totpPendingCount ?? 0, color: CHART_PALETTE[3] },
+          ]}
+          centerLabel="Members"
+        />
       </div>
 
       <TrendAreaChart
@@ -270,6 +306,47 @@ export function AuditPageDashboard({
           data={actionBars}
           orientation="horizontal"
         />
+      </div>
+
+      <div className="charts-grid-2">
+        <BarChart
+          title="🌐 Top Source IPs (Audit Trail)"
+          subtitle={`${analytics?.audit.uniqueSourceIpsCount ?? 0} unique source IPs traced across recent events`}
+          data={(analytics?.audit.topSourceIps ?? []).map((item, i) => ({
+            label: item.ip,
+            value: item.count,
+            color: CHART_PALETTE[i % CHART_PALETTE.length],
+          }))}
+          orientation="horizontal"
+        />
+        <div className="card" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: '0.75rem' }}>
+          <div>
+            <h3 style={{ margin: '0 0 0.25rem', fontSize: '0.98rem' }}>🛰️ Network &amp; Session Attribution</h3>
+            <p style={{ margin: 0, fontSize: '0.78rem', color: 'var(--on-surface-variant)' }}>
+              Trusted client IP resolution traces every login, secret view, bulk vault operation, and session kickout inside the HMAC-signed chain.
+            </p>
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '0.55rem' }}>
+            <div className="surface-item" style={{ padding: '0.65rem' }}>
+              <div style={{ fontSize: '0.68rem', color: 'var(--outline)', textTransform: 'uppercase' }}>Source IPs</div>
+              <div style={{ fontSize: '1.15rem', fontWeight: 700, fontFamily: 'var(--font-mono)', color: '#fff' }}>
+                {analytics?.audit.uniqueSourceIpsCount ?? 0}
+              </div>
+            </div>
+            <div className="surface-item" style={{ padding: '0.65rem' }}>
+              <div style={{ fontSize: '0.68rem', color: 'var(--outline)', textTransform: 'uppercase' }}>Security Alerts (24h)</div>
+              <div style={{ fontSize: '1.15rem', fontWeight: 700, fontFamily: 'var(--font-mono)', color: '#fbbf24' }}>
+                {analytics?.audit.securityAlerts24h ?? 0}
+              </div>
+            </div>
+            <div className="surface-item" style={{ padding: '0.65rem' }}>
+              <div style={{ fontSize: '0.68rem', color: 'var(--outline)', textTransform: 'uppercase' }}>Machine Auth (24h)</div>
+              <div style={{ fontSize: '1.15rem', fontWeight: 700, fontFamily: 'var(--font-mono)', color: '#34d399' }}>
+                {analytics?.audit.machineAuth24h ?? 0}
+              </div>
+            </div>
+          </div>
+        </div>
       </div>
 
       <div className="card">

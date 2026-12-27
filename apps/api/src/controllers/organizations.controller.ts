@@ -11,6 +11,7 @@ import { cacheService } from '../services/cache.service';
 import { authService } from '../services/user-auth';
 import { shareService } from '../services/share.service';
 import { sessionManagerService } from '../services/session-manager.service';
+import { systemSettingsService } from '../services/system-settings.service';
 import { safeLogAuditEvent } from '../services/audit.service';
 import prisma from '../lib/prisma';
 import { getAuthContext } from '../utils/request';
@@ -735,10 +736,13 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
       folders,
       grantedCredShares,
       grantedFolderShares,
+      grantedScopeShares,
       externalLinks,
       receivedCredCount,
       receivedFolderCount,
+      receivedScopeCount,
       memberships,
+      activeOrgSessions,
       customRolesCount,
       projectMembersCount,
       accessRequests,
@@ -779,6 +783,7 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
               memberships: true,
               credentialShares: { where: { revokedAt: null } },
               folderShares: { where: { revokedAt: null } },
+              scopeShares: { where: { revokedAt: null } },
             },
           },
         },
@@ -793,6 +798,7 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
           folderPath: true,
           version: true,
           projectId: true,
+          metadata: true,
           createdAt: true,
           updatedAt: true,
         },
@@ -818,6 +824,10 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
         where: { tenantId: tid, ...projectFilter },
         select: { id: true, permission: true, expiresAt: true, revokedAt: true, createdAt: true },
       }),
+      prisma.scopeShare.findMany({
+        where: { tenantId: tid, ...(scopedProjectId ? { OR: [{ projectId: scopedProjectId }, { projectId: null }] } : {}) },
+        select: { id: true, scopeLevel: true, permission: true, expiresAt: true, revokedAt: true, createdAt: true },
+      }),
       prisma.externalShareLink.findMany({
         where: { tenantId: tid, ...projectFilter },
         select: { id: true, maxViews: true, viewCount: true, expiresAt: true, revokedAt: true, createdAt: true },
@@ -832,14 +842,28 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
             where: { sharedWithUserId: authCtx.actorId, revokedAt: null, expiresAt: { gt: now } },
           })
         : Promise.resolve(0),
+      authCtx.actorType === 'USER' && authCtx.actorId
+        ? prisma.scopeShare.count({
+            where: { sharedWithUserId: authCtx.actorId, revokedAt: null, expiresAt: { gt: now } },
+          })
+        : Promise.resolve(0),
       prisma.userTenant.findMany({
         where: { tenantId: tid },
         select: {
           role: true,
           customRoleId: true,
           customRole: { select: { name: true } },
+          user: { select: { totpEnabled: true } },
           createdAt: true,
         },
+      }),
+      prisma.userSession.findMany({
+        where: {
+          revokedAt: null,
+          expiresAt: { gt: now },
+          user: { memberships: { some: { tenantId: tid } } },
+        },
+        select: { id: true, userId: true, ipAddress: true, authMethod: true },
       }),
       prisma.customRole.count({ where: { tenantId: tid } }),
       prisma.projectMember.count({
@@ -863,7 +887,7 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
           ...(scopedProjectId ? { projectId: scopedProjectId } : {}),
           createdAt: { gte: start14d },
         },
-        select: { action: true, actorType: true, resourceType: true, createdAt: true },
+        select: { action: true, actorType: true, resourceType: true, ipAddress: true, createdAt: true },
         orderBy: { createdAt: 'asc' },
       }),
       prisma.auditLog.count({
@@ -871,12 +895,14 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
       }),
     ]);
 
-    // ─── Secret distributions ───────────────────────────────────────────────
+    // ─── Secret distributions & rotation cadence ────────────────────────────
     const envCountMap = new Map<string, number>();
     const typeCountMap = new Map<string, number>();
     const protectedEnvSlugs = new Set(environments.filter(e => e.isProtected).map(e => e.slug));
     let protectedEnvSecrets = 0;
     let multiVersionSecrets = 0;
+    let rotationOverdueCount = 0;
+    let rotationDueSoonCount = 0;
 
     for (const s of secrets) {
       envCountMap.set(s.environment, (envCountMap.get(s.environment) || 0) + 1);
@@ -885,6 +911,13 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
         protectedEnvSecrets += 1;
       }
       if (s.version > 1) multiVersionSecrets += 1;
+      const rotDays = Number((s.metadata as Record<string, unknown> | null)?.rotationDays);
+      if (Number.isFinite(rotDays) && rotDays > 0) {
+        const ageDays = Math.floor((now.getTime() - s.updatedAt.getTime()) / (1000 * 60 * 60 * 24));
+        const remaining = Math.ceil(rotDays - ageDays);
+        if (remaining <= 0) rotationOverdueCount += 1;
+        else if (remaining <= 14) rotationDueSoonCount += 1;
+      }
     }
 
     const folderPerEnvMap = new Map<string, number>();
@@ -892,7 +925,7 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
       folderPerEnvMap.set(f.envSlug, (folderPerEnvMap.get(f.envSlug) || 0) + 1);
     }
 
-    // ─── Shares breakdown ───────────────────────────────────────────────────
+    // ─── Shares breakdown (Cred + Folder + Scope) ───────────────────────────
     let activeCredShares = 0;
     let expiringSoonShares = 0;
     let revokedShares = 0;
@@ -912,15 +945,35 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
       }
     }
 
+    let activeScopeShares = 0;
+    for (const sc of grantedScopeShares) {
+      if (sc.permission === 'WRITE') writeShares += 1;
+      else readShares += 1;
+      if (!sc.revokedAt && sc.expiresAt > now) {
+        activeScopeShares += 1;
+        if (sc.expiresAt <= soon48h) expiringSoonShares += 1;
+      }
+    }
+
     const activeFolderShares = grantedFolderShares.filter(s => !s.revokedAt && s.expiresAt > now).length;
     const activeExternalLinks = externalLinks.filter(l => !l.revokedAt && l.expiresAt > now && l.viewCount < l.maxViews).length;
     const externalLinksTotalViews = externalLinks.reduce((acc, l) => acc + l.viewCount, 0);
 
-    // ─── RBAC & Access ──────────────────────────────────────────────────────
+    // ─── RBAC, TOTP 2FA & Live Sessions ──────────────────────────────────────
     const roleCounts: Record<string, number> = {};
+    let totpEnrolledCount = 0;
     for (const m of memberships) {
       const key = m.customRole?.name || m.role;
       roleCounts[key] = (roleCounts[key] || 0) + 1;
+      if (m.user?.totpEnabled) totpEnrolledCount += 1;
+    }
+
+    const activeIpSet = new Set<string>();
+    const sessionsByAuthMap = new Map<string, number>();
+    for (const sess of activeOrgSessions) {
+      if (sess.ipAddress) activeIpSet.add(sess.ipAddress);
+      const method = sess.authMethod || 'PASSWORD';
+      sessionsByAuthMap.set(method, (sessionsByAuthMap.get(method) || 0) + 1);
     }
 
     const jitPending = accessRequests.filter(r => r.status === 'PENDING').length;
@@ -962,18 +1015,22 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
     }
 
     const actionCounts = new Map<string, number>();
+    const ipCounts = new Map<string, number>();
     const actorTypeCounts: Record<string, number> = { USER: 0, MACHINE: 0, SYSTEM: 0 };
     let audit24h = 0;
     let securityAlerts24h = 0;
     let machineAuth24h = 0;
 
-    const WRITE_ACTIONS = new Set(['CREATE', 'UPDATE', 'ROTATE', 'ROLLBACK', 'VERSION_ACTIVATE', 'BULK_IMPORT']);
-    const SHARE_ACTIONS = new Set(['SHARE_CREATE', 'SHARE_UPDATE', 'FOLDER_SHARE_CREATE', 'EXTERNAL_LINK_CREATE']);
-    const ALERT_ACTIONS = new Set(['LOGIN_FAILED', 'PASSPORT_IP_DENIED', 'DELETE', 'SYSTEM_SETTINGS_UPDATE', 'MEMBER_REMOVE']);
+    const WRITE_ACTIONS = new Set(['CREATE', 'UPDATE', 'ROTATE', 'ROLLBACK', 'VERSION_ACTIVATE', 'BULK_IMPORT', 'BULK_MOVE', 'BULK_DELETE']);
+    const SHARE_ACTIONS = new Set(['SHARE_CREATE', 'SHARE_UPDATE', 'FOLDER_SHARE_CREATE', 'SCOPE_SHARE_CREATE', 'SCOPE_SHARE_UPDATE', 'EXTERNAL_LINK_CREATE']);
+    const ALERT_ACTIONS = new Set(['LOGIN_FAILED', 'LOGIN_LOCKED', 'PASSPORT_IP_DENIED', 'GLOBAL_IP_DENIED', 'DELETE', 'SYSTEM_SETTINGS_UPDATE', 'MEMBER_REMOVE', 'SESSION_KICK', 'SESSION_KICK_USER_ALL', 'OFFBOARD_SHARES_REVOKED']);
 
     for (const ev of recentAudits) {
       actionCounts.set(ev.action, (actionCounts.get(ev.action) || 0) + 1);
       actorTypeCounts[ev.actorType] = (actorTypeCounts[ev.actorType] || 0) + 1;
+      if (ev.ipAddress) {
+        ipCounts.set(ev.ipAddress, (ipCounts.get(ev.ipAddress) || 0) + 1);
+      }
 
       const dayKey = ev.createdAt.toISOString().slice(0, 10);
       const bucket = dayBuckets.get(dayKey);
@@ -1019,6 +1076,8 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
         secretsCount: secrets.length,
         versionsCount: totalSecretVersions,
         multiVersionSecretsCount: multiVersionSecrets,
+        rotationOverdueCount,
+        rotationDueSoonCount,
         environmentsCount: environments.length,
         foldersCount: folders.length,
         protectedEnvSecretsCount: protectedEnvSecrets,
@@ -1041,7 +1100,7 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
           envCount: p._count.vaultEnvironments,
           folderCount: p._count.vaultFolders,
           memberCount: p._count.memberships,
-          shareCount: p._count.credentialShares + p._count.folderShares,
+          shareCount: p._count.credentialShares + p._count.folderShares + p._count.scopeShares,
           metadata: (p.metadata as Record<string, unknown> | null) || null,
           updatedAt: p.updatedAt,
         })),
@@ -1049,12 +1108,14 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
       shares: {
         receivedCredCount,
         receivedFolderCount,
-        grantedTotal: grantedCredShares.length,
+        receivedScopeCount,
+        grantedTotal: grantedCredShares.length + grantedScopeShares.length,
         grantedActive: activeCredShares,
         expiringSoon48h: expiringSoonShares,
         revoked: revokedShares,
         expired: expiredShares,
         folderSharesActive: activeFolderShares,
+        scopeSharesActive: activeScopeShares,
         externalLinksActive: activeExternalLinks,
         externalLinksTotal: externalLinks.length,
         externalLinksTotalViews,
@@ -1062,6 +1123,12 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
       },
       access: {
         membersCount: memberships.length,
+        totpEnrolledCount,
+        totpPendingCount: Math.max(0, memberships.length - totpEnrolledCount),
+        requireTotp2fa: systemSettingsService.getBoolean('REQUIRE_TOTP_2FA', false),
+        activeSessionsCount: activeOrgSessions.length,
+        uniqueActiveIpsCount: activeIpSet.size,
+        sessionsByAuthMethod: Array.from(sessionsByAuthMap.entries()).map(([method, count]) => ({ method, count })),
         customRolesCount,
         builtinRolesCount: 4,
         projectMembersCount,
@@ -1088,6 +1155,11 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
         recent24hCount: audit24h,
         securityAlerts24h,
         machineAuth24h,
+        uniqueSourceIpsCount: ipCounts.size,
+        topSourceIps: Array.from(ipCounts.entries())
+          .map(([ip, count]) => ({ ip, count }))
+          .sort((a, b) => b.count - a.count)
+          .slice(0, 8),
         chainStatus: totalAuditCount > 0 ? 'present' : 'empty',
         byAction: Array.from(actionCounts.entries())
           .map(([action, count]) => ({ action, count }))

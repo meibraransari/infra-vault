@@ -1460,8 +1460,8 @@ export default function SharesPage() {
                     </div>
                   )}
 
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 175px', gap: 'var(--space-sm)' }}>
-                    <div>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 'var(--space-sm)' }}>
+                    <div style={{ minWidth: 0 }}>
                       <label className="form-label" htmlFor="unified-grant-recipient">Recipient User *</label>
                       <RecipientSelect
                         id="unified-grant-recipient"
@@ -1470,7 +1470,7 @@ export default function SharesPage() {
                         onChange={setGrantEmail}
                       />
                     </div>
-                    <div>
+                    <div style={{ minWidth: 0 }}>
                       <label className="form-label">Permission *</label>
                       <SmoothSelect
                         value={grantPerm}

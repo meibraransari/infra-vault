@@ -831,7 +831,7 @@ export default function OrgsAndProjectsPage() {
       {/* Modal: Time-Bound Scope Share (Organization / Tenant or Project level) */}
       {scopeShareTarget && (
         <div className="modal-overlay" onClick={() => setScopeShareTarget(null)}>
-          <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 480 }}>
+          <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 620, width: '96vw' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 'var(--space-md)' }}>
               <h3 style={{ margin: 0 }}>🔗 Share {scopeShareTarget.scopeLevel === 'TENANT' ? 'Organization (Tenant)' : 'Project'}</h3>
               <CloseButton onClick={() => setScopeShareTarget(null)} />
@@ -840,8 +840,8 @@ export default function OrgsAndProjectsPage() {
               {scopeShareTarget.label}
             </p>
             <form onSubmit={handleCreateScopeShare} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-sm)' }}>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 165px', gap: '0.5rem' }}>
-                <div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '0.65rem' }}>
+                <div style={{ minWidth: 0 }}>
                   <label className="form-label" htmlFor="scope-share-recipient">Recipient User *</label>
                   <RecipientSelect
                     id="scope-share-recipient"
@@ -850,7 +850,7 @@ export default function OrgsAndProjectsPage() {
                     onChange={setScopeEmail}
                   />
                 </div>
-                <div>
+                <div style={{ minWidth: 0 }}>
                   <label className="form-label">Permission *</label>
                   <SmoothSelect
                     value={scopePerm}

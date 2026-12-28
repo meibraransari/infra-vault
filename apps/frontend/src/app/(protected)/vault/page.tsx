@@ -3899,8 +3899,8 @@ export default function VaultExplorerPage() {
             {shareTab === 'user' ? (
               <>
                 <form onSubmit={handleCreateShare} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-sm)', padding: 'var(--space-md)', borderRadius: 'var(--radius-md)', background: 'var(--surface-container-low)', border: '1px solid var(--border-subtle)', marginBottom: 'var(--space-lg)' }}>
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 170px', gap: 'var(--space-sm)' }}>
-                    <div>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 'var(--space-sm)' }}>
+                    <div style={{ minWidth: 0 }}>
                       <label className="form-label" htmlFor="vault-share-recipient">Recipient User *</label>
                       <RecipientSelect
                         id="vault-share-recipient"
@@ -3909,7 +3909,7 @@ export default function VaultExplorerPage() {
                         onChange={setShareEmail}
                       />
                     </div>
-                    <div>
+                    <div style={{ minWidth: 0 }}>
                       <label className="form-label">Access Level *</label>
                       <SmoothSelect
                         value={sharePermission}

@@ -31,6 +31,8 @@ const ACTION_OPTIONS = [
   'TOTP_ENABLED',
   'TOTP_DISABLED',
   'SESSIONS_REVOKED_ALL',
+  'SESSIONS_INVALIDATED_ON_RESTART',
+  'SESSION_CONCURRENCY_EVICT',
   'SESSION_KICK',
   'SESSION_KICK_USER_ALL',
   'OFFBOARD_SHARES_REVOKED',
@@ -115,6 +117,8 @@ const ACTION_OPTIONS = [
   'SCOPE_SHARE_REVOKE',
   'EXTERNAL_LINK_CREATE',
   'EXTERNAL_LINK_ACCESS',
+  'EXTERNAL_LINK_ACKNOWLEDGED',
+  'EXTERNAL_LINK_BLOCKED',
   'EXTERNAL_LINK_PIN_FAILED',
   'EXTERNAL_LINK_REVOKE',
   'AUDIT_VERIFY',
@@ -131,6 +135,21 @@ const ACTION_OPTIONS = [
   'WEBHOOK_DELETE',
 ];
 
+type AuditColKey = 'timestamp' | 'actor' | 'ip' | 'action' | 'resource' | 'project' | 'metadata' | 'details';
+
+const AUDIT_COL_STORAGE_KEY = 'infravault_audit_col_widths_v1';
+
+const DEFAULT_COL_WIDTHS: Record<AuditColKey, number> = {
+  timestamp: 148,
+  actor: 145,
+  ip: 120,
+  action: 185,
+  resource: 145,
+  project: 125,
+  metadata: 155,
+  details: 94,
+};
+
 export default function AuditPage() {
   const { accessToken, activeOrganization, projects } = useAuth();
   const { addToast } = useToast();
@@ -138,6 +157,70 @@ export default function AuditPage() {
   const [auditViewMode, setAuditViewMode] = useViewMode('infravault_view_audit_list', 'row');
   const [auditPage, setAuditPage] = useState(1);
   const [auditPageSize, setAuditPageSize] = useState(25);
+  const [colWidths, setColWidths] = useState<Record<AuditColKey, number>>(DEFAULT_COL_WIDTHS);
+  const [resizingCol, setResizingCol] = useState<AuditColKey | null>(null);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const saved = localStorage.getItem(AUDIT_COL_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed && typeof parsed === 'object') {
+          setColWidths(prev => ({ ...prev, ...parsed }));
+        }
+      }
+    } catch {
+      // ignore malformed storage
+    }
+  }, []);
+
+  function persistColWidths(next: Record<AuditColKey, number>) {
+    setColWidths(next);
+    if (typeof window !== 'undefined') {
+      try {
+        localStorage.setItem(AUDIT_COL_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage quota
+      }
+    }
+  }
+
+  function startColResize(col: AuditColKey, e: React.MouseEvent) {
+    e.preventDefault();
+    e.stopPropagation();
+    const startX = e.clientX;
+    const startWidth = colWidths[col];
+    setResizingCol(col);
+
+    const onMouseMove = (moveEvt: MouseEvent) => {
+      const delta = moveEvt.clientX - startX;
+      const clamped = Math.min(520, Math.max(76, startWidth + delta));
+      setColWidths(prev => ({ ...prev, [col]: clamped }));
+    };
+
+    const onMouseUp = (upEvt: MouseEvent) => {
+      const delta = upEvt.clientX - startX;
+      const clamped = Math.min(520, Math.max(76, startWidth + delta));
+      setResizingCol(null);
+      setColWidths(prev => {
+        const next = { ...prev, [col]: clamped };
+        if (typeof window !== 'undefined') {
+          try {
+            localStorage.setItem(AUDIT_COL_STORAGE_KEY, JSON.stringify(next));
+          } catch {
+            // ignore
+          }
+        }
+        return next;
+      });
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+    };
+
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
+  }
   const [auditTotal, setAuditTotal] = useState(0);
   const [auditTotalPages, setAuditTotalPages] = useState(1);
   const [logs, setLogs] = useState<api.AuditEntry[]>([]);
@@ -465,92 +548,289 @@ export default function AuditPage() {
             })}
           </div>
         ) : (
-          <div style={{ overflowX: 'auto' }}>
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th style={{ width: 36 }} aria-label="Expand" />
-                  <th>Timestamp</th>
-                  <th>Actor</th>
-                  <th>Source IP</th>
-                  <th>Action</th>
-                  <th>Resource</th>
-                  <th>Project</th>
-                  <th>Metadata Preview</th>
-                  <th style={{ textAlign: 'right' }}>Details</th>
-                </tr>
-              </thead>
-              <tbody>
-                {logs.map(entry => {
-                  const isExpanded = !!expandedIds[entry.id];
-                  const metadataEntries = entry.metadata ? Object.entries(entry.metadata) : [];
+          <div>
+            {/* Professional Audit Report Column Controls */}
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '0.65rem',
+                flexWrap: 'wrap',
+                padding: '0.6rem 1rem',
+                borderBottom: '1px solid var(--border-subtle)',
+                background: 'rgba(13, 18, 27, 0.55)',
+                fontSize: '0.74rem',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                <span className="badge badge-primary" style={{ fontSize: '0.69rem' }}>
+                  📋 Audit Report
+                </span>
+                <span style={{ color: 'var(--outline)', fontSize: '0.72rem' }}>
+                  Drag column dividers to adjust widths · Double-click divider to reset column · Sticky Details pinned right
+                </span>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="vault-scope-btn"
+                  style={{ fontSize: '0.71rem', padding: '0.24rem 0.55rem' }}
+                  onClick={() => {
+                    const allOpen = logs.length > 0 && logs.every(l => expandedIds[l.id]);
+                    if (allOpen) {
+                      setExpandedIds({});
+                    } else {
+                      const next: Record<string, boolean> = {};
+                      for (const l of logs) next[l.id] = true;
+                      setExpandedIds(next);
+                    }
+                  }}
+                >
+                  {logs.length > 0 && logs.every(l => expandedIds[l.id]) ? '⊟ Collapse All' : '⊞ Expand All'}
+                </button>
+                <button
+                  type="button"
+                  className="vault-scope-btn"
+                  style={{ fontSize: '0.71rem', padding: '0.24rem 0.55rem' }}
+                  onClick={() => persistColWidths(DEFAULT_COL_WIDTHS)}
+                >
+                  ↺ Reset Columns
+                </button>
+              </div>
+            </div>
 
-                  return (
-                    <Fragment key={entry.id}>
-                      <tr
-                        onClick={() => toggleExpand(entry.id)}
+            <div style={{ overflowX: 'auto' }}>
+              <table
+                className="data-table"
+                style={{
+                  tableLayout: 'fixed',
+                  width: Math.max(
+                    1080,
+                    34 +
+                      colWidths.timestamp +
+                      colWidths.actor +
+                      colWidths.ip +
+                      colWidths.action +
+                      colWidths.resource +
+                      colWidths.project +
+                      colWidths.metadata +
+                      colWidths.details,
+                  ),
+                }}
+              >
+                <thead>
+                  <tr>
+                    <th style={{ width: 34 }} aria-label="Expand" />
+                    {(
+                      [
+                        { key: 'timestamp', label: 'Timestamp' },
+                        { key: 'actor', label: 'Actor' },
+                        { key: 'ip', label: 'Source IP' },
+                        { key: 'action', label: 'Action' },
+                        { key: 'resource', label: 'Resource' },
+                        { key: 'project', label: 'Project / Org' },
+                        { key: 'metadata', label: 'Metadata Preview' },
+                      ] as Array<{ key: AuditColKey; label: string }>
+                    ).map(col => (
+                      <th
+                        key={col.key}
                         style={{
-                          cursor: 'pointer',
-                          background: isExpanded ? 'rgba(45, 212, 191, 0.06)' : undefined,
+                          width: colWidths[col.key],
+                          position: 'relative',
+                          userSelect: 'none',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
                         }}
                       >
-                        <td style={{ textAlign: 'center', color: isExpanded ? 'var(--primary)' : 'var(--outline)' }}>
+                        <span>{col.label}</span>
+                        <span
+                          role="separator"
+                          aria-orientation="vertical"
+                          title={`Drag to resize ${col.label} (double-click to reset)`}
+                          onMouseDown={e => startColResize(col.key, e)}
+                          onDoubleClick={e => {
+                            e.stopPropagation();
+                            persistColWidths({ ...colWidths, [col.key]: DEFAULT_COL_WIDTHS[col.key] });
+                          }}
+                          style={{
+                            position: 'absolute',
+                            top: 4,
+                            bottom: 4,
+                            right: 0,
+                            width: 7,
+                            cursor: 'col-resize',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                          }}
+                        >
                           <span
                             style={{
-                              display: 'inline-flex',
-                              transform: isExpanded ? 'rotate(90deg)' : 'rotate(0deg)',
-                              transition: 'transform 150ms ease',
+                              width: 2,
+                              height: '65%',
+                              borderRadius: 2,
+                              background: resizingCol === col.key ? 'var(--primary)' : 'rgba(148, 163, 184, 0.3)',
+                              transition: 'background 120ms ease',
                             }}
-                          >
-                            <IconChevronRight size={14} />
-                          </span>
-                        </td>
-                        <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.74rem', color: 'var(--outline)', whiteSpace: 'nowrap' }}>
-                          {new Date(entry.createdAt).toLocaleString()}
-                        </td>
-                        <td style={{ fontSize: '0.78rem' }}>
-                          <div>{entry.actorEmail || entry.actorId?.slice(0, 14) || 'system'}</div>
-                          <div style={{ fontSize: '0.68rem', color: 'var(--outline)' }}>{entry.actorType}</div>
-                        </td>
-                        <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.74rem', whiteSpace: 'nowrap' }}>
-                          {entry.ipAddress ? (
-                            <span className="badge badge-primary" style={{ fontSize: '0.7rem' }}>
-                              🌐 {entry.ipAddress}
+                          />
+                        </span>
+                      </th>
+                    ))}
+                    <th
+                      style={{
+                        width: colWidths.details,
+                        textAlign: 'right',
+                        position: 'sticky',
+                        right: 0,
+                        zIndex: 3,
+                        background: '#0d1523',
+                        boxShadow: '-8px 0 14px rgba(0, 0, 0, 0.35)',
+                        borderLeft: '1px solid var(--border-subtle)',
+                      }}
+                    >
+                      Details
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {logs.map(entry => {
+                    const isExpanded = !!expandedIds[entry.id];
+                    const metadataEntries = entry.metadata ? Object.entries(entry.metadata) : [];
+
+                    return (
+                      <Fragment key={entry.id}>
+                        <tr
+                          onClick={() => toggleExpand(entry.id)}
+                          style={{
+                            cursor: 'pointer',
+                            background: isExpanded ? 'rgba(45, 212, 191, 0.06)' : undefined,
+                          }}
+                        >
+                          <td style={{ textAlign: 'center', padding: '0.75rem 0.35rem', color: isExpanded ? 'var(--primary)' : 'var(--outline)' }}>
+                            <span
+                              style={{
+                                display: 'inline-flex',
+                                transform: isExpanded ? 'rotate(90deg)' : 'rotate(0deg)',
+                                transition: 'transform 150ms ease',
+                              }}
+                            >
+                              <IconChevronRight size={14} />
                             </span>
-                          ) : (
-                            <span style={{ color: 'var(--outline)' }}>—</span>
-                          )}
-                        </td>
-                        <td>
-                          <span className="badge badge-primary">{entry.action}</span>
-                        </td>
-                        <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.76rem' }}>
-                          <div>{entry.resourceId}</div>
-                          <div style={{ fontSize: '0.68rem', color: 'var(--outline)' }}>{entry.resourceType}</div>
-                        </td>
-                        <td style={{ fontSize: '0.76rem', color: 'var(--on-surface-variant)' }}>
-                          <div>{entry.project?.name || 'Org-wide'}</div>
-                          <div style={{ fontSize: '0.67rem', color: 'var(--outline)' }}>
-                            {entry.tenant?.name || '🌐 Global System'}
-                          </div>
-                        </td>
-                        <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.72rem', color: 'var(--outline)', maxWidth: 260, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          {entry.metadata ? JSON.stringify(entry.metadata) : '—'}
-                        </td>
-                        <td style={{ textAlign: 'right' }}>
-                          <button
-                            type="button"
-                            className={`vault-scope-btn ${isExpanded ? 'accent' : ''}`}
-                            onClick={e => {
-                              e.stopPropagation();
-                              toggleExpand(entry.id);
+                          </td>
+                          <td
+                            title={new Date(entry.createdAt).toLocaleString()}
+                            style={{
+                              fontFamily: 'var(--font-mono)',
+                              fontSize: '0.73rem',
+                              color: 'var(--outline)',
+                              whiteSpace: 'nowrap',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
                             }}
-                            aria-expanded={isExpanded}
                           >
-                            {isExpanded ? 'Hide' : 'Inspect'}
-                          </button>
-                        </td>
-                      </tr>
+                            {new Date(entry.createdAt).toLocaleString()}
+                          </td>
+                          <td style={{ fontSize: '0.77rem', overflow: 'hidden' }}>
+                            <div
+                              title={entry.actorEmail || entry.actorId || 'system'}
+                              style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: 500 }}
+                            >
+                              {entry.actorEmail || entry.actorId?.slice(0, 14) || 'system'}
+                            </div>
+                            <div style={{ fontSize: '0.67rem', color: 'var(--outline)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {entry.actorType}
+                            </div>
+                          </td>
+                          <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.73rem', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                            {entry.ipAddress ? (
+                              <span
+                                className="badge badge-primary"
+                                title={entry.ipAddress}
+                                style={{ fontSize: '0.69rem', maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis' }}
+                              >
+                                🌐 {entry.ipAddress}
+                              </span>
+                            ) : (
+                              <span style={{ color: 'var(--outline)' }}>—</span>
+                            )}
+                          </td>
+                          <td style={{ overflow: 'hidden' }}>
+                            <span
+                              className="badge badge-primary"
+                              title={entry.action}
+                              style={{ maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis', fontSize: '0.69rem' }}
+                            >
+                              {entry.action}
+                            </span>
+                          </td>
+                          <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.74rem', overflow: 'hidden' }}>
+                            <div
+                              title={entry.resourceId}
+                              style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--on-surface)' }}
+                            >
+                              {entry.resourceId}
+                            </div>
+                            <div
+                              title={entry.resourceType}
+                              style={{ fontSize: '0.67rem', color: 'var(--outline)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                            >
+                              {entry.resourceType}
+                            </div>
+                          </td>
+                          <td style={{ fontSize: '0.75rem', color: 'var(--on-surface-variant)', overflow: 'hidden' }}>
+                            <div
+                              title={entry.project?.name || 'Org-wide'}
+                              style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                            >
+                              {entry.project?.name || 'Org-wide'}
+                            </div>
+                            <div
+                              title={entry.tenant?.name || 'Global System'}
+                              style={{ fontSize: '0.67rem', color: 'var(--outline)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                            >
+                              {entry.tenant?.name || '🌐 Global System'}
+                            </div>
+                          </td>
+                          <td
+                            title={entry.metadata ? JSON.stringify(entry.metadata) : ''}
+                            style={{
+                              fontFamily: 'var(--font-mono)',
+                              fontSize: '0.71rem',
+                              color: 'var(--outline)',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            {entry.metadata ? JSON.stringify(entry.metadata) : '—'}
+                          </td>
+                          <td
+                            style={{
+                              textAlign: 'right',
+                              position: 'sticky',
+                              right: 0,
+                              zIndex: 2,
+                              background: isExpanded ? '#102229' : '#0b121e',
+                              boxShadow: '-8px 0 14px rgba(0, 0, 0, 0.35)',
+                              borderLeft: '1px solid var(--border-subtle)',
+                            }}
+                          >
+                            <button
+                              type="button"
+                              className={`vault-scope-btn ${isExpanded ? 'accent' : ''}`}
+                              style={{ fontSize: '0.73rem', padding: '0.26rem 0.6rem' }}
+                              onClick={e => {
+                                e.stopPropagation();
+                                toggleExpand(entry.id);
+                              }}
+                              aria-expanded={isExpanded}
+                            >
+                              {isExpanded ? 'Hide' : 'Inspect'}
+                            </button>
+                          </td>
+                        </tr>
 
                       {isExpanded && (
                         <tr>
@@ -752,6 +1032,7 @@ export default function AuditPage() {
                 })}
               </tbody>
             </table>
+            </div>
           </div>
         )}
 

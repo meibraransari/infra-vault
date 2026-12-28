@@ -15,7 +15,7 @@ import {
 import { useAuth } from '@/lib/auth-context';
 import { useToast } from '@/lib/toast-context';
 import * as api from '@/lib/api';
-import { Fragment, useEffect, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 
 const ACTION_OPTIONS = [
   'REGISTER',
@@ -137,18 +137,30 @@ const ACTION_OPTIONS = [
 
 type AuditColKey = 'timestamp' | 'actor' | 'ip' | 'action' | 'resource' | 'project' | 'metadata' | 'details';
 
-const AUDIT_COL_STORAGE_KEY = 'infravault_audit_col_widths_v1';
+const AUDIT_COL_STORAGE_KEY = 'infravault_audit_col_widths_v2';
 
-const DEFAULT_COL_WIDTHS: Record<AuditColKey, number> = {
-  timestamp: 148,
-  actor: 145,
-  ip: 120,
-  action: 185,
-  resource: 145,
-  project: 125,
-  metadata: 155,
-  details: 94,
-};
+const AUDIT_COLS: Array<{ key: AuditColKey; label: string }> = [
+  { key: 'timestamp', label: 'Timestamp' },
+  { key: 'actor', label: 'Actor' },
+  { key: 'ip', label: 'Source IP' },
+  { key: 'action', label: 'Action' },
+  { key: 'resource', label: 'Resource' },
+  { key: 'project', label: 'Project / Org' },
+  { key: 'metadata', label: 'Metadata' },
+];
+
+function formatMetadataSummary(metadata?: Record<string, unknown> | null): string {
+  if (!metadata) return '—';
+  const entries = Object.entries(metadata);
+  if (entries.length === 0) return '—';
+  return entries
+    .slice(0, 3)
+    .map(([k, v]) => {
+      const val = typeof v === 'object' && v !== null ? JSON.stringify(v) : String(v ?? '');
+      return `${k}: ${val}`;
+    })
+    .join(' · ');
+}
 
 export default function AuditPage() {
   const { accessToken, activeOrganization, projects } = useAuth();
@@ -157,8 +169,9 @@ export default function AuditPage() {
   const [auditViewMode, setAuditViewMode] = useViewMode('infravault_view_audit_list', 'row');
   const [auditPage, setAuditPage] = useState(1);
   const [auditPageSize, setAuditPageSize] = useState(25);
-  const [colWidths, setColWidths] = useState<Record<AuditColKey, number>>(DEFAULT_COL_WIDTHS);
+  const [colWidths, setColWidths] = useState<Record<AuditColKey, number> | null>(null);
   const [resizingCol, setResizingCol] = useState<AuditColKey | null>(null);
+  const thRefs = useRef<Partial<Record<AuditColKey, HTMLTableCellElement | null>>>({});
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -167,7 +180,7 @@ export default function AuditPage() {
       if (saved) {
         const parsed = JSON.parse(saved);
         if (parsed && typeof parsed === 'object') {
-          setColWidths(prev => ({ ...prev, ...parsed }));
+          setColWidths(parsed);
         }
       }
     } catch {
@@ -175,13 +188,13 @@ export default function AuditPage() {
     }
   }, []);
 
-  function persistColWidths(next: Record<AuditColKey, number>) {
-    setColWidths(next);
+  function resetToAutoFit() {
+    setColWidths(null);
     if (typeof window !== 'undefined') {
       try {
-        localStorage.setItem(AUDIT_COL_STORAGE_KEY, JSON.stringify(next));
+        localStorage.removeItem(AUDIT_COL_STORAGE_KEY);
       } catch {
-        // ignore storage quota
+        // ignore
       }
     }
   }
@@ -189,22 +202,38 @@ export default function AuditPage() {
   function startColResize(col: AuditColKey, e: React.MouseEvent) {
     e.preventDefault();
     e.stopPropagation();
+
+    // Snapshot live rendered Auto-Fit widths when switching from auto -> manual resize
+    const base: Record<AuditColKey, number> = colWidths
+      ? { ...colWidths }
+      : {
+          timestamp: Math.round(thRefs.current.timestamp?.getBoundingClientRect().width || 165),
+          actor: Math.round(thRefs.current.actor?.getBoundingClientRect().width || 160),
+          ip: Math.round(thRefs.current.ip?.getBoundingClientRect().width || 130),
+          action: Math.round(thRefs.current.action?.getBoundingClientRect().width || 150),
+          resource: Math.round(thRefs.current.resource?.getBoundingClientRect().width || 160),
+          project: Math.round(thRefs.current.project?.getBoundingClientRect().width || 135),
+          metadata: Math.round(thRefs.current.metadata?.getBoundingClientRect().width || 195),
+          details: Math.round(thRefs.current.details?.getBoundingClientRect().width || 96),
+        };
+
     const startX = e.clientX;
-    const startWidth = colWidths[col];
+    const startWidth = base[col];
     setResizingCol(col);
+    setColWidths(base);
 
     const onMouseMove = (moveEvt: MouseEvent) => {
       const delta = moveEvt.clientX - startX;
-      const clamped = Math.min(520, Math.max(76, startWidth + delta));
-      setColWidths(prev => ({ ...prev, [col]: clamped }));
+      const clamped = Math.min(560, Math.max(68, Math.round(startWidth + delta)));
+      setColWidths(prev => ({ ...(prev || base), [col]: clamped }));
     };
 
     const onMouseUp = (upEvt: MouseEvent) => {
       const delta = upEvt.clientX - startX;
-      const clamped = Math.min(520, Math.max(76, startWidth + delta));
+      const clamped = Math.min(560, Math.max(68, Math.round(startWidth + delta)));
       setResizingCol(null);
       setColWidths(prev => {
-        const next = { ...prev, [col]: clamped };
+        const next = { ...(prev || base), [col]: clamped };
         if (typeof window !== 'undefined') {
           try {
             localStorage.setItem(AUDIT_COL_STORAGE_KEY, JSON.stringify(next));
@@ -567,8 +596,11 @@ export default function AuditPage() {
                 <span className="badge badge-primary" style={{ fontSize: '0.69rem' }}>
                   📋 Audit Report
                 </span>
+                <span className="badge" style={{ fontSize: '0.68rem', color: colWidths ? 'var(--tertiary)' : 'var(--primary)' }}>
+                  {colWidths ? '↔️ Custom Widths' : '✨ Auto-Fit'}
+                </span>
                 <span style={{ color: 'var(--outline)', fontSize: '0.72rem' }}>
-                  Drag column dividers to adjust widths · Double-click divider to reset column · Sticky Details pinned right
+                  Columns auto-fit to content · Drag header dividers anytime to adjust manually
                 </span>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
@@ -589,14 +621,16 @@ export default function AuditPage() {
                 >
                   {logs.length > 0 && logs.every(l => expandedIds[l.id]) ? '⊟ Collapse All' : '⊞ Expand All'}
                 </button>
-                <button
-                  type="button"
-                  className="vault-scope-btn"
-                  style={{ fontSize: '0.71rem', padding: '0.24rem 0.55rem' }}
-                  onClick={() => persistColWidths(DEFAULT_COL_WIDTHS)}
-                >
-                  ↺ Reset Columns
-                </button>
+                {colWidths && (
+                  <button
+                    type="button"
+                    className="vault-scope-btn accent"
+                    style={{ fontSize: '0.71rem', padding: '0.24rem 0.55rem' }}
+                    onClick={resetToAutoFit}
+                  >
+                    ↺ Auto-Fit Columns
+                  </button>
+                )}
               </div>
             </div>
 
@@ -604,62 +638,57 @@ export default function AuditPage() {
               <table
                 className="data-table"
                 style={{
-                  tableLayout: 'fixed',
-                  width: Math.max(
-                    1080,
-                    34 +
-                      colWidths.timestamp +
-                      colWidths.actor +
-                      colWidths.ip +
-                      colWidths.action +
-                      colWidths.resource +
-                      colWidths.project +
-                      colWidths.metadata +
-                      colWidths.details,
-                  ),
+                  tableLayout: colWidths ? 'fixed' : 'auto',
+                  width: colWidths
+                    ? Math.max(
+                        980,
+                        32 +
+                          colWidths.timestamp +
+                          colWidths.actor +
+                          colWidths.ip +
+                          colWidths.action +
+                          colWidths.resource +
+                          colWidths.project +
+                          colWidths.metadata +
+                          colWidths.details,
+                      )
+                    : '100%',
                 }}
               >
                 <thead>
                   <tr>
-                    <th style={{ width: 34 }} aria-label="Expand" />
-                    {(
-                      [
-                        { key: 'timestamp', label: 'Timestamp' },
-                        { key: 'actor', label: 'Actor' },
-                        { key: 'ip', label: 'Source IP' },
-                        { key: 'action', label: 'Action' },
-                        { key: 'resource', label: 'Resource' },
-                        { key: 'project', label: 'Project / Org' },
-                        { key: 'metadata', label: 'Metadata Preview' },
-                      ] as Array<{ key: AuditColKey; label: string }>
-                    ).map(col => (
+                    <th style={{ width: 32, padding: '0.65rem 0.35rem' }} aria-label="Expand" />
+                    {AUDIT_COLS.map(col => (
                       <th
                         key={col.key}
+                        ref={el => {
+                          thRefs.current[col.key] = el;
+                        }}
                         style={{
-                          width: colWidths[col.key],
+                          width: colWidths ? colWidths[col.key] : undefined,
+                          padding: '0.65rem 0.7rem',
                           position: 'relative',
                           userSelect: 'none',
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
                           whiteSpace: 'nowrap',
+                          ...(colWidths ? { overflow: 'hidden', textOverflow: 'ellipsis' } : {}),
                         }}
                       >
                         <span>{col.label}</span>
                         <span
                           role="separator"
                           aria-orientation="vertical"
-                          title={`Drag to resize ${col.label} (double-click to reset)`}
+                          title={`Drag to adjust ${col.label} width (double-click for Auto-Fit)`}
                           onMouseDown={e => startColResize(col.key, e)}
                           onDoubleClick={e => {
                             e.stopPropagation();
-                            persistColWidths({ ...colWidths, [col.key]: DEFAULT_COL_WIDTHS[col.key] });
+                            resetToAutoFit();
                           }}
                           style={{
                             position: 'absolute',
                             top: 4,
                             bottom: 4,
                             right: 0,
-                            width: 7,
+                            width: 8,
                             cursor: 'col-resize',
                             display: 'flex',
                             alignItems: 'center',
@@ -669,9 +698,9 @@ export default function AuditPage() {
                           <span
                             style={{
                               width: 2,
-                              height: '65%',
+                              height: '55%',
                               borderRadius: 2,
-                              background: resizingCol === col.key ? 'var(--primary)' : 'rgba(148, 163, 184, 0.3)',
+                              background: resizingCol === col.key ? 'var(--primary)' : 'rgba(148, 163, 184, 0.22)',
                               transition: 'background 120ms ease',
                             }}
                           />
@@ -679,15 +708,14 @@ export default function AuditPage() {
                       </th>
                     ))}
                     <th
+                      ref={el => {
+                        thRefs.current.details = el;
+                      }}
                       style={{
-                        width: colWidths.details,
+                        width: colWidths ? colWidths.details : undefined,
+                        padding: '0.65rem 0.85rem',
                         textAlign: 'right',
-                        position: 'sticky',
-                        right: 0,
-                        zIndex: 3,
-                        background: '#0d1523',
-                        boxShadow: '-8px 0 14px rgba(0, 0, 0, 0.35)',
-                        borderLeft: '1px solid var(--border-subtle)',
+                        whiteSpace: 'nowrap',
                       }}
                     >
                       Details
@@ -698,6 +726,7 @@ export default function AuditPage() {
                   {logs.map(entry => {
                     const isExpanded = !!expandedIds[entry.id];
                     const metadataEntries = entry.metadata ? Object.entries(entry.metadata) : [];
+                    const metadataSummary = formatMetadataSummary(entry.metadata);
 
                     return (
                       <Fragment key={entry.id}>
@@ -708,7 +737,7 @@ export default function AuditPage() {
                             background: isExpanded ? 'rgba(45, 212, 191, 0.06)' : undefined,
                           }}
                         >
-                          <td style={{ textAlign: 'center', padding: '0.75rem 0.35rem', color: isExpanded ? 'var(--primary)' : 'var(--outline)' }}>
+                          <td style={{ textAlign: 'center', padding: '0.7rem 0.35rem', color: isExpanded ? 'var(--primary)' : 'var(--outline)' }}>
                             <span
                               style={{
                                 display: 'inline-flex',
@@ -722,112 +751,140 @@ export default function AuditPage() {
                           <td
                             title={new Date(entry.createdAt).toLocaleString()}
                             style={{
+                              padding: '0.7rem',
                               fontFamily: 'var(--font-mono)',
-                              fontSize: '0.73rem',
+                              fontSize: '0.74rem',
                               color: 'var(--outline)',
                               whiteSpace: 'nowrap',
-                              overflow: 'hidden',
-                              textOverflow: 'ellipsis',
+                              ...(colWidths ? { overflow: 'hidden', textOverflow: 'ellipsis' } : {}),
                             }}
                           >
                             {new Date(entry.createdAt).toLocaleString()}
                           </td>
-                          <td style={{ fontSize: '0.77rem', overflow: 'hidden' }}>
+                          <td style={{ padding: '0.7rem', fontSize: '0.77rem', ...(colWidths ? { overflow: 'hidden' } : {}) }}>
                             <div
                               title={entry.actorEmail || entry.actorId || 'system'}
-                              style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: 500 }}
+                              style={{
+                                fontWeight: 500,
+                                whiteSpace: 'nowrap',
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                maxWidth: colWidths ? undefined : 190,
+                              }}
                             >
                               {entry.actorEmail || entry.actorId?.slice(0, 14) || 'system'}
                             </div>
-                            <div style={{ fontSize: '0.67rem', color: 'var(--outline)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            <div style={{ fontSize: '0.67rem', color: 'var(--outline)', whiteSpace: 'nowrap' }}>
                               {entry.actorType}
                             </div>
                           </td>
-                          <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.73rem', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                          <td
+                            style={{
+                              padding: '0.7rem',
+                              fontFamily: 'var(--font-mono)',
+                              fontSize: '0.73rem',
+                              whiteSpace: 'nowrap',
+                              ...(colWidths ? { overflow: 'hidden', textOverflow: 'ellipsis' } : {}),
+                            }}
+                          >
                             {entry.ipAddress ? (
-                              <span
-                                className="badge badge-primary"
-                                title={entry.ipAddress}
-                                style={{ fontSize: '0.69rem', maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis' }}
-                              >
+                              <span className="badge badge-primary" title={entry.ipAddress} style={{ fontSize: '0.69rem' }}>
                                 🌐 {entry.ipAddress}
                               </span>
                             ) : (
                               <span style={{ color: 'var(--outline)' }}>—</span>
                             )}
                           </td>
-                          <td style={{ overflow: 'hidden' }}>
-                            <span
-                              className="badge badge-primary"
-                              title={entry.action}
-                              style={{ maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis', fontSize: '0.69rem' }}
-                            >
+                          <td style={{ padding: '0.7rem', whiteSpace: 'nowrap', ...(colWidths ? { overflow: 'hidden', textOverflow: 'ellipsis' } : {}) }}>
+                            <span className="badge badge-primary" title={entry.action} style={{ fontSize: '0.69rem' }}>
                               {entry.action}
                             </span>
                           </td>
-                          <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.74rem', overflow: 'hidden' }}>
+                          <td style={{ padding: '0.7rem', fontFamily: 'var(--font-mono)', fontSize: '0.74rem', ...(colWidths ? { overflow: 'hidden' } : {}) }}>
                             <div
                               title={entry.resourceId}
-                              style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--on-surface)' }}
+                              style={{
+                                maxWidth: colWidths ? undefined : 150,
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap',
+                                color: 'var(--on-surface)',
+                              }}
                             >
                               {entry.resourceId}
                             </div>
                             <div
                               title={entry.resourceType}
-                              style={{ fontSize: '0.67rem', color: 'var(--outline)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                              style={{ fontSize: '0.67rem', color: 'var(--outline)', whiteSpace: 'nowrap' }}
                             >
                               {entry.resourceType}
                             </div>
                           </td>
-                          <td style={{ fontSize: '0.75rem', color: 'var(--on-surface-variant)', overflow: 'hidden' }}>
+                          <td style={{ padding: '0.7rem', fontSize: '0.75rem', color: 'var(--on-surface-variant)', ...(colWidths ? { overflow: 'hidden' } : {}) }}>
                             <div
                               title={entry.project?.name || 'Org-wide'}
-                              style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                              style={{
+                                maxWidth: colWidths ? undefined : 145,
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap',
+                              }}
                             >
                               {entry.project?.name || 'Org-wide'}
                             </div>
                             <div
                               title={entry.tenant?.name || 'Global System'}
-                              style={{ fontSize: '0.67rem', color: 'var(--outline)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                              style={{
+                                fontSize: '0.67rem',
+                                color: 'var(--outline)',
+                                maxWidth: colWidths ? undefined : 145,
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap',
+                              }}
                             >
                               {entry.tenant?.name || '🌐 Global System'}
                             </div>
                           </td>
                           <td
-                            title={entry.metadata ? JSON.stringify(entry.metadata) : ''}
+                            title={entry.metadata ? JSON.stringify(entry.metadata, null, 2) : ''}
                             style={{
+                              padding: '0.7rem',
                               fontFamily: 'var(--font-mono)',
                               fontSize: '0.71rem',
                               color: 'var(--outline)',
+                              maxWidth: colWidths ? undefined : 210,
                               overflow: 'hidden',
                               textOverflow: 'ellipsis',
                               whiteSpace: 'nowrap',
                             }}
                           >
-                            {entry.metadata ? JSON.stringify(entry.metadata) : '—'}
+                            {metadataSummary}
                           </td>
                           <td
                             style={{
+                              padding: '0.7rem 0.85rem',
                               textAlign: 'right',
-                              position: 'sticky',
-                              right: 0,
-                              zIndex: 2,
-                              background: isExpanded ? '#102229' : '#0b121e',
-                              boxShadow: '-8px 0 14px rgba(0, 0, 0, 0.35)',
-                              borderLeft: '1px solid var(--border-subtle)',
+                              whiteSpace: 'nowrap',
                             }}
                           >
                             <button
                               type="button"
                               className={`vault-scope-btn ${isExpanded ? 'accent' : ''}`}
-                              style={{ fontSize: '0.73rem', padding: '0.26rem 0.6rem' }}
+                              style={{
+                                fontSize: '0.73rem',
+                                padding: '0.28rem 0.7rem',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '0.3rem',
+                              }}
                               onClick={e => {
                                 e.stopPropagation();
                                 toggleExpand(entry.id);
                               }}
                               aria-expanded={isExpanded}
                             >
-                              {isExpanded ? 'Hide' : 'Inspect'}
+                              <span>{isExpanded ? 'Hide Details' : 'View Details'}</span>
                             </button>
                           </td>
                         </tr>

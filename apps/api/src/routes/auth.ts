@@ -11,6 +11,7 @@ import { rateLimitMiddleware } from '../middlewares/rate-limit';
 import {
   changePassword,
   completeForcedTotpEnrollment,
+  createSwaggerSession,
   disableTotp,
   enableTotp,
   getMySessions,
@@ -34,6 +35,16 @@ import {
 
 const router = Router();
 
+/**
+ * @openapi
+ * /api/v1/auth/setup-status:
+ *   get:
+ *     tags: [Authentication]
+ *     summary: Check whether initial organization administrator setup is complete
+ *     security: []
+ *     responses:
+ *       200: { description: Setup status flag }
+ */
 router.get('/setup-status', getSetupStatus as any);
 
 /**
@@ -165,6 +176,7 @@ router.post('/passport-login', rateLimitMiddleware(20, '60s') as any, passportLo
  *   post:
  *     tags: [Authentication]
  *     summary: Refresh access token
+ *     security: []
  *     requestBody:
  *       required: true
  *       content:
@@ -279,7 +291,8 @@ router.post('/switch-tenant', authenticate, rateLimitMiddleware(30, '300s') as a
  *       400:
  *         description: User not found or already a member
  */
-router.post('/invite', authenticate, rbacMiddleware('admin') as any, rateLimitMiddleware(20, '300s') as any, inviteUser as any);
+router.post('/invite', authenticate, rbacMiddleware('admin', 'invite_users') as any, rateLimitMiddleware(20, '300s') as any, inviteUser as any);
+router.post('/swagger-session', authenticate, rateLimitMiddleware(30, '60s') as any, createSwaggerSession as any);
 router.post('/logout', authenticate, logout as any);
 
 export default router;

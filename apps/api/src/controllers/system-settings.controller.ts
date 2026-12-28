@@ -22,21 +22,51 @@ export async function getPublicSystemSettings(req: Request, res: Response): Prom
     const token = authHeader.slice(7).trim();
     if (token) {
       try {
-        jwt.verify(token, config.JWT_SECRET);
-        includeAuthenticated = true;
+        const decoded = jwt.verify(token, config.JWT_SECRET) as {
+          sub?: string;
+          epoch?: number;
+          jti?: string;
+        };
+        const jtiBlocked = decoded?.jti ? await authService.isJtiRevoked(String(decoded.jti)) : false;
+        if (!jtiBlocked && decoded?.sub) {
+          const dbUser = await prisma.user.findUnique({
+            where: { id: String(decoded.sub) },
+            select: { id: true, tokenEpoch: true },
+          });
+          if (dbUser && (decoded.epoch === undefined || Number(decoded.epoch) === dbUser.tokenEpoch)) {
+            if (decoded.jti) {
+              const sess = await prisma.userSession.findUnique({
+                where: { jti: String(decoded.jti) },
+                select: { revokedAt: true, expiresAt: true },
+              });
+              if (sess && !sess.revokedAt && sess.expiresAt > new Date()) {
+                includeAuthenticated = true;
+              }
+            } else {
+              includeAuthenticated = true;
+            }
+          }
+        }
       } catch {
         includeAuthenticated = false;
       }
     }
   }
 
+  const clientIp = extractRequestClientIp(req);
+  const isInternalContainerRequest =
+    clientIp === '127.0.0.1' ||
+    clientIp === '::1' ||
+    clientIp.startsWith('172.') ||
+    clientIp.startsWith('10.');
   const hostHeader = typeof req.headers.host === 'string' ? req.headers.host.toLowerCase() : '';
   const includeWebLogger =
-    hostHeader.startsWith('api:') || req.headers['x-infravault-web-logger'] === '1';
+    isInternalContainerRequest &&
+    (hostHeader.startsWith('api:') || req.headers['x-infravault-web-logger'] === '1');
 
   res.json({
     ...systemSettingsService.getPublicConfig({ includeAuthenticated, includeWebLogger }),
-    clientIp: extractRequestClientIp(req),
+    ...(includeAuthenticated ? { clientIp } : {}),
   });
 }
 

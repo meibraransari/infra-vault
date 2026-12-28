@@ -2128,6 +2128,13 @@ export interface SystemSettingItem {
   updatedAt?: string;
 }
 
+export async function createSwaggerSession(token: string) {
+  return apiFetch<{ success: boolean }>('/api/v1/auth/swagger-session', {
+    method: 'POST',
+    token,
+  });
+}
+
 export async function getPublicSystemSettings(explicitToken?: string) {
   let token = explicitToken;
   if (!token && typeof window !== 'undefined') {

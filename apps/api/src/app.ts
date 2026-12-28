@@ -9,6 +9,7 @@ import { config } from './config/env';
 import { isRedisConnected } from './config/redis';
 import { systemSettingsService } from './services/system-settings.service';
 import { globalIpRestrictionMiddleware } from './middlewares/ip-restriction';
+import { authenticate } from './middlewares/auth';
 import { extractRequestClientIp, isTrustedProxyIp } from './utils/ip-allowlist';
 import { runWithRequestContext } from './utils/request-context';
 import { getDynamicLogLevel, logger } from './utils/logger';
@@ -201,7 +202,22 @@ app.use((req, res, next) => {
 // ─── GLOBAL IP / SUBNET ACCESS CONTROL (hot-reloaded from system_setting) ─
 app.use(globalIpRestrictionMiddleware);
 
-// Swagger API Documentation (gated live by ENABLE_SWAGGER in system_setting)
+// Swagger API Documentation (gated live by ENABLE_SWAGGER + mandatory authentication)
+const DOCS_COOKIE_NAME = 'infra_vault_docs_token';
+
+function extractCookieToken(req: express.Request, name: string): string | undefined {
+  const raw = req.headers.cookie;
+  if (!raw) return undefined;
+  for (const part of raw.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    if (part.slice(0, idx).trim() === name) {
+      return decodeURIComponent(part.slice(idx + 1).trim());
+    }
+  }
+  return undefined;
+}
+
 const swaggerGate = (_req: express.Request, res: express.Response, next: express.NextFunction) => {
   if (!systemSettingsService.getBoolean('ENABLE_SWAGGER', true)) {
     res.status(404).json({ error: 'Swagger OpenAPI documentation is disabled in System Settings' });
@@ -210,7 +226,25 @@ const swaggerGate = (_req: express.Request, res: express.Response, next: express
   next();
 };
 
-app.get('/api-docs/swagger.json', swaggerGate, (_req, res) => {
+const requireSwaggerAuth: express.RequestHandler = (req, res, next) => {
+  if (!req.headers.authorization && !req.headers['x-passport-token']) {
+    const cookieToken = extractCookieToken(req, DOCS_COOKIE_NAME);
+    if (cookieToken) {
+      req.headers.authorization = `Bearer ${cookieToken}`;
+    }
+  }
+  return authenticate(req, res, () => {
+    if (!(req as any).authContext) {
+      res.status(401).json({
+        error: 'Unauthorized: Sign in to Infra Vault or provide a Bearer token to access Swagger API docs.',
+      });
+      return;
+    }
+    next();
+  });
+};
+
+app.get('/api-docs/swagger.json', swaggerGate, requireSwaggerAuth, (_req, res) => {
   const baseUrl = systemSettingsService.get('APP_BASE_URL', '').trim();
   const dynamicSpec = baseUrl
     ? {
@@ -223,7 +257,7 @@ app.get('/api-docs/swagger.json', swaggerGate, (_req, res) => {
     : swaggerSpec;
   res.json(dynamicSpec);
 });
-app.use('/api-docs', swaggerGate, swaggerUi.serve, swaggerUi.setup(undefined, {
+app.use('/api-docs', swaggerGate, requireSwaggerAuth, swaggerUi.serve, swaggerUi.setup(undefined, {
   customCss: '.swagger-ui .topbar { display: none }',
   customSiteTitle: 'Infra Vault API Docs',
   swaggerOptions: {
@@ -231,7 +265,7 @@ app.use('/api-docs', swaggerGate, swaggerUi.serve, swaggerUi.setup(undefined, {
     validatorUrl: null,
   },
 }));
-app.get('/docs', swaggerGate, (_req, res) => {
+app.get('/docs', swaggerGate, requireSwaggerAuth, (_req, res) => {
   res.redirect('/api-docs/');
 });
 

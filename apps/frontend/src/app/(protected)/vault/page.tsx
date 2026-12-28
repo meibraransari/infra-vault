@@ -550,8 +550,9 @@ export default function VaultExplorerPage() {
   }
 
   useEffect(() => {
+    if (!accessToken) return;
     api
-      .getPublicSystemSettings()
+      .getPublicSystemSettings(accessToken)
       .then(pub => {
         if (typeof pub.clipboardClearSeconds === 'number') {
           setClipboardClearSeconds(pub.clipboardClearSeconds);
@@ -570,7 +571,7 @@ export default function VaultExplorerPage() {
         }
       })
       .catch(() => {});
-  }, []);
+  }, [accessToken]);
 
   useEffect(() => {
     if (!accessToken || !activeProject?.id) {

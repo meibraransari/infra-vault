@@ -37,6 +37,7 @@ import {
 import prisma from '../lib/prisma';
 
 const REFRESH_COOKIE_NAME = 'iv_refresh_token';
+const DOCS_COOKIE_NAME = 'infra_vault_docs_token';
 
 function isRequestHttps(req: Request): boolean {
   const proto = typeof req.headers['x-forwarded-proto'] === 'string' ? req.headers['x-forwarded-proto'] : '';
@@ -60,6 +61,12 @@ function clearRefreshCookie(req: Request, res: Response): void {
     sameSite: 'strict',
     secure: isRequestHttps(req),
     path: '/api/v1/auth',
+  });
+  res.clearCookie(DOCS_COOKIE_NAME, {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: isRequestHttps(req),
+    path: '/',
   });
 }
 
@@ -389,6 +396,39 @@ export async function logout(req: Request, res: Response): Promise<void> {
   } catch {
     res.status(500).json({ error: 'Failed to revoke session' });
   }
+}
+
+/** POST /swagger-session — Exchange verified Bearer JWT for an HttpOnly browser Swagger UI cookie */
+export async function createSwaggerSession(req: Request, res: Response): Promise<void> {
+  const authHeader = req.headers.authorization;
+  const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  const authCtx = (req as any).authContext;
+
+  if (!token || !authCtx || authCtx.actorType !== 'USER') {
+    res.status(401).json({ error: 'Unauthorized: Bearer user session required for Swagger docs access' });
+    return;
+  }
+
+  res.cookie(DOCS_COOKIE_NAME, token, {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: isRequestHttps(req),
+    path: '/',
+    maxAge: 15 * 60 * 1000,
+  });
+
+  if (authCtx.tenantId) {
+    void safeLogAuditEvent({
+      tenantId: authCtx.tenantId,
+      actorId: authCtx.actorId,
+      actorType: 'USER',
+      action: 'SWAGGER_DOCS_ACCESS',
+      resourceType: 'SYSTEM',
+      resourceId: 'swagger-ui',
+    });
+  }
+
+  res.json({ success: true });
 }
 
 /** GET /me */

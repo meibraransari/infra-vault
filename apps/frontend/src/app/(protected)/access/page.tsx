@@ -237,7 +237,8 @@ export default function AccessManagementPage() {
     if (reqId) {
       setHighlightedJitId(reqId);
     }
-    api.getPublicSystemSettings().then(pub => {
+    if (!accessToken) return;
+    api.getPublicSystemSettings(accessToken).then(pub => {
       if (pub.clientIp) setCurrentClientIp(pub.clientIp);
       if (typeof pub.maxJitDurationHours === 'number' && pub.maxJitDurationHours > 0) {
         setMaxJitDurationHours(pub.maxJitDurationHours);
@@ -249,7 +250,7 @@ export default function AccessManagementPage() {
         setMaxPassportTokenTtl(pub.maxPassportTokenTtl);
       }
     }).catch(() => {});
-  }, []);
+  }, [accessToken]);
 
   useEffect(() => {
     if (activeProject?.id && !jitProjectId) setJitProjectId(activeProject.id);

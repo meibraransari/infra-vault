@@ -428,10 +428,11 @@ export default function SettingsPage() {
   }
 
   useEffect(() => {
-    api.getPublicSystemSettings().then(pub => {
+    if (!accessToken) return;
+    api.getPublicSystemSettings(accessToken).then(pub => {
       if (pub.clientIp) setCurrentClientIp(pub.clientIp);
     }).catch(() => {});
-  }, []);
+  }, [accessToken]);
 
   useEffect(() => {
     if (!accessToken) return;
@@ -1060,19 +1061,34 @@ export default function SettingsPage() {
                 {category === 'swagger' && (
                   <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
                     {swaggerEnabled ? (
-                      <a
-                        href={`${api.getApiBase()}/api-docs/`}
-                        target="_blank"
-                        rel="noopener noreferrer"
+                      <button
+                        type="button"
                         className="btn btn-ghost"
                         style={{
                           fontSize: '0.78rem',
                           borderColor: 'rgba(45, 212, 191, 0.35)',
                           color: 'var(--primary)',
                         }}
+                        onClick={async () => {
+                          if (!accessToken) return;
+                          const win = window.open('about:blank', '_blank');
+                          if (win) win.opener = null;
+                          try {
+                            await api.createSwaggerSession(accessToken);
+                            const targetUrl = `${api.getApiBase()}/api-docs/`;
+                            if (win) {
+                              win.location.href = targetUrl;
+                            } else {
+                              window.open(targetUrl, '_blank', 'noopener,noreferrer');
+                            }
+                          } catch (err: unknown) {
+                            if (win) win.close();
+                            addToast((err as Error).message, 'error');
+                          }
+                        }}
                       >
                         Open /api-docs ↗
-                      </a>
+                      </button>
                     ) : (
                       <span
                         className="btn btn-ghost"

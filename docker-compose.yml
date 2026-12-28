@@ -55,6 +55,7 @@ services:
       - AUDIT_HMAC_SECRET=${AUDIT_HMAC_SECRET:-}
       - API_URL=${API_URL:-http://localhost:8081}
       - CORS_ORIGINS=${CORS_ORIGINS:-http://localhost:8081,http://localhost:8082,http://frontend:8082}
+      - TRUST_PROXY=${TRUST_PROXY:-loopback}
       - PRINT_OTP_IN_LOG=${PRINT_OTP_IN_LOG:-false}
     depends_on:
       postgres:

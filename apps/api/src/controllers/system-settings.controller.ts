@@ -1,4 +1,5 @@
 import { Request, Response } from 'express';
+import jwt from 'jsonwebtoken';
 import prisma from '../lib/prisma';
 import { config } from '../config/env';
 import { getRedisClient, isRedisConnected } from '../config/redis';
@@ -12,8 +13,26 @@ import { getAuthContext } from '../utils/request';
 
 /** GET /api/v1/system-settings/public */
 export async function getPublicSystemSettings(req: Request, res: Response): Promise<void> {
+  let includeAuthenticated = false;
+  const authHeader = req.headers.authorization;
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    const token = authHeader.slice(7).trim();
+    if (token) {
+      try {
+        jwt.verify(token, config.JWT_SECRET);
+        includeAuthenticated = true;
+      } catch {
+        includeAuthenticated = false;
+      }
+    }
+  }
+
+  const hostHeader = typeof req.headers.host === 'string' ? req.headers.host.toLowerCase() : '';
+  const includeWebLogger =
+    hostHeader.startsWith('api:') || req.headers['x-infravault-web-logger'] === '1';
+
   res.json({
-    ...systemSettingsService.getPublicConfig(),
+    ...systemSettingsService.getPublicConfig({ includeAuthenticated, includeWebLogger }),
     clientIp: extractRequestClientIp(req),
   });
 }
@@ -146,6 +165,7 @@ export async function getSystemInfo(_req: Request, res: Response): Promise<void>
         encryptionAlgorithm: 'AES-256-GCM (Envelope DEK/KEK)',
         kekConfigured: encryptionService.validateConfig(),
         hmacAuditChain: Boolean(config.AUDIT_HMAC_SECRET || config.ENCRYPTION_MASTER_KEY),
+        dedicatedAuditHmacSecret: Boolean(config.AUDIT_HMAC_SECRET),
         swaggerEnabled: systemSettingsService.getBoolean('ENABLE_SWAGGER', true),
         allowPasswordLogin: systemSettingsService.getBoolean('ALLOW_PASSWORD_LOGIN', true),
         requireTotp2fa: systemSettingsService.getBoolean('REQUIRE_TOTP_2FA', false),

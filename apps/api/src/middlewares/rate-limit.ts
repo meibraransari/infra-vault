@@ -10,6 +10,7 @@
 import { Request, Response, NextFunction } from 'express';
 import rateLimit from 'express-rate-limit';
 import { getRedisClient } from '../config/redis';
+import { extractRequestClientIp } from '../utils/ip-allowlist';
 import { logger } from '../utils/logger';
 
 const KEY_PREFIX = 'infravault:ratelimit:';
@@ -28,6 +29,7 @@ export const rateLimitMiddleware = (max: number, windowStr: string) => {
   const fallback = rateLimit({
     windowMs: isNaN(windowMs) ? 60000 : windowMs,
     max,
+    keyGenerator: req => getIdentifier(req),
     message: { error: 'Too Many Requests' },
     standardHeaders: true,
     legacyHeaders: false,
@@ -95,7 +97,7 @@ export const rateLimitMiddleware = (max: number, windowStr: string) => {
  * Uses IP address by default + route path for per-endpoint limiting.
  */
 function getIdentifier(req: Request): string {
-  const ip = req.ip || req.socket.remoteAddress || 'unknown';
+  const ip = extractRequestClientIp(req) || req.ip || req.socket.remoteAddress || 'unknown';
   const route = req.baseUrl + req.path;
   return `${ip}:${route}`;
 }

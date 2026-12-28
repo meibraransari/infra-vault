@@ -36,6 +36,46 @@ import {
 } from '../schemas/common-schema';
 import prisma from '../lib/prisma';
 
+const REFRESH_COOKIE_NAME = 'iv_refresh_token';
+
+function isRequestHttps(req: Request): boolean {
+  const proto = typeof req.headers['x-forwarded-proto'] === 'string' ? req.headers['x-forwarded-proto'] : '';
+  return req.secure || proto.split(',')[0].trim().toLowerCase() === 'https' || (config.API_URL || '').startsWith('https://');
+}
+
+function setRefreshCookie(req: Request, res: Response, token?: string | null): void {
+  if (!token) return;
+  res.cookie(REFRESH_COOKIE_NAME, token, {
+    httpOnly: true,
+    sameSite: 'strict',
+    secure: isRequestHttps(req),
+    path: '/api/v1/auth',
+    maxAge: 7 * 24 * 60 * 60 * 1000,
+  });
+}
+
+function clearRefreshCookie(req: Request, res: Response): void {
+  res.clearCookie(REFRESH_COOKIE_NAME, {
+    httpOnly: true,
+    sameSite: 'strict',
+    secure: isRequestHttps(req),
+    path: '/api/v1/auth',
+  });
+}
+
+function extractRefreshCookie(req: Request): string | undefined {
+  const raw = req.headers.cookie;
+  if (!raw) return undefined;
+  for (const part of raw.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    if (part.slice(0, idx).trim() === REFRESH_COOKIE_NAME) {
+      return decodeURIComponent(part.slice(idx + 1).trim());
+    }
+  }
+  return undefined;
+}
+
 /** GET /setup-status */
 export async function getSetupStatus(_req: Request, res: Response): Promise<void> {
   try {
@@ -62,6 +102,7 @@ export async function register(req: Request, res: Response): Promise<void> {
     return;
   }
 
+  setRefreshCookie(req, res, (result as { refreshToken?: string }).refreshToken);
   res.status(201).json(result);
 }
 
@@ -122,6 +163,7 @@ export async function login(req: Request, res: Response): Promise<void> {
     return;
   }
 
+  setRefreshCookie(req, res, (result as { refreshToken?: string }).refreshToken);
   res.json(result);
 }
 
@@ -147,6 +189,7 @@ export async function completeForcedTotpEnrollment(req: Request, res: Response):
     return;
   }
 
+  setRefreshCookie(req, res, (result as { refreshToken?: string }).refreshToken);
   res.json(result);
 }
 
@@ -252,22 +295,30 @@ export async function passportLogin(req: Request, res: Response): Promise<void> 
 
 /** POST /refresh */
 export async function refreshToken(req: Request, res: Response): Promise<void> {
-  const parsed = refreshRequestSchema.safeParse(req.body);
+  const parsed = refreshRequestSchema.safeParse(req.body || {});
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid request', details: parsed.error.flatten() });
     return;
   }
 
-  const result = await authService.refreshAccessToken(parsed.data.refreshToken, {
+  const candidateRefresh = parsed.data.refreshToken || extractRefreshCookie(req);
+  if (!candidateRefresh || candidateRefresh.length < 20) {
+    res.status(400).json({ error: 'Refresh token is required' });
+    return;
+  }
+
+  const result = await authService.refreshAccessToken(candidateRefresh, {
     ipAddress: extractRequestClientIp(req),
     userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : undefined,
   });
 
   if (!result.success) {
+    clearRefreshCookie(req, res);
     res.status(401).json({ error: result.message });
     return;
   }
 
+  setRefreshCookie(req, res, (result as { refreshToken?: string }).refreshToken);
   res.json(result);
 }
 
@@ -276,7 +327,9 @@ export async function logout(req: Request, res: Response): Promise<void> {
   const user = (req as any).user;
   const authHeader = req.headers.authorization;
   const accessToken = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : undefined;
-  const refreshTokenStr = typeof req.body?.refreshToken === 'string' ? req.body.refreshToken.trim() : undefined;
+  const refreshTokenStr =
+    (typeof req.body?.refreshToken === 'string' ? req.body.refreshToken.trim() : undefined) ||
+    extractRefreshCookie(req);
 
   if (!user?.sub) {
     res.status(401).json({ error: 'Unauthorized' });
@@ -290,6 +343,7 @@ export async function logout(req: Request, res: Response): Promise<void> {
       actorId: String(user.sub),
       tenantId: user.tenantId ? String(user.tenantId) : null,
     });
+    clearRefreshCookie(req, res);
     res.json({ success: true, message: 'Session revoked and logged out' });
   } catch {
     res.status(500).json({ error: 'Failed to revoke session' });
@@ -576,6 +630,7 @@ export async function revokeAllSessions(req: Request, res: Response): Promise<vo
       ipAddress: extractRequestClientIp(req),
       userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : undefined,
     });
+    setRefreshCookie(req, res, (result as { refreshToken?: string }).refreshToken);
     res.json(result);
   } catch {
     res.status(500).json({ error: 'Failed to revoke sessions' });
@@ -603,6 +658,7 @@ export async function switchTenant(req: Request, res: Response): Promise<void> {
     return;
   }
 
+  setRefreshCookie(req, res, (result as { refreshToken?: string }).refreshToken);
   res.json(result);
 }
 

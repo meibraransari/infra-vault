@@ -45,17 +45,23 @@ export class EncryptionService {
   constructor(customKekHex?: string) {
     const kekHex = customKekHex || process.env.KEK_KEY || process.env.ENCRYPTION_MASTER_KEY;
 
-    if (!kekHex || kekHex.length < 32) {
+    if (!kekHex) {
       if (customKekHex || process.env.NODE_ENV === 'production') {
         throw new Error(
-          '[EncryptionService] FATAL: KEK_KEY or ENCRYPTION_MASTER_KEY must be set (min 32 hex chars).',
+          '[EncryptionService] FATAL: KEK_KEY or ENCRYPTION_MASTER_KEY must be set (64 hex chars).',
         );
       }
       // Development fallback — deterministic key for local testing only
-      this.kek = Buffer.from('12345678901234567890123456789012'.slice(0, 32));
-    } else {
-      // Pad/trim to exactly 32 bytes
+      this.kek = Buffer.from('0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef', 'hex');
+    } else if (!/^[a-fA-F0-9]{64}$/.test(kekHex)) {
+      if (customKekHex || process.env.NODE_ENV === 'production') {
+        throw new Error(
+          '[EncryptionService] FATAL: KEK_KEY / ENCRYPTION_MASTER_KEY must be exactly 64 hexadecimal characters (256-bit).',
+        );
+      }
       this.kek = Buffer.from(kekHex.padEnd(64, '0').slice(0, 64), 'hex');
+    } else {
+      this.kek = Buffer.from(kekHex, 'hex');
     }
   }
 

@@ -691,16 +691,40 @@ class SystemSettingsService {
     return { updatedKeys };
   }
 
-  getPublicConfig() {
-    return {
+  getPublicConfig(options?: { includeAuthenticated?: boolean; includeWebLogger?: boolean }) {
+    const includeAuth = Boolean(options?.includeAuthenticated);
+    const includeLogger = includeAuth || Boolean(options?.includeWebLogger);
+
+    const basePublic = {
       appName: this.get('APP_NAME', 'Infra Vault'),
       appBaseUrl: this.get('APP_BASE_URL', ''),
-      enableConsoleLog: this.getBoolean('ENABLE_CONSOLE_LOG', true),
-      logLevel: this.get('LOG_LEVEL', 'INFO'),
       enableSwagger: this.getBoolean('ENABLE_SWAGGER', true),
       allowPasswordLogin: this.getBoolean('ALLOW_PASSWORD_LOGIN', true),
       requireTotp2fa: this.getBoolean('REQUIRE_TOTP_2FA', false),
       requireStrongPassword: this.getBoolean('REQUIRE_STRONG_PASSWORD', false),
+      minPasswordLength: this.getNumber('MIN_PASSWORD_LENGTH', 8),
+      globalIpRestrictionEnabled: this.getBoolean('ENABLE_GLOBAL_IP_RESTRICTION', false),
+      invalidateSessionsOnRestart: this.getBoolean('INVALIDATE_SESSIONS_ON_RESTART', true),
+      isProduction: config.IS_PRODUCTION,
+      smtpConfigured: Boolean(this.get('SMTP_HOST', '').trim()),
+    };
+
+    if (!includeAuth && !includeLogger) {
+      return basePublic;
+    }
+
+    if (!includeAuth && includeLogger) {
+      return {
+        ...basePublic,
+        enableConsoleLog: this.getBoolean('ENABLE_CONSOLE_LOG', true),
+        logLevel: this.get('LOG_LEVEL', 'INFO'),
+      };
+    }
+
+    return {
+      ...basePublic,
+      enableConsoleLog: this.getBoolean('ENABLE_CONSOLE_LOG', true),
+      logLevel: this.get('LOG_LEVEL', 'INFO'),
       allowSelfJitApproval: this.getBoolean('ALLOW_SELF_JIT_APPROVAL', true),
       vaultReadOnlyMode: this.getBoolean('VAULT_READ_ONLY_MODE', false),
       auditAutoPruneEnabled: this.getBoolean('AUDIT_AUTO_PRUNE_ENABLED', false),
@@ -708,15 +732,10 @@ class SystemSettingsService {
       maxExternalShareHours: this.getNumber('MAX_EXTERNAL_SHARE_HOURS', 168),
       maxInternalShareDays: this.getNumber('MAX_INTERNAL_SHARE_DAYS', 365),
       defaultRotationDays: this.getNumber('DEFAULT_ROTATION_DAYS', 90),
-      minPasswordLength: this.getNumber('MIN_PASSWORD_LENGTH', 8),
       accessTokenTtlMinutes: this.getNumber('ACCESS_TOKEN_TTL_MINUTES', 1440),
       sessionIdleTimeoutMinutes: this.getNumber('SESSION_IDLE_TIMEOUT_MINUTES', 60),
-      invalidateSessionsOnRestart: this.getBoolean('INVALIDATE_SESSIONS_ON_RESTART', true),
       maxActiveSessionsPerUser: this.getNumber('MAX_ACTIVE_SESSIONS_PER_USER', 0),
-      globalIpRestrictionEnabled: this.getBoolean('ENABLE_GLOBAL_IP_RESTRICTION', false),
       environment: config.NODE_ENV,
-      isProduction: config.IS_PRODUCTION,
-      smtpConfigured: Boolean(this.get('SMTP_HOST', '').trim()),
     };
   }
 

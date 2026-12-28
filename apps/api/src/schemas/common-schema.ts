@@ -82,7 +82,7 @@ export const totpDisableSchema = z.object({
 });
 
 export const refreshRequestSchema = z.object({
-  refreshToken: z.string().trim().min(20),
+  refreshToken: z.string().trim().min(20).optional(),
 });
 
 export const switchTenantRequestSchema = z.object({
@@ -306,12 +306,8 @@ export const updateProfileSchema = z.object({
     .trim()
     .max(400_000, 'Avatar image is too large (max ~300KB)')
     .refine(
-      val =>
-        val === '' ||
-        val.startsWith('https://') ||
-        val.startsWith('http://') ||
-        /^data:image\/(png|jpeg|jpg|webp|svg\+xml);base64,/i.test(val),
-      'Avatar URL must be an http(s) URL or a valid base64 image (PNG/JPEG/WebP/SVG)',
+      val => val === '' || /^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i.test(val),
+      'Avatar must be an uploaded raster image (PNG, JPEG, or WebP base64)',
     )
     .nullable()
     .optional(),

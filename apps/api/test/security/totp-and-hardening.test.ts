@@ -18,6 +18,7 @@ import {
 } from '../../src/utils/ip-allowlist';
 import { EncryptionService } from '../../src/services/encryption';
 import { computeRuntimeBundleEtag, flattenCredentialToEnvVars } from '../../src/utils/runtime-bundle';
+import { updateProfileSchema } from '../../src/schemas/common-schema';
 
 describe('Security: Offline TOTP, SSRF Guard & IP Allowlists', () => {
   it('generates and verifies RFC 6238 TOTP codes across base32 round-trip and QR data URL offline', async () => {
@@ -120,5 +121,32 @@ describe('Security: Offline TOTP, SSRF Guard & IP Allowlists', () => {
     expect(out.PG_PRIMARY__HOST).toBe('10.0.0.4');
     expect(out.PG_PRIMARY__PORT).toBe('5432');
     expect(JSON.parse(out.PG_PRIMARY__JSON).host).toBe('10.0.0.4');
+  });
+
+  it('rejects malformed or short KEK keys instead of zero-padding them', () => {
+    expect(() => new EncryptionService('short-weak-key')).toThrow(/64 hexadecimal/);
+    expect(() => new EncryptionService('a'.repeat(32))).toThrow(/64 hexadecimal/);
+    expect(() => new EncryptionService('z'.repeat(64))).toThrow(/64 hexadecimal/);
+    expect(() => new EncryptionService('a'.repeat(64))).not.toThrow();
+  });
+
+  it('enforces air-gapped raster-only avatars (blocks SVG XSS and remote HTTP URLs)', () => {
+    expect(
+      updateProfileSchema.safeParse({
+        avatarUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      }).success,
+    ).toBe(true);
+
+    expect(
+      updateProfileSchema.safeParse({
+        avatarUrl: 'data:image/svg+xml;base64,PHN2Zy8+',
+      }).success,
+    ).toBe(false);
+
+    expect(
+      updateProfileSchema.safeParse({
+        avatarUrl: 'https://evil.example/tracker.png',
+      }).success,
+    ).toBe(false);
   });
 });

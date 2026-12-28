@@ -393,7 +393,16 @@ export default function SystemInfoPage() {
             </div>
             <div>
               <MetricRow label="Envelope Cipher" value={info.services.security.encryptionAlgorithm} mono />
-              <MetricRow label="HMAC Audit Signer" value={info.services.security.hmacAuditChain ? 'Active' : 'Missing Key'} />
+              <MetricRow
+                label="HMAC Audit Signer"
+                value={
+                  info.services.security.hmacAuditChain
+                    ? info.services.security.dedicatedAuditHmacSecret
+                      ? 'Active (Dedicated Secret)'
+                      : 'Active (Domain-Separated Subkey)'
+                    : 'Missing Key'
+                }
+              />
               <MetricRow label="Password Login" value={info.services.security.allowPasswordLogin ? 'Enabled' : 'Disabled'} />
               <MetricRow
                 label="Require Offline TOTP 2FA"

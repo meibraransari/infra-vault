@@ -22,6 +22,10 @@ services:
         condition: service_healthy
     networks:
       - infravault-net
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8082').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
@@ -59,6 +63,10 @@ services:
         condition: service_healthy
     networks:
       - infravault-net
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8081/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
@@ -81,6 +89,16 @@ services:
       - postgres_data:/var/lib/postgresql
     networks:
       - infravault-net
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETGID
+      - SETUID
+      - DAC_OVERRIDE
+      - FOWNER
+    security_opt:
+      - no-new-privileges:true
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-infravault}"]
       interval: 5s
@@ -98,6 +116,16 @@ services:
       - redis_data:/data
     networks:
       - infravault-net
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETGID
+      - SETUID
+      - DAC_OVERRIDE
+      - FOWNER
+    security_opt:
+      - no-new-privileges:true
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s

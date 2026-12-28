@@ -9,6 +9,12 @@ import { logger } from './utils/logger';
 
 assertRuntimeConfig();
 
+if (!config.AUDIT_HMAC_SECRET) {
+  logger.warn(
+    '[Security] Dedicated AUDIT_HMAC_SECRET is not set — using domain-separated HMAC subkey derived from ENCRYPTION_MASTER_KEY (recommended: set separate 64-hex AUDIT_HMAC_SECRET in .env)',
+  );
+}
+
 let server: ReturnType<typeof app.listen> | undefined;
 
 async function start() {

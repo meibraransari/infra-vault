@@ -37,10 +37,11 @@ async function apiFetch<T>(path: string, opts: FetchOptions = {}): Promise<T> {
     res = await fetch(`${getApiBase()}${path}`, {
       method: opts.method || 'GET',
       headers,
+      credentials: 'include',
       body: opts.body ? JSON.stringify(opts.body) : undefined,
     });
   } catch (err) {
-    if (opts.token && typeof window !== 'undefined' && !path.startsWith('/auth/login')) {
+    if (opts.token && typeof window !== 'undefined' && !path.includes('/auth/login')) {
       window.dispatchEvent(new CustomEvent('infravault:api-unreachable'));
     }
     throw err;
@@ -53,7 +54,7 @@ async function apiFetch<T>(path: string, opts: FetchOptions = {}): Promise<T> {
     data = {};
   }
 
-  if (res.status === 401 && opts.token && typeof window !== 'undefined' && !path.startsWith('/auth/login')) {
+  if (res.status === 401 && opts.token && typeof window !== 'undefined' && !path.includes('/auth/login')) {
     window.dispatchEvent(new CustomEvent('infravault:unauthorized'));
   }
 
@@ -348,6 +349,7 @@ export interface SystemInfoResponse {
       encryptionAlgorithm: string;
       kekConfigured: boolean;
       hmacAuditChain: boolean;
+      dedicatedAuditHmacSecret?: boolean;
       swaggerEnabled: boolean;
       allowPasswordLogin: boolean;
       requireTotp2fa?: boolean;
@@ -1958,14 +1960,28 @@ export interface SystemSettingItem {
   updatedAt?: string;
 }
 
-export async function getPublicSystemSettings() {
+export async function getPublicSystemSettings(explicitToken?: string) {
+  let token = explicitToken;
+  if (!token && typeof window !== 'undefined') {
+    try {
+      const raw = localStorage.getItem('infra_vault_auth');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (typeof parsed?.accessToken === 'string' && parsed.accessToken) {
+          token = parsed.accessToken;
+        }
+      }
+    } catch {
+      token = undefined;
+    }
+  }
   return apiFetch<{
     appName: string;
     appBaseUrl: string;
     enableSwagger: boolean;
     allowPasswordLogin: boolean;
     requireTotp2fa?: boolean;
-    clipboardClearSeconds: number;
+    clipboardClearSeconds?: number;
     maxExternalShareHours?: number;
     minPasswordLength?: number;
     sessionIdleTimeoutMinutes?: number;
@@ -1983,7 +1999,7 @@ export async function getPublicSystemSettings() {
     environment?: string;
     isProduction?: boolean;
     smtpConfigured?: boolean;
-  }>('/api/v1/system-settings/public');
+  }>('/api/v1/system-settings/public', { token });
 }
 
 export async function listSystemSettings(token: string) {

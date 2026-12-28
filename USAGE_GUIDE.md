@@ -253,7 +253,7 @@ Open **`Settings`** (`/settings` — changes save to PostgreSQL `system_setting`
 ## 👤 12. Operator Profile, Offline TOTP 2FA, Avatars & Recovery Codes
 
 Open your avatar chip in the top-right bar or navigate to **`/profile`**:
-- Customize your **Avatar** (upload image up to 300KB, paste URL, or select an Emoji/Initials badge — synced across TopBar, Sidebar, and Organization Members).
+- Customize your **Avatar** (upload an air-gapped PNG/JPEG/WebP raster image up to 280KB or select an Emoji/Initials badge — SVG/external URLs are blocked and avatars sync across TopBar, Sidebar, and Organization Members).
 - Update **Display Name**, **Job Title**, **Department**, **Phone**, **Timezone**, and **Bio**.
 - **📱 Enable Offline Authenticator App 2FA (TOTP):** Click **Enable Authenticator 2FA**, scan the locally generated QR code *(works 100% air-gapped)* or copy the Base32 key into Google Authenticator / Authy / 1Password, and verify with a 6-digit code. Once enabled, password logins require the 6-digit TOTP code (`requiresTotp`). When an Admin enables **`REQUIRE_TOTP_2FA`** in Settings, un-enrolled users are prompted to complete QR setup directly during sign-in and cannot disable 2FA.
 - **💻 My Recent Signed-In History (Max 5 Latest) & User-Only Sign Out All Other Sessions:** Under Password & Recovery Codes, inspect your account's latest 5 logins (IP address, browser/OS, auth method, active/revoked status, and `✓ This PC` badge). Click **🚫 Sign Out All Other Sessions (My Account)** to immediately sign out *your own account* from every other PC/browser without affecting other organization users or your current active browser.
@@ -267,7 +267,7 @@ Open **`System Info`** (`/system-info`) to inspect:
 - **⚡ Control Plane API (`infra_vault_api`):** Node.js version, platform, uptime, RSS/heap memory, and base URL.
 - **🌐 Web Frontend (`infra_vault_web`):** Live HTTP container probe health & latency, active container port (`8082`), **`ENABLE_CONSOLE_LOG`** status (`ENABLED` / `MUTED`), and active **`LOG_LEVEL`**.
 - **🗄️ PostgreSQL 18 & Redis 8:** Engine version, live ping latencies, and 8 real-time table counts (**Orgs**, **Projects**, **Users**, **Credentials**, **Custom Roles**, **Settings**, **Active Sessions**, and **TOTP 2FA Users**).
-- **📱 2FA, Session & IP Guardrails + Encryption Subsystems:** **`REQUIRE_TOTP_2FA`** enforcement status (`ENFORCED` / `OPTIONAL`), TOTP enrollment coverage, live operator sessions, Global IP/CIDR allowlist state, AES-256-GCM DEK/KEK cipher status, HMAC audit signer state, and password/lockout/idle security policies.
+- **📱 2FA, Session & IP Guardrails + Hardened Runtime Subsystems:** **`REQUIRE_TOTP_2FA`** enforcement status (`ENFORCED` / `OPTIONAL`), TOTP enrollment coverage, live operator sessions, Global IP/CIDR allowlist state, AES-256-GCM DEK/KEK cipher status, HMAC audit signer state (**Dedicated Secret** or **Domain-Separated Subkey**), Next.js CSP + `HttpOnly` refresh cookies, Docker `cap_drop: [ALL]` isolation, and password/lockout/idle security policies.
 
 ### Common Troubleshooting
 | Symptom | Cause & Fix |

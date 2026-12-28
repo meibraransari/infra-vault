@@ -157,6 +157,10 @@ export default function ProfilePage() {
   function handleAvatarUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
+      addToast('Only raster PNG, JPEG, or WebP avatars are permitted (SVG blocked for security)', 'error');
+      return;
+    }
     if (file.size > 280 * 1024) {
       addToast('Avatar image must be smaller than 280 KB', 'error');
       return;
@@ -454,11 +458,11 @@ export default function ProfilePage() {
                 </div>
 
                 <div>
-                  <label className="form-label">Upload Custom Avatar Image (PNG, JPG, WebP, SVG · max 280 KB)</label>
+                  <label className="form-label">Upload Custom Avatar Image (PNG, JPG, WebP · max 280 KB, air-gapped raster only)</label>
                   <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap', marginBottom: '0.45rem' }}>
                     <input
                       type="file"
-                      accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                      accept="image/png,image/jpeg,image/webp"
                       onChange={handleAvatarUpload}
                       style={{ fontSize: '0.78rem' }}
                     />
@@ -473,13 +477,11 @@ export default function ProfilePage() {
                       </button>
                     )}
                   </div>
-                  <input
-                    className="form-input"
-                    placeholder="Or paste https://... avatar image URL"
-                    value={avatarUrl.startsWith('data:') ? '(Uploaded custom avatar loaded)' : avatarUrl}
-                    onChange={e => setAvatarUrl(e.target.value)}
-                    readOnly={avatarUrl.startsWith('data:')}
-                  />
+                  <div style={{ fontSize: '0.72rem', color: 'var(--outline)' }}>
+                    {avatarUrl
+                      ? '✓ Uploaded air-gapped custom raster avatar ready (click Save Profile & Avatar to persist).'
+                      : 'External http(s) URLs & SVG uploads are disabled to enforce offline XSS & privacy isolation.'}
+                  </div>
                 </div>
               </div>
             </div>

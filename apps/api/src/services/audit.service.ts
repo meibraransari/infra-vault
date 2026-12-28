@@ -1,3 +1,4 @@
+import { createHmac } from 'crypto';
 import prisma from '../lib/prisma';
 import { config } from '../config/env';
 import { hashPassword } from '../utils/crypto';
@@ -45,7 +46,15 @@ function computeAuditHash(params: {
   metadata: unknown;
   prevHash: string;
 }): string {
-  const signingKey = config.AUDIT_HMAC_SECRET || config.ENCRYPTION_MASTER_KEY;
+  // Prefer dedicated AUDIT_HMAC_SECRET; otherwise derive a domain-separated HMAC subkey so
+  // AES-256-GCM KEK encryption and immutable audit log signing never share identical raw key material.
+  const signingKey = config.AUDIT_HMAC_SECRET
+    ? config.AUDIT_HMAC_SECRET
+    : config.ENCRYPTION_MASTER_KEY
+      ? createHmac('sha256', config.ENCRYPTION_MASTER_KEY)
+          .update('infra-vault-audit-hmac-key-separation-v1')
+          .digest('hex')
+      : '';
   if (!signingKey) {
     throw new Error('Audit signing key is not configured');
   }

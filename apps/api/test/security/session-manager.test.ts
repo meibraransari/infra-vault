@@ -79,9 +79,14 @@ describe('Security: Session Manager Role-Hierarchy Kickout RBAC', () => {
     const maxConcDef = sessionDefs.find(d => d.key === 'MAX_ACTIVE_SESSIONS_PER_USER');
     expect(maxConcDef?.defaultValue()).toBe('0');
 
-    const pub = systemSettingsService.getPublicConfig();
-    expect(pub.invalidateSessionsOnRestart).toBe(true);
-    expect(pub.maxActiveSessionsPerUser).toBe(0);
+    const pubAnon = systemSettingsService.getPublicConfig();
+    expect(pubAnon.invalidateSessionsOnRestart).toBe(true);
+    expect('vaultReadOnlyMode' in pubAnon).toBe(false);
+    expect('maxActiveSessionsPerUser' in pubAnon).toBe(false);
+
+    const pubAuth = systemSettingsService.getPublicConfig({ includeAuthenticated: true });
+    expect(pubAuth.invalidateSessionsOnRestart).toBe(true);
+    expect(pubAuth.maxActiveSessionsPerUser).toBe(0);
   });
 
   describe('Middleware Session Validation on Container Restart / Missing UserSession', () => {

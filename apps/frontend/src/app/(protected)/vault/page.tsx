@@ -3,6 +3,7 @@
 import AppPageHeader from '@/components/AppPageHeader';
 import CalendarPicker from '@/components/CalendarPicker';
 import CloseButton from '@/components/CloseButton';
+import FolderBestPracticesModal from '@/components/FolderBestPracticesModal';
 import FolderTreePicker from '@/components/FolderTreePicker';
 import PasswordInput from '@/components/PasswordInput';
 import { VaultPageDashboard } from '@/components/dashboards/VaultOrgDashboards';
@@ -314,6 +315,7 @@ export default function VaultExplorerPage() {
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
   const [treeCollapsed, setTreeCollapsed] = useState(false);
   const [viewFolderModal, setViewFolderModal] = useState<api.VaultFolderItem | null>(null);
+  const [bestPracticesOpen, setBestPracticesOpen] = useState(false);
   const [folderModalMode, setFolderModalMode] = useState<'closed' | 'create' | 'edit'>('closed');
   const [editingFolder, setEditingFolder] = useState<api.VaultFolderItem | null>(null);
   const [folderFormParent, setFolderFormParent] = useState('');
@@ -760,14 +762,14 @@ export default function VaultExplorerPage() {
 
   // ─── Folder Manager Handlers ─────────────────────────────────────────────
 
-  function openCreateFolderModal(parentPath = '') {
+  function openCreateFolderModal(parentPath = '', suggestedName = '', suggestedService = '') {
     setFolderModalMode('create');
     setEditingFolder(null);
     setFolderFormParent(parentPath);
-    setFolderFormName('');
+    setFolderFormName(suggestedName);
     setFolderFormDesc('');
     setFolderFormHost('');
-    setFolderFormService('');
+    setFolderFormService(suggestedService);
     setFolderFormOwner('');
     setFolderFormNotes('');
   }
@@ -1949,6 +1951,14 @@ export default function VaultExplorerPage() {
             <button
               type="button"
               className="btn btn-ghost"
+              onClick={() => setBestPracticesOpen(true)}
+              title="Open beginner-friendly best-practices blueprint for environments, folders & services"
+            >
+              📘 Folder Best Practices
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost"
               disabled={!accessToken || !activeProject?.id}
               title="Export metadata-only vault inventory report as CSV (zero secret values included)"
               onClick={async () => {
@@ -2627,15 +2637,26 @@ export default function VaultExplorerPage() {
                         <span>All folders</span>
                       </button>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => openCreateFolderModal(activeFolder !== '__ALL__' ? activeFolder : '')}
-                      className="vault-scope-btn accent"
-                      style={{ padding: '0.28rem 0.68rem', fontSize: '0.76rem' }}
-                    >
-                      <IconFolderPlus size={13} />
-                      <span>{activeFolder !== '__ALL__' ? `Subfolder in ${activeFolder.split('/').pop()}` : 'New Folder'}</span>
-                    </button>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        onClick={() => setBestPracticesOpen(true)}
+                        className="vault-scope-btn"
+                        style={{ padding: '0.28rem 0.65rem', fontSize: '0.75rem' }}
+                        title="See best-practices examples for environments and service sub-folders"
+                      >
+                        📘 Best Practices Guide
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openCreateFolderModal(activeFolder !== '__ALL__' ? activeFolder : '')}
+                        className="vault-scope-btn accent"
+                        style={{ padding: '0.28rem 0.68rem', fontSize: '0.76rem' }}
+                      >
+                        <IconFolderPlus size={13} />
+                        <span>{activeFolder !== '__ALL__' ? `Subfolder in ${activeFolder.split('/').pop()}` : 'New Folder'}</span>
+                      </button>
+                    </div>
                   </div>
 
                   {folderTree.length > 0 && (
@@ -4507,6 +4528,15 @@ export default function VaultExplorerPage() {
           </div>
         </div>
       )}
+      <FolderBestPracticesModal
+        open={bestPracticesOpen}
+        activeEnv={activeEnv}
+        onClose={() => setBestPracticesOpen(false)}
+        onUseTemplate={(parentPath, folderName, serviceType) => {
+          setBestPracticesOpen(false);
+          openCreateFolderModal(parentPath, folderName, serviceType);
+        }}
+      />
         </>
       )}
     </>

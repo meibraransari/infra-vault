@@ -12,7 +12,7 @@ import { logger, setDynamicLogLevel } from '../utils/logger';
 import { safeLogAuditEvent } from './audit.service';
 
 export type SettingValueType = 'string' | 'number' | 'boolean' | 'secret' | 'select';
-export type SettingCategory = 'general' | 'swagger' | 'smtp' | 'security' | 'network';
+export type SettingCategory = 'general' | 'swagger' | 'smtp' | 'security' | 'sessions' | 'network';
 
 export interface SystemSettingDefinition {
   key: string;
@@ -273,9 +273,10 @@ export const SYSTEM_SETTING_DEFINITIONS: SystemSettingDefinition[] = [
     sortOrder: 346,
     defaultValue: () => '15',
   },
+  // ─── Session Management & Timeouts ───────────────────────────────────────
   {
     key: 'ACCESS_TOKEN_TTL_MINUTES',
-    category: 'security',
+    category: 'sessions',
     label: 'JWT Access Token Lifetime (Minutes)',
     description: 'Access token expiry in minutes for new logins & refreshes (min 5, default 1440 = 24h).',
     valueType: 'number',
@@ -284,12 +285,30 @@ export const SYSTEM_SETTING_DEFINITIONS: SystemSettingDefinition[] = [
   },
   {
     key: 'SESSION_IDLE_TIMEOUT_MINUTES',
-    category: 'security',
+    category: 'sessions',
     label: 'Idle Session Auto-Logout (Minutes)',
     description: 'Automatically sign out inactive web operators after N minutes of no interaction (0 disables).',
     valueType: 'number',
     sortOrder: 348,
     defaultValue: () => '60',
+  },
+  {
+    key: 'INVALIDATE_SESSIONS_ON_RESTART',
+    category: 'sessions',
+    label: 'Invalidate Active Sessions on Server Restart',
+    description: 'When enabled, restarting or recreating the API container revokes prior browser/API sessions so operators must authenticate again.',
+    valueType: 'boolean',
+    sortOrder: 349,
+    defaultValue: () => 'true',
+  },
+  {
+    key: 'MAX_ACTIVE_SESSIONS_PER_USER',
+    category: 'sessions',
+    label: 'Max Concurrent Active Sessions per User',
+    description: 'Maximum active concurrent sessions allowed per operator across browsers/IPs; oldest sessions are automatically evicted (0 = unlimited).',
+    valueType: 'number',
+    sortOrder: 350,
+    defaultValue: () => '0',
   },
   {
     key: 'ALLOW_SELF_JIT_APPROVAL',
@@ -390,11 +409,20 @@ class SystemSettingsService {
   async init(): Promise<void> {
     try {
       const existingRows = await prisma.systemSetting.findMany({
-        select: { key: true },
+        select: {
+          key: true,
+          category: true,
+          label: true,
+          description: true,
+          valueType: true,
+          isSecret: true,
+          options: true,
+          sortOrder: true,
+        },
       });
-      const existingKeys = new Set(existingRows.map(r => r.key));
+      const existingMap = new Map(existingRows.map(r => [r.key, r]));
 
-      const missing = SYSTEM_SETTING_DEFINITIONS.filter(d => !existingKeys.has(d.key));
+      const missing = SYSTEM_SETTING_DEFINITIONS.filter(d => !existingMap.has(d.key));
       if (missing.length > 0) {
         await prisma.systemSetting.createMany({
           data: missing.map(def => {
@@ -413,6 +441,37 @@ class SystemSettingsService {
           }),
           skipDuplicates: true,
         });
+      }
+
+      // Sync definition metadata (e.g., category moves or updated descriptions) without overwriting values
+      for (const def of SYSTEM_SETTING_DEFINITIONS) {
+        const cur = existingMap.get(def.key);
+        if (!cur) continue;
+        const nextOpts = def.options || [];
+        const optsChanged =
+          cur.options.length !== nextOpts.length || cur.options.some((o, i) => o !== nextOpts[i]);
+        if (
+          cur.category !== def.category ||
+          cur.label !== def.label ||
+          (cur.description || '') !== def.description ||
+          cur.valueType !== def.valueType ||
+          cur.isSecret !== Boolean(def.isSecret) ||
+          cur.sortOrder !== def.sortOrder ||
+          optsChanged
+        ) {
+          await prisma.systemSetting.update({
+            where: { key: def.key },
+            data: {
+              category: def.category,
+              label: def.label,
+              description: def.description,
+              valueType: def.valueType,
+              isSecret: Boolean(def.isSecret),
+              options: nextOpts,
+              sortOrder: def.sortOrder,
+            },
+          });
+        }
       }
 
       await this.reloadFromDb();
@@ -575,6 +634,9 @@ class SystemSettingsService {
         if (key === 'ACCESS_TOKEN_TTL_MINUTES' && (intVal < 5 || intVal > 10080)) {
           throw new Error('ACCESS_TOKEN_TTL_MINUTES must be between 5 and 10080 minutes');
         }
+        if (key === 'MAX_ACTIVE_SESSIONS_PER_USER' && intVal > 100) {
+          throw new Error('MAX_ACTIVE_SESSIONS_PER_USER must be between 0 (unlimited) and 100');
+        }
         strVal = String(intVal);
       } else if (def.valueType === 'select' && def.options && def.options.length > 0) {
         if (!def.options.includes(strVal)) {
@@ -649,6 +711,8 @@ class SystemSettingsService {
       minPasswordLength: this.getNumber('MIN_PASSWORD_LENGTH', 8),
       accessTokenTtlMinutes: this.getNumber('ACCESS_TOKEN_TTL_MINUTES', 1440),
       sessionIdleTimeoutMinutes: this.getNumber('SESSION_IDLE_TIMEOUT_MINUTES', 60),
+      invalidateSessionsOnRestart: this.getBoolean('INVALIDATE_SESSIONS_ON_RESTART', true),
+      maxActiveSessionsPerUser: this.getNumber('MAX_ACTIVE_SESSIONS_PER_USER', 0),
       globalIpRestrictionEnabled: this.getBoolean('ENABLE_GLOBAL_IP_RESTRICTION', false),
       environment: config.NODE_ENV,
       isProduction: config.IS_PRODUCTION,

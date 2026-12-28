@@ -1,6 +1,7 @@
 'use client';
 
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
+import { usePathname } from 'next/navigation';
 import * as api from '@/lib/api';
 
 interface User {
@@ -101,6 +102,24 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   });
 
   const [idleWarningSeconds, setIdleWarningSeconds] = useState<number | null>(null);
+
+  const pathname = usePathname();
+  const verifyingSessionRef = useRef(false);
+
+  const clearSessionOnly = useCallback(() => {
+    setIdleWarningSeconds(null);
+    setState({ ...EMPTY_AUTH_STATE });
+    if (typeof window !== 'undefined') {
+      localStorage.removeItem(AUTH_STORAGE_KEY);
+    }
+  }, []);
+
+  const forceLogoutAndRedirect = useCallback(() => {
+    clearSessionOnly();
+    if (typeof window !== 'undefined' && window.location.pathname !== '/') {
+      window.location.replace('/');
+    }
+  }, [clearSessionOnly]);
 
   const logout = useCallback(() => {
     setIdleWarningSeconds(null);
@@ -252,14 +271,79 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  // Automatically log out immediately when any API request returns 401
+  // Re-verify live session on SPA route changes, tab focus/visibility, and periodic heartbeat
+  useEffect(() => {
+    if (!state.isAuthenticated || state.isLoading || !state.accessToken) return;
+    const token = state.accessToken;
+    let cancelled = false;
+
+    const verifyLiveSession = async () => {
+      if (verifyingSessionRef.current || cancelled) return;
+      verifyingSessionRef.current = true;
+      try {
+        const [setup, me] = await Promise.all([
+          api.getSetupStatus(),
+          api.getMe(token),
+        ]);
+        if (cancelled) return;
+        if (!setup.initialized || !me?.id) {
+          forceLogoutAndRedirect();
+        }
+      } catch {
+        if (!cancelled) {
+          forceLogoutAndRedirect();
+        }
+      } finally {
+        verifyingSessionRef.current = false;
+      }
+    };
+
+    // Verify on route navigation inside protected app shell
+    void verifyLiveSession();
+
+    const onVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        void verifyLiveSession();
+      }
+    };
+    window.addEventListener('focus', onVisibilityOrFocus);
+    document.addEventListener('visibilitychange', onVisibilityOrFocus);
+    const interval = setInterval(() => {
+      void verifyLiveSession();
+    }, 30_000);
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener('focus', onVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', onVisibilityOrFocus);
+      clearInterval(interval);
+    };
+  }, [pathname, state.isAuthenticated, state.isLoading, state.accessToken, forceLogoutAndRedirect]);
+
+  // Automatically log out immediately when any API request returns 401 or API becomes unreachable
   useEffect(() => {
     const onUnauthorized = () => {
-      logout();
+      forceLogoutAndRedirect();
+    };
+    let probingOffline = false;
+    const onApiUnreachable = async () => {
+      if (probingOffline) return;
+      probingOffline = true;
+      try {
+        await api.getSetupStatus();
+      } catch {
+        forceLogoutAndRedirect();
+      } finally {
+        probingOffline = false;
+      }
     };
     window.addEventListener('infravault:unauthorized', onUnauthorized);
-    return () => window.removeEventListener('infravault:unauthorized', onUnauthorized);
-  }, [logout]);
+    window.addEventListener('infravault:api-unreachable', onApiUnreachable);
+    return () => {
+      window.removeEventListener('infravault:unauthorized', onUnauthorized);
+      window.removeEventListener('infravault:api-unreachable', onApiUnreachable);
+    };
+  }, [forceLogoutAndRedirect]);
 
   // Idle session warning (60s) + auto-logout enforced from System Settings (SESSION_IDLE_TIMEOUT_MINUTES)
   useEffect(() => {

@@ -32,16 +32,33 @@ async function apiFetch<T>(path: string, opts: FetchOptions = {}): Promise<T> {
     headers['Authorization'] = `Bearer ${opts.token}`;
   }
 
-  const res = await fetch(`${getApiBase()}${path}`, {
-    method: opts.method || 'GET',
-    headers,
-    body: opts.body ? JSON.stringify(opts.body) : undefined,
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${getApiBase()}${path}`, {
+      method: opts.method || 'GET',
+      headers,
+      body: opts.body ? JSON.stringify(opts.body) : undefined,
+    });
+  } catch (err) {
+    if (opts.token && typeof window !== 'undefined' && !path.startsWith('/auth/login')) {
+      window.dispatchEvent(new CustomEvent('infravault:api-unreachable'));
+    }
+    throw err;
+  }
 
-  const data = await res.json();
+  let data: any = {};
+  try {
+    data = await res.json();
+  } catch {
+    data = {};
+  }
 
   if (res.status === 401 && opts.token && typeof window !== 'undefined' && !path.startsWith('/auth/login')) {
     window.dispatchEvent(new CustomEvent('infravault:unauthorized'));
+  }
+
+  if ((res.status === 502 || res.status === 503 || res.status === 504) && opts.token && typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('infravault:api-unreachable'));
   }
 
   if (res.status === 403 && data?.code === 'IP_RESTRICTED' && typeof window !== 'undefined') {
@@ -1928,7 +1945,7 @@ export async function updateOrgSettings(token: string, orgId: string, settings: 
 
 export interface SystemSettingItem {
   key: string;
-  category: 'general' | 'swagger' | 'smtp' | 'security' | 'network' | string;
+  category: 'general' | 'swagger' | 'smtp' | 'security' | 'sessions' | 'network' | string;
   label: string;
   description?: string | null;
   valueType: 'string' | 'number' | 'boolean' | 'secret' | 'select' | string;
@@ -1960,6 +1977,8 @@ export async function getPublicSystemSettings() {
     maxInternalShareDays?: number;
     defaultRotationDays?: number;
     accessTokenTtlMinutes?: number;
+    invalidateSessionsOnRestart?: boolean;
+    maxActiveSessionsPerUser?: number;
     clientIp?: string;
     environment?: string;
     isProduction?: boolean;

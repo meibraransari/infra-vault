@@ -4,9 +4,12 @@ import AppPageHeader from '@/components/AppPageHeader';
 import CloseButton from '@/components/CloseButton';
 import PasswordInput from '@/components/PasswordInput';
 import RecoveryCodesModal from '@/components/RecoveryCodesModal';
+import SessionKickModal, { type SessionKickTarget } from '@/components/SessionKickModal';
 import SmoothSelect from '@/components/SmoothSelect';
-import { IconCheck, IconSearch, IconSettings, IconSliders } from '@/components/kv-icons';
+import UserAvatar from '@/components/UserAvatar';
+import { IconCheck, IconRefresh, IconSearch, IconSettings, IconSliders } from '@/components/kv-icons';
 import { useAuth } from '@/lib/auth-context';
+import { summarizeUserAgent } from '@/lib/format-ua';
 import { useToast } from '@/lib/toast-context';
 import * as api from '@/lib/api';
 import { useEffect, useMemo, useState } from 'react';
@@ -19,6 +22,7 @@ type CardCategoryId =
   | 'swagger'
   | 'smtp'
   | 'security'
+  | 'sessions'
   | 'network'
   | 'guardrails'
   | 'account'
@@ -40,6 +44,7 @@ const SETTING_CARDS: CategoryMeta[] = [
   { id: 'swagger', icon: '📘', title: 'Swagger OpenAPI', subtitle: 'Toggle API Docs Live', systemSection: true },
   { id: 'smtp', icon: '✉️', title: 'Email Delivery (SMTP)', subtitle: 'Relay, TLS & OTP Fallback', systemSection: true },
   { id: 'security', icon: '🛡️', title: 'Security & Auth', subtitle: 'Login, OTP TTL & Retention', systemSection: true },
+  { id: 'sessions', icon: '💻', title: 'Session Management', subtitle: 'TTLs, Restart Policy & Active Users' },
   { id: 'network', icon: '🌐', title: 'Network & IP Access', subtitle: 'Global IP & Subnet Allowlist', systemSection: true },
   { id: 'guardrails', icon: '🔏', title: 'Vault Guardrails', subtitle: 'Org Metadata & Prod Rules' },
   { id: 'account', icon: '🔐', title: 'Password & Recovery', subtitle: 'Operator Auth & Codes' },
@@ -48,7 +53,7 @@ const SETTING_CARDS: CategoryMeta[] = [
 ];
 
 const SYSTEM_GROUP_HEADERS: Record<
-  'general' | 'swagger' | 'smtp' | 'security' | 'network',
+  'general' | 'swagger' | 'smtp' | 'security' | 'sessions' | 'network',
   { icon: string; badge?: string; title: string; subtitle: string }
 > = {
   general: {
@@ -73,6 +78,12 @@ const SYSTEM_GROUP_HEADERS: Record<
     badge: 'Policy',
     title: 'Authentication & Retention Policy',
     subtitle: 'Control password login availability, OTP TTL, browser clipboard clearing, and retention defaults.',
+  },
+  sessions: {
+    icon: '💻',
+    badge: 'Session Guard',
+    title: 'Session Management & Timeout Policy',
+    subtitle: 'Configure JWT access token lifetimes, idle auto-logout timers, server-restart invalidation, and concurrency caps.',
   },
   network: {
     icon: '🌐',
@@ -155,6 +166,16 @@ export default function SettingsPage() {
   const [restoringBackup, setRestoringBackup] = useState(false);
   const [prevKekHex, setPrevKekHex] = useState('');
   const [rewrappingKek, setRewrappingKek] = useState(false);
+
+  // Session Management (Active User Sessions + RBAC Kickout)
+  const [sessions, setSessions] = useState<api.OrgActiveSession[]>([]);
+  const [sessionScope, setSessionScope] = useState<'organization' | 'self'>('self');
+  const [canKickAnySession, setCanKickAnySession] = useState(false);
+  const [loadingSessions, setLoadingSessions] = useState(false);
+  const [sessionSearch, setSessionSearch] = useState('');
+  const [kickingSessionId, setKickingSessionId] = useState<string | null>(null);
+  const [kickConfirmTarget, setKickConfirmTarget] = useState<SessionKickTarget | null>(null);
+  const [revokingOtherSessions, setRevokingOtherSessions] = useState(false);
 
   function handleDiscardSystemSettings() {
     const resetMap: Record<string, string> = {};
@@ -341,6 +362,103 @@ export default function SettingsPage() {
     void loadSystemSettings(accessToken);
   }, [accessToken]);
 
+  async function loadActiveSessions(token: string, orgId?: string) {
+    setLoadingSessions(true);
+    try {
+      if (orgId) {
+        const res = await api.listOrgSessions(token, orgId);
+        setSessions(res.sessions || []);
+        setSessionScope(res.scope || 'self');
+        setCanKickAnySession(Boolean(res.canKickAny));
+        return;
+      }
+      const myRes = await api.getMySessions(token);
+      setSessionScope('self');
+      setCanKickAnySession(false);
+      setSessions(
+        (myRes.sessions || [])
+          .filter(s => s.status === 'ACTIVE')
+          .map(s => ({
+            id: s.id,
+            userId: user?.id || '',
+            email: user?.email || '',
+            displayName: user?.displayName || null,
+            avatarIcon: user?.avatarIcon || null,
+            avatarUrl: user?.avatarUrl || null,
+            orgRole: (user?.role || 'USER').toUpperCase(),
+            activeTenantName: s.activeTenantName,
+            ipAddress: s.ipAddress,
+            userAgent: s.userAgent,
+            authMethod: s.authMethod,
+            createdAt: s.createdAt,
+            lastActiveAt: s.lastActiveAt,
+            expiresAt: s.expiresAt,
+            isCurrent: s.isCurrent,
+            canKick: false,
+            kickBlockedReason: null,
+          })),
+      );
+    } catch {
+      setSessions([]);
+    } finally {
+      setLoadingSessions(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!accessToken) return;
+    void loadActiveSessions(accessToken, activeOrganization?.id);
+  }, [accessToken, activeOrganization?.id]);
+
+  async function handleExecuteKickConfirm() {
+    if (!accessToken || !activeOrganization?.id || !kickConfirmTarget) return;
+    const target = kickConfirmTarget;
+    if (target.mode === 'single') {
+      setKickingSessionId(target.session.id);
+      try {
+        await api.kickOrgSession(accessToken, activeOrganization.id, target.session.id);
+        addToast(`Kicked out session for ${target.session.email} (${target.session.ipAddress})`);
+        setKickConfirmTarget(null);
+        await loadActiveSessions(accessToken, activeOrganization.id);
+      } catch (err: unknown) {
+        addToast((err as Error).message, 'error');
+      } finally {
+        setKickingSessionId(null);
+      }
+      return;
+    }
+
+    setKickingSessionId(`user:${target.session.userId}`);
+    try {
+      const res = await api.kickOrgUserAllSessions(accessToken, activeOrganization.id, target.session.userId);
+      addToast(`Terminated ${res.revokedCount} active session(s) for ${target.session.email}`);
+      setKickConfirmTarget(null);
+      await loadActiveSessions(accessToken, activeOrganization.id);
+    } catch (err: unknown) {
+      addToast((err as Error).message, 'error');
+    } finally {
+      setKickingSessionId(null);
+    }
+  }
+
+  async function handleRevokeOtherOwnSessions() {
+    if (!accessToken) return;
+    setRevokingOtherSessions(true);
+    try {
+      const res = await api.revokeAllSessions(accessToken);
+      const nextToken = res.accessToken || accessToken;
+      if (res.accessToken) {
+        updateTokens(res.accessToken, res.refreshToken || null);
+      }
+      addToast(res.message || 'Signed out all other sessions for your account');
+      await loadActiveSessions(nextToken, activeOrganization?.id);
+    } catch (err: unknown) {
+      addToast((err as Error).message, 'error');
+    } finally {
+      setRevokingOtherSessions(false);
+    }
+  }
+
   useEffect(() => {
     if (!accessToken || !activeOrganization?.id) return;
     api
@@ -478,6 +596,10 @@ export default function SettingsPage() {
     if (id === 'general' || id === 'swagger' || id === 'smtp' || id === 'security' || id === 'network') {
       return systemSettings.filter(s => s.category === id).length;
     }
+    if (id === 'sessions') {
+      const policyCount = systemSettings.filter(s => s.category === 'sessions').length;
+      return policyCount > 0 ? policyCount : sessions.length;
+    }
     if (id === 'guardrails') return 6;
     if (id === 'account') return 2;
     if (id === 'backup') return 3;
@@ -488,9 +610,31 @@ export default function SettingsPage() {
   const normalizedQuery = searchQuery.trim().toLowerCase();
 
   const visibleSystemCategories = useMemo(() => {
-    const order: Array<'general' | 'swagger' | 'smtp' | 'security' | 'network'> = ['general', 'swagger', 'smtp', 'security', 'network'];
+    const order: Array<'general' | 'swagger' | 'smtp' | 'security' | 'sessions' | 'network'> = [
+      'general',
+      'swagger',
+      'smtp',
+      'security',
+      'sessions',
+      'network',
+    ];
     return order.filter(cat => selectedCard === 'all' || selectedCard === cat);
   }, [selectedCard]);
+
+  const filteredSessions = useMemo(() => {
+    const q = sessionSearch.trim().toLowerCase();
+    if (!q) return sessions;
+    return sessions.filter(
+      s =>
+        s.email.toLowerCase().includes(q) ||
+        (s.displayName || '').toLowerCase().includes(q) ||
+        s.ipAddress.toLowerCase().includes(q) ||
+        s.orgRole.toLowerCase().includes(q) ||
+        (s.customRoleName || '').toLowerCase().includes(q) ||
+        s.authMethod.toLowerCase().includes(q) ||
+        s.userAgent.toLowerCase().includes(q),
+    );
+  }, [sessions, sessionSearch]);
 
   function getFilteredItems(category: string) {
     const items = systemSettings.filter(s => s.category === category);
@@ -691,7 +835,7 @@ export default function SettingsPage() {
       </div>
 
       {/* System Setting Cards (stored in system_setting table) */}
-      {systemRestricted && (selectedCard === 'all' || ['general', 'swagger', 'smtp', 'security', 'network'].includes(selectedCard)) && (
+      {systemRestricted && (selectedCard === 'all' || ['general', 'swagger', 'smtp', 'security', 'sessions', 'network'].includes(selectedCard)) && (
         <div className="card" style={{ marginBottom: 'var(--space-lg)', borderColor: 'var(--border-strong)' }}>
           <p style={{ margin: 0, fontSize: '0.84rem', color: 'var(--on-surface-variant)' }}>
             🔒 Global <code>system_setting</code> controls require an organization <strong>OWNER</strong> or <strong>ADMIN</strong> role. You can still manage your operator password, recovery codes, and workspace info below.
@@ -1071,6 +1215,228 @@ export default function SettingsPage() {
             </div>
           );
         })}
+
+      {/* Dedicated User Session Management Card (Visible to All Operators in Settings -> Session Management) */}
+      {showCard('sessions') && (
+        <div className="card" style={{ marginBottom: 'var(--space-lg)' }}>
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 'var(--space-md)',
+              flexWrap: 'wrap',
+              paddingBottom: 'var(--space-md)',
+              borderBottom: '1px solid var(--border-subtle)',
+              marginBottom: 'var(--space-md)',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+              <div
+                style={{
+                  width: 36,
+                  height: 36,
+                  borderRadius: 'var(--radius-md)',
+                  background: 'rgba(56, 189, 248, 0.12)',
+                  border: '1px solid rgba(56, 189, 248, 0.28)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  fontSize: '1rem',
+                  flexShrink: 0,
+                }}
+              >
+                🖥️
+              </div>
+              <div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                  <h3 style={{ margin: 0, fontSize: '1rem' }}>
+                    Live Active Sessions {activeOrganization ? `— ${activeOrganization.name}` : ''}
+                  </h3>
+                  <span className={`badge ${sessionScope === 'organization' ? 'badge-primary' : ''}`}>
+                    {sessionScope === 'organization' ? 'Organization Scope' : 'Self Only (Least Privilege)'}
+                  </span>
+                  <span className="badge">{sessions.length} active</span>
+                </div>
+                <p style={{ margin: '0.2rem 0 0', fontSize: '0.78rem', color: 'var(--outline)' }}>
+                  {sessionScope === 'organization'
+                    ? 'Inspect live logged-in users, source IPs, and clients. ADMIN can terminate USER/AUDITOR/ADMIN sessions; only OWNER can terminate OWNER sessions.'
+                    : 'Least-privilege view: Showing your own active sessions. Use "Sign Out Other Devices" to invalidate remote logins immediately.'}
+                </p>
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+              <input
+                className="form-input"
+                style={{ width: 210, padding: '0.35rem 0.6rem', fontSize: '0.78rem' }}
+                placeholder="Filter email, IP, client..."
+                value={sessionSearch}
+                onChange={e => setSessionSearch(e.target.value)}
+              />
+              <button
+                type="button"
+                className="btn btn-ghost"
+                style={{ fontSize: '0.76rem' }}
+                disabled={loadingSessions || !accessToken}
+                onClick={() => accessToken && void loadActiveSessions(accessToken, activeOrganization?.id)}
+              >
+                <IconRefresh size={13} /> {loadingSessions ? 'Loading…' : 'Refresh'}
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost"
+                style={{
+                  fontSize: '0.76rem',
+                  borderColor: 'rgba(244, 63, 94, 0.35)',
+                  color: '#fda4af',
+                }}
+                disabled={revokingOtherSessions}
+                onClick={() => void handleRevokeOtherOwnSessions()}
+              >
+                {revokingOtherSessions ? 'Signing Out…' : '🚪 Sign Out Other Devices'}
+              </button>
+              <Link href="/profile" className="btn btn-ghost" style={{ fontSize: '0.76rem', textDecoration: 'none' }}>
+                👤 My History
+              </Link>
+              <Link href="/access" className="btn btn-ghost" style={{ fontSize: '0.76rem', textDecoration: 'none' }}>
+                🛡️ Full Access View
+              </Link>
+            </div>
+          </div>
+
+          {loadingSessions ? (
+            <p style={{ margin: 0, fontSize: '0.82rem', color: 'var(--outline)' }}>Loading live user sessions…</p>
+          ) : filteredSessions.length === 0 ? (
+            <p style={{ margin: 0, fontSize: '0.82rem', color: 'var(--outline)' }}>
+              No matching active sessions found.
+            </p>
+          ) : (
+            <div style={{ overflowX: 'auto' }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8rem' }}>
+                <thead>
+                  <tr style={{ borderBottom: '1px solid var(--border-subtle)', textAlign: 'left', color: 'var(--outline)', fontSize: '0.72rem', textTransform: 'uppercase' }}>
+                    <th style={{ padding: '0.55rem 0.6rem' }}>Operator &amp; Role</th>
+                    <th style={{ padding: '0.55rem 0.6rem' }}>IP Address</th>
+                    <th style={{ padding: '0.55rem 0.6rem' }}>Device / Client</th>
+                    <th style={{ padding: '0.55rem 0.6rem' }}>Auth Method</th>
+                    <th style={{ padding: '0.55rem 0.6rem' }}>Last Active</th>
+                    <th style={{ padding: '0.55rem 0.6rem', textAlign: 'right' }}>Session Control</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredSessions.map(s => (
+                    <tr key={s.id} style={{ borderBottom: '1px solid var(--border-subtle)' }}>
+                      <td style={{ padding: '0.6rem' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem' }}>
+                          <UserAvatar
+                            name={s.displayName}
+                            email={s.email}
+                            avatarIcon={s.avatarIcon}
+                            avatarUrl={s.avatarUrl}
+                            size={28}
+                          />
+                          <div>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
+                              <span style={{ fontWeight: 600 }}>{s.displayName || s.email}</span>
+                              <span
+                                className={`badge ${
+                                  s.orgRole === 'OWNER'
+                                    ? 'badge-warning'
+                                    : s.orgRole === 'ADMIN'
+                                      ? 'badge-primary'
+                                      : ''
+                                }`}
+                                style={{ fontSize: '0.64rem' }}
+                              >
+                                {s.customRoleName ? `🎭 ${s.customRoleName}` : s.orgRole}
+                              </span>
+                              {s.isCurrent && (
+                                <span className="badge badge-primary" style={{ fontSize: '0.64rem' }}>
+                                  Current Device
+                                </span>
+                              )}
+                            </div>
+                            <div style={{ fontFamily: 'var(--font-mono)', fontSize: '0.7rem', color: 'var(--outline)' }}>
+                              {s.email}
+                            </div>
+                          </div>
+                        </div>
+                      </td>
+                      <td style={{ padding: '0.6rem', fontFamily: 'var(--font-mono)', color: 'var(--primary)' }}>
+                        🌐 {s.ipAddress}
+                      </td>
+                      <td style={{ padding: '0.6rem' }}>
+                        <div>💻 {summarizeUserAgent(s.userAgent)}</div>
+                        {s.activeTenantName && (
+                          <div style={{ fontSize: '0.7rem', color: 'var(--outline)' }}>🏢 {s.activeTenantName}</div>
+                        )}
+                      </td>
+                      <td style={{ padding: '0.6rem', fontFamily: 'var(--font-mono)', fontSize: '0.74rem' }}>
+                        {s.authMethod}
+                      </td>
+                      <td style={{ padding: '0.6rem', fontFamily: 'var(--font-mono)', fontSize: '0.73rem', color: 'var(--on-surface-variant)' }}>
+                        {new Date(s.lastActiveAt).toLocaleString()}
+                      </td>
+                      <td style={{ padding: '0.6rem', textAlign: 'right' }}>
+                        <div style={{ display: 'inline-flex', gap: '0.35rem', alignItems: 'center' }}>
+                          {s.isCurrent ? (
+                            <span style={{ fontSize: '0.72rem', color: 'var(--outline)', fontFamily: 'var(--font-mono)' }}>
+                              This Device
+                            </span>
+                          ) : s.canKick ? (
+                            <>
+                              <button
+                                type="button"
+                                className="btn btn-ghost"
+                                style={{
+                                  padding: '0.28rem 0.55rem',
+                                  fontSize: '0.73rem',
+                                  borderColor: 'rgba(244, 63, 94, 0.38)',
+                                  color: '#fda4af',
+                                }}
+                                disabled={kickingSessionId === s.id}
+                                onClick={() => setKickConfirmTarget({ mode: 'single', session: s })}
+                              >
+                                👢 Kick Out
+                              </button>
+                              {canKickAnySession && (
+                                <button
+                                  type="button"
+                                  className="btn btn-ghost"
+                                  style={{ padding: '0.28rem 0.5rem', fontSize: '0.73rem' }}
+                                  title={`Terminate all sessions for ${s.email}`}
+                                  disabled={kickingSessionId === `user:${s.userId}`}
+                                  onClick={() =>
+                                    setKickConfirmTarget({
+                                      mode: 'all',
+                                      session: s,
+                                      activeCountForUser: sessions.filter(item => item.userId === s.userId).length,
+                                    })
+                                  }
+                                >
+                                  🧹 All
+                                </button>
+                              )}
+                            </>
+                          ) : (
+                            <span
+                              title={s.kickBlockedReason || 'Restricted by RBAC hierarchy'}
+                              style={{ fontSize: '0.72rem', color: 'var(--outline)', fontFamily: 'var(--font-mono)' }}
+                            >
+                              🔒 Protected
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Domain Cards: Operator Password & Recovery, Org Guardrails, Webhooks */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: 'var(--space-lg)' }}>
@@ -1583,6 +1949,13 @@ export default function SettingsPage() {
         onCancelConfirm={() => setRecoveryConfirmOpen(false)}
         onConfirmRegenerate={() => void handleRegenerateCodes()}
         onCloseCodes={() => setNewRecoveryCodes(null)}
+      />
+
+      <SessionKickModal
+        target={kickConfirmTarget}
+        busy={Boolean(kickingSessionId)}
+        onCancel={() => setKickConfirmTarget(null)}
+        onConfirm={() => void handleExecuteKickConfirm()}
       />
 
       {/* Floating Sticky Unsaved-Changes Bar */}

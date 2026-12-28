@@ -211,22 +211,23 @@ export const authenticate = async (
         where: { jti: tokenJti },
         select: { id: true, revokedAt: true, expiresAt: true, lastActiveAt: true },
       });
-      if (trackedSession) {
-        if (trackedSession.revokedAt || trackedSession.expiresAt < new Date()) {
-          return res.status(401).json({ error: 'Session was terminated by an administrator. Please sign in again.' });
-        }
-        if (Date.now() - trackedSession.lastActiveAt.getTime() > 60_000) {
-          const liveIp = extractRequestClientIp(req);
-          void prisma.userSession
-            .update({
-              where: { id: trackedSession.id },
-              data: {
-                lastActiveAt: new Date(),
-                ...(liveIp ? { ipAddress: liveIp.slice(0, 128) } : {}),
-              },
-            })
-            .catch(() => {});
-        }
+      if (!trackedSession) {
+        return res.status(401).json({ error: 'Session not found or invalidated after restart. Please sign in again.' });
+      }
+      if (trackedSession.revokedAt || trackedSession.expiresAt < new Date()) {
+        return res.status(401).json({ error: 'Session was terminated or expired. Please sign in again.' });
+      }
+      if (Date.now() - trackedSession.lastActiveAt.getTime() > 60_000) {
+        const liveIp = extractRequestClientIp(req);
+        void prisma.userSession
+          .update({
+            where: { id: trackedSession.id },
+            data: {
+              lastActiveAt: new Date(),
+              ...(liveIp ? { ipAddress: liveIp.slice(0, 128) } : {}),
+            },
+          })
+          .catch(() => {});
       }
     }
 

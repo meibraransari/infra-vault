@@ -3,6 +3,7 @@ import prisma from './lib/prisma';
 import { config, assertRuntimeConfig } from './config/env';
 import { disconnectRedis } from './config/redis';
 import { systemSettingsService } from './services/system-settings.service';
+import { sessionManagerService } from './services/session-manager.service';
 import { maintenanceService } from './services/maintenance.service';
 import { logger } from './utils/logger';
 
@@ -12,6 +13,12 @@ let server: ReturnType<typeof app.listen> | undefined;
 
 async function start() {
   await systemSettingsService.init();
+  if (systemSettingsService.getBoolean('INVALIDATE_SESSIONS_ON_RESTART', true)) {
+    const revokedOnBoot = await sessionManagerService.revokeAllActiveOnServerRestart().catch(() => 0);
+    if (revokedOnBoot > 0) {
+      logger.info('[SessionManager] Invalidated prior active sessions on server restart', { revokedOnBoot });
+    }
+  }
   maintenanceService.startSchedulers();
   server = app.listen(config.PORT, config.HOST, () => {
     logger.info(`${systemSettingsService.get('APP_NAME', config.APP_NAME)} API running`, {

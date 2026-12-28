@@ -167,6 +167,8 @@ export async function getSystemInfo(_req: Request, res: Response): Promise<void>
         maxFailedLoginAttempts: systemSettingsService.getNumber('MAX_FAILED_LOGIN_ATTEMPTS', 5),
         lockoutMinutes: systemSettingsService.getNumber('LOCKOUT_MINUTES', 15),
         sessionIdleTimeoutMinutes: systemSettingsService.getNumber('SESSION_IDLE_TIMEOUT_MINUTES', 60),
+        invalidateSessionsOnRestart: systemSettingsService.getBoolean('INVALIDATE_SESSIONS_ON_RESTART', true),
+        maxActiveSessionsPerUser: systemSettingsService.getNumber('MAX_ACTIVE_SESSIONS_PER_USER', 0),
       },
     },
   });

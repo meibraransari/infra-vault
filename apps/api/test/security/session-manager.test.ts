@@ -1,5 +1,12 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import jwt from 'jsonwebtoken';
+import type { Request, Response, NextFunction } from 'express';
+import prisma from '../../src/lib/prisma';
+import { config } from '../../src/config/env';
+import { authenticate } from '../../src/middlewares/auth';
+import { authService } from '../../src/services/user-auth';
 import { evaluateSessionKickPermission } from '../../src/services/session-manager.service';
+import { SYSTEM_SETTING_DEFINITIONS, systemSettingsService } from '../../src/services/system-settings.service';
 
 describe('Security: Session Manager Role-Hierarchy Kickout RBAC', () => {
   it('blocks least-privilege USER and AUDITOR roles from kicking out any session', () => {
@@ -55,5 +62,90 @@ describe('Security: Session Manager Role-Hierarchy Kickout RBAC', () => {
     expect(evaluateSessionKickPermission(auditorWithInvite, 'USER').allowed).toBe(true);
     expect(evaluateSessionKickPermission(auditorWithInvite, 'ADMIN').allowed).toBe(false);
     expect(evaluateSessionKickPermission(auditorWithInvite, 'OWNER').allowed).toBe(false);
+  });
+
+  it('defines dedicated Session Management settings under sessions category and exposes public defaults', () => {
+    const sessionDefs = SYSTEM_SETTING_DEFINITIONS.filter(d => d.category === 'sessions');
+    const keys = sessionDefs.map(d => d.key);
+
+    expect(keys).toContain('ACCESS_TOKEN_TTL_MINUTES');
+    expect(keys).toContain('SESSION_IDLE_TIMEOUT_MINUTES');
+    expect(keys).toContain('INVALIDATE_SESSIONS_ON_RESTART');
+    expect(keys).toContain('MAX_ACTIVE_SESSIONS_PER_USER');
+
+    const restartDef = sessionDefs.find(d => d.key === 'INVALIDATE_SESSIONS_ON_RESTART');
+    expect(restartDef?.defaultValue()).toBe('true');
+
+    const maxConcDef = sessionDefs.find(d => d.key === 'MAX_ACTIVE_SESSIONS_PER_USER');
+    expect(maxConcDef?.defaultValue()).toBe('0');
+
+    const pub = systemSettingsService.getPublicConfig();
+    expect(pub.invalidateSessionsOnRestart).toBe(true);
+    expect(pub.maxActiveSessionsPerUser).toBe(0);
+  });
+
+  describe('Middleware Session Validation on Container Restart / Missing UserSession', () => {
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    it('rejects a Bearer JWT carrying a jti when its userSession record is missing or revoked', async () => {
+      vi.spyOn(systemSettingsService, 'getBoolean').mockImplementation((key, fallback) =>
+        key === 'ENABLE_GLOBAL_IP_RESTRICTION' ? false : Boolean(fallback),
+      );
+      vi.spyOn(authService, 'isJtiRevoked').mockResolvedValue(false);
+      vi.spyOn(prisma.user, 'findUnique').mockResolvedValue({
+        id: 'user-1',
+        email: 'ops@example.com',
+        tokenEpoch: 1,
+        tokensValidAfter: null,
+      } as any);
+      const findSessionSpy = vi.spyOn(prisma.userSession, 'findUnique').mockResolvedValue(null);
+
+      const token = jwt.sign(
+        { sub: 'user-1', email: 'ops@example.com', tenantId: 'org-1', epoch: 1, jti: 'missing-jti' },
+        config.JWT_SECRET,
+        { expiresIn: '1h' },
+      );
+
+      const makeRes = () => {
+        const res: Partial<Response> & { statusCode?: number; body?: any } = {};
+        res.status = vi.fn().mockImplementation((code: number) => {
+          res.statusCode = code;
+          return res as Response;
+        });
+        res.json = vi.fn().mockImplementation((payload: any) => {
+          res.body = payload;
+          return res as Response;
+        });
+        return res as Response & { statusCode?: number; body?: any };
+      };
+
+      const req = {
+        headers: { authorization: `Bearer ${token}` },
+        socket: { remoteAddress: '127.0.0.1' },
+      } as unknown as Request;
+      const resMissing = makeRes();
+      const nextMissing = vi.fn() as unknown as NextFunction;
+
+      await authenticate(req, resMissing, nextMissing);
+      expect(resMissing.statusCode).toBe(401);
+      expect(resMissing.body?.error).toContain('Session not found or invalidated');
+      expect(nextMissing).not.toHaveBeenCalled();
+
+      findSessionSpy.mockResolvedValueOnce({
+        id: 'sess-1',
+        revokedAt: new Date(),
+        expiresAt: new Date(Date.now() + 60_000),
+        lastActiveAt: new Date(),
+      } as any);
+
+      const resRevoked = makeRes();
+      const nextRevoked = vi.fn() as unknown as NextFunction;
+      await authenticate(req, resRevoked, nextRevoked);
+      expect(resRevoked.statusCode).toBe(401);
+      expect(resRevoked.body?.error).toContain('terminated or expired');
+      expect(nextRevoked).not.toHaveBeenCalled();
+    });
   });
 });

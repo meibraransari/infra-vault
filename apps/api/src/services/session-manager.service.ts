@@ -1,5 +1,6 @@
 import prisma from '../lib/prisma';
 import { safeLogAuditEvent } from './audit.service';
+import { systemSettingsService } from './system-settings.service';
 
 const ROLE_RANK: Record<string, number> = {
   OWNER: 4,
@@ -91,6 +92,71 @@ class SessionManagerService {
         expiresAt,
       },
     });
+
+    const maxConcurrent = systemSettingsService.getNumber('MAX_ACTIVE_SESSIONS_PER_USER', 0);
+    if (maxConcurrent > 0) {
+      const now = new Date();
+      const activeSessions = await prisma.userSession.findMany({
+        where: {
+          userId: params.userId,
+          revokedAt: null,
+          expiresAt: { gt: now },
+        },
+        orderBy: [{ lastActiveAt: 'desc' }, { createdAt: 'desc' }],
+        select: { id: true },
+      });
+
+      if (activeSessions.length > maxConcurrent) {
+        const toEvictIds = activeSessions.slice(maxConcurrent).map(s => s.id);
+        await prisma.userSession.updateMany({
+          where: { id: { in: toEvictIds }, revokedAt: null },
+          data: {
+            revokedAt: now,
+            revokedBy: 'system-concurrency-policy',
+            revokeReason: `Exceeded MAX_ACTIVE_SESSIONS_PER_USER (${maxConcurrent})`,
+          },
+        });
+
+        await safeLogAuditEvent({
+          tenantId: params.tenantId || null,
+          actorId: params.userId,
+          actorType: 'USER',
+          action: 'SESSION_CONCURRENCY_EVICT',
+          resourceType: 'USER_SESSION',
+          resourceId: params.userId,
+          ipAddress: trimmedIp || undefined,
+          metadata: {
+            maxConcurrent,
+            evictedCount: toEvictIds.length,
+            evictedSessionIds: toEvictIds,
+          },
+        });
+      }
+    }
+  }
+
+  async revokeAllActiveOnServerRestart(): Promise<number> {
+    const now = new Date();
+    const result = await prisma.userSession.updateMany({
+      where: { revokedAt: null },
+      data: {
+        revokedAt: now,
+        revokedBy: 'system-restart',
+        revokeReason: 'Container / API server restarted (INVALIDATE_SESSIONS_ON_RESTART)',
+      },
+    });
+    if (result.count > 0) {
+      await safeLogAuditEvent({
+        tenantId: null,
+        actorId: 'system',
+        actorType: 'SYSTEM',
+        action: 'SESSIONS_INVALIDATED_ON_RESTART',
+        resourceType: 'USER_SESSION',
+        resourceId: 'global',
+        metadata: { revokedCount: result.count },
+      });
+    }
+    return result.count;
   }
 
   async rotateOrCreateOnRefresh(params: {

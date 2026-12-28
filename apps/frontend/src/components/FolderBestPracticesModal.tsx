@@ -97,7 +97,14 @@ const SERVICE_BLUEPRINTS: FolderBlueprint[] = [
   },
 ];
 
-const ENV_RECOMMENDATIONS = [
+const ENV_RECOMMENDATIONS: Array<{
+  slug: string;
+  icon: string;
+  title: string;
+  protection: string;
+  protectedTone?: boolean;
+  rule: React.ReactNode;
+}> = [
   {
     slug: 'development',
     icon: '🌿',
@@ -116,15 +123,26 @@ const ENV_RECOMMENDATIONS = [
     slug: 'staging',
     icon: '🚀',
     title: 'Staging',
-    protection: 'Review Recommended',
-    rule: 'Mirror exact Production folder structure (`api`, `database/postgres`, `kubernetes/ingress`) for zero-drift Compare Envs parity.',
+    protection: 'Review Mode',
+    rule: (
+      <>
+        Mirror exact Production folder structure (<code>api</code>, <code>database/postgres</code>,{' '}
+        <code>kubernetes/ingress</code>) for zero-drift Compare Envs parity.
+      </>
+    ),
   },
   {
     slug: 'production',
     icon: '🛡️',
     title: 'Production',
     protection: '🔒 Protected Lock ON',
-    rule: 'Strict least-privilege RBAC + Dual-Control JIT + IP-bound Machine Passports + `rotationDays <= 90`.',
+    protectedTone: true,
+    rule: (
+      <>
+        Strict least-privilege RBAC + Dual-Control JIT + IP-bound Machine Passports +{' '}
+        <code>rotationDays &lt;= 90</code>.
+      </>
+    ),
   },
 ];
 
@@ -145,7 +163,7 @@ export default function FolderBestPracticesModal({
     <div className="modal-overlay" onClick={onClose}>
       <div
         className="modal"
-        style={{ maxWidth: 880, width: '96vw', maxHeight: '90vh', overflowY: 'auto' }}
+        style={{ maxWidth: 940, width: '96vw', maxHeight: '90vh', overflowY: 'auto' }}
         onClick={e => e.stopPropagation()}
       >
         <div
@@ -181,23 +199,30 @@ export default function FolderBestPracticesModal({
             <div style={{ fontSize: '0.78rem', fontWeight: 700, color: 'var(--primary)', marginBottom: '0.5rem', letterSpacing: '0.03em' }}>
               ① MIRROR IDENTICAL FOLDER TREES ACROSS ENVIRONMENTS
             </div>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(195px, 1fr))', gap: '0.55rem' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(215px, 1fr))', gap: '0.6rem' }}>
               {ENV_RECOMMENDATIONS.map(env => (
                 <div
                   key={env.slug}
                   className="surface-item"
                   style={{
-                    padding: '0.72rem',
+                    padding: '0.78rem',
+                    minWidth: 0,
+                    overflow: 'hidden',
                     borderColor: activeEnv === env.slug ? 'rgba(45, 212, 191, 0.45)' : undefined,
                   }}
                 >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 4 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
                     <span style={{ fontWeight: 700, fontSize: '0.84rem', color: '#fff' }}>
                       {env.icon} {env.title}
                     </span>
-                    <span className="badge" style={{ fontSize: '0.64rem' }}>{env.protection}</span>
+                    <span
+                      className={`badge ${env.protectedTone ? 'badge-warning' : ''}`}
+                      style={{ fontSize: '0.64rem', whiteSpace: 'nowrap', maxWidth: '100%' }}
+                    >
+                      {env.protection}
+                    </span>
                   </div>
-                  <p style={{ margin: '0.38rem 0 0', fontSize: '0.73rem', color: 'var(--on-surface-variant)', lineHeight: 1.45 }}>
+                  <p style={{ margin: '0.42rem 0 0', fontSize: '0.73rem', color: 'var(--on-surface-variant)', lineHeight: 1.48 }}>
                     {env.rule}
                   </p>
                 </div>
@@ -258,14 +283,16 @@ export default function FolderBestPracticesModal({
                   className="surface-item"
                   style={{
                     padding: '0.78rem',
+                    minWidth: 0,
+                    overflow: 'hidden',
                     display: 'flex',
                     flexDirection: 'column',
                     gap: '0.4rem',
                   }}
                 >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
-                    <code style={{ fontWeight: 700, fontSize: '0.8rem', color: '#fff' }}>📂 {bp.path}</code>
-                    <span className="badge badge-primary" style={{ fontSize: '0.64rem' }}>{bp.badge}</span>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    <code style={{ fontWeight: 700, fontSize: '0.8rem', color: '#fff', wordBreak: 'break-word' }}>📂 {bp.path}</code>
+                    <span className="badge badge-primary" style={{ fontSize: '0.64rem', flexShrink: 0 }}>{bp.badge}</span>
                   </div>
                   <div style={{ fontSize: '0.73rem', color: 'var(--on-surface-variant)', lineHeight: 1.45 }}>
                     {bp.purpose}

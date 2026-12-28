@@ -95,13 +95,8 @@ export default function DashboardPage() {
   }, [analytics]);
 
   const webhookChannelPieData = useMemo(() => {
-    const labelMap: Record<string, string> = {
-      SLACK: 'Slack',
-      GOOGLE_CHAT: 'Google Chat',
-      CUSTOM: 'Custom / SIEM',
-    };
     return (analytics?.alerts.byChannel || []).map((c, i) => ({
-      label: labelMap[c.channel] || c.channel,
+      label: api.getWebhookChannelMeta(c.channel).shortName,
       value: c.count,
       color: CHART_PALETTE[i % CHART_PALETTE.length],
     }));
@@ -188,7 +183,7 @@ export default function DashboardPage() {
         dashHref: '/alerts?tab=dashboard',
         primaryStat: `${al?.webhooksActive ?? 0} / ${al?.webhooksTotal ?? webhooks.length} Channels Active`,
         secondaryStat: `${al?.webhooksHealthy ?? 0} healthy 2xx · ${al?.webhooksFailing ?? 0} failing`,
-        badge: 'Slack / Chat / SIEM',
+        badge: '9 Providers',
       },
       {
         title: '💻 Runtime CLI & Machine API',
@@ -386,7 +381,7 @@ export default function DashboardPage() {
 
         <DonutPieChart
           title="🔔 Alert Channels & Routing"
-          subtitle="Slack, Google Chat & Custom/SIEM coverage"
+          subtitle="Slack, Google Chat, Discord, Teams, PagerDuty, Datadog, Telegram & SIEM"
           data={webhookChannelPieData}
           centerLabel="Channels"
           variant="pie"

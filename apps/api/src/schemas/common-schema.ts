@@ -323,7 +323,17 @@ export const reviewAccessRequestSchema = z.object({
   decision: z.enum(['APPROVED', 'DENIED']),
 });
 
-export const webhookChannelTypeSchema = z.enum(['SLACK', 'GOOGLE_CHAT', 'CUSTOM']);
+export const webhookChannelTypeSchema = z.enum([
+  'SLACK',
+  'GOOGLE_CHAT',
+  'DISCORD',
+  'MICROSOFT_TEAMS',
+  'PAGERDUTY',
+  'DATADOG',
+  'MATTERMOST',
+  'TELEGRAM',
+  'CUSTOM',
+]);
 
 export const createWebhookSchema = z.object({
   name: z.string().trim().min(2).max(80),

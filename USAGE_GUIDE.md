@@ -224,13 +224,19 @@ Open **`Audit Logs`** (`/audit`):
 
 ---
 
-## 🔔 10. Multi-Channel Security Alerts (Slack, Google Chat & SIEM)
+## 🔔 10. Multi-Channel Security Alerts (9 Providers: Slack, Discord, Teams, PagerDuty, Datadog & SIEM)
 
 Open **`Alerts`** (`/alerts`):
-1. Choose **Channel Type**:
-   - **💬 Slack Incoming Webhook** *(sends Block Kit alert cards)*
-   - **🗨️ Google Chat Webhook** *(sends formatted space cards)*
-   - **🔌 Custom Webhook / SIEM** *(dispatches HMAC-SHA256 signed JSON with `X-InfraVault-Signature` header)*
+1. Choose **Channel Type** *(or paste a webhook URL to auto-detect)*:
+   - **💬 Slack Incoming Webhook** *(Block Kit alert cards)*
+   - **🗨️ Google Chat Webhook** *(formatted Space alerts)*
+   - **🎮 Discord Webhook** *(severity-colored rich Embed cards)*
+   - **🟦 Microsoft Teams Webhook** *(Adaptive Card v1.4 for Connectors & Workflows)*
+   - **📟 PagerDuty Events v2** *(incident trigger payloads; `?routing_key=` query param injects `routing_key` cleanly)*
+   - **📊 Datadog Logs / Events** *(structured telemetry; `?dd-api-key=` automatically sets `DD-API-KEY` header)*
+   - **📣 Mattermost Incoming Webhook** *(Markdown attachment cards)*
+   - **✈️ Telegram Bot API** *(HTML-formatted Bot messages; `?chat_id=` sets target group/channel)*
+   - **🔌 Custom Webhook / SIEM** *(dispatches HMAC-SHA256 signed JSON with `X-InfraVault-Signature` and `X-InfraVault-Channel` headers)*
 2. Pick **Subscribed Events** via grouped `SmoothMultiSelect` or **Quick Presets** (`All Events (*)`, `Edit / Update / Delete`, `Auth & IP Security`, `Sharing & JIT`).
 3. **SSRF & Redirect Guard:** Outbound alerts resolve target hostnames via DNS and reject private/link-local/loopback/metadata IPs (`127.0.0.1`, `169.254.169.254`, `10.x`, `192.168.x`) plus block HTTP redirects (`redirect: 'error'`) unless `ALLOW_INTERNAL_WEBHOOK_URLS=true` is explicitly enabled in System Settings.
 4. Click **🔔 Ping** to send a live test alert and view HTTP status diagnostics (`WEBHOOK_PING` logged).

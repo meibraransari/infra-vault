@@ -44,7 +44,7 @@ _Encrypt everything in RAM. Share at micro-level with expiry. Own every bit of y
 | **🔗 6-Tier Time-Bound Micro-Sharing** | Share **Tenant**, **Project**, **Environment**, **Folder**, **Sub-Folder**, or **Single Credential** (`READ` / `WRITE` + expiry) across teams **without** granting permanent org/project membership, plus PIN-protected Burn-After-Reading external drops. |
 | **🛡️ Zero-Trust Auth, 2FA, RBAC & Sessions** | Built-in + Custom 15-permission RBAC roles, **Offline RFC 6238 Authenticator App 2FA (`TOTP`)** with one-click global enforcement (`REQUIRE_TOTP_2FA`), **Active Session Manager** with RBAC-hierarchy kickout, per-user **Recent Signed-In History**, and auto-expiring **JIT elevation**. |
 | **🤖 Machine Passports & Runtime CLI** | Short-lived `bv_...` service identities with **IP/CIDR binding**, `passport-login` JWT exchange, **Infisical-style `iv-run.sh` (`run`, `export`, `get`, `--watch` ETag hot reload)**, `.infravault.json` repo config, and single-call atomic `/runtime-bundle`. |
-| **📜 Audit Trail, Alerts & Live Control Plane** | Tamper-evident **HMAC-SHA256 audit logs** with Source IP attribution, multi-channel **Slack / Google Chat / SIEM** alerts + **Security Digest**, **34 hot-reloaded PostgreSQL `system_setting` controls**, Encrypted `.ivbackup` Disaster Recovery & Master KEK Re-Wrap, Executive/per-page Analytics Dashboards, and live **`System Info`**. |
+| **📜 Audit Trail, Alerts & Live Control Plane** | Tamper-evident **HMAC-SHA256 audit logs** with Source IP attribution, **9 native Alert Providers** (**Slack, Google Chat, Discord, Microsoft Teams, PagerDuty, Datadog, Mattermost, Telegram & SIEM**) + **Security Digest**, **47 hot-reloaded PostgreSQL `system_setting` controls**, Encrypted `.ivbackup` Disaster Recovery & Master KEK Re-Wrap, Executive/per-page Analytics Dashboards, and live **`System Info`**. |
 
 ---
 
@@ -73,7 +73,7 @@ _Encrypt everything in RAM. Share at micro-level with expiry. Own every bit of y
 | **Custom + Customizable Built-In Roles** | **Yes (`15` permissions across `custom_role` + `builtin_role_override`)** | Paid tier for Custom Roles | Fixed built-in roles | HCL Policies | Paid tier |
 | **Zero-Restart DB Settings Control Plane** | **Yes (`34` hot-reloaded settings + `.ivbackup` & KEK Re-Wrap)** | Restart/env changes required | Admin panel | HCL reload/restart | SaaS UI |
 | **Zero-Trust Auth & IP Hardening** | **JWT `jti` Logout, Lockout, Idle Modal, Global + Passport IP/CIDR** | Token revocation + Enterprise IP | 2FA / Password policy | Auth methods + CIDR tokens | Service tokens + Enterprise IP |
-| **HMAC Audit Chain + SSRF-Safe Alerts** | **100% Action Coverage + Source IPs + Slack / GChat / SIEM Alerts** | Paid audit retention | Basic org events | File/Syslog audit | Paid audit logs |
+| **HMAC Audit Chain + SSRF-Safe Alerts** | **100% Action Coverage + Source IPs + 9 Alert Providers (Slack, GChat, Discord, Teams, PagerDuty, Datadog, Mattermost, Telegram, SIEM)** | Paid audit retention | Basic org events | File/Syslog audit | Paid audit logs |
 | **Memory-Only Injection CLI & Bundle** | **Yes (`iv-run.sh run \| export \| get`, `--watch` ETag reload, `.infravault.json`, atomic `/runtime-bundle`)** | `infisical run \| export \| watch` | `bw` CLI | `vault kv` / Agent | `doppler run` |
 
 ---
@@ -164,7 +164,7 @@ docker compose up -d --build
 
 ## 🔧 Environment Variables (`.env.example`)
 
-Only bootstrap infrastructure and cryptographic keys live in `.env`. All 34 runtime application controls (Swagger UI toggle, synchronized container logging, `REQUIRE_TOTP_2FA`, `VAULT_READ_ONLY_MODE`, `TRUSTED_PROXIES`, password complexity & JWT TTL, SMTP relay, Global IP/CIDR allowlist, and webhook SSRF policy) live in PostgreSQL (`system_setting`) under **⚙️ Settings**.
+Only bootstrap infrastructure and cryptographic keys live in `.env`. All 47 runtime application controls (Swagger UI toggle, synchronized container logging, `REQUIRE_TOTP_2FA`, `VAULT_READ_ONLY_MODE`, `TRUSTED_PROXIES`, external burn-link/JIT/passport guardrails, trash retention, maintenance banner, password complexity & JWT TTL, single-active SMTP provider relay, Global IP/CIDR allowlist, and webhook SSRF policy) live in PostgreSQL (`system_setting`) under **⚙️ Settings**.
 
 | Variable | Required | Description |
 | :--- | :---: | :--- |

@@ -123,7 +123,7 @@ export async function deleteWebhook(req: Request, res: Response): Promise<void> 
   }
 
   try {
-    await webhookService.deleteWebhook(orgCheck.data, hookCheck.data);
+    const deleted = await webhookService.deleteWebhook(orgCheck.data, hookCheck.data);
     await safeLogAuditEvent({
       tenantId: orgCheck.data,
       actorId: authCtx.actorId,
@@ -131,7 +131,7 @@ export async function deleteWebhook(req: Request, res: Response): Promise<void> 
       action: 'WEBHOOK_DELETE',
       resourceType: 'WEBHOOK',
       resourceId: hookCheck.data,
-      metadata: {},
+      metadata: { name: deleted.name, channelType: deleted.channelType },
     });
     res.json({ success: true });
   } catch (err: any) {
@@ -166,7 +166,12 @@ export async function pingWebhook(req: Request, res: Response): Promise<void> {
       action: 'WEBHOOK_PING',
       resourceType: 'WEBHOOK',
       resourceId: hookCheck.data,
-      metadata: { ok: result.ok, status: result.status },
+      metadata: {
+        name: result.name,
+        channelType: result.channelType,
+        ok: result.ok,
+        status: result.status,
+      },
     });
     res.json(result);
   } catch (err: any) {

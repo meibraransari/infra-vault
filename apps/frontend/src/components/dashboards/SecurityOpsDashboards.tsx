@@ -422,15 +422,10 @@ export function AlertsPageDashboard({
   const analytics = useOrgAnalytics(accessToken, activeOrganization?.id);
 
   const channelPie = useMemo(() => {
-    const map = new Map<string, number>([
-      ['Slack', 0],
-      ['Google Chat', 0],
-      ['Custom / SIEM', 0],
-    ]);
+    const map = new Map<string, number>();
     for (const w of webhooks) {
-      if (w.channelType === 'SLACK') map.set('Slack', (map.get('Slack') || 0) + 1);
-      else if (w.channelType === 'GOOGLE_CHAT') map.set('Google Chat', (map.get('Google Chat') || 0) + 1);
-      else map.set('Custom / SIEM', (map.get('Custom / SIEM') || 0) + 1);
+      const label = api.getWebhookChannelMeta(w.channelType).shortName;
+      map.set(label, (map.get(label) || 0) + 1);
     }
     return Array.from(map.entries()).map(([label, value], i) => ({
       label,
@@ -466,7 +461,7 @@ export function AlertsPageDashboard({
     <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-lg)' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
         <div style={{ fontSize: '0.84rem', color: 'var(--on-surface-variant)' }}>
-          Slack, Google Chat, and Custom HMAC SIEM alert routing posture and trigger volume.
+          Multi-provider alert routing posture (Slack, Google Chat, Discord, Teams, PagerDuty, Datadog, Mattermost, Telegram &amp; Custom SIEM) and trigger volume.
         </div>
         <ViewModeToggle value={viewMode} onChange={setViewMode} />
       </div>
@@ -504,7 +499,7 @@ export function AlertsPageDashboard({
       <div className="charts-grid-2">
         <DonutPieChart
           title="💬 Channels by Platform"
-          subtitle="Slack vs Google Chat vs Custom / SIEM endpoints"
+          subtitle="Distribution across Slack, Google Chat, Discord, Teams, PagerDuty, Datadog, Mattermost, Telegram & SIEM"
           data={channelPie}
           centerLabel="Channels"
           variant="pie"
@@ -529,7 +524,7 @@ export function AlertsPageDashboard({
               <div key={w.id} className="surface-item" style={{ padding: '0.85rem', display: 'flex', flexDirection: 'column', gap: 5 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
                   <span style={{ fontWeight: 700, color: '#fff' }}>{w.name}</span>
-                  <span className="badge badge-primary">{w.channelType || 'CUSTOM'}</span>
+                  <span className="badge badge-primary">{api.getWebhookChannelMeta(w.channelType).badge}</span>
                 </div>
                 <div style={{ fontSize: '0.73rem', fontFamily: 'var(--font-mono)', color: 'var(--outline)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                   {w.url}
@@ -559,7 +554,7 @@ export function AlertsPageDashboard({
                 {webhooks.map(w => (
                   <tr key={w.id} style={{ cursor: 'default' }}>
                     <td style={{ fontWeight: 600, color: '#fff' }}>{w.name}</td>
-                    <td><span className="badge badge-primary">{w.channelType || 'CUSTOM'}</span></td>
+                    <td><span className="badge badge-primary">{api.getWebhookChannelMeta(w.channelType).badge}</span></td>
                     <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.75rem' }}>{w.events.length} rule(s)</td>
                     <td><span className={`status-led ${w.isActive ? 'active' : 'revoked'}`}>{w.isActive ? 'Active' : 'Paused'}</span></td>
                     <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.75rem' }}>{w.lastStatus ? `HTTP ${w.lastStatus}` : 'Not yet triggered'}</td>

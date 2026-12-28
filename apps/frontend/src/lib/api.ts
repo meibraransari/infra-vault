@@ -502,7 +502,100 @@ export interface AccessRequestItem {
   reviewedBy?: { id: string; email: string } | null;
 }
 
-export type WebhookChannelType = 'SLACK' | 'GOOGLE_CHAT' | 'CUSTOM';
+export type WebhookChannelType =
+  | 'SLACK'
+  | 'GOOGLE_CHAT'
+  | 'DISCORD'
+  | 'MICROSOFT_TEAMS'
+  | 'PAGERDUTY'
+  | 'DATADOG'
+  | 'MATTERMOST'
+  | 'TELEGRAM'
+  | 'CUSTOM';
+
+export const WEBHOOK_CHANNEL_META: Record<
+  WebhookChannelType,
+  {
+    label: string;
+    shortName: string;
+    badge: string;
+    description: string;
+    placeholderUrl: string;
+    urlHint?: string;
+  }
+> = {
+  SLACK: {
+    label: '💬 Slack Incoming Webhook',
+    shortName: 'Slack',
+    badge: '💬 Slack',
+    description: 'Sends Slack Block Kit alert cards to a Slack channel',
+    placeholderUrl: 'https://hooks.slack.com/services/T000/B000/XXXX',
+  },
+  GOOGLE_CHAT: {
+    label: '🗨️ Google Chat Webhook',
+    shortName: 'Google Chat',
+    badge: '🗨️ Google Chat',
+    description: 'Posts formatted alert messages to a Google Chat Space',
+    placeholderUrl: 'https://chat.googleapis.com/v1/spaces/.../messages?key=...&token=...',
+  },
+  DISCORD: {
+    label: '🎮 Discord Webhook',
+    shortName: 'Discord',
+    badge: '🎮 Discord',
+    description: 'Posts severity-colored rich Embed cards to a Discord server channel',
+    placeholderUrl: 'https://discord.com/api/webhooks/000000000/XXXXXXXX',
+  },
+  MICROSOFT_TEAMS: {
+    label: '🟦 Microsoft Teams Webhook',
+    shortName: 'Microsoft Teams',
+    badge: '🟦 Teams',
+    description: 'Sends Adaptive Card v1.4 payloads to Teams Workflows or Connectors',
+    placeholderUrl: 'https://company.webhook.office.com/webhookb2/...',
+  },
+  PAGERDUTY: {
+    label: '📟 PagerDuty Events v2',
+    shortName: 'PagerDuty',
+    badge: '📟 PagerDuty',
+    description: 'Triggers structured PagerDuty Events v2 incidents with severity classification',
+    placeholderUrl: 'https://events.pagerduty.com/v2/enqueue?routing_key=YOUR_INTEGRATION_KEY',
+    urlHint: 'Include ?routing_key=<INTEGRATION_KEY> on events.pagerduty.com URLs; Infra Vault injects routing_key automatically into the JSON body.',
+  },
+  DATADOG: {
+    label: '📊 Datadog Logs / Events',
+    shortName: 'Datadog',
+    badge: '📊 Datadog',
+    description: 'Streams structured ddsource/service JSON telemetry to Datadog Intake',
+    placeholderUrl: 'https://http-intake.logs.datadoghq.com/api/v2/logs?dd-api-key=YOUR_DD_API_KEY',
+    urlHint: 'Optional ?dd-api-key=<KEY> query param is automatically forwarded in the DD-API-KEY header.',
+  },
+  MATTERMOST: {
+    label: '📣 Mattermost Incoming Webhook',
+    shortName: 'Mattermost',
+    badge: '📣 Mattermost',
+    description: 'Posts Markdown attachment cards to self-hosted or cloud Mattermost channels',
+    placeholderUrl: 'https://mattermost.company.com/hooks/xxxxxxxxxxxxxxxx',
+  },
+  TELEGRAM: {
+    label: '✈️ Telegram Bot API',
+    shortName: 'Telegram',
+    badge: '✈️ Telegram',
+    description: 'Delivers HTML-formatted real-time alerts to a Telegram group or channel',
+    placeholderUrl: 'https://api.telegram.org/bot123456:ABC-DEF/sendMessage?chat_id=-1001234567890',
+    urlHint: 'Append ?chat_id=<CHAT_ID> on /sendMessage URLs so Infra Vault populates chat_id cleanly.',
+  },
+  CUSTOM: {
+    label: '🔌 Custom Webhook / SIEM',
+    shortName: 'Custom / SIEM',
+    badge: '🔌 Custom / SIEM',
+    description: 'HMAC-SHA256 signed JSON webhook (Splunk HEC, Elastic, Graylog, n8n, Zapier)',
+    placeholderUrl: 'https://siem.company.com/hooks/infra-vault',
+  },
+};
+
+export function getWebhookChannelMeta(channelType?: string) {
+  const key = (channelType || 'CUSTOM').toUpperCase() as WebhookChannelType;
+  return WEBHOOK_CHANNEL_META[key] || WEBHOOK_CHANNEL_META.CUSTOM;
+}
 
 export interface WebhookItem {
   id: string;

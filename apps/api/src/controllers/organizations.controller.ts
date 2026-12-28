@@ -993,7 +993,7 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
     const activeWebhooks = webhooks.filter(w => w.isActive).length;
     const healthyWebhooks = webhooks.filter(w => w.isActive && w.lastStatus !== null && w.lastStatus >= 200 && w.lastStatus < 300).length;
     const failingWebhooks = webhooks.filter(w => w.isActive && ((w.lastStatus !== null && w.lastStatus >= 400) || Boolean(w.lastError))).length;
-    const webhookChannelCounts: Record<string, number> = { SLACK: 0, GOOGLE_CHAT: 0, CUSTOM: 0 };
+    const webhookChannelCounts: Record<string, number> = {};
     for (const w of webhooks) {
       const ch = w.channelType || 'CUSTOM';
       webhookChannelCounts[ch] = (webhookChannelCounts[ch] || 0) + 1;

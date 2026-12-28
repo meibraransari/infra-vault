@@ -270,16 +270,16 @@ Covers **Tenant (`TENANT`)**, **Project (`PROJECT`)**, **Environment (`ENVIRONME
 
 ### 🔔 Multi-Channel Security Alert Webhooks (`/api/v1/organizations/:tenantId/webhooks`)
 
-Supports **Slack Incoming Webhooks** (`SLACK` — Block Kit cards), **Google Chat Webhooks** (`GOOGLE_CHAT` — formatted Space alerts), and **Custom Webhooks / SIEM** (`CUSTOM` — HMAC-SHA256 signed JSON with `X-InfraVault-Signature`). Auto-dispatches asynchronously on matching audit events (`CREATE`, `UPDATE`, `ROTATE`, `ACTIVATE_VERSION`, `DELETE`, `ACCESS_VALUE`, `ENV_*`, `FOLDER_*`, `SHARE_*`, `JIT_*`, `LOGIN_FAILED`, `PASSPORT_IP_DENIED`, `ROLE_*`, `SYSTEM_SETTINGS_UPDATE`, etc.):
+Supports **9 native alert providers** — **Slack** (`SLACK` — Block Kit cards), **Google Chat** (`GOOGLE_CHAT`), **Discord** (`DISCORD` — severity Embeds), **Microsoft Teams** (`MICROSOFT_TEAMS` — Adaptive Card 1.4), **PagerDuty** (`PAGERDUTY` — Events v2), **Datadog** (`DATADOG` — Logs/Events + `DD-API-KEY`), **Mattermost** (`MATTERMOST`), **Telegram** (`TELEGRAM` — Bot HTML), and **Custom Webhooks / SIEM** (`CUSTOM` — HMAC-SHA256 signed JSON with `X-InfraVault-Signature` & `X-InfraVault-Channel`). Auto-dispatches asynchronously on matching audit events (`CREATE`, `UPDATE`, `ROTATE`, `ACTIVATE_VERSION`, `DELETE`, `ACCESS_VALUE`, `ENV_*`, `FOLDER_*`, `SHARE_*`, `JIT_*`, `LOGIN_FAILED`, `PASSPORT_IP_DENIED`, `SESSIONS_REVOKED_GLOBAL`, `ROLE_*`, `SYSTEM_SETTINGS_UPDATE`, etc.):
 
 | Method | Path | Auth / Permission | Description |
 | :--- | :--- | :--- | :--- |
 | `GET` | `/api/v1/organizations/:tenantId/webhooks` | Bearer (`ADMIN` / `manage_webhooks`) | Lists configured alert channels (`channelType`, `events`, `isActive`, `lastStatus`, `lastError`, `lastTriggeredAt`) |
-| `POST` | `/api/v1/organizations/:tenantId/webhooks` | Bearer (`ADMIN` / `manage_webhooks`) | Creates alert channel `{ name, url, channelType?: "SLACK" \| "GOOGLE_CHAT" \| "CUSTOM", events[], isActive? }` with SSRF validation and returns one-time `signingSecret` |
+| `POST` | `/api/v1/organizations/:tenantId/webhooks` | Bearer (`ADMIN` / `manage_webhooks`) | Creates alert channel `{ name, url, channelType?: "SLACK" \| "GOOGLE_CHAT" \| "DISCORD" \| "MICROSOFT_TEAMS" \| "PAGERDUTY" \| "DATADOG" \| "MATTERMOST" \| "TELEGRAM" \| "CUSTOM", events[], isActive? }` with SSRF validation and returns one-time `signingSecret` |
 | `PATCH` | `/api/v1/organizations/:tenantId/webhooks/:webhookId` | Bearer (`ADMIN` / `manage_webhooks`) | Updates alert channel `name`, `url`, `channelType`, subscribed `events[]`, or `isActive` state (`WEBHOOK_UPDATE`) |
-| `POST` | `/api/v1/organizations/:tenantId/webhooks/:webhookId/ping` | Bearer (`ADMIN` / `manage_webhooks`) | Sends channel-formatted test alert and records HTTP status / `lastError` |
+| `POST` | `/api/v1/organizations/:tenantId/webhooks/:webhookId/ping` | Bearer (`ADMIN` / `manage_webhooks`) | Sends channel-formatted test alert, records HTTP status / `lastError`, and audits `WEBHOOK_PING` (`name`, `channelType`) |
 | `POST` | `/api/v1/organizations/:tenantId/webhooks/digest` | Bearer (`ADMIN` / `manage_webhooks`) | Scans overdue secret rotations + shares expiring `<48h`, dispatches `SECURITY_DIGEST` to active channels, and logs `SECURITY_DIGEST_SENT` |
-| `DELETE` | `/api/v1/organizations/:tenantId/webhooks/:webhookId` | Bearer (`ADMIN` / `manage_webhooks`) | Deletes alert channel (`WEBHOOK_DELETE`) |
+| `DELETE` | `/api/v1/organizations/:tenantId/webhooks/:webhookId` | Bearer (`ADMIN` / `manage_webhooks`) | Deletes alert channel and audits `WEBHOOK_DELETE` (`name`, `channelType`) |
 
 ---
 

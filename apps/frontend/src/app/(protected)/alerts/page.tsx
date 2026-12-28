@@ -20,35 +20,10 @@ import { useToast } from '@/lib/toast-context';
 import * as api from '@/lib/api';
 import { useCallback, useEffect, useState } from 'react';
 
-const CHANNEL_OPTIONS: Array<{
-  value: api.WebhookChannelType;
-  label: string;
-  description: string;
-  placeholderUrl: string;
-  badge: string;
-}> = [
-  {
-    value: 'SLACK',
-    label: '💬 Slack Incoming Webhook',
-    description: 'Sends Slack Block Kit alert cards to a Slack channel',
-    placeholderUrl: 'https://hooks.slack.com/services/T000/B000/XXXX',
-    badge: '💬 Slack',
-  },
-  {
-    value: 'GOOGLE_CHAT',
-    label: '🗨️ Google Chat Webhook',
-    description: 'Posts formatted alert messages to a Google Chat Space',
-    placeholderUrl: 'https://chat.googleapis.com/v1/spaces/.../messages?key=...&token=...',
-    badge: '🗨️ Google Chat',
-  },
-  {
-    value: 'CUSTOM',
-    label: '🔌 Custom Webhook / SIEM',
-    description: 'HMAC-SHA256 signed JSON webhook (Discord, Teams, Datadog, PagerDuty, SIEM)',
-    placeholderUrl: 'https://siem.company.com/hooks/infra-vault',
-    badge: '🔌 Custom / SIEM',
-  },
-];
+const CHANNEL_OPTIONS = (Object.keys(api.WEBHOOK_CHANNEL_META) as api.WebhookChannelType[]).map(key => ({
+  value: key,
+  ...api.WEBHOOK_CHANNEL_META[key],
+}));
 
 const ALERT_EVENT_OPTIONS: SmoothMultiSelectOption[] = [
   { value: '*', label: '* (All Security & Vault Events)', description: 'Receive every audit event across the organization', group: 'Global Wildcard' },
@@ -92,8 +67,11 @@ const ALERT_EVENT_OPTIONS: SmoothMultiSelectOption[] = [
   { value: 'SCOPE_SHARE_REVOKE', label: 'SCOPE_SHARE_REVOKE', description: 'Tenant / Project / Environment scope share revoked', group: 'Sharing & External Drops' },
   { value: 'EXTERNAL_LINK_CREATE', label: 'EXTERNAL_LINK_CREATE', description: 'Burn-after-reading external share created', group: 'Sharing & External Drops' },
   { value: 'EXTERNAL_LINK_ACCESS', label: 'EXTERNAL_LINK_ACCESS', description: 'External burn-after-reading link opened', group: 'Sharing & External Drops' },
+  { value: 'EXTERNAL_LINK_ACKNOWLEDGED', label: 'EXTERNAL_LINK_ACKNOWLEDGED', description: 'Recipient confirmed copying credential and closed external view', group: 'Sharing & External Drops' },
+  { value: 'EXTERNAL_LINK_DISABLED_BLOCKED', label: 'EXTERNAL_LINK_DISABLED_BLOCKED', description: 'External share create/reveal blocked while ALLOW_EXTERNAL_SHARE_LINKS is off', group: 'Sharing & External Drops' },
   { value: 'EXTERNAL_LINK_PIN_FAILED', label: 'EXTERNAL_LINK_PIN_FAILED', description: 'Failed PIN attempt on external burn-after-reading link', group: 'Sharing & External Drops' },
   { value: 'EXTERNAL_LINK_REVOKE', label: 'EXTERNAL_LINK_REVOKE', description: 'External burn-after-reading link revoked', group: 'Sharing & External Drops' },
+  { value: 'SECRET_TRASH_AUTO_PURGE', label: 'SECRET_TRASH_AUTO_PURGE', description: 'Scheduled TRASH_RETENTION_DAYS purged expired deleted secrets', group: 'Vault Credentials' },
 
   { value: 'LOGIN', label: 'LOGIN', description: 'Operator signed in successfully', group: 'Auth, JIT & Passports' },
   { value: 'OTP_SEND', label: 'OTP_SEND', description: 'One-time login verification code requested', group: 'Auth, JIT & Passports' },
@@ -102,16 +80,20 @@ const ALERT_EVENT_OPTIONS: SmoothMultiSelectOption[] = [
   { value: 'TOTP_ENABLED', label: 'TOTP_ENABLED', description: 'Offline Authenticator 2FA enabled on user account', group: 'Auth, JIT & Passports' },
   { value: 'TOTP_DISABLED', label: 'TOTP_DISABLED', description: 'Offline Authenticator 2FA disabled on user account', group: 'Auth, JIT & Passports' },
   { value: 'SESSIONS_REVOKED_ALL', label: 'SESSIONS_REVOKED_ALL', description: 'User invalidated all active JWT sessions globally', group: 'Auth, JIT & Passports' },
+  { value: 'SESSIONS_REVOKED_GLOBAL', label: 'SESSIONS_REVOKED_GLOBAL', description: 'Superadmin executed emergency global session kill-switch', group: 'Auth, JIT & Passports' },
   { value: 'OFFBOARD_SHARES_REVOKED', label: 'OFFBOARD_SHARES_REVOKED', description: 'All org shares revoked for offboarded user', group: 'Sharing & External Drops' },
   { value: 'LOGIN_FAILED', label: 'LOGIN_FAILED', description: 'Failed login or OTP attempt', group: 'Auth, JIT & Passports' },
   { value: 'LOGIN_LOCKED', label: 'LOGIN_LOCKED', description: 'Account temporarily locked after repeated failed attempts', group: 'Auth, JIT & Passports' },
   { value: 'PASSPORT_LOGIN', label: 'PASSPORT_LOGIN', description: 'Machine Passport API login exchanged', group: 'Auth, JIT & Passports' },
   { value: 'PASSPORT_LOGIN_FAILED', label: 'PASSPORT_LOGIN_FAILED', description: 'Failed or invalid Machine Passport authentication attempt', group: 'Auth, JIT & Passports' },
   { value: 'PASSPORT_IP_DENIED', label: 'PASSPORT_IP_DENIED', description: 'Blocked Machine Passport call from unauthorized IP', group: 'Auth, JIT & Passports' },
+  { value: 'PASSPORT_IP_ALLOWLIST_REQUIRED', label: 'PASSPORT_IP_ALLOWLIST_REQUIRED', description: 'Passport create/update blocked by REQUIRE_PASSPORT_IP_ALLOWLIST', group: 'Auth, JIT & Passports' },
+  { value: 'PASSPORT_TTL_DENIED', label: 'PASSPORT_TTL_DENIED', description: 'Passport login rejected because expiresIn exceeded MAX_PASSPORT_TOKEN_TTL', group: 'Auth, JIT & Passports' },
   { value: 'GLOBAL_IP_DENIED', label: 'GLOBAL_IP_DENIED', description: 'Blocked request from unauthorized IP against Global Allowlist', group: 'Auth, JIT & Passports' },
   { value: 'RBAC_DENIED', label: 'RBAC_DENIED', description: 'Unauthorized RBAC or permission access attempt blocked', group: 'Auth, JIT & Passports' },
   { value: 'VAULT_READ_ONLY_BLOCKED', label: 'VAULT_READ_ONLY_BLOCKED', description: 'Write/share blocked during Incident Read-Only Freeze', group: 'Auth, JIT & Passports' },
   { value: 'JIT_REQUEST_CREATE', label: 'JIT_REQUEST_CREATE', description: 'JIT project elevation requested', group: 'Auth, JIT & Passports' },
+  { value: 'JIT_DURATION_EXCEEDED', label: 'JIT_DURATION_EXCEEDED', description: 'JIT request blocked because duration exceeded MAX_JIT_DURATION_HOURS', group: 'Auth, JIT & Passports' },
   { value: 'JIT_APPROVE', label: 'JIT_APPROVE', description: 'JIT project elevation approved', group: 'Auth, JIT & Passports' },
   { value: 'JIT_DENY', label: 'JIT_DENY', description: 'JIT project elevation denied', group: 'Auth, JIT & Passports' },
   { value: 'JIT_EXPIRE', label: 'JIT_EXPIRE', description: 'Temporary JIT project elevation expired automatically', group: 'Auth, JIT & Passports' },
@@ -165,13 +147,25 @@ function inferChannelTypeFromUrl(url: string): api.WebhookChannelType | null {
   const lower = url.trim().toLowerCase();
   if (lower.includes('hooks.slack.com')) return 'SLACK';
   if (lower.includes('chat.googleapis.com')) return 'GOOGLE_CHAT';
+  if (lower.includes('discord.com/api/webhooks') || lower.includes('discordapp.com/api/webhooks')) {
+    return 'DISCORD';
+  }
+  if (
+    lower.includes('webhook.office.com') ||
+    lower.includes('logic.azure.com') ||
+    lower.includes('powerplatform.com')
+  ) {
+    return 'MICROSOFT_TEAMS';
+  }
+  if (lower.includes('events.pagerduty.com') || lower.includes('pagerduty.com')) return 'PAGERDUTY';
+  if (lower.includes('datadoghq.com') || lower.includes('datadoghq.eu')) return 'DATADOG';
+  if (lower.includes('mattermost')) return 'MATTERMOST';
+  if (lower.includes('api.telegram.org')) return 'TELEGRAM';
   return null;
 }
 
 function getChannelBadge(channelType?: string): string {
-  if (channelType === 'SLACK') return '💬 Slack';
-  if (channelType === 'GOOGLE_CHAT') return '🗨️ Google Chat';
-  return '🔌 Custom / SIEM';
+  return api.getWebhookChannelMeta(channelType).badge;
 }
 
 export default function AlertsPage() {
@@ -254,9 +248,8 @@ export default function AlertsPage() {
   function openEditModal(hook: api.WebhookItem) {
     setEditTarget(hook);
     setEditName(hook.name);
-    setEditChannelType(
-      hook.channelType === 'SLACK' || hook.channelType === 'GOOGLE_CHAT' ? hook.channelType : 'CUSTOM',
-    );
+    const validKey = (hook.channelType || 'CUSTOM').toUpperCase() as api.WebhookChannelType;
+    setEditChannelType(api.WEBHOOK_CHANNEL_META[validKey] ? validKey : 'CUSTOM');
     setEditUrl(hook.url);
     setEditEvents(hook.events || ['*']);
     setEditActive(hook.isActive);
@@ -338,7 +331,7 @@ export default function AlertsPage() {
         kicker="Real-Time Security & Change Notifications"
         title="Alert Channels & Webhooks"
         icon={<IconBell size={20} />}
-        description="Send real-time Slack, Google Chat, or HMAC-signed Custom/SIEM webhook alerts whenever credentials, folders, roles, shares, or settings are created, edited, updated, or deleted."
+        description="Send real-time Slack, Google Chat, Discord, Microsoft Teams, PagerDuty, Datadog, Mattermost, Telegram, or HMAC-signed Custom/SIEM alerts whenever credentials, folders, roles, shares, or settings change."
         actions={
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             {activeOrganization?.id && !restricted && (
@@ -401,7 +394,7 @@ export default function AlertsPage() {
                 <div>
                   <h3 style={{ margin: 0, fontSize: '1rem' }}>Configure Alert Channel ({activeOrganization?.name || 'Organization'})</h3>
                   <div style={{ fontSize: '0.75rem', color: 'var(--outline)', marginTop: 2 }}>
-                    Slack &amp; Google Chat webhooks automatically format readable notification cards; Custom webhooks include HMAC-SHA256 signatures.
+                    Native payload formatting for Slack, Google Chat, Discord, Teams, PagerDuty, Datadog, Mattermost &amp; Telegram, plus HMAC-SHA256 headers on every call.
                   </div>
                 </div>
               </div>
@@ -448,6 +441,11 @@ export default function AlertsPage() {
                   }}
                   required
                 />
+                {activeChannelMeta.urlHint && (
+                  <div style={{ fontSize: '0.73rem', color: 'var(--outline)', marginTop: 5 }}>
+                    💡 {activeChannelMeta.urlHint}
+                  </div>
+                )}
               </div>
 
               <div style={{ gridColumn: '1 / -1' }}>
@@ -538,7 +536,7 @@ export default function AlertsPage() {
               </div>
             ) : webhooks.length === 0 ? (
               <div style={{ padding: 'var(--space-xl)', textAlign: 'center', color: 'var(--outline)', fontSize: '0.84rem' }}>
-                No alert channels configured yet. Add a Slack, Google Chat, or Custom webhook above to receive real-time alerts.
+                No alert channels configured yet. Add Slack, Google Chat, Discord, Microsoft Teams, PagerDuty, Datadog, Mattermost, Telegram, or Custom SIEM webhooks above to receive real-time alerts.
               </div>
             ) : alertsViewMode === 'card' ? (
               <div className="entity-cards-grid" style={{ padding: 'var(--space-lg)' }}>

@@ -143,7 +143,10 @@ Open **`Shared With Me`** (`/shares`) to view and manage **all shared credential
 - **Unified Search & Level Filter:** Filter shares by **`All Sharing Levels`** or any individual level, and search by credential name, shared-by/recipient email, organization, project, environment, or folder path (`server-9/db`).
 - **Inline `READ & WRITE` Editing:** When opening any credential via a `WRITE` Credential, Folder, Sub-Folder, Environment, Project, or Tenant share, you can edit plaintext values or structured JSON fields right inside the Reveal modal and click **Update / Save Structured Changes** — creating a new active `SecretVersion` and logging `SHARE_UPDATE` / `FOLDER_SHARE_WRITE` / `SCOPE_SHARE_WRITE`.
 - **Extend / Edit Outgoing Shares:** In **`📤 Granted by Organization`**, click **✏️ Extend / Edit** on any active Scope, Folder/Sub-Folder, or Single Credential share to update `READ`/`WRITE` permission, extend `expiresAt` via `CalendarPicker`, or update the note — or click **Revoke** to cut access immediately.
-- **🔥 Burn-After-Reading External Drops (`/share/[token]`):** Create one-time or `maxViews`-limited external URLs (with optional bcrypt-hashed **PIN protection**) from any credential's **Share** modal, and inspect/revoke all org-wide links under `/shares` → **🔥 External Burn Links**.
+- **🔥 Burn-After-Reading External Drops (`/share/[token]`):** Create one-time (`Max Views = 1`, Burn After Read) or multi-view (`maxViews`-limited) external URLs (with optional bcrypt-hashed **PIN protection**) from any credential's **Share** modal, and inspect/revoke all org-wide links under `/shares` → **🔥 External Burn Links**. On the recipient viewing page:
+  - Toggle **Show / Mask Secret**, copy fields with automatic 30-second clipboard wipe (or click **Clear Clipboard** immediately).
+  - Tick the mandatory confirmation checkbox **`I confirm I have copied and saved this credential securely`** and click **`✅ Done & Close Credential View`** (logged as `EXTERNAL_LINK_ACKNOWLEDGED`).
+  - Displays a clean **Thank You — Credential Session Closed** receipt indicating either **`Link Burned (0 Pending Views Remaining)`** when `Max Views` is exhausted or **`Pending Views Remaining: X of Y`** (e.g. `4 of 5` remaining after 1 view) with an option to reopen remaining views or close the window.
 
 ---
 

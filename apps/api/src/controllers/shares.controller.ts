@@ -913,6 +913,28 @@ export async function revealPublicShare(req: Request, res: Response): Promise<vo
   }
 }
 
+/** POST /api/v1/public/share/:token/acknowledge-close */
+export async function acknowledgePublicShareClose(req: Request, res: Response): Promise<void> {
+  const token = req.params.token;
+  if (!token || !token.startsWith('ext_')) {
+    res.status(404).json({ error: 'Share link not found' });
+    return;
+  }
+  const copiedConfirmed = req.body?.copiedConfirmed === true;
+  if (!copiedConfirmed) {
+    res.status(400).json({ error: 'Please check the confirmation box confirming you have copied this credential.' });
+    return;
+  }
+  try {
+    const receipt = await shareService.acknowledgeExternalShareClose(token, true);
+    res.json(receipt);
+  } catch (err: any) {
+    const msg = err?.message || 'Share link unavailable';
+    const status = msg.includes('not found') ? 404 : 400;
+    res.status(status).json({ error: msg });
+  }
+}
+
 /** POST /api/v1/shares/revoke-user */
 export async function revokeAllSharesForUser(req: Request, res: Response): Promise<void> {
   const authCtx = getAuthContext(req);

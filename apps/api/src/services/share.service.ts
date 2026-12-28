@@ -1752,10 +1752,51 @@ export class ShareService {
       credentialName: link.secret.name,
       credentialType: link.secret.credentialType,
       environment: link.secret.environment,
+      viewNumber: link.viewCount + 1,
+      maxViews: link.maxViews,
       remainingViews: Math.max(0, link.maxViews - (link.viewCount + 1)),
       expiresAt: link.expiresAt,
+      note: link.note,
       value: decoded.value,
       payload: decoded.payload,
+    };
+  }
+
+  async acknowledgeExternalShareClose(rawToken: string, copiedConfirmed: boolean) {
+    if (!copiedConfirmed) {
+      throw new Error('Please confirm that you have copied this credential before closing');
+    }
+    const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+    const link = await prisma.externalShareLink.findUnique({
+      where: { tokenHash },
+      include: { secret: { select: { name: true } } },
+    });
+    if (!link) throw new Error('Share link not found');
+
+    const remainingViews = Math.max(0, link.maxViews - link.viewCount);
+    await safeLogAuditEvent({
+      tenantId: link.tenantId,
+      projectId: link.projectId,
+      actorId: 'external-link',
+      actorType: 'EXTERNAL_LINK',
+      action: 'EXTERNAL_LINK_ACKNOWLEDGED',
+      resourceType: 'EXTERNAL_SHARE_LINK',
+      resourceId: link.id,
+      metadata: {
+        secretName: link.secret.name,
+        copiedConfirmed: true,
+        viewCount: link.viewCount,
+        maxViews: link.maxViews,
+        remainingViews,
+      },
+    });
+
+    return {
+      success: true,
+      viewCount: link.viewCount,
+      maxViews: link.maxViews,
+      remainingViews,
+      expiresAt: link.expiresAt,
     };
   }
 

@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { rateLimitMiddleware } from '../middlewares/rate-limit';
-import { getPublicShareMeta, revealPublicShare } from '../controllers/shares.controller';
+import { acknowledgePublicShareClose, getPublicShareMeta, revealPublicShare } from '../controllers/shares.controller';
 
 const router = Router();
 
@@ -37,5 +37,22 @@ router.get('/share/:token', rateLimitMiddleware(30, '60s') as any, getPublicShar
  *       200: { description: Decrypted shared credential }
  */
 router.post('/share/:token/reveal', rateLimitMiddleware(15, '60s') as any, revealPublicShare as any);
+
+/**
+ * @openapi
+ * /api/v1/public/share/{token}/acknowledge-close:
+ *   post:
+ *     tags: [Sharing]
+ *     summary: Acknowledge copying an external share credential and close session
+ *     security: []
+ *     parameters:
+ *       - in: path
+ *         name: token
+ *         required: true
+ *         schema: { type: string }
+ *     responses:
+ *       200: { description: Receipt with remaining/pending view count and audit acknowledgment }
+ */
+router.post('/share/:token/acknowledge-close', rateLimitMiddleware(30, '60s') as any, acknowledgePublicShareClose as any);
 
 export default router;

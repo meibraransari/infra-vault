@@ -1735,13 +1735,29 @@ export async function revealPublicShare(token: string, pin?: string) {
     credentialName: string;
     credentialType: string;
     environment: string;
+    viewNumber?: number;
+    maxViews?: number;
     remainingViews: number;
     expiresAt: string;
+    note?: string | null;
     value: string;
     payload: Record<string, unknown> | null;
   }>(`/api/v1/public/share/${encodeURIComponent(token)}/reveal`, {
     method: 'POST',
     body: pin ? { pin } : {},
+  });
+}
+
+export async function acknowledgePublicShareClose(token: string, copiedConfirmed: boolean) {
+  return apiFetch<{
+    success: boolean;
+    viewCount: number;
+    maxViews: number;
+    remainingViews: number;
+    expiresAt: string;
+  }>(`/api/v1/public/share/${encodeURIComponent(token)}/acknowledge-close`, {
+    method: 'POST',
+    body: { copiedConfirmed },
   });
 }
 

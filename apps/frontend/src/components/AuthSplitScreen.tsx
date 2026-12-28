@@ -19,7 +19,12 @@ export default function AuthSplitScreen() {
   const [signupOtpSent, setSignupOtpSent] = useState(false);
   const [otp, setOtp] = useState('');
   const [otpSent, setOtpSent] = useState(false);
-  const [runtimeEnvInfo, setRuntimeEnvInfo] = useState<{ isProduction: boolean; smtpConfigured: boolean } | null>(null);
+  const [runtimeEnvInfo, setRuntimeEnvInfo] = useState<{
+    isProduction: boolean;
+    smtpConfigured: boolean;
+    allowPasswordLogin: boolean;
+    allowOtpLogin: boolean;
+  } | null>(null);
   const [recoveryCodes, setRecoveryCodes] = useState<string[] | null>(null);
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
@@ -57,10 +62,19 @@ export default function AuthSplitScreen() {
       .getPublicSystemSettings()
       .then(pub => {
         if (!active) return;
+        const allowPass = pub.allowPasswordLogin !== false;
+        const allowOtp = pub.allowOtpLogin !== false;
         setRuntimeEnvInfo({
           isProduction: Boolean(pub.isProduction),
           smtpConfigured: Boolean(pub.smtpConfigured),
+          allowPasswordLogin: allowPass,
+          allowOtpLogin: allowOtp,
         });
+        if (!allowOtp && allowPass) {
+          setLoginTab('password');
+        } else if (!allowPass && allowOtp) {
+          setLoginTab('otp');
+        }
       })
       .catch(() => {});
     return () => {
@@ -120,8 +134,15 @@ export default function AuthSplitScreen() {
     }
   }
 
+  const allowPasswordLogin = runtimeEnvInfo?.allowPasswordLogin ?? true;
+  const allowOtpLogin = runtimeEnvInfo?.allowOtpLogin ?? true;
+
   async function handlePasswordLogin(e: React.FormEvent) {
     e.preventDefault();
+    if (!allowPasswordLogin) {
+      addToast('Password login is disabled by System Settings', 'error');
+      return;
+    }
     if (!email || !password) return;
     setLoading(true);
     try {
@@ -145,6 +166,10 @@ export default function AuthSplitScreen() {
   }
 
   async function handleSendOtp() {
+    if (!allowOtpLogin) {
+      addToast('OTP login is disabled by System Settings', 'error');
+      return;
+    }
     if (!email) {
       addToast('Enter your email address first', 'error');
       return;
@@ -163,6 +188,10 @@ export default function AuthSplitScreen() {
 
   async function handleOtpLogin(e: React.FormEvent) {
     e.preventDefault();
+    if (!allowOtpLogin) {
+      addToast('OTP login is disabled by System Settings', 'error');
+      return;
+    }
     if (!email || !otp) return;
     setLoading(true);
     try {
@@ -566,36 +595,45 @@ export default function AuthSplitScreen() {
                   </p>
                 </div>
 
-                {/* Login-only Tabs (Password | OTP / Code) */}
-                <div
-                  className="mb-5 grid grid-cols-2 gap-1 rounded-xl border border-[var(--border-subtle)] p-1"
-                  style={{ background: 'var(--surface-container-lowest)' }}
-                >
-                  <button
-                    type="button"
-                    onClick={() => setLoginTab('password')}
-                    className={`rounded-lg px-3 py-2 text-xs font-medium transition ${
-                      loginTab === 'password'
-                        ? 'bg-[var(--primary-container)] text-[var(--on-primary-container)]'
-                        : 'text-[var(--on-surface-variant)] hover:text-white'
-                    }`}
+                {/* Login-only Tabs (Password | OTP / Code — dynamically gated by System Settings) */}
+                {allowPasswordLogin && allowOtpLogin ? (
+                  <div
+                    className="mb-5 grid grid-cols-2 gap-1 rounded-xl border border-[var(--border-subtle)] p-1"
+                    style={{ background: 'var(--surface-container-lowest)' }}
                   >
-                    🔑 Password
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setLoginTab('otp')}
-                    className={`rounded-lg px-3 py-2 text-xs font-medium transition ${
-                      loginTab === 'otp'
-                        ? 'bg-[var(--primary-container)] text-[var(--on-primary-container)]'
-                        : 'text-[var(--on-surface-variant)] hover:text-white'
-                    }`}
+                    <button
+                      type="button"
+                      onClick={() => setLoginTab('password')}
+                      className={`rounded-lg px-3 py-2 text-xs font-medium transition ${
+                        loginTab === 'password'
+                          ? 'bg-[var(--primary-container)] text-[var(--on-primary-container)]'
+                          : 'text-[var(--on-surface-variant)] hover:text-white'
+                      }`}
+                    >
+                      🔑 Password
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setLoginTab('otp')}
+                      className={`rounded-lg px-3 py-2 text-xs font-medium transition ${
+                        loginTab === 'otp'
+                          ? 'bg-[var(--primary-container)] text-[var(--on-primary-container)]'
+                          : 'text-[var(--on-surface-variant)] hover:text-white'
+                      }`}
+                    >
+                      📲 OTP / Code
+                    </button>
+                  </div>
+                ) : (
+                  <div
+                    className="mb-5 rounded-xl border border-[var(--border-subtle)] px-3 py-2 text-center text-xs font-medium text-[var(--primary)]"
+                    style={{ background: 'var(--surface-container-lowest)' }}
                   >
-                    📲 OTP / Code
-                  </button>
-                </div>
+                    {allowOtpLogin ? '📲 Email OTP / Recovery Code Sign-In' : '🔑 Password Sign-In (OTP Disabled by Policy)'}
+                  </div>
+                )}
 
-                {loginTab === 'password' ? (
+                {(loginTab === 'password' && allowPasswordLogin) || !allowOtpLogin ? (
                   <form onSubmit={handlePasswordLogin} className="space-y-4">
                     <div className="form-group" style={{ marginBottom: 0 }}>
                       <label className="form-label" htmlFor="auth-email">Work Email</label>

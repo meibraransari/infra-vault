@@ -585,6 +585,7 @@ export class AuthService {
     otpOrCredentials: string | { otp?: string; password?: string; totpCode?: string; ipAddress?: string; userAgent?: string },
   ): Promise<{
     success: boolean;
+    forbidden?: boolean;
     requiresTotp?: boolean;
     requiresTotpSetup?: boolean;
     totpSetup?: { secret: string; otpauthUrl: string; qrDataUrl: string; enrollToken: string };
@@ -665,7 +666,21 @@ export class AuthService {
 
     if (creds.password) {
       if (!systemSettingsService.getBoolean('ALLOW_PASSWORD_LOGIN', true)) {
-        return { success: false, message: 'Password login is disabled by System Settings. Use OTP or a recovery code.' };
+        await safeLogAuditEvent({
+          tenantId: user.memberships[0]?.tenantId || null,
+          actorId: user.id,
+          actorType: 'USER',
+          action: 'PASSWORD_LOGIN_BLOCKED',
+          resourceType: 'AUTH',
+          resourceId: emailLower,
+          ipAddress: creds.ipAddress,
+          metadata: { reason: 'ALLOW_PASSWORD_LOGIN is disabled' },
+        });
+        return {
+          success: false,
+          forbidden: true,
+          message: 'Password login is disabled by System Settings. Use OTP login instead.',
+        };
       }
       authMethod = user.totpEnabled ? 'PASSWORD_TOTP' : 'PASSWORD';
       verified = await bcrypt.compare(creds.password, user.password);
@@ -683,6 +698,24 @@ export class AuthService {
         }
       }
     } else if (creds.otp) {
+      if (!systemSettingsService.getBoolean('ALLOW_OTP_LOGIN', true)) {
+        this.otpStore.delete(emailLower);
+        await safeLogAuditEvent({
+          tenantId: user.memberships[0]?.tenantId || null,
+          actorId: user.id,
+          actorType: 'USER',
+          action: 'OTP_LOGIN_BLOCKED',
+          resourceType: 'AUTH',
+          resourceId: emailLower,
+          ipAddress: creds.ipAddress,
+          metadata: { endpoint: '/api/v1/auth/login', reason: 'ALLOW_OTP_LOGIN is disabled' },
+        });
+        return {
+          success: false,
+          forbidden: true,
+          message: 'OTP / Code login is disabled by System Settings. Sign in with Password.',
+        };
+      }
       authMethod = requireTotpPolicy && user.totpEnabled ? 'OTP_TOTP' : 'OTP_OR_RECOVERY';
       const otpCheck = await this.verifyOTPOrRecoveryCodeDetailed(emailLower, creds.otp);
       verified = otpCheck.valid;
@@ -1326,12 +1359,36 @@ export class AuthService {
   /**
    * Send OTP via email (or API log strictly in development mode).
    */
-  async sendOTP(email: string): Promise<{
+  async sendOTP(
+    email: string,
+    meta?: { ipAddress?: string },
+  ): Promise<{
     success: boolean;
+    forbidden?: boolean;
     message: string;
     expiresAt: Date;
   }> {
     const emailLower = email.toLowerCase().trim();
+    if (!systemSettingsService.getBoolean('ALLOW_OTP_LOGIN', true)) {
+      this.otpStore.delete(emailLower);
+      await safeLogAuditEvent({
+        tenantId: null,
+        actorId: emailLower || 'anonymous',
+        actorType: 'USER',
+        action: 'OTP_LOGIN_BLOCKED',
+        resourceType: 'AUTH',
+        resourceId: emailLower,
+        ipAddress: meta?.ipAddress,
+        metadata: { endpoint: '/api/v1/auth/otp/send', reason: 'ALLOW_OTP_LOGIN is disabled' },
+      });
+      return {
+        success: false,
+        forbidden: true,
+        message: 'Email OTP login is disabled by System Settings.',
+        expiresAt: new Date(),
+      };
+    }
+
     const smtpConfigured = Boolean(systemSettingsService.get('SMTP_HOST', '').trim());
 
     if (config.IS_PRODUCTION && !smtpConfigured) {

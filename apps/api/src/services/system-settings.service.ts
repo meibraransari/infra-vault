@@ -160,9 +160,18 @@ export const SYSTEM_SETTING_DEFINITIONS: SystemSettingDefinition[] = [
     key: 'ALLOW_PASSWORD_LOGIN',
     category: 'security',
     label: 'Allow Password Authentication',
-    description: 'Permit email + password sign-in alongside OTP and backup recovery codes.',
+    description: 'Permit email + password sign-in alongside OTP authentication.',
     valueType: 'boolean',
     sortOrder: 300,
+    defaultValue: () => 'true',
+  },
+  {
+    key: 'ALLOW_OTP_LOGIN',
+    category: 'security',
+    label: 'Allow Email OTP / Code Login',
+    description: 'Permit OTP sign-in via /api/v1/auth/otp/send & OTP login tab. Disable to block OTP endpoints across both Web UI and REST API.',
+    valueType: 'boolean',
+    sortOrder: 301,
     defaultValue: () => 'true',
   },
   {
@@ -617,6 +626,26 @@ class SystemSettingsService {
       );
     }
 
+    const nextPasswordLogin =
+      updates.ALLOW_PASSWORD_LOGIN !== undefined
+        ? updates.ALLOW_PASSWORD_LOGIN === true ||
+          String(updates.ALLOW_PASSWORD_LOGIN).toLowerCase() === 'true' ||
+          String(updates.ALLOW_PASSWORD_LOGIN) === '1'
+        : this.getBoolean('ALLOW_PASSWORD_LOGIN', true);
+
+    const nextOtpLogin =
+      updates.ALLOW_OTP_LOGIN !== undefined
+        ? updates.ALLOW_OTP_LOGIN === true ||
+          String(updates.ALLOW_OTP_LOGIN).toLowerCase() === 'true' ||
+          String(updates.ALLOW_OTP_LOGIN) === '1'
+        : this.getBoolean('ALLOW_OTP_LOGIN', true);
+
+    if (!nextPasswordLogin && !nextOtpLogin) {
+      throw new Error(
+        'Cannot disable both Password Authentication and Email OTP Login at the same time — keep at least one login method enabled to prevent lockout.',
+      );
+    }
+
     for (const [key, rawVal] of Object.entries(updates)) {
       const def = DEFINITION_MAP.get(key);
       if (!def) continue;
@@ -700,6 +729,7 @@ class SystemSettingsService {
       appBaseUrl: this.get('APP_BASE_URL', ''),
       enableSwagger: this.getBoolean('ENABLE_SWAGGER', true),
       allowPasswordLogin: this.getBoolean('ALLOW_PASSWORD_LOGIN', true),
+      allowOtpLogin: this.getBoolean('ALLOW_OTP_LOGIN', true),
       requireTotp2fa: this.getBoolean('REQUIRE_TOTP_2FA', false),
       requireStrongPassword: this.getBoolean('REQUIRE_STRONG_PASSWORD', false),
       minPasswordLength: this.getNumber('MIN_PASSWORD_LENGTH', 8),

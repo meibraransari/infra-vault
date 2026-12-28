@@ -353,6 +353,7 @@ export interface SystemInfoResponse {
       dedicatedAuditHmacSecret?: boolean;
       swaggerEnabled: boolean;
       allowPasswordLogin: boolean;
+      allowOtpLogin?: boolean;
       requireTotp2fa?: boolean;
       requireStrongPassword?: boolean;
       allowSelfJitApproval?: boolean;
@@ -1998,6 +1999,7 @@ export async function getPublicSystemSettings(explicitToken?: string) {
     appBaseUrl: string;
     enableSwagger: boolean;
     allowPasswordLogin: boolean;
+    allowOtpLogin?: boolean;
     requireTotp2fa?: boolean;
     clipboardClearSeconds?: number;
     maxExternalShareHours?: number;

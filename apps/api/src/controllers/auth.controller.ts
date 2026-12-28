@@ -132,12 +132,14 @@ export async function sendOtp(req: Request, res: Response): Promise<void> {
   }
 
   const { email } = parsed.data;
-  const result = await authService.sendOTP(email);
+  const result = await authService.sendOTP(email, {
+    ipAddress: extractRequestClientIp(req),
+  });
 
   if (result.success) {
     res.json({ message: result.message });
   } else {
-    res.status(400).json({ error: result.message });
+    res.status(result.forbidden ? 403 : 400).json({ error: result.message });
   }
 }
 
@@ -155,7 +157,7 @@ export async function login(req: Request, res: Response): Promise<void> {
   const result = await authService.login(email, { otp, password, totpCode, ipAddress, userAgent });
 
   if (!result.success) {
-    res.status(400).json({
+    res.status(result.forbidden ? 403 : 400).json({
       error: result.message,
       ...(result.requiresTotp ? { requiresTotp: true } : {}),
       ...(result.requiresTotpSetup ? { requiresTotpSetup: true, totpSetup: result.totpSetup } : {}),

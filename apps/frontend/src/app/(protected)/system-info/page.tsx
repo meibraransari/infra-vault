@@ -405,6 +405,10 @@ export default function SystemInfoPage() {
               />
               <MetricRow label="Password Login" value={info.services.security.allowPasswordLogin ? 'Enabled' : 'Disabled'} />
               <MetricRow
+                label="Email OTP / Code Login"
+                value={info.services.security.allowOtpLogin === false ? 'Disabled' : 'Enabled'}
+              />
+              <MetricRow
                 label="Require Offline TOTP 2FA"
                 value={info.services.security.requireTotp2fa ? 'Enforced' : 'Optional'}
               />

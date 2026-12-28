@@ -81,8 +81,14 @@ describe('Security: Session Manager Role-Hierarchy Kickout RBAC', () => {
 
     const pubAnon = systemSettingsService.getPublicConfig();
     expect(pubAnon.invalidateSessionsOnRestart).toBe(true);
+    expect(pubAnon.allowPasswordLogin).toBe(true);
+    expect(pubAnon.allowOtpLogin).toBe(true);
     expect('vaultReadOnlyMode' in pubAnon).toBe(false);
     expect('maxActiveSessionsPerUser' in pubAnon).toBe(false);
+
+    const allowOtpDef = SYSTEM_SETTING_DEFINITIONS.find(d => d.key === 'ALLOW_OTP_LOGIN');
+    expect(allowOtpDef?.category).toBe('security');
+    expect(allowOtpDef?.defaultValue()).toBe('true');
 
     const pubAuth = systemSettingsService.getPublicConfig({ includeAuthenticated: true });
     expect(pubAuth.invalidateSessionsOnRestart).toBe(true);

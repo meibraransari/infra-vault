@@ -168,6 +168,7 @@ export async function getSystemInfo(_req: Request, res: Response): Promise<void>
         dedicatedAuditHmacSecret: Boolean(config.AUDIT_HMAC_SECRET),
         swaggerEnabled: systemSettingsService.getBoolean('ENABLE_SWAGGER', true),
         allowPasswordLogin: systemSettingsService.getBoolean('ALLOW_PASSWORD_LOGIN', true),
+        allowOtpLogin: systemSettingsService.getBoolean('ALLOW_OTP_LOGIN', true),
         requireTotp2fa: systemSettingsService.getBoolean('REQUIRE_TOTP_2FA', false),
         requireStrongPassword: systemSettingsService.getBoolean('REQUIRE_STRONG_PASSWORD', false),
         allowSelfJitApproval: systemSettingsService.getBoolean('ALLOW_SELF_JIT_APPROVAL', true),

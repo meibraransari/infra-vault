@@ -251,6 +251,7 @@ export default function SettingsPage() {
   const [globalKillConfirmText, setGlobalKillConfirmText] = useState('');
   const [globalKillKeepSelf, setGlobalKillKeepSelf] = useState(true);
   const [globalKillingSessions, setGlobalKillingSessions] = useState(false);
+  const [runningMaintenance, setRunningMaintenance] = useState(false);
 
   function handleDiscardSystemSettings() {
     const resetMap: Record<string, string> = {};
@@ -1117,6 +1118,30 @@ export default function SettingsPage() {
 
                 {category === 'security' && (
                   <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                    {isSuperadmin && (
+                      <button
+                        type="button"
+                        className="btn btn-ghost"
+                        style={{ fontSize: '0.78rem' }}
+                        disabled={runningMaintenance || savingSystem}
+                        onClick={async () => {
+                          if (!accessToken) return;
+                          setRunningMaintenance(true);
+                          try {
+                            const res = await api.runMaintenanceNow(accessToken);
+                            addToast(
+                              `Maintenance complete: purged ${res.purgedTrashCount} expired trash secret(s) & pruned ${res.prunedAuditCount} expired audit log(s).`,
+                            );
+                          } catch (err: unknown) {
+                            addToast((err as Error).message, 'error');
+                          } finally {
+                            setRunningMaintenance(false);
+                          }
+                        }}
+                      >
+                        {runningMaintenance ? 'Running Cleanup…' : '🧹 Run Retention Cleanup Now'}
+                      </button>
+                    )}
                     {(() => {
                       const enforced = (draftValues['REQUIRE_TOTP_2FA'] ?? 'false') === 'true';
                       return (
@@ -1456,14 +1481,31 @@ export default function SettingsPage() {
                             )}
                           </div>
                         ) : (
-                          <input
-                            className="form-input"
-                            style={{ fontFamily: item.valueType === 'number' ? 'var(--font-mono)' : undefined }}
-                            type={item.valueType === 'number' ? 'number' : 'text'}
-                            min={item.valueType === 'number' ? 0 : undefined}
-                            value={val}
-                            onChange={e => updateDraft(item.key, e.target.value)}
-                          />
+                          <div>
+                            <input
+                              className="form-input"
+                              style={{ fontFamily: item.valueType === 'number' ? 'var(--font-mono)' : undefined }}
+                              type={item.valueType === 'number' ? 'number' : 'text'}
+                              min={item.valueType === 'number' ? 0 : undefined}
+                              value={val}
+                              onChange={e => updateDraft(item.key, e.target.value)}
+                            />
+                            {item.key === 'MAINTENANCE_BANNER_TEXT' && val.trim().length > 0 && (
+                              <div
+                                style={{
+                                  marginTop: 6,
+                                  padding: '0.4rem 0.65rem',
+                                  borderRadius: 'var(--radius-sm)',
+                                  background: 'rgba(56, 189, 248, 0.14)',
+                                  border: '1px solid rgba(56, 189, 248, 0.35)',
+                                  fontSize: '0.74rem',
+                                  color: '#e0f2fe',
+                                }}
+                              >
+                                📣 <strong>Banner Preview:</strong> {val.trim()}
+                              </div>
+                            )}
+                          </div>
                         )}
                       </div>
                     </div>

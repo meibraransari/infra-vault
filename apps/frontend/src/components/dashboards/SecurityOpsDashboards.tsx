@@ -94,12 +94,16 @@ export function AccessPageDashboard({
         <div className="stat-card">
           <div className="stat-label">⏳ JIT Elevation Queue</div>
           <div className="stat-value">{analytics?.access.jitPending ?? 0}</div>
-          <div className="stat-delta neutral">{analytics?.access.jitApproved ?? 0} approved · {analytics?.access.jitDenied ?? 0} denied</div>
+          <div className="stat-delta neutral">
+            {analytics?.access.activeJitLeases ?? 0} live leases · {analytics?.access.jitApproved ?? 0} approved · {analytics?.access.jitDenied ?? 0} denied
+          </div>
         </div>
         <div className="stat-card">
           <div className="stat-label">🤖 Machine Passports</div>
           <div className="stat-value">{analytics?.access.passportsActive ?? passports.filter(p => p.isActive).length}</div>
-          <div className="stat-delta positive">{analytics?.access.passportsIpBound ?? 0} IP-restricted</div>
+          <div className="stat-delta positive">
+            {analytics?.access.passportsIpBound ?? 0} IP-restricted · {analytics?.access.passportsExpiring7d ?? 0} exp &lt;7d
+          </div>
         </div>
         <div className="stat-card">
           <div className="stat-label">🖥️ Active Live Sessions</div>
@@ -116,6 +120,28 @@ export function AccessPageDashboard({
           </div>
         </div>
       </div>
+
+      {analytics?.governance && (
+        <div className="card" style={{ display: 'flex', flexWrap: 'wrap', gap: '0.6rem', alignItems: 'center', justifyContent: 'space-between', padding: '0.78rem 1rem' }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem', alignItems: 'center' }}>
+            <span className={`badge ${analytics.governance.allowSelfJitApproval === false ? 'badge-primary' : ''}`}>
+              {analytics.governance.allowSelfJitApproval === false ? '⚖️ Dual-Control JIT Enforced' : 'JIT Self-Approve Allowed'}
+            </span>
+            <span className="badge" style={{ fontFamily: 'var(--font-mono)' }}>
+              Max JIT: {analytics.governance.maxJitDurationHours}h
+            </span>
+            <span className={`badge ${analytics.governance.requirePassportIpAllowlist ? 'badge-primary' : ''}`}>
+              {analytics.governance.requirePassportIpAllowlist ? '🔒 Passport IP Mandatory' : 'Passport IP Optional'}
+            </span>
+            <span className="badge" style={{ fontFamily: 'var(--font-mono)' }}>
+              Passport JWT ≤ {analytics.governance.maxPassportTokenTtl}
+            </span>
+          </div>
+          <Link href="/settings" className="btn btn-ghost" style={{ padding: '0.25rem 0.6rem', fontSize: '0.74rem' }}>
+            ⚙️ Guardrails →
+          </Link>
+        </div>
+      )}
 
       <div className="charts-grid-2">
         <DonutPieChart
@@ -456,6 +482,7 @@ export function AlertsPageDashboard({
 
   const activeCount = webhooks.filter(w => w.isActive).length;
   const healthyCount = webhooks.filter(w => w.isActive && w.lastStatus !== null && w.lastStatus !== undefined && w.lastStatus >= 200 && w.lastStatus < 300).length;
+  const failingHooks = webhooks.filter(w => w.isActive && ((w.lastStatus !== null && w.lastStatus !== undefined && w.lastStatus >= 400) || Boolean(w.lastError)));
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-lg)' }}>
@@ -478,6 +505,13 @@ export function AlertsPageDashboard({
           <div className="stat-delta positive">Last HTTP status 2xx</div>
         </div>
         <div className="stat-card">
+          <div className="stat-label">❌ Failing Channels</div>
+          <div className="stat-value" style={{ color: failingHooks.length > 0 ? '#fda4af' : undefined }}>{failingHooks.length}</div>
+          <div className={`stat-delta ${failingHooks.length > 0 ? 'negative' : 'positive'}`}>
+            {failingHooks.length > 0 ? 'Inspect delivery errors below' : 'Zero active delivery errors'}
+          </div>
+        </div>
+        <div className="stat-card">
           <div className="stat-label">🚨 Trigger Candidates (24h)</div>
           <div className="stat-value">{analytics?.audit.securityAlerts24h ?? 0}</div>
           <div className="stat-delta neutral">Security &amp; delete events</div>
@@ -488,6 +522,27 @@ export function AlertsPageDashboard({
           <div className="stat-delta neutral">Distinct monitored rules</div>
         </div>
       </div>
+
+      {failingHooks.length > 0 && (
+        <div className="card" style={{ borderColor: 'rgba(244, 63, 94, 0.4)', background: 'rgba(244, 63, 94, 0.06)' }}>
+          <h3 style={{ fontSize: '0.95rem', margin: '0 0 0.55rem', color: '#fda4af' }}>
+            ⚠️ Webhook Delivery Diagnostics ({failingHooks.length} failing)
+          </h3>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
+            {failingHooks.map(fh => (
+              <div key={fh.id} className="surface-item" style={{ padding: '0.55rem 0.8rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
+                <div>
+                  <span style={{ fontWeight: 700, color: '#fff' }}>{fh.name}</span>{' '}
+                  <span className="badge badge-primary" style={{ fontSize: '0.66rem' }}>{api.getWebhookChannelMeta(fh.channelType).badge}</span>
+                </div>
+                <div style={{ fontFamily: 'var(--font-mono)', fontSize: '0.74rem', color: '#fda4af' }}>
+                  {fh.lastError || `HTTP ${fh.lastStatus}`} {fh.lastTriggeredAt ? `· ${new Date(fh.lastTriggeredAt).toLocaleString()}` : ''}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       <TrendAreaChart
         title="📈 Alertable Security & Mutation Trend (14 Days)"
@@ -631,17 +686,21 @@ export function RuntimeCliPageDashboard({
         <div className="stat-card">
           <div className="stat-label">🤖 Active Passports</div>
           <div className="stat-value">{passports.filter(p => p.isActive).length}</div>
-          <div className="stat-delta neutral">{passports.length} total created</div>
+          <div className="stat-delta neutral">
+            {passports.length} total · {analytics?.access.passportsExpiring7d ?? 0} exp &lt;7d
+          </div>
         </div>
         <div className="stat-card">
           <div className="stat-label">🛡️ IP-Locked Passports</div>
           <div className="stat-value">{passports.filter(p => p.isActive && (p.allowedIps?.length || 0) > 0).length}</div>
-          <div className="stat-delta positive">CIDR / IP allowlist enforced</div>
+          <div className="stat-delta positive">
+            {analytics?.governance?.requirePassportIpAllowlist ? 'Mandatory CIDR Policy' : 'Optional CIDR Policy'}
+          </div>
         </div>
         <div className="stat-card">
           <div className="stat-label">⚡ Machine Auth (24h)</div>
           <div className="stat-value">{analytics?.audit.machineAuth24h ?? 0}</div>
-          <div className="stat-delta neutral">API &amp; CLI exchanges</div>
+          <div className="stat-delta neutral">Max JWT TTL: {analytics?.governance?.maxPassportTokenTtl ?? '24h'}</div>
         </div>
         <div className="stat-card">
           <div className="stat-label">📁 Target Projects</div>

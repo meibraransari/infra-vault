@@ -52,6 +52,7 @@ import {
   deleteWebhook,
   listWebhooks,
   pingWebhook,
+  previewWebhookPayload,
   triggerSecurityDigest,
   updateWebhook,
 } from '../controllers/webhooks.controller';
@@ -199,6 +200,7 @@ router.patch('/organizations/:tenantId/webhooks/:webhookId', authenticate, rbacM
 router.delete('/organizations/:tenantId/webhooks/:webhookId', authenticate, rbacMiddleware('admin', 'manage_webhooks') as any, deleteWebhook as any);
 router.post('/organizations/:tenantId/webhooks/:webhookId/ping', authenticate, rbacMiddleware('admin', 'manage_webhooks') as any, pingWebhook as any);
 router.post('/organizations/:tenantId/webhooks/digest', authenticate, rbacMiddleware('admin', 'manage_webhooks') as any, triggerSecurityDigest as any);
+router.post('/organizations/:tenantId/webhooks/preview', authenticate, rbacMiddleware('admin', 'manage_webhooks') as any, previewWebhookPayload as any);
 
 // ─── Legacy Tenant Routes (/api/v1/:tenantId/...) ─────────────────────────
 router.put('/:tenantId/settings', authenticate, rbacMiddleware('admin') as any, updateTenantSettings as any);

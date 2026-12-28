@@ -150,6 +150,7 @@ Every API response includes strict zero-trust headers:
 | `POST` | `/api/v1/vault/tools/generate-ssh` | Bearer | Generates an ephemeral Ed25519 SSH keypair (`{ algorithm, publicKey, privateKey }`) in RAM |
 | `GET` | `/api/v1/vault/:projectId/summary` | Bearer (`VIEWER`) | Returns project environments, nested folders, and credential counts by environment and type |
 | `GET` | `/api/v1/vault/:projectId/diff` | Bearer (`VIEWER`) | Returns side-by-side credential & version drift matrix across environments (`?envs=development,quality,staging,production`) |
+| `GET` | `/api/v1/vault/:projectId/inventory` | Bearer (`VIEWER`) | Exports metadata-only credential inventory (`?format=json\|csv`, optional `?environment=`) with zero plaintext/ciphertext, respecting Machine Passport scopes and auditing `VAULT_INVENTORY_EXPORT` |
 | `GET` | `/api/v1/vault/:projectId/trash` | Bearer (`EDITOR`) | Lists soft-deleted credentials (`originalName`, `credentialType`, `environment`, `folderPath`, `version`, `deletedAt`) in Vault Trash bin |
 | `POST` | `/api/v1/vault/:projectId/secrets/:secretId/restore` | Bearer (`EDITOR`) | Restores a soft-deleted credential cleanly (auto-disambiguates collisions) and logs `SECRET_RESTORE` |
 | `DELETE` | `/api/v1/vault/:projectId/secrets/:secretId/purge` | Bearer (`ADMIN`) | Permanently purges a soft-deleted credential and cascades versions/shares, logging `SECRET_PURGE` |
@@ -279,6 +280,7 @@ Supports **9 native alert providers** — **Slack** (`SLACK` — Block Kit cards
 | `PATCH` | `/api/v1/organizations/:tenantId/webhooks/:webhookId` | Bearer (`ADMIN` / `manage_webhooks`) | Updates alert channel `name`, `url`, `channelType`, subscribed `events[]`, or `isActive` state (`WEBHOOK_UPDATE`) |
 | `POST` | `/api/v1/organizations/:tenantId/webhooks/:webhookId/ping` | Bearer (`ADMIN` / `manage_webhooks`) | Sends channel-formatted test alert, records HTTP status / `lastError`, and audits `WEBHOOK_PING` (`name`, `channelType`) |
 | `POST` | `/api/v1/organizations/:tenantId/webhooks/digest` | Bearer (`ADMIN` / `manage_webhooks`) | Scans overdue secret rotations + shares expiring `<48h`, dispatches `SECURITY_DIGEST` to active channels, and logs `SECURITY_DIGEST_SENT` |
+| `POST` | `/api/v1/organizations/:tenantId/webhooks/preview` | Bearer (`ADMIN` / `manage_webhooks`) | Generates formatted sample payload & `X-InfraVault-*` headers without outbound HTTP dispatch (`WEBHOOK_PREVIEW`) |
 | `DELETE` | `/api/v1/organizations/:tenantId/webhooks/:webhookId` | Bearer (`ADMIN` / `manage_webhooks`) | Deletes alert channel and audits `WEBHOOK_DELETE` (`name`, `channelType`) |
 
 ---
@@ -326,6 +328,7 @@ All runtime flags below live in PostgreSQL (`system_setting` table) and **hot-re
 | `POST` | `/api/v1/system-settings/:key/reveal` | Bearer (`ADMIN` / `manage_system_settings`, 20/60s) | Decrypts and reveals an encrypted system setting (audit logged `SYSTEM_SETTING_REVEAL`) |
 | `POST` | `/api/v1/system-settings/test-smtp` | Bearer (`ADMIN` / `manage_system_settings`) | Verifies active `SMTP_PROVIDER` connection (or dispatches a live test email when `{ to }` is provided) with full `SMTP_TEST` audit logging |
 | `POST` | `/api/v1/system-settings/sessions/revoke-all-global` | Bearer (`OWNER` Superadmin only, 5/60s) | Emergency global session kill-switch requiring `{ confirmPhrase: "REVOKE ALL SESSIONS", keepCurrentSession?: boolean }`; revokes all active operator sessions, blacklists JTIs, increments `tokenEpoch`, and logs `SESSIONS_REVOKED_GLOBAL` |
+| `POST` | `/api/v1/system-settings/maintenance/run` | Bearer (`OWNER` Superadmin only, 5/60s) | Executes Vault Trash auto-purge (`TRASH_RETENTION_DAYS`) and Audit Log retention pruning (`AUDIT_AUTO_PRUNE_ENABLED`) on demand (`MAINTENANCE_RUN_MANUAL`) |
 | `POST` | `/api/v1/system-settings/backup/export` | Bearer (`OWNER` Superadmin only, 5/60s) | Exports scrypt + AES-256-GCM encrypted `.ivbackup.json` snapshot `{ passphrase }` (`>= 12` chars) and logs `SYSTEM_BACKUP_EXPORT` |
 | `POST` | `/api/v1/system-settings/backup/restore` | Bearer (`OWNER` Superadmin only, 5/60s) | Decrypts & restores `{ passphrase, confirmPhrase: "RESTORE BACKUP", bundle }` onto live Master KEK (`SYSTEM_BACKUP_RESTORE`) |
 | `POST` | `/api/v1/system-settings/kek/rewrap` | Bearer (`OWNER` Superadmin only, 5/60s) | Re-wraps DB secrets, versions, TOTP keys & settings from `{ previousMasterKeyHex }` onto live `ENCRYPTION_MASTER_KEY` (`KEK_REWRAP`) |

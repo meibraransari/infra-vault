@@ -13,6 +13,7 @@ import {
   revealSystemSetting,
   revokeGlobalSessionsEndpoint,
   rewrapMasterKeyEndpoint,
+  runMaintenanceNowEndpoint,
   testSystemSmtp,
   updateSystemSettings,
 } from '../controllers/system-settings.controller';
@@ -176,6 +177,24 @@ router.post(
   rbacMiddleware('owner') as any,
   rateLimitMiddleware(5, '60s') as any,
   revokeGlobalSessionsEndpoint as any,
+);
+
+/**
+ * @openapi
+ * /api/v1/system-settings/maintenance/run:
+ *   post:
+ *     tags: [System Settings]
+ *     summary: Run Vault Trash auto-purge and Audit Log retention pruning immediately (Superadmin OWNER only)
+ *     responses:
+ *       200: { description: Purged trash and pruned audit counts }
+ *       403: { description: Superadmin OWNER role required }
+ */
+router.post(
+  '/maintenance/run',
+  authenticate,
+  rbacMiddleware('owner') as any,
+  rateLimitMiddleware(5, '60s') as any,
+  runMaintenanceNowEndpoint as any,
 );
 
 export default router;

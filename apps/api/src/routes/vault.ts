@@ -10,6 +10,7 @@ import {
   bulkMoveVaultCredentials,
   createVaultCredential,
   deleteVaultCredential,
+  exportVaultInventory,
   generateSshKeypairTool,
   getVaultCredentialValue,
   getVaultDiffMatrix,
@@ -90,6 +91,7 @@ router.get('/:projectId/summary', authenticate, getVaultSummary as any);
  *       200: { description: Environment diff matrix }
  */
 router.get('/:projectId/diff', authenticate, getVaultDiffMatrix as any);
+router.get('/:projectId/inventory', authenticate, exportVaultInventory as any);
 router.get('/:projectId/trash', authenticate, listVaultTrash as any);
 router.post('/:projectId/secrets/bulk-move', authenticate, requireWritableControlPlane as any, rateLimitMiddleware(20, '60s') as any, bulkMoveVaultCredentials as any);
 router.post('/:projectId/secrets/bulk-delete', authenticate, requireWritableControlPlane as any, rateLimitMiddleware(20, '60s') as any, bulkDeleteVaultCredentials as any);

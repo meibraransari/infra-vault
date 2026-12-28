@@ -6,6 +6,7 @@
  */
 
 import { Request, Response } from 'express';
+import { config } from '../config/env';
 import { SecretService } from '../services/secret-service';
 import { cacheService } from '../services/cache.service';
 import { authService } from '../services/user-auth';
@@ -875,11 +876,11 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
       }),
       prisma.accessRequest.findMany({
         where: { tenantId: tid, ...projectFilter },
-        select: { id: true, status: true, requestedRole: true, durationHours: true, createdAt: true },
+        select: { id: true, status: true, requestedRole: true, durationHours: true, expiresAt: true, createdAt: true },
       }),
       prisma.machineIdentity.findMany({
         where: { tenantId: tid, ...(scopedProjectId ? { OR: [{ projectId: scopedProjectId }, { projectId: null }] } : {}) },
-        select: { id: true, name: true, isActive: true, allowedIps: true, scopes: true, lastUsedAt: true, createdAt: true },
+        select: { id: true, name: true, isActive: true, allowedIps: true, scopes: true, expiresAt: true, lastUsedAt: true, createdAt: true },
       }),
       prisma.webhookEndpoint.findMany({
         where: { tenantId: tid },
@@ -985,9 +986,16 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
     const jitPending = accessRequests.filter(r => r.status === 'PENDING').length;
     const jitApproved = accessRequests.filter(r => r.status === 'APPROVED').length;
     const jitDenied = accessRequests.filter(r => r.status === 'DENIED').length;
+    const activeJitLeases = accessRequests.filter(
+      r => r.status === 'APPROVED' && r.expiresAt && r.expiresAt > now,
+    ).length;
 
+    const in7d = new Date(now.getTime() + 7 * 24 * 3600 * 1000);
     const activePassports = passports.filter(p => p.isActive).length;
     const ipBoundPassports = passports.filter(p => p.isActive && Array.isArray(p.allowedIps) && p.allowedIps.length > 0).length;
+    const passportsExpiring7d = passports.filter(
+      p => p.isActive && p.expiresAt && p.expiresAt > now && p.expiresAt <= in7d,
+    ).length;
 
     // ─── Webhooks & Alerts ──────────────────────────────────────────────────
     const activeWebhooks = webhooks.filter(w => w.isActive).length;
@@ -1144,10 +1152,13 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
         jitApproved,
         jitDenied,
         jitTotal: accessRequests.length,
+        activeJitLeases,
+        allowSelfJitApproval: systemSettingsService.getBoolean('ALLOW_SELF_JIT_APPROVAL', true),
         passportsTotal: passports.length,
         passportsActive: activePassports,
         passportsRevoked: passports.length - activePassports,
         passportsIpBound: ipBoundPassports,
+        passportsExpiring7d,
       },
       alerts: {
         webhooksTotal: webhooks.length,
@@ -1188,6 +1199,9 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
         enableScheduledSecurityDigest: systemSettingsService.getBoolean('ENABLE_SCHEDULED_SECURITY_DIGEST', true),
         requireTotp2fa: systemSettingsService.getBoolean('REQUIRE_TOTP_2FA', false),
         globalIpRestrictionEnabled: systemSettingsService.getBoolean('ENABLE_GLOBAL_IP_RESTRICTION', false),
+        allowSelfJitApproval: systemSettingsService.getBoolean('ALLOW_SELF_JIT_APPROVAL', true),
+        auditAutoPruneEnabled: systemSettingsService.getBoolean('AUDIT_AUTO_PRUNE_ENABLED', false),
+        dedicatedAuditHmacSecret: Boolean(config.AUDIT_HMAC_SECRET),
       },
     });
   } catch (err) {

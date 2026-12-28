@@ -1706,6 +1706,34 @@ export async function updateFolderShareSecretValue(
   });
 }
 
+export async function exportVaultInventory(
+  token: string,
+  projectId: string,
+  format: 'json' | 'csv',
+  environment?: string,
+): Promise<Blob | { exportedAt: string; count: number; data: unknown[] }> {
+  const params = new URLSearchParams({ format });
+  if (environment) params.set('environment', environment);
+  const url = `${getApiBase()}/api/v1/vault/${projectId}/inventory?${params.toString()}`;
+  const res = await fetch(url, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${token}` },
+    credentials: 'include',
+  });
+  if (!res.ok) {
+    const errText = await res.text();
+    let msg = `Inventory export failed (${res.status})`;
+    try {
+      const parsed = JSON.parse(errText);
+      if (parsed?.error) msg = parsed.error;
+    } catch {
+      // ignore
+    }
+    throw new Error(msg);
+  }
+  return format === 'csv' ? res.blob() : res.json();
+}
+
 // ─── Share Recipient Directory (Searchable Dropdown) ───────────────────────
 
 export interface ShareRecipientOption {
@@ -2257,6 +2285,34 @@ export async function rewrapMasterKey(token: string, previousMasterKeyHex: strin
   });
 }
 
+export async function runMaintenanceNow(token: string) {
+  return apiFetch<{
+    success: boolean;
+    purgedTrashCount: number;
+    prunedAuditCount: number;
+  }>('/api/v1/system-settings/maintenance/run', {
+    method: 'POST',
+    body: {},
+    token,
+  });
+}
+
+export async function previewWebhookPayload(
+  token: string,
+  tenantId: string,
+  input: { name?: string; url?: string; channelType?: WebhookChannelType; event?: string },
+) {
+  return apiFetch<{
+    channelType: WebhookChannelType;
+    headers: Record<string, string>;
+    payload: unknown;
+  }>(`/api/v1/organizations/${tenantId}/webhooks/preview`, {
+    method: 'POST',
+    body: input,
+    token,
+  });
+}
+
 export async function triggerSecurityDigest(token: string, tenantId: string) {
   return apiFetch<{
     success: boolean;
@@ -2425,10 +2481,13 @@ export interface OrganizationAnalyticsResponse {
     jitApproved: number;
     jitDenied: number;
     jitTotal: number;
+    activeJitLeases?: number;
+    allowSelfJitApproval?: boolean;
     passportsTotal: number;
     passportsActive: number;
     passportsRevoked: number;
     passportsIpBound: number;
+    passportsExpiring7d?: number;
   };
   alerts: {
     webhooksTotal: number;
@@ -2471,6 +2530,9 @@ export interface OrganizationAnalyticsResponse {
     enableScheduledSecurityDigest: boolean;
     requireTotp2fa: boolean;
     globalIpRestrictionEnabled: boolean;
+    allowSelfJitApproval?: boolean;
+    auditAutoPruneEnabled?: boolean;
+    dedicatedAuditHmacSecret?: boolean;
   };
 }
 

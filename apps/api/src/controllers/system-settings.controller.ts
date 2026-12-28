@@ -7,6 +7,7 @@ import { encryptionService } from '../services/encryption';
 import { backupService } from '../services/backup.service';
 import { demoSeedService } from '../services/demo-seed.service';
 import { authService } from '../services/user-auth';
+import { maintenanceService } from '../services/maintenance.service';
 import { sessionManagerService } from '../services/session-manager.service';
 import { systemSettingsService } from '../services/system-settings.service';
 import { safeLogAuditEvent } from '../services/audit.service';
@@ -534,5 +535,45 @@ export async function revokeGlobalSessionsEndpoint(req: Request, res: Response):
     });
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Global session purge failed' });
+  }
+}
+
+/** POST /api/v1/system-settings/maintenance/run — Execute scheduled trash & audit retention cleanup on demand (Superadmin OWNER only) */
+export async function runMaintenanceNowEndpoint(req: Request, res: Response): Promise<void> {
+  const authCtx = getAuthContext(req);
+  if (authCtx.actorType !== 'USER' || authCtx.role !== 'owner' || !(await assertCallerIsSuperadmin(authCtx.actorId))) {
+    res.status(403).json({ error: 'Forbidden: Only a Superadmin (OWNER) can trigger manual retention maintenance.' });
+    return;
+  }
+
+  try {
+    const [purgedTrashCount, prunedAuditCount] = await Promise.all([
+      maintenanceService.runScheduledTrashPurge(),
+      maintenanceService.runScheduledAuditRetentionPrune(),
+    ]);
+
+    await safeLogAuditEvent({
+      tenantId: authCtx.tenantId || null,
+      actorId: authCtx.actorId,
+      actorType: 'USER',
+      action: 'MAINTENANCE_RUN_MANUAL',
+      resourceType: 'SYSTEM_SETTING',
+      resourceId: 'maintenance',
+      ipAddress: extractRequestClientIp(req) || null,
+      metadata: {
+        purgedTrashCount,
+        prunedAuditCount,
+        trashRetentionDays: systemSettingsService.getNumber('TRASH_RETENTION_DAYS', 30),
+        auditAutoPruneEnabled: systemSettingsService.getBoolean('AUDIT_AUTO_PRUNE_ENABLED', false),
+      },
+    });
+
+    res.json({
+      success: true,
+      purgedTrashCount,
+      prunedAuditCount,
+    });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Maintenance execution failed' });
   }
 }

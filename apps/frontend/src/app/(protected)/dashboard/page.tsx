@@ -412,59 +412,127 @@ export default function DashboardPage() {
       </div>
 
       {/* Cross-Page Control Plane Overview (Card View vs Row View) */}
-      {analytics?.governance && (
-        <div className="card" style={{ marginBottom: 'var(--space-lg)' }}>
-          <div className="section-header" style={{ marginBottom: 'var(--space-md)' }}>
-            <div>
-              <h3 style={{ fontSize: '1.05rem', margin: 0 }}>🛡️ Control Plane Security &amp; Governance Posture</h3>
-              <p style={{ fontSize: '0.78rem', color: 'var(--outline)', margin: 0, marginTop: 2 }}>
-                Live enforcement guardrails from PostgreSQL System Settings across external burn-links, Machine Passports, JIT elevation, trash retention, and sessions.
-              </p>
+      {analytics?.governance && (() => {
+        const g = analytics.governance;
+        const checks = [
+          { ok: g.requireTotp2fa || (analytics.access.membersCount > 0 && analytics.access.totpEnrolledCount === analytics.access.membersCount), label: 'Offline 2FA Coverage' },
+          { ok: g.requirePassportIpAllowlist || (analytics.access.passportsActive === 0 || analytics.access.passportsIpBound === analytics.access.passportsActive), label: 'IP-Bound Passports' },
+          { ok: (analytics.vault.rotationOverdueCount ?? 0) === 0, label: 'Zero Overdue Rotations' },
+          { ok: analytics.alerts.webhooksFailing === 0, label: 'Healthy Alert Channels' },
+          { ok: Boolean(g.dedicatedAuditHmacSecret), label: 'Dedicated Audit HMAC Key' },
+          { ok: g.allowSelfJitApproval === false, label: 'Dual-Control JIT Approval' },
+        ];
+        const passed = checks.filter(c => c.ok).length;
+        const postureScore = Math.round((passed / checks.length) * 100);
+        const attentionItems: Array<{ label: string; href: string; tone: 'danger' | 'warn' }> = [];
+        if ((analytics.vault.rotationOverdueCount ?? 0) > 0) {
+          attentionItems.push({ label: `${analytics.vault.rotationOverdueCount} overdue secret rotation(s)`, href: '/vault?tab=dashboard', tone: 'danger' });
+        }
+        if (analytics.alerts.webhooksFailing > 0) {
+          attentionItems.push({ label: `${analytics.alerts.webhooksFailing} failing alert webhook(s)`, href: '/alerts', tone: 'danger' });
+        }
+        if (analytics.access.jitPending > 0) {
+          attentionItems.push({ label: `${analytics.access.jitPending} pending JIT request(s)`, href: '/access?tab=jit', tone: 'warn' });
+        }
+        if (analytics.shares.expiringSoon48h > 0) {
+          attentionItems.push({ label: `${analytics.shares.expiringSoon48h} share(s) expiring <48h`, href: '/shares?tab=dashboard', tone: 'warn' });
+        }
+        if ((analytics.access.passportsExpiring7d ?? 0) > 0) {
+          attentionItems.push({ label: `${analytics.access.passportsExpiring7d} passport(s) expiring <7d`, href: '/access?tab=passports', tone: 'warn' });
+        }
+
+        return (
+          <div className="card" style={{ marginBottom: 'var(--space-lg)' }}>
+            <div className="section-header" style={{ marginBottom: 'var(--space-md)' }}>
+              <div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
+                  <h3 style={{ fontSize: '1.05rem', margin: 0 }}>🛡️ Control Plane Security &amp; Governance Posture</h3>
+                  <span
+                    className={`badge ${postureScore >= 80 ? 'badge-success' : postureScore >= 50 ? 'badge-warning' : 'badge-error'}`}
+                    style={{ fontFamily: 'var(--font-mono)' }}
+                  >
+                    Readiness Score: {postureScore}% ({passed}/{checks.length})
+                  </span>
+                </div>
+                <p style={{ fontSize: '0.78rem', color: 'var(--outline)', margin: 0, marginTop: 2 }}>
+                  Live enforcement guardrails from PostgreSQL System Settings across external burn-links, Machine Passports, JIT elevation, trash retention, and sessions.
+                </p>
+              </div>
+              <Link href="/settings" className="btn btn-ghost" style={{ padding: '0.32rem 0.7rem', fontSize: '0.75rem' }}>
+                ⚙️ Configure Policies →
+              </Link>
             </div>
-            <Link href="/settings" className="btn btn-ghost" style={{ padding: '0.32rem 0.7rem', fontSize: '0.75rem' }}>
-              ⚙️ Configure Policies →
-            </Link>
+
+            {attentionItems.length > 0 && (
+              <div
+                style={{
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  gap: '0.45rem',
+                  alignItems: 'center',
+                  padding: '0.6rem 0.85rem',
+                  marginBottom: 'var(--space-md)',
+                  borderRadius: 'var(--radius-md)',
+                  background: 'rgba(245, 158, 11, 0.08)',
+                  border: '1px solid rgba(245, 158, 11, 0.28)',
+                  fontSize: '0.76rem',
+                }}
+              >
+                <strong style={{ color: '#fcd34d' }}>⚡ Action Needed:</strong>
+                {attentionItems.map(item => (
+                  <Link
+                    key={item.label}
+                    href={item.href}
+                    className={`badge ${item.tone === 'danger' ? 'badge-error' : 'badge-warning'}`}
+                    style={{ textDecoration: 'none' }}
+                  >
+                    {item.label} →
+                  </Link>
+                ))}
+              </div>
+            )}
+
+            <div className="entity-cards-grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(215px, 1fr))' }}>
+              <div className="surface-item" style={{ padding: '0.8rem' }}>
+                <div style={{ fontSize: '0.74rem', color: 'var(--outline)' }}>🔥 External Burn Links</div>
+                <div style={{ fontWeight: 700, fontSize: '0.9rem', marginTop: 4, color: g.allowExternalShareLinks ? '#34d399' : '#fda4af' }}>
+                  {g.allowExternalShareLinks ? 'Enabled' : 'Disabled Globally'}
+                </div>
+                <div style={{ fontSize: '0.73rem', color: 'var(--on-surface-variant)', marginTop: 3 }}>
+                  Max {g.maxExternalShareViews} views · {g.requireExternalSharePin ? 'PIN Mandatory' : 'PIN Optional'}
+                </div>
+              </div>
+              <div className="surface-item" style={{ padding: '0.8rem' }}>
+                <div style={{ fontSize: '0.74rem', color: 'var(--outline)' }}>🤖 Passport &amp; JIT Guardrails</div>
+                <div style={{ fontWeight: 700, fontSize: '0.9rem', marginTop: 4, color: '#f8fafc', fontFamily: 'var(--font-mono)' }}>
+                  JWT ≤ {g.maxPassportTokenTtl} · JIT ≤ {g.maxJitDurationHours}h
+                </div>
+                <div style={{ fontSize: '0.73rem', color: 'var(--on-surface-variant)', marginTop: 3 }}>
+                  {g.requirePassportIpAllowlist ? '🔒 Passport IP Allowlist Required' : 'Passport IP Optional'} · {g.allowSelfJitApproval === false ? 'Dual-Control JIT' : 'Self-Approve On'}
+                </div>
+              </div>
+              <div className="surface-item" style={{ padding: '0.8rem' }}>
+                <div style={{ fontSize: '0.74rem', color: 'var(--outline)' }}>🗑️ Vault Trash &amp; Digest</div>
+                <div style={{ fontWeight: 700, fontSize: '0.9rem', marginTop: 4, color: '#f8fafc', fontFamily: 'var(--font-mono)' }}>
+                  {analytics.vault.trashCount ?? 0} Trashed · {g.trashRetentionDays > 0 ? `${g.trashRetentionDays}d Purge` : 'Keep Forever'}
+                </div>
+                <div style={{ fontSize: '0.73rem', color: 'var(--on-surface-variant)', marginTop: 3 }}>
+                  Daily Digest: {g.enableScheduledSecurityDigest ? 'Scheduled Auto On' : 'Manual Only'}
+                </div>
+              </div>
+              <div className="surface-item" style={{ padding: '0.8rem' }}>
+                <div style={{ fontSize: '0.74rem', color: 'var(--outline)' }}>🔐 Auth &amp; Incident Controls</div>
+                <div style={{ fontWeight: 700, fontSize: '0.9rem', marginTop: 4, color: g.vaultReadOnlyMode ? '#fda4af' : '#34d399' }}>
+                  {g.vaultReadOnlyMode ? '❄️ Read-Only Freeze Active' : '✅ Normal Write Operations'}
+                </div>
+                <div style={{ fontSize: '0.73rem', color: 'var(--on-surface-variant)', marginTop: 3 }}>
+                  2FA {g.requireTotp2fa ? 'Enforced' : 'Optional'} · Global IP {g.globalIpRestrictionEnabled ? 'On' : 'Off'}
+                </div>
+              </div>
+            </div>
           </div>
-          <div className="entity-cards-grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(215px, 1fr))' }}>
-            <div className="surface-item" style={{ padding: '0.8rem' }}>
-              <div style={{ fontSize: '0.74rem', color: 'var(--outline)' }}>🔥 External Burn Links</div>
-              <div style={{ fontWeight: 700, fontSize: '0.9rem', marginTop: 4, color: analytics.governance.allowExternalShareLinks ? '#34d399' : '#fda4af' }}>
-                {analytics.governance.allowExternalShareLinks ? 'Enabled' : 'Disabled Globally'}
-              </div>
-              <div style={{ fontSize: '0.73rem', color: 'var(--on-surface-variant)', marginTop: 3 }}>
-                Max {analytics.governance.maxExternalShareViews} views · {analytics.governance.requireExternalSharePin ? 'PIN Mandatory' : 'PIN Optional'}
-              </div>
-            </div>
-            <div className="surface-item" style={{ padding: '0.8rem' }}>
-              <div style={{ fontSize: '0.74rem', color: 'var(--outline)' }}>🤖 Passport &amp; JIT Guardrails</div>
-              <div style={{ fontWeight: 700, fontSize: '0.9rem', marginTop: 4, color: '#f8fafc', fontFamily: 'var(--font-mono)' }}>
-                JWT ≤ {analytics.governance.maxPassportTokenTtl} · JIT ≤ {analytics.governance.maxJitDurationHours}h
-              </div>
-              <div style={{ fontSize: '0.73rem', color: 'var(--on-surface-variant)', marginTop: 3 }}>
-                {analytics.governance.requirePassportIpAllowlist ? '🔒 Passport IP Allowlist Required' : 'Passport IP Allowlist Optional'}
-              </div>
-            </div>
-            <div className="surface-item" style={{ padding: '0.8rem' }}>
-              <div style={{ fontSize: '0.74rem', color: 'var(--outline)' }}>🗑️ Vault Trash &amp; Digest</div>
-              <div style={{ fontWeight: 700, fontSize: '0.9rem', marginTop: 4, color: '#f8fafc', fontFamily: 'var(--font-mono)' }}>
-                {analytics.vault.trashCount ?? 0} Trashed · {analytics.governance.trashRetentionDays > 0 ? `${analytics.governance.trashRetentionDays}d Purge` : 'Keep Forever'}
-              </div>
-              <div style={{ fontSize: '0.73rem', color: 'var(--on-surface-variant)', marginTop: 3 }}>
-                Daily Digest: {analytics.governance.enableScheduledSecurityDigest ? 'Scheduled Auto On' : 'Manual Only'}
-              </div>
-            </div>
-            <div className="surface-item" style={{ padding: '0.8rem' }}>
-              <div style={{ fontSize: '0.74rem', color: 'var(--outline)' }}>🔐 Auth &amp; Incident Controls</div>
-              <div style={{ fontWeight: 700, fontSize: '0.9rem', marginTop: 4, color: analytics.governance.vaultReadOnlyMode ? '#fda4af' : '#34d399' }}>
-                {analytics.governance.vaultReadOnlyMode ? '❄️ Read-Only Freeze Active' : '✅ Normal Write Operations'}
-              </div>
-              <div style={{ fontSize: '0.73rem', color: 'var(--on-surface-variant)', marginTop: 3 }}>
-                2FA {analytics.governance.requireTotp2fa ? 'Enforced' : 'Optional'} · Global IP {analytics.governance.globalIpRestrictionEnabled ? 'On' : 'Off'}
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
+        );
+      })()}
 
       <div className="card" style={{ marginBottom: 'var(--space-lg)' }}>
         <div className="section-header" style={{ marginBottom: 'var(--space-md)' }}>

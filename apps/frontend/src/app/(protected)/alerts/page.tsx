@@ -196,6 +196,15 @@ export default function AlertsPage() {
   const [savingEdit, setSavingEdit] = useState(false);
 
   const [pingingId, setPingingId] = useState<string | null>(null);
+  const [alertSearch, setAlertSearch] = useState('');
+  const [filterChannel, setFilterChannel] = useState<'ALL' | api.WebhookChannelType>('ALL');
+  const [filterStatus, setFilterStatus] = useState<'ALL' | 'ACTIVE' | 'PAUSED' | 'FAILING'>('ALL');
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewData, setPreviewData] = useState<{
+    channelType: api.WebhookChannelType;
+    headers: Record<string, string>;
+    payload: unknown;
+  } | null>(null);
 
   const loadWebhooks = useCallback(async () => {
     if (!accessToken || !activeOrganization?.id) return;
@@ -217,6 +226,48 @@ export default function AlertsPage() {
   }, [loadWebhooks]);
 
   const activeChannelMeta = CHANNEL_OPTIONS.find(c => c.value === channelType) || CHANNEL_OPTIONS[0];
+
+  const filteredWebhooks = webhooks.filter(hook => {
+    const q = alertSearch.trim().toLowerCase();
+    if (
+      q &&
+      !hook.name.toLowerCase().includes(q) &&
+      !hook.url.toLowerCase().includes(q) &&
+      !(hook.channelType || '').toLowerCase().includes(q)
+    ) {
+      return false;
+    }
+    if (filterChannel !== 'ALL' && (hook.channelType || 'CUSTOM') !== filterChannel) {
+      return false;
+    }
+    const isFailing =
+      hook.isActive &&
+      ((hook.lastStatus !== null && hook.lastStatus !== undefined && hook.lastStatus >= 400) ||
+        Boolean(hook.lastError));
+    if (filterStatus === 'ACTIVE' && !hook.isActive) return false;
+    if (filterStatus === 'PAUSED' && hook.isActive) return false;
+    if (filterStatus === 'FAILING' && !isFailing) return false;
+    return true;
+  });
+
+  async function handlePreviewPayload() {
+    if (!accessToken || !activeOrganization?.id) return;
+    setPreviewLoading(true);
+    try {
+      const sampleEvent = events.find(ev => ev !== '*') || 'ROTATE';
+      const res = await api.previewWebhookPayload(accessToken, activeOrganization.id, {
+        name: name.trim() || 'sample-channel',
+        url: url.trim() || activeChannelMeta.placeholderUrl,
+        channelType,
+        event: sampleEvent,
+      });
+      setPreviewData(res);
+    } catch (err: unknown) {
+      addToast((err as Error).message, 'error');
+    } finally {
+      setPreviewLoading(false);
+    }
+  }
 
   async function handleCreateChannel(e: React.FormEvent) {
     e.preventDefault();
@@ -471,7 +522,15 @@ export default function AlertsPage() {
                 />
               </div>
 
-              <div style={{ gridColumn: '1 / -1', display: 'flex', justifyContent: 'flex-end' }}>
+              <div style={{ gridColumn: '1 / -1', display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  disabled={previewLoading}
+                  onClick={() => void handlePreviewPayload()}
+                >
+                  {previewLoading ? 'Generating Preview…' : '👁️ Preview JSON Payload'}
+                </button>
                 <button type="submit" className="btn btn-primary" disabled={creating} style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>
                   <IconPlus size={15} />
                   <span>{creating ? 'Adding Channel…' : 'Add Alert Channel'}</span>
@@ -518,29 +577,64 @@ export default function AlertsPage() {
 
           {/* Configured Alert Channels List */}
           <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
-            <div className="section-header" style={{ padding: 'var(--space-md) var(--space-lg)', marginBottom: 0 }}>
+            <div className="section-header" style={{ padding: 'var(--space-md) var(--space-lg)', marginBottom: 0, flexWrap: 'wrap', gap: '0.75rem' }}>
               <div className="section-header-title">
                 <span className="section-icon">
                   <IconBell size={16} />
                 </span>
                 <h3 style={{ margin: 0, fontSize: '1rem' }}>
-                  Configured Alert Channels ({webhooks.length})
+                  Configured Alert Channels ({filteredWebhooks.length}{filteredWebhooks.length !== webhooks.length ? ` of ${webhooks.length}` : ''})
                 </h3>
               </div>
-              <ViewModeToggle value={alertsViewMode} onChange={setAlertsViewMode} />
+              <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                <input
+                  className="form-input"
+                  style={{ width: 190, padding: '0.32rem 0.6rem', fontSize: '0.76rem' }}
+                  placeholder="Search name, URL..."
+                  value={alertSearch}
+                  onChange={e => setAlertSearch(e.target.value)}
+                />
+                <div style={{ minWidth: 165 }}>
+                  <SmoothSelect
+                    compact
+                    value={filterChannel}
+                    onChange={v => setFilterChannel(v as 'ALL' | api.WebhookChannelType)}
+                    options={[
+                      { value: 'ALL', label: 'All Providers' },
+                      ...CHANNEL_OPTIONS.map(c => ({ value: c.value, label: c.badge })),
+                    ]}
+                  />
+                </div>
+                <div style={{ minWidth: 130 }}>
+                  <SmoothSelect
+                    compact
+                    value={filterStatus}
+                    onChange={v => setFilterStatus(v as 'ALL' | 'ACTIVE' | 'PAUSED' | 'FAILING')}
+                    options={[
+                      { value: 'ALL', label: 'All Status' },
+                      { value: 'ACTIVE', label: 'Active Only' },
+                      { value: 'PAUSED', label: 'Paused Only' },
+                      { value: 'FAILING', label: 'Failing Only' },
+                    ]}
+                  />
+                </div>
+                <ViewModeToggle value={alertsViewMode} onChange={setAlertsViewMode} />
+              </div>
             </div>
 
             {loading ? (
               <div style={{ padding: 'var(--space-xl)', textAlign: 'center', color: 'var(--outline)', fontSize: '0.84rem' }}>
                 Loading configured alert channels…
               </div>
-            ) : webhooks.length === 0 ? (
+            ) : filteredWebhooks.length === 0 ? (
               <div style={{ padding: 'var(--space-xl)', textAlign: 'center', color: 'var(--outline)', fontSize: '0.84rem' }}>
-                No alert channels configured yet. Add Slack, Google Chat, Discord, Microsoft Teams, PagerDuty, Datadog, Mattermost, Telegram, or Custom SIEM webhooks above to receive real-time alerts.
+                {webhooks.length === 0
+                  ? 'No alert channels configured yet. Add Slack, Google Chat, Discord, Microsoft Teams, PagerDuty, Datadog, Mattermost, Telegram, or Custom SIEM webhooks above to receive real-time alerts.'
+                  : 'No configured alert channels match the current search/filter.'}
               </div>
             ) : alertsViewMode === 'card' ? (
               <div className="entity-cards-grid" style={{ padding: 'var(--space-lg)' }}>
-                {webhooks.map(hook => (
+                {filteredWebhooks.map(hook => (
                   <div key={hook.id} className="surface-item" style={{ padding: '0.95rem', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
                       <span style={{ fontWeight: 700, color: '#fff' }}>{hook.name}</span>
@@ -589,7 +683,7 @@ export default function AlertsPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {webhooks.map(hook => (
+                    {filteredWebhooks.map(hook => (
                       <tr key={hook.id}>
                         <td style={{ minWidth: 220 }}>
                           <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
@@ -765,6 +859,53 @@ export default function AlertsPage() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Payload Preview Modal */}
+      {previewData && (
+        <div className="modal-overlay" onClick={() => setPreviewData(null)}>
+          <div className="modal" style={{ maxWidth: 640 }} onClick={e => e.stopPropagation()}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.6rem' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                <h3 style={{ margin: 0 }}>👁️ Live Webhook Payload Preview</h3>
+                <span className="badge badge-primary">{getChannelBadge(previewData.channelType)}</span>
+              </div>
+              <CloseButton onClick={() => setPreviewData(null)} />
+            </div>
+            <p style={{ margin: '0 0 0.75rem', fontSize: '0.78rem', color: 'var(--outline)' }}>
+              Sample formatted outbound HTTP POST headers &amp; JSON body generated by the API webhook engine (not dispatched).
+            </p>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
+              <div>
+                <div className="form-label">HTTP Headers</div>
+                <pre style={{ margin: 0, padding: '0.65rem', borderRadius: 'var(--radius-md)', background: 'var(--surface-container-lowest)', border: '1px solid var(--border-subtle)', fontSize: '0.73rem', fontFamily: 'var(--font-mono)', overflowX: 'auto' }}>
+                  {JSON.stringify(previewData.headers, null, 2)}
+                </pre>
+              </div>
+              <div>
+                <div className="form-label">Formatted Payload Body</div>
+                <pre style={{ margin: 0, maxHeight: 300, padding: '0.65rem', borderRadius: 'var(--radius-md)', background: 'var(--surface-container-lowest)', border: '1px solid var(--border-subtle)', fontSize: '0.73rem', fontFamily: 'var(--font-mono)', overflow: 'auto' }}>
+                  {JSON.stringify(previewData.payload, null, 2)}
+                </pre>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  onClick={() => {
+                    navigator.clipboard.writeText(JSON.stringify(previewData.payload, null, 2));
+                    addToast('Preview payload copied');
+                  }}
+                >
+                  <IconCopy size={13} /> Copy JSON
+                </button>
+                <button type="button" className="btn btn-primary" onClick={() => setPreviewData(null)}>
+                  Close
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}

@@ -335,7 +335,22 @@ export function VaultPageDashboard({
             {v?.rotationOverdueCount ?? 0} overdue · {v?.rotationDueSoonCount ?? 0} due &lt;14d
           </div>
         </div>
+        <div className="stat-card">
+          <div className="stat-label">🗑️ Trash &amp; Retention</div>
+          <div className="stat-value">{v?.trashCount ?? 0}</div>
+          <div className="stat-delta neutral">
+            {(analytics?.governance?.trashRetentionDays ?? 30) > 0
+              ? `Auto-purge after ${analytics?.governance?.trashRetentionDays ?? 30}d`
+              : 'Auto-purge disabled'}
+          </div>
+        </div>
       </div>
+
+      {analytics?.governance?.vaultReadOnlyMode && (
+        <div className="card" style={{ borderColor: 'rgba(244, 63, 94, 0.4)', background: 'rgba(244, 63, 94, 0.08)', fontSize: '0.83rem', color: '#fda4af' }}>
+          ❄️ <strong>Incident Read-Only Freeze Mode Active:</strong> Vault mutations and new share grants are temporarily paused across the control plane.
+        </div>
+      )}
 
       <TrendAreaChart
         title="📈 Secret Writes, Rotations & Decrypted Reads (14 Days)"
@@ -538,6 +553,25 @@ export function SharesPageDashboard({
         series={shareTrendSeries}
       />
 
+      {analytics?.governance && (
+        <div className="card" style={{ display: 'flex', flexWrap: 'wrap', gap: '0.75rem', alignItems: 'center', justifyContent: 'space-between', padding: '0.8rem 1rem' }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', alignItems: 'center' }}>
+            <span className={`badge ${analytics.governance.allowExternalShareLinks ? 'badge-primary' : 'badge-error'}`}>
+              {analytics.governance.allowExternalShareLinks ? '🔥 Burn Links Enabled' : '🚫 Burn Links Blocked'}
+            </span>
+            <span className="badge">
+              {analytics.governance.requireExternalSharePin ? '🔒 External PIN Mandatory' : 'PIN Optional'}
+            </span>
+            <span className="badge" style={{ fontFamily: 'var(--font-mono)' }}>
+              Max External Views: {analytics.governance.maxExternalShareViews}
+            </span>
+          </div>
+          <Link href="/settings" className="btn btn-ghost" style={{ padding: '0.26rem 0.65rem', fontSize: '0.74rem' }}>
+            ⚙️ Share Policy Settings →
+          </Link>
+        </div>
+      )}
+
       <div className="charts-grid-2">
         <DonutPieChart
           title="🔐 Share Permission & Lifecycle Mix"
@@ -552,6 +586,42 @@ export function SharesPageDashboard({
           orientation="vertical"
         />
       </div>
+
+      {activeGranted.some(g => new Date(g.expiresAt).getTime() - now <= 48 * 3600 * 1000) && (
+        <div className="card" style={{ borderColor: 'rgba(245, 158, 11, 0.35)' }}>
+          <div className="section-header" style={{ marginBottom: '0.65rem' }}>
+            <h3 style={{ fontSize: '0.96rem', margin: 0, color: '#fcd34d' }}>⏳ Outgoing Shares Expiring Within 48 Hours</h3>
+            <Link href="/shares" className="btn btn-ghost" style={{ padding: '0.25rem 0.6rem', fontSize: '0.74rem' }}>Extend / Revoke →</Link>
+          </div>
+          <div style={{ overflowX: 'auto' }}>
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Credential</th>
+                  <th>Recipient</th>
+                  <th>Permission</th>
+                  <th>Expires At</th>
+                </tr>
+              </thead>
+              <tbody>
+                {activeGranted
+                  .filter(g => new Date(g.expiresAt).getTime() - now <= 48 * 3600 * 1000)
+                  .slice(0, 8)
+                  .map(g => (
+                    <tr key={g.id} style={{ cursor: 'default' }}>
+                      <td className="secret-name">{g.secret?.name || 'Secret'}</td>
+                      <td style={{ fontSize: '0.76rem' }}>{g.sharedWithUser.email}</td>
+                      <td><span className="badge badge-primary">{g.permission}</span></td>
+                      <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.74rem', color: '#fcd34d' }}>
+                        {new Date(g.expiresAt).toLocaleString()}
+                      </td>
+                    </tr>
+                  ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       <div className="card">
         <div className="section-header" style={{ marginBottom: 'var(--space-md)' }}>

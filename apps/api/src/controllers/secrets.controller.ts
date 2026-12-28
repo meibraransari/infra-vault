@@ -14,6 +14,7 @@ import { generateKeyPairSync } from 'crypto';
 import { SecretService } from '../services/secret-service';
 import { MachineIdentityService } from '../services/machine-identity.service';
 import { vaultStructureService } from '../services/vault-structure.service';
+import { systemSettingsService } from '../services/system-settings.service';
 import { cacheService } from '../services/cache.service';
 import { ZodSchema } from '../schemas/secret-schema';
 import { environmentSchema, folderPathSchema, secretNameSchema, tenantIdSchema, uuidSchema } from '../schemas/common-schema';
@@ -1483,5 +1484,177 @@ export async function bulkDeleteVaultCredentials(req: Request, res: Response): P
     res.json({ success: true, deletedCount: del.count });
   } catch {
     res.status(500).json({ error: 'Failed to delete credentials' });
+  }
+}
+
+/** GET /api/v1/vault/:projectId/inventory — Metadata-only secret inventory report (JSON or CSV, zero plaintext) */
+export async function exportVaultInventory(req: Request, res: Response): Promise<void> {
+  const authCtx = getAuthContext(req);
+  const projCheck = uuidSchema.safeParse(req.params.projectId);
+  if (!projCheck.success) {
+    res.status(400).json({ error: 'Invalid projectId' });
+    return;
+  }
+
+  const access = await assertProjectAccess(authCtx, projCheck.data, 'VIEWER');
+  if (!access.allowed) {
+    res.status(access.status).json({ error: access.error });
+    return;
+  }
+
+  const rawEnv = typeof req.query.environment === 'string' && req.query.environment.trim()
+    ? req.query.environment.trim()
+    : undefined;
+  if (rawEnv) {
+    const envCheck = environmentSchema.safeParse(rawEnv);
+    if (!envCheck.success) {
+      res.status(400).json({ error: 'Invalid environment filter' });
+      return;
+    }
+    const sc = assertMachineScope(authCtx, envCheck.data, 'read');
+    if (!sc.allowed) {
+      res.status(403).json({ error: sc.error });
+      return;
+    }
+  }
+
+  const format = typeof req.query.format === 'string' && req.query.format.trim().toLowerCase() === 'csv'
+    ? 'csv'
+    : 'json';
+
+  try {
+    const now = Date.now();
+    const defaultRot = systemSettingsService.getNumber('DEFAULT_ROTATION_DAYS', 90);
+    const [project, rows] = await Promise.all([
+      prisma.project.findUnique({ where: { id: access.projectId }, select: { id: true, name: true, slug: true } }),
+      prisma.secret.findMany({
+        where: {
+          tenantId: access.tenantId,
+          projectId: access.projectId,
+          isDeleted: false,
+          ...(rawEnv ? { environment: rawEnv } : {}),
+        },
+        orderBy: [{ environment: 'asc' }, { folderPath: 'asc' }, { name: 'asc' }],
+        select: {
+          id: true,
+          name: true,
+          credentialType: true,
+          environment: true,
+          folderPath: true,
+          version: true,
+          metadata: true,
+          createdAt: true,
+          updatedAt: true,
+          _count: {
+            select: {
+              shares: { where: { revokedAt: null, expiresAt: { gt: new Date() } } },
+            },
+          },
+        },
+      }),
+    ]);
+
+    const filteredRows = authCtx.actorType === 'MACHINE_IDENTITY'
+      ? rows.filter(r => assertMachineScope(authCtx, r.environment, 'read').allowed)
+      : rows;
+
+    const inventory = filteredRows.map(r => {
+      const meta = (r.metadata as Record<string, unknown> | null) || null;
+      const metaRot = Number(meta?.rotationDays);
+      const rotDays = Number.isFinite(metaRot) && metaRot > 0 ? metaRot : defaultRot;
+      let rotationStatus = 'OK';
+      let daysRemaining: number | null = null;
+      if (Number.isFinite(rotDays) && rotDays > 0) {
+        const ageDays = Math.floor((now - r.updatedAt.getTime()) / (1000 * 60 * 60 * 24));
+        daysRemaining = Math.ceil(rotDays - ageDays);
+        if (daysRemaining <= 0) rotationStatus = 'OVERDUE';
+        else if (daysRemaining <= 14) rotationStatus = 'DUE_SOON';
+      }
+
+      return {
+        id: r.id,
+        name: r.name,
+        credentialType: r.credentialType,
+        environment: r.environment,
+        folderPath: r.folderPath || '',
+        version: r.version,
+        activeSharesCount: r._count.shares,
+        rotationDays: Number.isFinite(rotDays) && rotDays > 0 ? rotDays : null,
+        daysUntilRotation: daysRemaining,
+        rotationStatus,
+        createdAt: r.createdAt.toISOString(),
+        updatedAt: r.updatedAt.toISOString(),
+      };
+    });
+
+    await secretService.logAudit(
+      access.tenantId,
+      authCtx.actorId,
+      'VAULT_INVENTORY_EXPORT',
+      access.projectId,
+      {
+        projectName: project?.name || access.projectId,
+        environment: rawEnv || 'ALL',
+        format,
+        count: inventory.length,
+      },
+      authCtx.actorType,
+      'PROJECT',
+      access.projectId,
+    );
+
+    if (format === 'csv') {
+      const esc = (v: unknown) => {
+        const s = v === null || v === undefined ? '' : String(v);
+        return `"${s.replace(/"/g, '""')}"`;
+      };
+      const header = [
+        'id',
+        'name',
+        'credentialType',
+        'environment',
+        'folderPath',
+        'version',
+        'activeSharesCount',
+        'rotationDays',
+        'daysUntilRotation',
+        'rotationStatus',
+        'createdAt',
+        'updatedAt',
+      ].join(',');
+      const lines = inventory.map(item =>
+        [
+          esc(item.id),
+          esc(item.name),
+          esc(item.credentialType),
+          esc(item.environment),
+          esc(item.folderPath),
+          item.version,
+          item.activeSharesCount,
+          item.rotationDays ?? '',
+          item.daysUntilRotation ?? '',
+          esc(item.rotationStatus),
+          esc(item.createdAt),
+          esc(item.updatedAt),
+        ].join(','),
+      );
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="vault-inventory-${project?.slug || access.projectId}.csv"`,
+      );
+      res.send([header, ...lines].join('\n'));
+      return;
+    }
+
+    res.json({
+      exportedAt: new Date().toISOString(),
+      project: project || { id: access.projectId },
+      environment: rawEnv || 'ALL',
+      count: inventory.length,
+      data: inventory,
+    });
+  } catch {
+    res.status(500).json({ error: 'Failed to export vault inventory' });
   }
 }

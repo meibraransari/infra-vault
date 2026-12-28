@@ -1946,6 +1946,31 @@ export default function VaultExplorerPage() {
             >
               🗑️ {viewMode === 'trash' ? 'Back to List' : 'Trash'}
             </button>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              disabled={!accessToken || !activeProject?.id}
+              title="Export metadata-only vault inventory report as CSV (zero secret values included)"
+              onClick={async () => {
+                if (!accessToken || !activeProject?.id) return;
+                try {
+                  const blob = (await api.exportVaultInventory(accessToken, activeProject.id, 'csv')) as Blob;
+                  const dlUrl = URL.createObjectURL(blob);
+                  const a = document.createElement('a');
+                  a.href = dlUrl;
+                  a.download = `vault-inventory-${activeProject.slug || activeProject.id}.csv`;
+                  document.body.appendChild(a);
+                  a.click();
+                  document.body.removeChild(a);
+                  URL.revokeObjectURL(dlUrl);
+                  addToast('Exported metadata-only Vault Inventory CSV (zero plaintext)');
+                } catch (err: unknown) {
+                  addToast((err as Error).message, 'error');
+                }
+              }}
+            >
+              📊 Export Inventory CSV
+            </button>
             <button type="button" className="btn btn-primary" onClick={openCreateModal}>
               + Add Credential
             </button>

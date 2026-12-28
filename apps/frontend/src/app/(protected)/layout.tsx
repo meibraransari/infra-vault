@@ -20,6 +20,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [maintenanceBanner, setMaintenanceBanner] = useState('');
   const [dismissedBannerText, setDismissedBannerText] = useState('');
+  const [vaultReadOnlyMode, setVaultReadOnlyMode] = useState(false);
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
@@ -35,6 +36,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
       .then(cfg => {
         if (!cancelled) {
           setMaintenanceBanner((cfg.maintenanceBannerText || '').trim());
+          setVaultReadOnlyMode(Boolean(cfg.vaultReadOnlyMode));
         }
       })
       .catch(() => {});
@@ -133,6 +135,28 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
             >
               Dismiss
             </button>
+          </div>
+        )}
+        {vaultReadOnlyMode && (
+          <div
+            style={{
+              background: 'rgba(244, 63, 94, 0.13)',
+              borderBottom: '1px solid rgba(244, 63, 94, 0.35)',
+              padding: '0.45rem 2rem',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              gap: '1rem',
+              fontSize: '0.8rem',
+              color: '#fecdd3',
+            }}
+          >
+            <span>
+              ❄️ <strong>Incident Read-Only Freeze Active (`VAULT_READ_ONLY_MODE`):</strong> Reads &amp; exports remain online; writes, deletes, shares, and passports are temporarily locked.
+            </span>
+            <Link href="/settings" className="btn btn-ghost" style={{ padding: '0.18rem 0.55rem', fontSize: '0.72rem', borderColor: 'rgba(244, 63, 94, 0.4)', color: '#fda4af' }}>
+              Settings →
+            </Link>
           </div>
         )}
         {user?.mustChangePassword && (

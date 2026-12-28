@@ -517,7 +517,10 @@ export default function DashboardPage() {
                 </div>
               </div>
               <div className="surface-item" style={{ padding: '0.8rem' }}>
-                <div style={{ fontSize: '0.74rem', color: 'var(--outline)' }}>🗑️ Recycle Bin &amp; Digest</div>
+                <div style={{ fontSize: '0.74rem', color: 'var(--outline)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span>🗑️ Recycle Bin &amp; Digest</span>
+                  <Link href="/recycle-bin" style={{ color: 'var(--primary)', fontSize: '0.72rem' }}>Open →</Link>
+                </div>
                 <div style={{ fontWeight: 700, fontSize: '0.9rem', marginTop: 4, color: '#f8fafc', fontFamily: 'var(--font-mono)' }}>
                   {analytics.vault.trashCount ?? 0} Deleted · {g.trashRetentionDays > 0 ? `${g.trashRetentionDays}d Purge` : 'Keep Forever'}
                 </div>

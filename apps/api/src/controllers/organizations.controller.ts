@@ -233,6 +233,19 @@ export async function deleteOrganization(req: Request, res: Response): Promise<v
       return;
     }
 
+    const confirmName =
+      typeof req.body?.confirmName === 'string'
+        ? req.body.confirmName.trim()
+        : typeof req.query?.confirmName === 'string'
+          ? req.query.confirmName.trim()
+          : '';
+    if (confirmName !== existing.name) {
+      res.status(400).json({
+        error: `Confirmation required: pass confirmName equal to "${existing.name}".`,
+      });
+      return;
+    }
+
     await safeLogAuditEvent({
       tenantId: null,
       actorId: authCtx.actorId,

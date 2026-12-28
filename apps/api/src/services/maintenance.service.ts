@@ -173,7 +173,7 @@ export class MaintenanceService {
       let totalPurged = 0;
 
       for (const t of tenants) {
-        const [delSecrets, delEntries, expiredProjects] = await Promise.all([
+        const [delSecrets, expiredEntries, expiredProjects] = await Promise.all([
           prisma.secret.deleteMany({
             where: {
               tenantId: t.id,
@@ -184,7 +184,7 @@ export class MaintenanceService {
               ],
             },
           }),
-          prisma.recycleBinEntry.deleteMany({
+          prisma.recycleBinEntry.findMany({
             where: {
               tenantId: t.id,
               deletedAt: { lt: cutoff },
@@ -200,11 +200,52 @@ export class MaintenanceService {
           }),
         ]);
 
+        let delEntriesCount = 0;
+        let orphanUsersPurged = 0;
+        let relatedSecretsPurged = 0;
+
+        if (expiredEntries.length > 0) {
+          const relatedIds = expiredEntries.flatMap(e => e.relatedSecretIds);
+          if (relatedIds.length > 0) {
+            const relDel = await prisma.secret.deleteMany({
+              where: { id: { in: relatedIds }, tenantId: t.id, isDeleted: true },
+            });
+            relatedSecretsPurged = relDel.count;
+          }
+
+          const expiredMemberIds = Array.from(
+            new Set(
+              expiredEntries
+                .filter(e => e.entityType === 'ORG_MEMBER')
+                .map(e => e.entityId)
+                .filter(Boolean),
+            ),
+          );
+
+          const delEntries = await prisma.recycleBinEntry.deleteMany({
+            where: { id: { in: expiredEntries.map(e => e.id) } },
+          });
+          delEntriesCount = delEntries.count;
+
+          for (const uid of expiredMemberIds) {
+            const [otherOrgs, otherBin] = await Promise.all([
+              prisma.userTenant.count({ where: { userId: uid } }),
+              prisma.recycleBinEntry.count({ where: { entityType: 'ORG_MEMBER', entityId: uid } }),
+            ]);
+            if (otherOrgs === 0 && otherBin === 0) {
+              const delU = await prisma.user.deleteMany({ where: { id: uid } });
+              orphanUsersPurged += delU.count;
+            }
+          }
+        }
+
         for (const proj of expiredProjects) {
+          await prisma.recycleBinEntry.deleteMany({ where: { tenantId: t.id, projectId: proj.id } });
           await prisma.project.delete({ where: { id: proj.id } });
         }
 
-        const purgedInTenant = delSecrets.count + delEntries.count + expiredProjects.length;
+        const purgedInTenant =
+          delSecrets.count + relatedSecretsPurged + delEntriesCount + expiredProjects.length;
         if (purgedInTenant > 0) {
           totalPurged += purgedInTenant;
           await safeLogAuditEvent({
@@ -215,9 +256,10 @@ export class MaintenanceService {
             resourceType: 'RECYCLE_BIN',
             resourceId: t.id,
             metadata: {
-              purgedSecrets: delSecrets.count,
-              purgedEntries: delEntries.count,
+              purgedSecrets: delSecrets.count + relatedSecretsPurged,
+              purgedEntries: delEntriesCount,
               purgedProjects: expiredProjects.length,
+              orphanUsersPurged,
               trashRetentionDays: retentionDays,
               cutoff: cutoff.toISOString(),
             },

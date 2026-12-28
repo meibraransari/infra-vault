@@ -8,7 +8,7 @@ import ConfirmActionModal from '@/components/ConfirmActionModal';
 import { BarChart, CHART_PALETTE, DonutPieChart } from '@/components/Charts';
 import { PageModeTabs, usePageModeTab, useViewMode, ViewModeToggle } from '@/components/PageViewChrome';
 import SmoothSelect from '@/components/SmoothSelect';
-import { IconRefresh, IconTrash } from '@/components/kv-icons';
+import { IconEye, IconRefresh, IconTrash } from '@/components/kv-icons';
 import { useAuth } from '@/lib/auth-context';
 import { useToast } from '@/lib/toast-context';
 import { getCredentialTypeDef } from '@/lib/credential-types';
@@ -76,6 +76,11 @@ export default function RecycleBinPage() {
   const [restoringKey, setRestoringKey] = useState<string | null>(null);
   const [purgeTarget, setPurgeTarget] = useState<api.UnifiedRecycleBinItem | null>(null);
   const [purging, setPurging] = useState(false);
+
+  const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkPurgeModalOpen, setBulkPurgeModalOpen] = useState(false);
+  const [inspectTarget, setInspectTarget] = useState<api.UnifiedRecycleBinItem | null>(null);
 
   const [emptyModalOpen, setEmptyModalOpen] = useState(false);
   const [emptyConfirmText, setEmptyConfirmText] = useState('');
@@ -149,7 +154,82 @@ export default function RecycleBinPage() {
 
   useEffect(() => {
     setPage(1);
+    setSelectedKeys([]);
   }, [kindFilter, projectFilter, search, pageSize]);
+
+  const itemKey = (i: { itemKind: api.RecycleBinItemKind; id: string }) => `${i.itemKind}:${i.id}`;
+
+  const selectedItems = useMemo(() => {
+    const set = new Set(selectedKeys);
+    return items.filter(i => set.has(`${i.itemKind}:${i.id}`));
+  }, [items, selectedKeys]);
+
+  const restorableSelected = useMemo(
+    () => selectedItems.filter(i => i.canRestore),
+    [selectedItems],
+  );
+  const purgeableSelected = useMemo(
+    () => selectedItems.filter(i => i.canPurge),
+    [selectedItems],
+  );
+
+  function toggleSelection(item: api.UnifiedRecycleBinItem) {
+    const k = itemKey(item);
+    setSelectedKeys(prev => (prev.includes(k) ? prev.filter(x => x !== k) : [...prev, k]));
+  }
+
+  async function handleBulkRestore() {
+    if (!accessToken || restorableSelected.length === 0) return;
+    setBulkBusy(true);
+    try {
+      const hasProject = restorableSelected.some(i => i.itemKind === 'PROJECT');
+      const res = await api.bulkRestoreRecycleBinItems(
+        accessToken,
+        restorableSelected.map(i => ({ itemKind: i.itemKind, id: i.id })),
+      );
+      if (res.restoredCount > 0) {
+        addToast(`Restored ${res.restoredCount} item(s) from Recycle Bin`);
+      }
+      if (res.failed.length > 0) {
+        addToast(`${res.failed.length} item(s) could not be restored: ${res.failed[0].error}`, 'error');
+      }
+      if (hasProject) {
+        await refreshOrganizations();
+      }
+      setSelectedKeys([]);
+      notifyRecycleBinChanged();
+      await loadData();
+    } catch (err: unknown) {
+      addToast((err as Error).message, 'error');
+    } finally {
+      setBulkBusy(false);
+    }
+  }
+
+  async function handleConfirmBulkPurge() {
+    if (!accessToken || purgeableSelected.length === 0) return;
+    setBulkBusy(true);
+    try {
+      const res = await api.bulkPurgeRecycleBinItems(
+        accessToken,
+        purgeableSelected.map(i => ({ itemKind: i.itemKind, id: i.id })),
+      );
+      if (res.purgedCount > 0) {
+        addToast(`Permanently deleted ${res.purgedCount} item(s)`);
+      }
+      if (res.failed.length > 0) {
+        addToast(`${res.failed.length} item(s) failed: ${res.failed[0].error}`, 'error');
+      }
+      setBulkPurgeModalOpen(false);
+      setSelectedKeys([]);
+      notifyRecycleBinChanged();
+      await loadData();
+    } catch (err: unknown) {
+      addToast((err as Error).message, 'error');
+    } finally {
+      setBulkBusy(false);
+    }
+  }
 
   const totalPages = Math.max(1, Math.ceil(filteredItems.length / pageSize));
   const safePage = Math.min(page, totalPages);
@@ -434,6 +514,52 @@ export default function RecycleBinPage() {
             </div>
           </div>
 
+          {selectedItems.length > 0 && (
+            <div
+              className="card"
+              style={{
+                padding: '0.6rem 1rem',
+                borderColor: 'rgba(45, 212, 191, 0.35)',
+                background: 'rgba(45, 212, 191, 0.08)',
+                display: 'flex',
+                flexWrap: 'wrap',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '0.55rem',
+              }}
+            >
+              <div style={{ fontSize: '0.82rem', fontWeight: 600, color: 'var(--primary)' }}>
+                ✓ {selectedItems.length} item(s) selected
+              </div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem' }}>
+                <button
+                  type="button"
+                  className="vault-scope-btn accent"
+                  disabled={bulkBusy || restorableSelected.length === 0}
+                  onClick={() => void handleBulkRestore()}
+                >
+                  {bulkBusy ? 'Working…' : `♻️ Restore Selected (${restorableSelected.length})`}
+                </button>
+                <button
+                  type="button"
+                  className="vault-scope-btn danger"
+                  disabled={bulkBusy || purgeableSelected.length === 0}
+                  onClick={() => setBulkPurgeModalOpen(true)}
+                >
+                  <IconTrash size={13} /> Delete Selected ({purgeableSelected.length})
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  style={{ padding: '0.28rem 0.65rem', fontSize: '0.76rem' }}
+                  onClick={() => setSelectedKeys([])}
+                >
+                  Clear
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Items List */}
           {loading ? (
             <div className="card" style={{ padding: 'var(--space-xl)', textAlign: 'center', color: 'var(--outline)' }}>
@@ -467,6 +593,7 @@ export default function RecycleBinPage() {
                 const meta = KIND_META[item.itemKind];
                 const credDef = item.credentialType ? getCredentialTypeDef(item.credentialType) : null;
                 const restoring = restoringKey === `${item.itemKind}:${item.id}`;
+                const checked = selectedKeys.includes(itemKey(item));
                 return (
                   <div
                     key={`${item.itemKind}:${item.id}`}
@@ -476,11 +603,21 @@ export default function RecycleBinPage() {
                       flexDirection: 'column',
                       gap: '0.55rem',
                       padding: '0.95rem 1rem',
+                      borderColor: checked ? 'rgba(45, 212, 191, 0.5)' : undefined,
                     }}
                   >
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.5rem' }}>
-                      <div style={{ minWidth: 0 }}>
+                      <div style={{ minWidth: 0, flex: 1 }}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap', marginBottom: 4 }}>
+                          {(item.canRestore || item.canPurge) && (
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => toggleSelection(item)}
+                              aria-label={`Select ${item.title}`}
+                              style={{ accentColor: 'var(--primary)', width: 15, height: 15, cursor: 'pointer' }}
+                            />
+                          )}
                           <span
                             className="badge"
                             style={{
@@ -553,6 +690,14 @@ export default function RecycleBinPage() {
                     >
                       <button
                         type="button"
+                        className="vault-scope-btn"
+                        onClick={() => setInspectTarget(item)}
+                        title="Inspect preserved metadata & permissions"
+                      >
+                        <IconEye size={13} /> Details
+                      </button>
+                      <button
+                        type="button"
                         className="vault-scope-btn accent"
                         style={{ flex: 1, justifyContent: 'center' }}
                         disabled={!item.canRestore || restoring}
@@ -582,6 +727,27 @@ export default function RecycleBinPage() {
                 <table className="data-table">
                   <thead>
                     <tr>
+                      <th style={{ width: 32 }}>
+                        <input
+                          type="checkbox"
+                          checked={
+                            paginatedItems.some(i => i.canRestore || i.canPurge) &&
+                            paginatedItems
+                              .filter(i => i.canRestore || i.canPurge)
+                              .every(i => selectedKeys.includes(itemKey(i)))
+                          }
+                          onChange={e => {
+                            const eligible = paginatedItems.filter(i => i.canRestore || i.canPurge).map(itemKey);
+                            if (e.target.checked) {
+                              setSelectedKeys(prev => Array.from(new Set([...prev, ...eligible])));
+                            } else {
+                              setSelectedKeys(prev => prev.filter(k => !eligible.includes(k)));
+                            }
+                          }}
+                          aria-label="Select all items on page"
+                          style={{ accentColor: 'var(--primary)', width: 15, height: 15, cursor: 'pointer' }}
+                        />
+                      </th>
                       <th>Item</th>
                       <th>Category</th>
                       <th>Workspace / Scope</th>
@@ -595,8 +761,20 @@ export default function RecycleBinPage() {
                       const meta = KIND_META[item.itemKind];
                       const credDef = item.credentialType ? getCredentialTypeDef(item.credentialType) : null;
                       const restoring = restoringKey === `${item.itemKind}:${item.id}`;
+                      const checked = selectedKeys.includes(itemKey(item));
                       return (
                         <tr key={`${item.itemKind}:${item.id}`} style={{ cursor: 'default' }}>
+                          <td>
+                            {(item.canRestore || item.canPurge) && (
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() => toggleSelection(item)}
+                                aria-label={`Select ${item.title}`}
+                                style={{ accentColor: 'var(--primary)', width: 15, height: 15, cursor: 'pointer' }}
+                              />
+                            )}
+                          </td>
                           <td>
                             <div
                               style={{
@@ -654,6 +832,14 @@ export default function RecycleBinPage() {
                           </td>
                           <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
                             <div style={{ display: 'inline-flex', gap: '0.35rem' }}>
+                              <button
+                                type="button"
+                                className="vault-scope-btn"
+                                onClick={() => setInspectTarget(item)}
+                                title="Inspect preserved metadata"
+                              >
+                                <IconEye size={13} /> Details
+                              </button>
                               <button
                                 type="button"
                                 className="vault-scope-btn accent"
@@ -779,6 +965,114 @@ export default function RecycleBinPage() {
         onCancel={() => setPurgeTarget(null)}
         onConfirm={handleConfirmPurge}
       />
+
+      {/* Batch Permanent Delete Confirmation Modal */}
+      <ConfirmActionModal
+        open={bulkPurgeModalOpen}
+        tone="danger"
+        icon="💥"
+        title={`Permanently Delete ${purgeableSelected.length} Item(s)`}
+        subtitle="Irreversible batch permanent erasure from Recycle Bin"
+        itemTitle={`${purgeableSelected.length} selected item(s)`}
+        badge="IRREVERSIBLE BATCH"
+        message={
+          <>
+            Permanently erases all <strong>{purgeableSelected.length}</strong> selected item(s) across{' '}
+            <code>{activeOrganization?.name || 'active organization'}</code> and logs immutable purge audit entries under <code>RECYCLE_BIN_BULK_PURGE</code>. This cannot be undone.
+          </>
+        }
+        requireCheckboxLabel="I understand batch permanent deletion cannot be undone."
+        confirmLabel={`🗑️ Delete ${purgeableSelected.length} Permanently`}
+        confirmBusyLabel="Deleting Batch…"
+        busy={bulkBusy}
+        onCancel={() => setBulkPurgeModalOpen(false)}
+        onConfirm={handleConfirmBulkPurge}
+      />
+
+      {/* Snapshot Details Inspector Modal */}
+      {inspectTarget && (
+        <div className="modal-overlay" onClick={() => setInspectTarget(null)}>
+          <div className="modal" style={{ maxWidth: 560 }} onClick={e => e.stopPropagation()}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.75rem', marginBottom: '0.85rem' }}>
+              <div>
+                <h3 style={{ margin: 0 }}>
+                  {KIND_META[inspectTarget.itemKind].emoji} {inspectTarget.title}
+                </h3>
+                <p style={{ margin: '0.2rem 0 0', fontSize: '0.76rem', color: 'var(--outline)' }}>
+                  Preserved Recycle Bin Snapshot · {KIND_META[inspectTarget.itemKind].label}
+                </p>
+              </div>
+              <CloseButton onClick={() => setInspectTarget(null)} />
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem', fontSize: '0.8rem' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '0.5rem', padding: '0.75rem', borderRadius: 'var(--radius-md)', background: 'rgba(15, 23, 42, 0.65)', border: '1px solid var(--border-subtle)' }}>
+                <div>
+                  <div className="form-label">Deleted By</div>
+                  <span style={{ fontFamily: 'var(--font-mono)' }}>{inspectTarget.deletedByEmail || '—'}</span>
+                </div>
+                <div>
+                  <div className="form-label">Deleted At</div>
+                  <span style={{ fontFamily: 'var(--font-mono)' }}>{new Date(inspectTarget.deletedAt).toLocaleString()}</span>
+                </div>
+                {inspectTarget.projectName && (
+                  <div>
+                    <div className="form-label">Project</div>
+                    <span>📁 {inspectTarget.projectName}</span>
+                  </div>
+                )}
+                {inspectTarget.environment && (
+                  <div>
+                    <div className="form-label">Environment</div>
+                    <span style={{ fontFamily: 'var(--font-mono)' }}>🌿 {inspectTarget.environment}</span>
+                  </div>
+                )}
+                {inspectTarget.folderPath && (
+                  <div>
+                    <div className="form-label">Folder Path</div>
+                    <span style={{ fontFamily: 'var(--font-mono)' }}>📂 {inspectTarget.folderPath}</span>
+                  </div>
+                )}
+              </div>
+
+              <pre
+                style={{
+                  margin: 0,
+                  maxHeight: 260,
+                  padding: '0.75rem',
+                  borderRadius: 'var(--radius-md)',
+                  background: 'var(--surface-container-lowest)',
+                  border: '1px solid var(--border-subtle)',
+                  fontSize: '0.73rem',
+                  fontFamily: 'var(--font-mono)',
+                  overflow: 'auto',
+                }}
+              >
+                {JSON.stringify(inspectTarget.details, null, 2)}
+              </pre>
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
+                {inspectTarget.canRestore && (
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => {
+                      const target = inspectTarget;
+                      setInspectTarget(null);
+                      void handleRestore(target);
+                    }}
+                  >
+                    ♻️ Restore Now
+                  </button>
+                )}
+                <button type="button" className="btn btn-ghost" onClick={() => setInspectTarget(null)}>
+                  Close
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Empty Recycle Bin Modal */}
       {emptyModalOpen && (

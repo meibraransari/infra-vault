@@ -42,6 +42,7 @@ export default function AccessManagementPage() {
     | { kind: 'reset-role'; role: api.RoleDefinition }
     | { kind: 'delete-role'; role: api.RoleDefinition }
     | { kind: 'remove-member'; userId: string; email: string }
+    | { kind: 'remove-project-member'; userId: string; email: string }
     | { kind: 'revoke-member-shares'; userId: string; email: string }
     | { kind: 'revoke-passport'; identityId: string }
     | null
@@ -404,15 +405,9 @@ export default function AccessManagementPage() {
     }
   }
 
-  async function handleRemoveProjectMember(userId: string) {
+  function handleRemoveProjectMember(userId: string, email: string) {
     if (!accessToken || !activeOrganization?.id || !activeProject?.id) return;
-    try {
-      await api.removeProjectMember(accessToken, activeOrganization.id, activeProject.id, userId);
-      addToast('Removed from project');
-      await loadAll();
-    } catch (err: unknown) {
-      addToast((err as Error).message, 'error');
-    }
+    setAccessConfirm({ kind: 'remove-project-member', userId, email });
   }
 
   async function handleUpdateProjectMemberRole(userId: string, role: 'ADMIN' | 'EDITOR' | 'VIEWER') {
@@ -581,6 +576,11 @@ export default function AccessManagementPage() {
         await api.removeOrgMember(accessToken, activeOrganization.id, accessConfirm.userId);
         addToast('Member moved to Recycle Bin and active organization shares revoked');
         window.dispatchEvent(new Event('infravault:recycle-bin-updated'));
+        setAccessConfirm(null);
+        await loadAll();
+      } else if (accessConfirm.kind === 'remove-project-member' && activeProject?.id) {
+        await api.removeProjectMember(accessToken, activeOrganization.id, activeProject.id, accessConfirm.userId);
+        addToast(`Removed ${accessConfirm.email} from ${activeProject.name}`);
         setAccessConfirm(null);
         await loadAll();
       } else if (accessConfirm.kind === 'revoke-member-shares') {
@@ -1223,8 +1223,12 @@ export default function AccessManagementPage() {
                         </td>
                         <td style={{ textAlign: 'right' }}>
                           {isOrgAdmin && (
-                            <button type="button" className="btn btn-ghost" style={{ padding: '0.25rem 0.6rem', fontSize: '0.74rem', color: 'var(--error)' }} onClick={() => handleRemoveProjectMember(pm.userId)}>
-                              Remove
+                            <button
+                              type="button"
+                              className="vault-scope-btn danger"
+                              onClick={() => handleRemoveProjectMember(pm.userId, pm.email)}
+                            >
+                              <IconTrash size={13} /> Remove
                             </button>
                           )}
                         </td>
@@ -2342,9 +2346,9 @@ export default function AccessManagementPage() {
               ? '🤖'
               : accessConfirm?.kind === 'revoke-member-shares'
                 ? '🔗'
-                : accessConfirm?.kind === 'remove-member'
-                  ? '👤'
-                  : '🗑️'
+              : accessConfirm?.kind === 'remove-member' || accessConfirm?.kind === 'remove-project-member'
+                ? '👤'
+                : '🗑️'
         }
         title={
           accessConfirm?.kind === 'reset-role'
@@ -2353,9 +2357,11 @@ export default function AccessManagementPage() {
               ? 'Delete Custom Role'
               : accessConfirm?.kind === 'remove-member'
                 ? 'Remove Organization Member'
-                : accessConfirm?.kind === 'revoke-member-shares'
-                  ? 'Revoke All Active Member Shares'
-                  : 'Revoke Machine Passport'
+                : accessConfirm?.kind === 'remove-project-member'
+                  ? 'Remove Project Access Binding'
+                  : accessConfirm?.kind === 'revoke-member-shares'
+                    ? 'Revoke All Active Member Shares'
+                    : 'Revoke Machine Passport'
         }
         subtitle={
           accessConfirm?.kind === 'revoke-passport'
@@ -2367,7 +2373,9 @@ export default function AccessManagementPage() {
             ? accessConfirm.role.id
             : accessConfirm?.kind === 'delete-role'
               ? accessConfirm.role.name
-              : accessConfirm?.kind === 'remove-member' || accessConfirm?.kind === 'revoke-member-shares'
+              : accessConfirm?.kind === 'remove-member' ||
+                  accessConfirm?.kind === 'remove-project-member' ||
+                  accessConfirm?.kind === 'revoke-member-shares'
                 ? accessConfirm.email
                 : accessConfirm?.kind === 'revoke-passport'
                   ? accessConfirm.identityId
@@ -2380,7 +2388,9 @@ export default function AccessManagementPage() {
               ? 'CUSTOM ROLE'
               : accessConfirm?.kind === 'revoke-passport'
                 ? 'SERVICE IDENTITY'
-                : activeOrganization?.name
+                : accessConfirm?.kind === 'remove-project-member'
+                  ? activeProject?.name
+                  : activeOrganization?.name
         }
         message={
           accessConfirm?.kind === 'reset-role' ? (
@@ -2393,7 +2403,11 @@ export default function AccessManagementPage() {
             </>
           ) : accessConfirm?.kind === 'remove-member' ? (
             <>
-              Removes <strong>{accessConfirm.email}</strong> from <strong>{activeOrganization?.name}</strong> and immediately revokes all active Credential, Folder, and Scope micro-shares held by this member.
+              Moves <strong>{accessConfirm.email}</strong> to <strong>Recycle Bin</strong>, revokes active sessions, and immediately revokes all active Credential, Folder, and Scope micro-shares held in <strong>{activeOrganization?.name}</strong>.
+            </>
+          ) : accessConfirm?.kind === 'remove-project-member' ? (
+            <>
+              Removes <strong>{accessConfirm.email}</strong>&apos;s direct project role assignment in <strong>{activeProject?.name}</strong> (organization membership remains unchanged).
             </>
           ) : accessConfirm?.kind === 'revoke-member-shares' ? (
             <>
@@ -2419,7 +2433,7 @@ export default function AccessManagementPage() {
             ? '↩️ Reset to Default'
             : accessConfirm?.kind === 'delete-role'
               ? '🗑️ Delete Custom Role'
-              : accessConfirm?.kind === 'remove-member'
+              : accessConfirm?.kind === 'remove-member' || accessConfirm?.kind === 'remove-project-member'
                 ? '👤 Remove Member'
                 : accessConfirm?.kind === 'revoke-member-shares'
                   ? '🔗 Revoke All Shares'

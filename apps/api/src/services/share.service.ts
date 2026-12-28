@@ -304,6 +304,7 @@ export class ShareService {
         tenantId,
         ...(projectId ? { projectId } : {}),
         secret: { isDeleted: false },
+        OR: [{ projectId: null }, { project: { isDeleted: false } }],
       },
       orderBy: { createdAt: 'desc' },
       select: {
@@ -729,7 +730,11 @@ export class ShareService {
 
   async listFolderSharesForOrg(tenantId: string, projectId?: string) {
     return prisma.folderShare.findMany({
-      where: { tenantId, ...(projectId ? { projectId } : {}) },
+      where: {
+        tenantId,
+        ...(projectId ? { projectId } : {}),
+        project: { isDeleted: false },
+      },
       orderBy: { createdAt: 'desc' },
       select: {
         id: true,
@@ -1160,6 +1165,7 @@ export class ShareService {
       where: {
         tenantId,
         ...(projectId ? { projectId } : {}),
+        OR: [{ projectId: null }, { project: { isDeleted: false } }],
       },
       orderBy: { createdAt: 'desc' },
       select: {
@@ -1629,6 +1635,7 @@ export class ShareService {
         tenantId,
         ...(projectId ? { projectId } : {}),
         secret: { isDeleted: false },
+        OR: [{ projectId: null }, { project: { isDeleted: false } }],
       },
       orderBy: { createdAt: 'desc' },
       select: {

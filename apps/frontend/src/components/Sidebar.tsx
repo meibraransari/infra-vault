@@ -279,9 +279,9 @@ export default function Sidebar({
                     fontFamily: 'var(--font-mono)',
                     padding: collapsed ? '0 4px' : '1px 7px',
                     borderRadius: '999px',
-                    background: 'rgba(45, 212, 191, 0.16)',
-                    color: 'var(--primary)',
-                    border: '1px solid rgba(45, 212, 191, 0.35)',
+                    background: href === '/recycle-bin' ? 'rgba(245, 158, 11, 0.16)' : 'rgba(45, 212, 191, 0.16)',
+                    color: href === '/recycle-bin' ? '#fcd34d' : 'var(--primary)',
+                    border: href === '/recycle-bin' ? '1px solid rgba(245, 158, 11, 0.35)' : '1px solid rgba(45, 212, 191, 0.35)',
                     ...(collapsed ? { position: 'absolute', top: 4, right: 6 } : {}),
                   }}
                 >

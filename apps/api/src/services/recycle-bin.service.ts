@@ -304,6 +304,12 @@ export class RecycleBinService {
       if (kind === 'CUSTOM_ROLE') {
         if (!canSeeRoles) continue;
         const canManage = caps.isOwnerOrAdmin || (!caps.isAuditor && caps.permissions.has('manage_roles'));
+        const snap = (entry.snapshot || {}) as {
+          baseRole?: string;
+          color?: string;
+          description?: string | null;
+          permissions?: string[];
+        };
         allItems.push({
           id: entry.id,
           itemKind: 'CUSTOM_ROLE',
@@ -321,7 +327,13 @@ export class RecycleBinService {
           deletedAt: entry.deletedAt.toISOString(),
           canRestore: canManage,
           canPurge: canManage,
-          details: (entry.metadata as Record<string, unknown>) || {},
+          details: {
+            ...((entry.metadata as Record<string, unknown>) || {}),
+            baseRole: snap.baseRole || 'USER',
+            color: snap.color || '#2dd4bf',
+            description: snap.description || null,
+            permissions: Array.isArray(snap.permissions) ? snap.permissions : [],
+          },
         });
         continue;
       }
@@ -329,6 +341,21 @@ export class RecycleBinService {
       if (kind === 'WEBHOOK') {
         if (!canSeeWebhooks) continue;
         const canManage = caps.isOwnerOrAdmin || (!caps.isAuditor && caps.permissions.has('manage_webhooks'));
+        const snap = (entry.snapshot || {}) as {
+          channelType?: string;
+          url?: string;
+          events?: string[];
+          isActive?: boolean;
+        };
+        let maskedUrl = 'Configured webhook URL';
+        if (snap.url) {
+          try {
+            const parsedUrl = new URL(snap.url);
+            maskedUrl = `${parsedUrl.protocol}//${parsedUrl.host}/***`;
+          } catch {
+            maskedUrl = 'Configured webhook URL';
+          }
+        }
         allItems.push({
           id: entry.id,
           itemKind: 'WEBHOOK',
@@ -346,14 +373,28 @@ export class RecycleBinService {
           deletedAt: entry.deletedAt.toISOString(),
           canRestore: canManage,
           canPurge: canManage,
-          details: (entry.metadata as Record<string, unknown>) || {},
+          details: {
+            ...((entry.metadata as Record<string, unknown>) || {}),
+            channelType: snap.channelType || 'CUSTOM',
+            webhookHost: maskedUrl,
+            events: Array.isArray(snap.events) ? snap.events : [],
+            wasActive: snap.isActive !== false,
+          },
         });
         continue;
       }
 
       if (kind === 'ORG_MEMBER') {
         if (!canSeeUsers) continue;
-        const snapRole = ((entry.snapshot as Record<string, unknown> | null)?.role as string) || 'USER';
+        const snap = (entry.snapshot || {}) as {
+          email?: string;
+          displayName?: string | null;
+          role?: string;
+          customRoleName?: string | null;
+          projectMemberships?: Array<{ projectId: string; projectName?: string; role: string }>;
+          revokedSharesCount?: number;
+        };
+        const snapRole = snap.role || 'USER';
         const canManage =
           (caps.isOwnerOrAdmin || (!caps.isAuditor && caps.permissions.has('invite_users'))) &&
           (snapRole !== 'OWNER' || caps.isOwner);
@@ -374,13 +415,28 @@ export class RecycleBinService {
           deletedAt: entry.deletedAt.toISOString(),
           canRestore: canManage,
           canPurge: canManage,
-          details: (entry.metadata as Record<string, unknown>) || {},
+          details: {
+            ...((entry.metadata as Record<string, unknown>) || {}),
+            email: snap.email || entry.title,
+            displayName: snap.displayName || null,
+            role: snapRole,
+            customRoleName: snap.customRoleName || null,
+            projectMemberships: Array.isArray(snap.projectMemberships) ? snap.projectMemberships : [],
+            revokedSharesCount: snap.revokedSharesCount ?? 0,
+          },
         });
         continue;
       }
 
       if (kind === 'VAULT_ENVIRONMENT' || kind === 'VAULT_FOLDER') {
         if (!canViewVaultItem(caps, entry.projectId)) continue;
+        const snap = (entry.snapshot || {}) as {
+          env?: { slug?: string; isProtected?: boolean; description?: string | null };
+          folders?: Array<{ path: string }>;
+          subfolders?: Array<{ path: string }>;
+          mode?: string;
+          description?: string | null;
+        };
         allItems.push({
           id: entry.id,
           itemKind: kind,
@@ -401,6 +457,18 @@ export class RecycleBinService {
           details: {
             ...((entry.metadata as Record<string, unknown>) || {}),
             relatedSecretsCount: entry.relatedSecretIds.length,
+            ...(kind === 'VAULT_ENVIRONMENT'
+              ? {
+                  slug: snap.env?.slug || entry.environment,
+                  isProtected: Boolean(snap.env?.isProtected),
+                  description: snap.env?.description || null,
+                  folders: (snap.folders || []).map(f => f.path),
+                }
+              : {
+                  mode: snap.mode || 'unlink',
+                  description: snap.description || null,
+                  subfolders: (snap.subfolders || []).map(s => s.path),
+                }),
           },
         });
       }
@@ -1288,6 +1356,86 @@ export class RecycleBinService {
       purgedProjects,
       purgedEntries,
       totalPurged: purgedSecrets + purgedProjects + purgedEntries,
+    };
+  }
+
+  async bulkRestoreItems(
+    authCtx: AuthContext,
+    tenantId: string,
+    targets: Array<{ itemKind: RecycleBinItemKind; id: string }>,
+  ) {
+    let restoredCount = 0;
+    const failed: Array<{ itemKind: RecycleBinItemKind; id: string; error: string }> = [];
+
+    for (const t of targets) {
+      try {
+        await this.restoreItem(authCtx, tenantId, t.itemKind, t.id);
+        restoredCount += 1;
+      } catch (err: any) {
+        failed.push({ itemKind: t.itemKind, id: t.id, error: err?.message || 'Restore failed' });
+      }
+    }
+
+    if (restoredCount > 0) {
+      await safeLogAuditEvent({
+        tenantId,
+        actorId: authCtx.actorId,
+        actorType: 'USER',
+        action: 'RECYCLE_BIN_BULK_RESTORE',
+        resourceType: 'RECYCLE_BIN',
+        resourceId: tenantId,
+        metadata: {
+          requestedCount: targets.length,
+          restoredCount,
+          failedCount: failed.length,
+        },
+      });
+    }
+
+    return {
+      success: restoredCount > 0 || failed.length === 0,
+      restoredCount,
+      failed,
+    };
+  }
+
+  async bulkPurgeItems(
+    authCtx: AuthContext,
+    tenantId: string,
+    targets: Array<{ itemKind: RecycleBinItemKind; id: string }>,
+  ) {
+    let purgedCount = 0;
+    const failed: Array<{ itemKind: RecycleBinItemKind; id: string; error: string }> = [];
+
+    for (const t of targets) {
+      try {
+        await this.purgeItem(authCtx, tenantId, t.itemKind, t.id);
+        purgedCount += 1;
+      } catch (err: any) {
+        failed.push({ itemKind: t.itemKind, id: t.id, error: err?.message || 'Permanent delete failed' });
+      }
+    }
+
+    if (purgedCount > 0) {
+      await safeLogAuditEvent({
+        tenantId,
+        actorId: authCtx.actorId,
+        actorType: 'USER',
+        action: 'RECYCLE_BIN_BULK_PURGE',
+        resourceType: 'RECYCLE_BIN',
+        resourceId: tenantId,
+        metadata: {
+          requestedCount: targets.length,
+          purgedCount,
+          failedCount: failed.length,
+        },
+      });
+    }
+
+    return {
+      success: purgedCount > 0 || failed.length === 0,
+      purgedCount,
+      failed,
     };
   }
 }

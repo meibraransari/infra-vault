@@ -3,6 +3,8 @@ import { authenticate } from '../middlewares/auth';
 import { rateLimitMiddleware } from '../middlewares/rate-limit';
 import { requireWritableControlPlane } from '../middlewares/read-only-mode';
 import {
+  bulkPurgeRecycleBinEndpoint,
+  bulkRestoreRecycleBinEndpoint,
   emptyRecycleBinEndpoint,
   listRecycleBin,
   purgeRecycleBinItem,
@@ -21,6 +23,22 @@ const router = Router();
  *       200: { description: Unified Recycle Bin list with category counts }
  */
 router.get('/', authenticate, rateLimitMiddleware(60, '60s') as any, listRecycleBin as any);
+
+router.post(
+  '/bulk-restore',
+  authenticate,
+  requireWritableControlPlane as any,
+  rateLimitMiddleware(20, '60s') as any,
+  bulkRestoreRecycleBinEndpoint as any,
+);
+
+router.post(
+  '/bulk-purge',
+  authenticate,
+  requireWritableControlPlane as any,
+  rateLimitMiddleware(20, '60s') as any,
+  bulkPurgeRecycleBinEndpoint as any,
+);
 
 router.post(
   '/:itemKind/:id/restore',

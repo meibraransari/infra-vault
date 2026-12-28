@@ -40,6 +40,10 @@ export default function OrgsAndProjectsPage() {
   const [creatingOrg, setCreatingOrg] = useState(false);
   const [deleteProjectTarget, setDeleteProjectTarget] = useState<{ id: string; name: string } | null>(null);
   const [deletingProject, setDeletingProject] = useState(false);
+  const [deleteOrgTarget, setDeleteOrgTarget] = useState<api.OrganizationSummary | null>(null);
+  const [deleteOrgTyped, setDeleteOrgTyped] = useState('');
+  const [deleteOrgChecked, setDeleteOrgChecked] = useState(false);
+  const [deletingOrg, setDeletingOrg] = useState(false);
 
   // Create Project state
   const [newProjName, setNewProjName] = useState('');
@@ -168,27 +172,38 @@ export default function OrgsAndProjectsPage() {
     }
   }
 
-  async function handleDeleteOrg(org: api.OrganizationSummary) {
+  function handleDeleteOrg(org: api.OrganizationSummary) {
     if (!accessToken) return;
     if (organizations.length <= 1) {
       addToast('You cannot delete your only remaining organization.', 'error');
       return;
     }
-    const typed = prompt(`Type "${org.name}" to permanently delete this organization and all its projects/secrets:`);
-    if (typed !== org.name) return;
+    setDeleteOrgTarget(org);
+    setDeleteOrgTyped('');
+    setDeleteOrgChecked(false);
+  }
 
+  async function executeDeleteOrg(e: React.FormEvent) {
+    e.preventDefault();
+    if (!accessToken || !deleteOrgTarget) return;
+    if (deleteOrgTyped.trim() !== deleteOrgTarget.name || !deleteOrgChecked) return;
+    setDeletingOrg(true);
     try {
-      if (org.id !== activeOrganization?.id) {
-        await switchOrganization(org.id, null);
+      const targetOrg = deleteOrgTarget;
+      if (targetOrg.id !== activeOrganization?.id) {
+        await switchOrganization(targetOrg.id, null);
       }
-      await api.deleteOrganization(accessToken, org.id);
-      const remaining = organizations.find(o => o.id !== org.id);
+      await api.deleteOrganization(accessToken, targetOrg.id, deleteOrgTyped.trim());
+      const remaining = organizations.find(o => o.id !== targetOrg.id);
       if (remaining) {
         await switchOrganization(remaining.id, null);
       }
-      addToast(`Deleted organization "${org.name}"`);
+      setDeleteOrgTarget(null);
+      addToast(`Deleted organization "${targetOrg.name}"`);
     } catch (err: unknown) {
       addToast((err as Error).message, 'error');
+    } finally {
+      setDeletingOrg(false);
     }
   }
 
@@ -914,6 +929,95 @@ export default function OrgsAndProjectsPage() {
         onCancel={() => setDeleteProjectTarget(null)}
         onConfirm={executeDeleteProject}
       />
+
+      {deleteOrgTarget && (
+        <div className="modal-overlay" onClick={() => !deletingOrg && setDeleteOrgTarget(null)}>
+          <div
+            className="modal"
+            style={{
+              maxWidth: 500,
+              borderColor: 'rgba(244, 63, 94, 0.45)',
+              background: 'linear-gradient(160deg, rgba(16, 22, 34, 0.98), rgba(30, 14, 24, 0.95))',
+            }}
+            onClick={e => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.75rem', marginBottom: '0.85rem' }}>
+              <div>
+                <h3 style={{ margin: 0, color: '#fda4af' }}>🏢 Permanently Delete Organization</h3>
+                <p style={{ margin: '0.2rem 0 0', fontSize: '0.76rem', color: 'var(--outline)' }}>
+                  Irreversible multi-tenant workspace erasure audited under ORG_DELETE
+                </p>
+              </div>
+              <CloseButton onClick={() => !deletingOrg && setDeleteOrgTarget(null)} />
+            </div>
+            <form onSubmit={executeDeleteOrg} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-sm)' }}>
+              <div
+                style={{
+                  padding: '0.75rem 0.9rem',
+                  borderRadius: 'var(--radius-md)',
+                  background: 'rgba(244, 63, 94, 0.1)',
+                  border: '1px solid rgba(244, 63, 94, 0.32)',
+                  fontSize: '0.8rem',
+                  color: '#fecdd3',
+                }}
+              >
+                Deleting <strong>{deleteOrgTarget.name}</strong> immediately destroys all projects, credentials, micro-shares, roles, webhooks, and Recycle Bin items inside it.
+              </div>
+              <label
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '0.55rem',
+                  padding: '0.6rem 0.75rem',
+                  borderRadius: 'var(--radius-md)',
+                  background: 'rgba(15, 23, 42, 0.55)',
+                  border: '1px solid var(--border-subtle)',
+                  fontSize: '0.78rem',
+                  cursor: deletingOrg ? 'not-allowed' : 'pointer',
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={deleteOrgChecked}
+                  disabled={deletingOrg}
+                  onChange={e => setDeleteOrgChecked(e.target.checked)}
+                  style={{ accentColor: '#f43f5e', width: 15, height: 15 }}
+                />
+                <span>I understand this permanently deletes this entire organization and cannot be undone.</span>
+              </label>
+              <div>
+                <label className="form-label">
+                  Type <code>{deleteOrgTarget.name}</code> to confirm *
+                </label>
+                <input
+                  className="form-input"
+                  placeholder={deleteOrgTarget.name}
+                  value={deleteOrgTyped}
+                  onChange={e => setDeleteOrgTyped(e.target.value)}
+                  required
+                />
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', marginTop: 'var(--space-xs)' }}>
+                <button type="button" className="btn btn-ghost" disabled={deletingOrg} onClick={() => setDeleteOrgTarget(null)}>
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="btn"
+                  disabled={deletingOrg || !deleteOrgChecked || deleteOrgTyped.trim() !== deleteOrgTarget.name}
+                  style={{
+                    background: 'linear-gradient(135deg, #be123c, #e11d48)',
+                    color: '#fff',
+                    border: '1px solid rgba(251, 113, 133, 0.45)',
+                  }}
+                >
+                  {deletingOrg ? 'Deleting Organization…' : '💥 Delete Organization'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </>
   );
 }

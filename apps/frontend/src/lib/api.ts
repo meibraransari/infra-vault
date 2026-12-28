@@ -976,10 +976,11 @@ export async function updateOrganization(
   });
 }
 
-export async function deleteOrganization(token: string, orgId: string) {
+export async function deleteOrganization(token: string, orgId: string, confirmName: string) {
   return apiFetch<{ success: boolean }>(`/api/v1/organizations/${orgId}`, {
     method: 'DELETE',
     token,
+    body: { confirmName },
   });
 }
 
@@ -2631,6 +2632,36 @@ export async function emptyRecycleBin(
     '/api/v1/recycle-bin/empty',
     { method: 'POST', token, body: { confirmText, type } },
   );
+}
+
+export async function bulkRestoreRecycleBinItems(
+  token: string,
+  items: Array<{ itemKind: RecycleBinItemKind; id: string }>,
+) {
+  return apiFetch<{
+    success: boolean;
+    restoredCount: number;
+    failed: Array<{ itemKind: RecycleBinItemKind; id: string; error: string }>;
+  }>('/api/v1/recycle-bin/bulk-restore', {
+    method: 'POST',
+    token,
+    body: { items },
+  });
+}
+
+export async function bulkPurgeRecycleBinItems(
+  token: string,
+  items: Array<{ itemKind: RecycleBinItemKind; id: string }>,
+) {
+  return apiFetch<{
+    success: boolean;
+    purgedCount: number;
+    failed: Array<{ itemKind: RecycleBinItemKind; id: string; error: string }>;
+  }>('/api/v1/recycle-bin/bulk-purge', {
+    method: 'POST',
+    token,
+    body: { items },
+  });
 }
 
 export async function healthCheck() {

@@ -49,7 +49,7 @@ const GUIDE_STEPS = [
     href: '/vault',
     cta: 'Go to Vault',
     summary:
-      'Choose from 35 templates (AWS, Postgres, SSH keys, API tokens, or batch Import/Export .env). Every save encrypts in RAM with AES-256-GCM and tracks versions v1 → v2.',
+      'Choose from 35 templates (AWS, Postgres, SSH keys, API tokens, or batch Import/Export .env). Every save encrypts in RAM with AES-256-GCM, tracks versions v1 → v2, and protects deletions in the sidebar Recycle Bin.',
   },
   {
     step: 4,

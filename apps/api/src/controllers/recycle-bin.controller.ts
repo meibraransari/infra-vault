@@ -160,3 +160,67 @@ export async function emptyRecycleBinEndpoint(req: Request, res: Response): Prom
     res.status(500).json({ error: 'Failed to empty Recycle Bin' });
   }
 }
+
+function parseBulkTargets(rawItems: unknown): Array<{ itemKind: RecycleBinItemKind; id: string }> | null {
+  if (!Array.isArray(rawItems) || rawItems.length === 0 || rawItems.length > 100) {
+    return null;
+  }
+  const seen = new Set<string>();
+  const targets: Array<{ itemKind: RecycleBinItemKind; id: string }> = [];
+  for (const item of rawItems) {
+    if (!item || typeof item !== 'object') return null;
+    const kind = String((item as any).itemKind || '').trim().toUpperCase() as RecycleBinItemKind;
+    const idCheck = uuidSchema.safeParse((item as any).id);
+    if (!VALID_ITEM_KINDS.has(kind) || !idCheck.success) return null;
+    const key = `${kind}:${idCheck.data}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      targets.push({ itemKind: kind, id: idCheck.data });
+    }
+  }
+  return targets;
+}
+
+/** POST /api/v1/recycle-bin/bulk-restore */
+export async function bulkRestoreRecycleBinEndpoint(req: Request, res: Response): Promise<void> {
+  const authCtx = getAuthContext(req);
+  if (!authCtx.tenantId) {
+    res.status(403).json({ error: 'Forbidden: No active organization context' });
+    return;
+  }
+
+  const targets = parseBulkTargets(req.body?.items);
+  if (!targets) {
+    res.status(400).json({ error: 'Provide 1 to 100 valid { itemKind, id } items' });
+    return;
+  }
+
+  try {
+    const result = await recycleBinService.bulkRestoreItems(authCtx, authCtx.tenantId, targets);
+    res.json(result);
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Batch restore failed' });
+  }
+}
+
+/** POST /api/v1/recycle-bin/bulk-purge */
+export async function bulkPurgeRecycleBinEndpoint(req: Request, res: Response): Promise<void> {
+  const authCtx = getAuthContext(req);
+  if (!authCtx.tenantId) {
+    res.status(403).json({ error: 'Forbidden: No active organization context' });
+    return;
+  }
+
+  const targets = parseBulkTargets(req.body?.items);
+  if (!targets) {
+    res.status(400).json({ error: 'Provide 1 to 100 valid { itemKind, id } items' });
+    return;
+  }
+
+  try {
+    const result = await recycleBinService.bulkPurgeItems(authCtx, authCtx.tenantId, targets);
+    res.json(result);
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Batch permanent purge failed' });
+  }
+}

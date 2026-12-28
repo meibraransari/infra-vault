@@ -98,6 +98,9 @@ export default function AccessManagementPage() {
   const [passportScopes, setPassportScopes] = useState<string[]>(['development:read', 'production:read']);
   const [passportAllowedIps, setPassportAllowedIps] = useState('');
   const [currentClientIp, setCurrentClientIp] = useState('');
+  const [maxJitDurationHours, setMaxJitDurationHours] = useState(168);
+  const [requirePassportIpAllowlist, setRequirePassportIpAllowlist] = useState(false);
+  const [maxPassportTokenTtl, setMaxPassportTokenTtl] = useState('24h');
   const [editingPassportIps, setEditingPassportIps] = useState<api.MachineIdentity | null>(null);
   const [editPassportIpDraft, setEditPassportIpDraft] = useState('');
   const [savingPassportIps, setSavingPassportIps] = useState(false);
@@ -222,6 +225,15 @@ export default function AccessManagementPage() {
     }
     api.getPublicSystemSettings().then(pub => {
       if (pub.clientIp) setCurrentClientIp(pub.clientIp);
+      if (typeof pub.maxJitDurationHours === 'number' && pub.maxJitDurationHours > 0) {
+        setMaxJitDurationHours(pub.maxJitDurationHours);
+      }
+      if (pub.requirePassportIpAllowlist) {
+        setRequirePassportIpAllowlist(true);
+      }
+      if (pub.maxPassportTokenTtl) {
+        setMaxPassportTokenTtl(pub.maxPassportTokenTtl);
+      }
     }).catch(() => {});
   }, []);
 
@@ -517,6 +529,10 @@ export default function AccessManagementPage() {
         .split(/[\n,;]+/)
         .map(s => s.trim())
         .filter(Boolean);
+      if (requirePassportIpAllowlist && allowedIps.length === 0) {
+        addToast('System policy requires at least one allowed IP or CIDR subnet for Machine Passports', 'error');
+        return;
+      }
       const res = await api.createPassport(
         accessToken,
         activeOrganization.id,
@@ -1284,8 +1300,8 @@ export default function AccessManagementPage() {
                 />
               </div>
               <div>
-                <label className="form-label">Duration (hours)</label>
-                <input className="form-input" type="number" min={1} max={168} value={jitHours} onChange={e => setJitHours(Number(e.target.value) || 4)} />
+                <label className="form-label">Duration (hours, max {maxJitDurationHours}h)</label>
+                <input className="form-input" type="number" min={1} max={maxJitDurationHours} value={jitHours} onChange={e => setJitHours(Number(e.target.value) || 4)} />
               </div>
               <div style={{ gridColumn: '1 / -1', display: 'flex', gap: 'var(--space-sm)', alignItems: 'flex-end', flexWrap: 'wrap' }}>
                 <div style={{ flex: '1 1 260px' }}>
@@ -1516,7 +1532,11 @@ export default function AccessManagementPage() {
               </div>
               <div style={{ flex: '1.4 1 250px' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-                  <label className="form-label" style={{ margin: 0 }}>Allowed IPs / Subnets (Optional)</label>
+                  <label className="form-label" style={{ margin: 0 }}>
+                    {requirePassportIpAllowlist
+                      ? `Allowed IPs / Subnets * (Required · JWT ≤ ${maxPassportTokenTtl})`
+                      : `Allowed IPs / Subnets (Optional · JWT ≤ ${maxPassportTokenTtl})`}
+                  </label>
                   {currentClientIp && (
                     <button
                       type="button"

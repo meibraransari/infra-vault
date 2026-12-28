@@ -731,6 +731,7 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
       callerOrgs,
       projects,
       secrets,
+      trashCount,
       totalSecretVersions,
       environments,
       folders,
@@ -802,6 +803,9 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
           createdAt: true,
           updatedAt: true,
         },
+      }),
+      prisma.secret.count({
+        where: { tenantId: tid, isDeleted: true, ...projectFilter },
       }),
       prisma.secretVersion.count({
         where: {
@@ -1076,6 +1080,7 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
       vault: {
         projectsCount: projects.length,
         secretsCount: secrets.length,
+        trashCount,
         versionsCount: totalSecretVersions,
         multiVersionSecretsCount: multiVersionSecrets,
         rotationOverdueCount,
@@ -1169,6 +1174,20 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
           .slice(0, 12),
         byActorType: Object.entries(actorTypeCounts).map(([actorType, count]) => ({ actorType, count })),
         dailyTrends: Array.from(dayBuckets.values()),
+      },
+      governance: {
+        vaultReadOnlyMode: systemSettingsService.getBoolean('VAULT_READ_ONLY_MODE', false),
+        maintenanceBannerActive: systemSettingsService.get('MAINTENANCE_BANNER_TEXT', '').trim().length > 0,
+        allowExternalShareLinks: systemSettingsService.getBoolean('ALLOW_EXTERNAL_SHARE_LINKS', true),
+        requireExternalSharePin: systemSettingsService.getBoolean('REQUIRE_EXTERNAL_SHARE_PIN', false),
+        maxExternalShareViews: systemSettingsService.getNumber('MAX_EXTERNAL_SHARE_VIEWS', 10),
+        maxJitDurationHours: systemSettingsService.getNumber('MAX_JIT_DURATION_HOURS', 168),
+        requirePassportIpAllowlist: systemSettingsService.getBoolean('REQUIRE_PASSPORT_IP_ALLOWLIST', false),
+        maxPassportTokenTtl: systemSettingsService.get('MAX_PASSPORT_TOKEN_TTL', '24h'),
+        trashRetentionDays: systemSettingsService.getNumber('TRASH_RETENTION_DAYS', 30),
+        enableScheduledSecurityDigest: systemSettingsService.getBoolean('ENABLE_SCHEDULED_SECURITY_DIGEST', true),
+        requireTotp2fa: systemSettingsService.getBoolean('REQUIRE_TOTP_2FA', false),
+        globalIpRestrictionEnabled: systemSettingsService.getBoolean('ENABLE_GLOBAL_IP_RESTRICTION', false),
       },
     });
   } catch (err) {

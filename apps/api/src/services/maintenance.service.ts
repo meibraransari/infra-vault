@@ -19,6 +19,7 @@ export interface SecurityDigestSummary {
 
 export class MaintenanceService {
   private timer: NodeJS.Timeout | null = null;
+  private lastDigestDate = '';
 
   async sendOrganizationSecurityDigest(
     tenantId: string,
@@ -160,11 +161,96 @@ export class MaintenanceService {
     }
   }
 
+  async runScheduledTrashPurge(): Promise<number> {
+    const retentionDays = systemSettingsService.getNumber('TRASH_RETENTION_DAYS', 30);
+    if (!Number.isFinite(retentionDays) || retentionDays <= 0) {
+      return 0;
+    }
+
+    const cutoff = new Date(Date.now() - retentionDays * 24 * 60 * 60 * 1000);
+    try {
+      const tenants = await prisma.tenant.findMany({ select: { id: true } });
+      let totalPurged = 0;
+
+      for (const t of tenants) {
+        const delRes = await prisma.secret.deleteMany({
+          where: {
+            tenantId: t.id,
+            isDeleted: true,
+            OR: [
+              { deletedAt: { lt: cutoff } },
+              { deletedAt: null, updatedAt: { lt: cutoff } },
+            ],
+          },
+        });
+
+        if (delRes.count > 0) {
+          totalPurged += delRes.count;
+          await safeLogAuditEvent({
+            tenantId: t.id,
+            actorId: 'system',
+            actorType: 'SYSTEM',
+            action: 'SECRET_TRASH_AUTO_PURGE',
+            resourceType: 'SECRET',
+            resourceId: t.id,
+            metadata: {
+              purgedCount: delRes.count,
+              trashRetentionDays: retentionDays,
+              cutoff: cutoff.toISOString(),
+            },
+          });
+        }
+      }
+
+      if (totalPurged > 0) {
+        logger.info('[Maintenance] Auto-purged expired Vault Trash secrets', { totalPurged, retentionDays });
+      }
+      return totalPurged;
+    } catch (err) {
+      logger.warn('[Maintenance] Trash auto-purge skipped', {
+        error: err instanceof Error ? err.message : 'unknown',
+      });
+      return 0;
+    }
+  }
+
+  async runScheduledSecurityDigest(): Promise<number> {
+    if (!systemSettingsService.getBoolean('ENABLE_SCHEDULED_SECURITY_DIGEST', true)) {
+      return 0;
+    }
+
+    const todayUtc = new Date().toISOString().slice(0, 10);
+    if (this.lastDigestDate === todayUtc) {
+      return 0;
+    }
+
+    try {
+      const activeHooks = await prisma.webhookEndpoint.findMany({
+        where: { isActive: true, events: { has: 'SECURITY_DIGEST' } },
+        select: { tenantId: true },
+        distinct: ['tenantId'],
+      });
+
+      this.lastDigestDate = todayUtc;
+      for (const h of activeHooks) {
+        await this.sendOrganizationSecurityDigest(h.tenantId);
+      }
+      return activeHooks.length;
+    } catch (err) {
+      logger.warn('[Maintenance] Scheduled security digest skipped', {
+        error: err instanceof Error ? err.message : 'unknown',
+      });
+      return 0;
+    }
+  }
+
   startSchedulers(): void {
     if (this.timer) return;
-    // Check audit retention policy every 6 hours
+    // Check audit retention, Vault trash purge, and daily security digests every 6 hours
     this.timer = setInterval(() => {
       void this.runScheduledAuditRetentionPrune();
+      void this.runScheduledTrashPurge();
+      void this.runScheduledSecurityDigest();
     }, 6 * 60 * 60 * 1000);
     this.timer.unref();
   }

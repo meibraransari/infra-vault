@@ -642,6 +642,52 @@ class SessionManagerService {
       targetEmail: membership.user.email,
     };
   }
+
+  async revokeAllActiveGlobally(
+    actorId: string,
+    revokeJtiFn: (jti: string) => Promise<void>,
+    options?: { keepCurrentJti?: string },
+  ): Promise<{ revokedSessionsCount: number; affectedUsersCount: number }> {
+    const excludeJti = options?.keepCurrentJti;
+    const active = await prisma.userSession.findMany({
+      where: {
+        revokedAt: null,
+        ...(excludeJti ? { jti: { not: excludeJti } } : {}),
+      },
+      select: { id: true, userId: true, jti: true, refreshJti: true },
+    });
+
+    if (active.length > 0) {
+      await prisma.userSession.updateMany({
+        where: { id: { in: active.map(s => s.id) }, revokedAt: null },
+        data: {
+          revokedAt: new Date(),
+          revokedBy: actorId,
+          revokeReason: 'Emergency global session kill-switch executed by Superadmin',
+        },
+      });
+    }
+
+    const userIds = new Set<string>();
+    for (const s of active) {
+      userIds.add(s.userId);
+      if (s.jti) await revokeJtiFn(s.jti);
+      if (s.refreshJti) await revokeJtiFn(s.refreshJti);
+    }
+
+    const bumpRes = await prisma.user.updateMany({
+      where: excludeJti ? { id: { not: actorId } } : {},
+      data: {
+        tokenEpoch: { increment: 1 },
+        tokensValidAfter: new Date(),
+      },
+    });
+
+    return {
+      revokedSessionsCount: active.length,
+      affectedUsersCount: Math.max(userIds.size, bumpRes.count),
+    };
+  }
 }
 
 export const sessionManagerService = new SessionManagerService();

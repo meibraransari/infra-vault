@@ -417,6 +417,60 @@ export default function DashboardPage() {
       </div>
 
       {/* Cross-Page Control Plane Overview (Card View vs Row View) */}
+      {analytics?.governance && (
+        <div className="card" style={{ marginBottom: 'var(--space-lg)' }}>
+          <div className="section-header" style={{ marginBottom: 'var(--space-md)' }}>
+            <div>
+              <h3 style={{ fontSize: '1.05rem', margin: 0 }}>🛡️ Control Plane Security &amp; Governance Posture</h3>
+              <p style={{ fontSize: '0.78rem', color: 'var(--outline)', margin: 0, marginTop: 2 }}>
+                Live enforcement guardrails from PostgreSQL System Settings across external burn-links, Machine Passports, JIT elevation, trash retention, and sessions.
+              </p>
+            </div>
+            <Link href="/settings" className="btn btn-ghost" style={{ padding: '0.32rem 0.7rem', fontSize: '0.75rem' }}>
+              ⚙️ Configure Policies →
+            </Link>
+          </div>
+          <div className="entity-cards-grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(215px, 1fr))' }}>
+            <div className="surface-item" style={{ padding: '0.8rem' }}>
+              <div style={{ fontSize: '0.74rem', color: 'var(--outline)' }}>🔥 External Burn Links</div>
+              <div style={{ fontWeight: 700, fontSize: '0.9rem', marginTop: 4, color: analytics.governance.allowExternalShareLinks ? '#34d399' : '#fda4af' }}>
+                {analytics.governance.allowExternalShareLinks ? 'Enabled' : 'Disabled Globally'}
+              </div>
+              <div style={{ fontSize: '0.73rem', color: 'var(--on-surface-variant)', marginTop: 3 }}>
+                Max {analytics.governance.maxExternalShareViews} views · {analytics.governance.requireExternalSharePin ? 'PIN Mandatory' : 'PIN Optional'}
+              </div>
+            </div>
+            <div className="surface-item" style={{ padding: '0.8rem' }}>
+              <div style={{ fontSize: '0.74rem', color: 'var(--outline)' }}>🤖 Passport &amp; JIT Guardrails</div>
+              <div style={{ fontWeight: 700, fontSize: '0.9rem', marginTop: 4, color: '#f8fafc', fontFamily: 'var(--font-mono)' }}>
+                JWT ≤ {analytics.governance.maxPassportTokenTtl} · JIT ≤ {analytics.governance.maxJitDurationHours}h
+              </div>
+              <div style={{ fontSize: '0.73rem', color: 'var(--on-surface-variant)', marginTop: 3 }}>
+                {analytics.governance.requirePassportIpAllowlist ? '🔒 Passport IP Allowlist Required' : 'Passport IP Allowlist Optional'}
+              </div>
+            </div>
+            <div className="surface-item" style={{ padding: '0.8rem' }}>
+              <div style={{ fontSize: '0.74rem', color: 'var(--outline)' }}>🗑️ Vault Trash &amp; Digest</div>
+              <div style={{ fontWeight: 700, fontSize: '0.9rem', marginTop: 4, color: '#f8fafc', fontFamily: 'var(--font-mono)' }}>
+                {analytics.vault.trashCount ?? 0} Trashed · {analytics.governance.trashRetentionDays > 0 ? `${analytics.governance.trashRetentionDays}d Purge` : 'Keep Forever'}
+              </div>
+              <div style={{ fontSize: '0.73rem', color: 'var(--on-surface-variant)', marginTop: 3 }}>
+                Daily Digest: {analytics.governance.enableScheduledSecurityDigest ? 'Scheduled Auto On' : 'Manual Only'}
+              </div>
+            </div>
+            <div className="surface-item" style={{ padding: '0.8rem' }}>
+              <div style={{ fontSize: '0.74rem', color: 'var(--outline)' }}>🔐 Auth &amp; Incident Controls</div>
+              <div style={{ fontWeight: 700, fontSize: '0.9rem', marginTop: 4, color: analytics.governance.vaultReadOnlyMode ? '#fda4af' : '#34d399' }}>
+                {analytics.governance.vaultReadOnlyMode ? '❄️ Read-Only Freeze Active' : '✅ Normal Write Operations'}
+              </div>
+              <div style={{ fontSize: '0.73rem', color: 'var(--on-surface-variant)', marginTop: 3 }}>
+                2FA {analytics.governance.requireTotp2fa ? 'Enforced' : 'Optional'} · Global IP {analytics.governance.globalIpRestrictionEnabled ? 'On' : 'Off'}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       <div className="card" style={{ marginBottom: 'var(--space-lg)' }}>
         <div className="section-header" style={{ marginBottom: 'var(--space-md)' }}>
           <div>

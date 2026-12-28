@@ -357,9 +357,18 @@ export interface SystemInfoResponse {
       requireTotp2fa?: boolean;
       requireStrongPassword?: boolean;
       allowSelfJitApproval?: boolean;
+      maxJitDurationHours?: number;
+      requirePassportIpAllowlist?: boolean;
+      maxPassportTokenTtl?: string;
       vaultReadOnlyMode?: boolean;
       auditAutoPruneEnabled?: boolean;
+      trashRetentionDays?: number;
+      enableScheduledSecurityDigest?: boolean;
       maxInternalShareDays?: number;
+      allowExternalShareLinks?: boolean;
+      requireExternalSharePin?: boolean;
+      maxExternalShareViews?: number;
+      maintenanceBannerActive?: boolean;
       defaultRotationDays?: number;
       accessTokenTtlMinutes?: number;
       trustedProxies?: string;
@@ -797,6 +806,23 @@ export async function revokeAllSessions(token: string) {
   }>('/api/v1/auth/sessions/revoke-all', {
     method: 'POST',
     body: {},
+    token,
+  });
+}
+
+export async function revokeAllSessionsGlobal(
+  token: string,
+  payload: { confirmPhrase: string; keepCurrentSession?: boolean },
+) {
+  return apiFetch<{
+    success: boolean;
+    revokedSessionsCount: number;
+    affectedUsersCount: number;
+    keepCurrentSession: boolean;
+    accessToken?: string;
+  }>('/api/v1/system-settings/sessions/revoke-all-global', {
+    method: 'POST',
+    body: payload,
     token,
   });
 }
@@ -1998,19 +2024,28 @@ export async function getPublicSystemSettings(explicitToken?: string) {
   return apiFetch<{
     appName: string;
     appBaseUrl: string;
+    maintenanceBannerText?: string;
     enableSwagger: boolean;
     allowPasswordLogin: boolean;
     allowOtpLogin?: boolean;
     requireTotp2fa?: boolean;
     clipboardClearSeconds?: number;
     maxExternalShareHours?: number;
+    allowExternalShareLinks?: boolean;
+    requireExternalSharePin?: boolean;
+    maxExternalShareViews?: number;
     minPasswordLength?: number;
     sessionIdleTimeoutMinutes?: number;
     globalIpRestrictionEnabled?: boolean;
     vaultReadOnlyMode?: boolean;
     requireStrongPassword?: boolean;
     allowSelfJitApproval?: boolean;
+    maxJitDurationHours?: number;
+    requirePassportIpAllowlist?: boolean;
+    maxPassportTokenTtl?: string;
     auditAutoPruneEnabled?: boolean;
+    trashRetentionDays?: number;
+    enableScheduledSecurityDigest?: boolean;
     maxInternalShareDays?: number;
     defaultRotationDays?: number;
     accessTokenTtlMinutes?: number;
@@ -2242,6 +2277,7 @@ export interface OrganizationAnalyticsResponse {
   vault: {
     projectsCount: number;
     secretsCount: number;
+    trashCount?: number;
     versionsCount: number;
     multiVersionSecretsCount: number;
     rotationOverdueCount?: number;
@@ -2328,6 +2364,20 @@ export interface OrganizationAnalyticsResponse {
       shares: number;
       securityAlerts: number;
     }>;
+  };
+  governance?: {
+    vaultReadOnlyMode: boolean;
+    maintenanceBannerActive: boolean;
+    allowExternalShareLinks: boolean;
+    requireExternalSharePin: boolean;
+    maxExternalShareViews: number;
+    maxJitDurationHours: number;
+    requirePassportIpAllowlist: boolean;
+    maxPassportTokenTtl: string;
+    trashRetentionDays: number;
+    enableScheduledSecurityDigest: boolean;
+    requireTotp2fa: boolean;
+    globalIpRestrictionEnabled: boolean;
   };
 }
 

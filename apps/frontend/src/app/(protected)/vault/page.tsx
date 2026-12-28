@@ -287,6 +287,9 @@ export default function VaultExplorerPage() {
   const [loadingTrash, setLoadingTrash] = useState(false);
   const [clipboardClearSeconds, setClipboardClearSeconds] = useState(30);
   const [vaultReadOnlyMode, setVaultReadOnlyMode] = useState(false);
+  const [allowExternalShareLinks, setAllowExternalShareLinks] = useState(true);
+  const [requireExternalSharePin, setRequireExternalSharePin] = useState(false);
+  const [maxExternalShareViews, setMaxExternalShareViews] = useState(10);
   const [vaultPage, setVaultPage] = useState(1);
   const [vaultPageSize, setVaultPageSize] = useState(25);
 
@@ -501,6 +504,15 @@ export default function VaultExplorerPage() {
         }
         if (pub.vaultReadOnlyMode) {
           setVaultReadOnlyMode(true);
+        }
+        if (pub.allowExternalShareLinks === false) {
+          setAllowExternalShareLinks(false);
+        }
+        if (pub.requireExternalSharePin) {
+          setRequireExternalSharePin(true);
+        }
+        if (typeof pub.maxExternalShareViews === 'number' && pub.maxExternalShareViews > 0) {
+          setMaxExternalShareViews(pub.maxExternalShareViews);
         }
       })
       .catch(() => {});
@@ -1370,6 +1382,14 @@ export default function VaultExplorerPage() {
   async function handleCreateExternalLink(e: React.FormEvent) {
     e.preventDefault();
     if (!accessToken || !activeProject?.id || !shareTarget) return;
+    if (!allowExternalShareLinks) {
+      addToast('External burn-after-reading links are disabled by system policy', 'error');
+      return;
+    }
+    if (requireExternalSharePin && extPin.trim().length < 4) {
+      addToast('System security policy requires a PIN code (minimum 4 characters)', 'error');
+      return;
+    }
     const expiryDate = new Date(extExpiry);
     if (Number.isNaN(expiryDate.getTime()) || expiryDate.getTime() <= Date.now()) {
       addToast('Expiry date and time must be in the future', 'error');
@@ -3911,15 +3931,22 @@ export default function VaultExplorerPage() {
               </>
             ) : (
               <>
+                {!allowExternalShareLinks ? (
+                  <div style={{ padding: 'var(--space-md)', borderRadius: 'var(--radius-md)', background: 'rgba(244, 63, 94, 0.1)', border: '1px solid rgba(244, 63, 94, 0.3)', marginBottom: 'var(--space-lg)', fontSize: '0.82rem', color: '#fda4af' }}>
+                    <strong>🚫 External Burn-After-Reading Links Disabled:</strong> System policy (<code>ALLOW_EXTERNAL_SHARE_LINKS=false</code>) blocks creating or revealing unauthenticated external share links. Use <strong>User Micro-Share</strong> for authenticated internal sharing.
+                  </div>
+                ) : (
                 <form onSubmit={handleCreateExternalLink} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-sm)', padding: 'var(--space-md)', borderRadius: 'var(--radius-md)', background: 'var(--surface-container-low)', border: '1px solid var(--border-subtle)', marginBottom: 'var(--space-lg)' }}>
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 'var(--space-sm)' }}>
                     <div>
-                      <label className="form-label">Max Views (1 = Burn after read)</label>
-                      <input className="form-input" type="number" min={1} max={25} value={extMaxViews} onChange={e => setExtMaxViews(Number(e.target.value) || 1)} />
+                      <label className="form-label">Max Views (1 = Burn, max {maxExternalShareViews})</label>
+                      <input className="form-input" type="number" min={1} max={maxExternalShareViews} value={extMaxViews} onChange={e => setExtMaxViews(Number(e.target.value) || 1)} />
                     </div>
                     <div>
-                      <label className="form-label">Optional PIN Code (min 4 chars)</label>
-                      <PasswordInput placeholder="Optional PIN" value={extPin} onChange={e => setExtPin(e.target.value)} />
+                      <label className="form-label">
+                        {requireExternalSharePin ? 'Required PIN Code * (min 4 chars)' : 'Optional PIN Code (min 4 chars)'}
+                      </label>
+                      <PasswordInput placeholder={requireExternalSharePin ? 'Required PIN (min 4 chars)' : 'Optional PIN'} required={requireExternalSharePin} minLength={requireExternalSharePin ? 4 : undefined} value={extPin} onChange={e => setExtPin(e.target.value)} />
                     </div>
                   </div>
                   <div>
@@ -3942,6 +3969,7 @@ export default function VaultExplorerPage() {
                     </button>
                   </div>
                 </form>
+                )}
 
                 {createdExtUrl && (
                   <div style={{ marginBottom: 'var(--space-md)', padding: '0.75rem', borderRadius: 'var(--radius-md)', border: '1px solid rgba(45, 212, 191, 0.45)', background: 'rgba(13, 148, 136, 0.12)' }}>

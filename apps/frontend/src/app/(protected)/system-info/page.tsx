@@ -462,6 +462,30 @@ export default function SystemInfoPage() {
                         : 'Disabled'
                 }
               />
+              <MetricRow
+                label="External Burn Links"
+                value={
+                  info.services.security.allowExternalShareLinks === false
+                    ? 'Blocked Globally'
+                    : `Enabled · Max ${info.services.security.maxExternalShareViews ?? 10} views${info.services.security.requireExternalSharePin ? ' · PIN Required' : ''}`
+                }
+                mono
+              />
+              <MetricRow
+                label="Machine Passport Guardrails"
+                value={`${info.services.security.requirePassportIpAllowlist ? 'IP Allowlist Mandatory' : 'IP Optional'} · Max JWT ${info.services.security.maxPassportTokenTtl ?? '24h'}`}
+                mono
+              />
+              <MetricRow
+                label="JIT Elevation Ceiling"
+                value={`Max ${info.services.security.maxJitDurationHours ?? 168}h · ${info.services.security.allowSelfJitApproval === false ? 'Dual-Control' : 'Self-Approve On'}`}
+                mono
+              />
+              <MetricRow
+                label="Vault Trash &amp; Daily Digest"
+                value={`${(info.services.security.trashRetentionDays ?? 30) > 0 ? `Purge >${info.services.security.trashRetentionDays ?? 30}d` : 'Keep Trash Forever'} · Digest ${info.services.security.enableScheduledSecurityDigest === false ? 'Manual Only' : 'Daily Auto'}`}
+                mono
+              />
             </div>
           </div>
         </div>

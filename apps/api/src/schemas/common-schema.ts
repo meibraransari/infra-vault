@@ -279,7 +279,7 @@ export const createExternalLinkSchema = z.object({
     .string()
     .datetime({ message: 'expiresAt must be a valid ISO datetime' })
     .refine(v => new Date(v).getTime() > Date.now(), 'expiresAt must be in the future'),
-  maxViews: z.number().int().min(1).max(25).default(1),
+  maxViews: z.number().int().min(1).max(100).default(1),
   pin: z.string().trim().min(4).max(32).optional(),
   note: z.string().trim().max(300).optional(),
 });
@@ -315,7 +315,7 @@ export const updateProfileSchema = z.object({
 
 export const createAccessRequestSchema = z.object({
   requestedRole: z.enum(['VIEWER', 'EDITOR', 'ADMIN']).default('EDITOR'),
-  durationHours: z.number().int().min(1).max(168).default(4),
+  durationHours: z.number().int().min(1).max(720).default(4),
   reason: z.string().trim().min(4, 'Provide a brief reason').max(400),
 });
 

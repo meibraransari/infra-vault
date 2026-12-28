@@ -77,6 +77,15 @@ export const SYSTEM_SETTING_DEFINITIONS: SystemSettingDefinition[] = [
     sortOrder: 50,
     defaultValue: () => 'INFO',
   },
+  {
+    key: 'MAINTENANCE_BANNER_TEXT',
+    category: 'general',
+    label: 'Global Maintenance / Announcement Banner',
+    description: 'Optional notice banner displayed across the top of the UI for all operators (leave blank to hide).',
+    valueType: 'string',
+    sortOrder: 60,
+    defaultValue: () => '',
+  },
 
   // ─── Swagger / OpenAPI Documentation UI ─────────────────────────────────
   {
@@ -230,6 +239,15 @@ export const SYSTEM_SETTING_DEFINITIONS: SystemSettingDefinition[] = [
     defaultValue: () => 'false',
   },
   {
+    key: 'TRASH_RETENTION_DAYS',
+    category: 'security',
+    label: 'Vault Trash Auto-Purge Retention (Days)',
+    description: 'Automatically purge soft-deleted credentials in Vault Trash after N days (0 keeps deleted secrets in Trash indefinitely).',
+    valueType: 'number',
+    sortOrder: 333,
+    defaultValue: () => '30',
+  },
+  {
     key: 'DEFAULT_ROTATION_DAYS',
     category: 'security',
     label: 'Default Secret Rotation Cadence (Days)',
@@ -237,6 +255,33 @@ export const SYSTEM_SETTING_DEFINITIONS: SystemSettingDefinition[] = [
     valueType: 'number',
     sortOrder: 335,
     defaultValue: () => '90',
+  },
+  {
+    key: 'ALLOW_EXTERNAL_SHARE_LINKS',
+    category: 'security',
+    label: 'Allow External Burn-After-Reading Links',
+    description: 'Master switch to permit or block creating and revealing unauthenticated /share/:token links while keeping authenticated micro-shares active.',
+    valueType: 'boolean',
+    sortOrder: 336,
+    defaultValue: () => 'true',
+  },
+  {
+    key: 'REQUIRE_EXTERNAL_SHARE_PIN',
+    category: 'security',
+    label: 'Require PIN on External Share Links',
+    description: 'Require every newly created external burn-after-reading share link to be protected by a PIN code (minimum 4 characters).',
+    valueType: 'boolean',
+    sortOrder: 337,
+    defaultValue: () => 'false',
+  },
+  {
+    key: 'MAX_EXTERNAL_SHARE_VIEWS',
+    category: 'security',
+    label: 'Max External Share View Count',
+    description: 'Upper view-count cap allowed when creating one-time/multi-view external share links (1 to 100).',
+    valueType: 'number',
+    sortOrder: 338,
+    defaultValue: () => '10',
   },
   {
     key: 'MAX_EXTERNAL_SHARE_HOURS',
@@ -339,6 +384,34 @@ export const SYSTEM_SETTING_DEFINITIONS: SystemSettingDefinition[] = [
     defaultValue: () => 'true',
   },
   {
+    key: 'MAX_JIT_DURATION_HOURS',
+    category: 'security',
+    label: 'Max JIT Elevation Duration (Hours)',
+    description: 'Upper duration cap in hours allowed when submitting temporary JIT privilege elevation requests (1 to 720 hours).',
+    valueType: 'number',
+    sortOrder: 351,
+    defaultValue: () => '168',
+  },
+  {
+    key: 'REQUIRE_PASSPORT_IP_ALLOWLIST',
+    category: 'security',
+    label: 'Require IP Allowlist on Machine Passports',
+    description: 'Force newly created or updated Machine Identity Passports to declare at least one allowed IP address or CIDR subnet.',
+    valueType: 'boolean',
+    sortOrder: 352,
+    defaultValue: () => 'false',
+  },
+  {
+    key: 'MAX_PASSPORT_TOKEN_TTL',
+    category: 'security',
+    label: 'Max Machine Passport JWT TTL',
+    description: 'Maximum bearer JWT lifetime allowed when exchanging a Machine Passport token via /api/v1/auth/passport-login.',
+    valueType: 'select',
+    options: ['15m', '1h', '4h', '12h', '24h'],
+    sortOrder: 353,
+    defaultValue: () => '24h',
+  },
+  {
     key: 'VAULT_READ_ONLY_MODE',
     category: 'security',
     label: 'Incident Read-Only Freeze Mode',
@@ -346,6 +419,15 @@ export const SYSTEM_SETTING_DEFINITIONS: SystemSettingDefinition[] = [
     valueType: 'boolean',
     sortOrder: 355,
     defaultValue: () => 'false',
+  },
+  {
+    key: 'ENABLE_SCHEDULED_SECURITY_DIGEST',
+    category: 'security',
+    label: 'Enable Scheduled Daily Security Digest',
+    description: 'Automatically dispatch daily overdue-rotation and expiring-share digests to active webhooks subscribed to SECURITY_DIGEST.',
+    valueType: 'boolean',
+    sortOrder: 356,
+    defaultValue: () => 'true',
   },
 
   // ─── Network & Global IP / Subnet Access Control ────────────────────────
@@ -676,6 +758,15 @@ class SystemSettingsService {
         if (key === 'MAX_ACTIVE_SESSIONS_PER_USER' && intVal > 100) {
           throw new Error('MAX_ACTIVE_SESSIONS_PER_USER must be between 0 (unlimited) and 100');
         }
+        if (key === 'MAX_EXTERNAL_SHARE_VIEWS' && (intVal < 1 || intVal > 100)) {
+          throw new Error('MAX_EXTERNAL_SHARE_VIEWS must be between 1 and 100');
+        }
+        if (key === 'MAX_JIT_DURATION_HOURS' && (intVal < 1 || intVal > 720)) {
+          throw new Error('MAX_JIT_DURATION_HOURS must be between 1 and 720 hours');
+        }
+        if (key === 'TRASH_RETENTION_DAYS' && intVal > 3650) {
+          throw new Error('TRASH_RETENTION_DAYS must be between 0 (keep forever) and 3650 days');
+        }
         strVal = String(intVal);
       } else if (def.valueType === 'select' && def.options && def.options.length > 0) {
         if (!def.options.includes(strVal)) {
@@ -737,6 +828,7 @@ class SystemSettingsService {
     const basePublic = {
       appName: this.get('APP_NAME', 'Infra Vault'),
       appBaseUrl: this.get('APP_BASE_URL', ''),
+      maintenanceBannerText: this.get('MAINTENANCE_BANNER_TEXT', '').trim(),
       enableSwagger: this.getBoolean('ENABLE_SWAGGER', true),
       allowPasswordLogin: this.getBoolean('ALLOW_PASSWORD_LOGIN', true),
       allowOtpLogin: this.getBoolean('ALLOW_OTP_LOGIN', true),
@@ -745,6 +837,7 @@ class SystemSettingsService {
       minPasswordLength: this.getNumber('MIN_PASSWORD_LENGTH', 8),
       globalIpRestrictionEnabled: this.getBoolean('ENABLE_GLOBAL_IP_RESTRICTION', false),
       invalidateSessionsOnRestart: this.getBoolean('INVALIDATE_SESSIONS_ON_RESTART', true),
+      allowExternalShareLinks: this.getBoolean('ALLOW_EXTERNAL_SHARE_LINKS', true),
       isProduction: config.IS_PRODUCTION,
       smtpConfigured: this.buildSmtpTransport().configured,
     };
@@ -766,10 +859,17 @@ class SystemSettingsService {
       enableConsoleLog: this.getBoolean('ENABLE_CONSOLE_LOG', true),
       logLevel: this.get('LOG_LEVEL', 'INFO'),
       allowSelfJitApproval: this.getBoolean('ALLOW_SELF_JIT_APPROVAL', true),
+      maxJitDurationHours: this.getNumber('MAX_JIT_DURATION_HOURS', 168),
+      requirePassportIpAllowlist: this.getBoolean('REQUIRE_PASSPORT_IP_ALLOWLIST', false),
+      maxPassportTokenTtl: this.get('MAX_PASSPORT_TOKEN_TTL', '24h'),
       vaultReadOnlyMode: this.getBoolean('VAULT_READ_ONLY_MODE', false),
       auditAutoPruneEnabled: this.getBoolean('AUDIT_AUTO_PRUNE_ENABLED', false),
+      trashRetentionDays: this.getNumber('TRASH_RETENTION_DAYS', 30),
+      enableScheduledSecurityDigest: this.getBoolean('ENABLE_SCHEDULED_SECURITY_DIGEST', true),
       clipboardClearSeconds: this.getNumber('CLIPBOARD_CLEAR_SECONDS', 30),
       maxExternalShareHours: this.getNumber('MAX_EXTERNAL_SHARE_HOURS', 168),
+      requireExternalSharePin: this.getBoolean('REQUIRE_EXTERNAL_SHARE_PIN', false),
+      maxExternalShareViews: this.getNumber('MAX_EXTERNAL_SHARE_VIEWS', 10),
       maxInternalShareDays: this.getNumber('MAX_INTERNAL_SHARE_DAYS', 365),
       defaultRotationDays: this.getNumber('DEFAULT_ROTATION_DAYS', 90),
       accessTokenTtlMinutes: this.getNumber('ACCESS_TOKEN_TTL_MINUTES', 1440),

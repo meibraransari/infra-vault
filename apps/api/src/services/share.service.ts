@@ -1483,6 +1483,20 @@ export class ShareService {
     pin?: string;
     note?: string;
   }) {
+    if (!systemSettingsService.getBoolean('ALLOW_EXTERNAL_SHARE_LINKS', true)) {
+      await safeLogAuditEvent({
+        tenantId: params.tenantId,
+        projectId: params.projectId || null,
+        actorId: params.createdByUserId,
+        actorType: 'USER',
+        action: 'EXTERNAL_LINK_DISABLED_BLOCKED',
+        resourceType: 'SECRET',
+        resourceId: params.secretId,
+        metadata: { stage: 'CREATE', reason: 'ALLOW_EXTERNAL_SHARE_LINKS=false' },
+      });
+      throw new Error('External burn-after-reading links are disabled by system policy (ALLOW_EXTERNAL_SHARE_LINKS=false).');
+    }
+
     const secret = await prisma.secret.findFirst({
       where: {
         id: params.secretId,
@@ -1493,6 +1507,15 @@ export class ShareService {
       select: { id: true, name: true, environment: true, folderPath: true, tenantId: true, projectId: true },
     });
     if (!secret) throw new Error('Credential not found');
+
+    if (systemSettingsService.getBoolean('REQUIRE_EXTERNAL_SHARE_PIN', false) && (!params.pin || params.pin.trim().length < 4)) {
+      throw new Error('System security policy requires a PIN code (minimum 4 characters) on all external share links.');
+    }
+
+    const maxViewsLimit = systemSettingsService.getNumber('MAX_EXTERNAL_SHARE_VIEWS', 10);
+    if (maxViewsLimit > 0 && params.maxViews > maxViewsLimit) {
+      throw new Error(`Requested maxViews (${params.maxViews}) exceeds system limit of ${maxViewsLimit} view(s).`);
+    }
 
     const maxHours = systemSettingsService.getNumber('MAX_EXTERNAL_SHARE_HOURS', 168);
     if (!(params.expiresAt instanceof Date) || Number.isNaN(params.expiresAt.getTime())) {
@@ -1657,6 +1680,21 @@ export class ShareService {
         secret: { select: { name: true, credentialType: true, environment: true, isDeleted: true } },
       },
     });
+    if (!systemSettingsService.getBoolean('ALLOW_EXTERNAL_SHARE_LINKS', true)) {
+      if (link) {
+        await safeLogAuditEvent({
+          tenantId: link.tenantId,
+          projectId: link.projectId,
+          actorId: 'external-link',
+          actorType: 'EXTERNAL_LINK',
+          action: 'EXTERNAL_LINK_DISABLED_BLOCKED',
+          resourceType: 'EXTERNAL_SHARE_LINK',
+          resourceId: link.id,
+          metadata: { stage: 'META', secretName: link.secret.name },
+        });
+      }
+      throw new Error('External share links are disabled by administrator policy');
+    }
     if (!link || link.secret.isDeleted) throw new Error('Share link not found');
     if (link.revokedAt) throw new Error('This share link has been revoked');
     if (link.expiresAt <= new Date()) throw new Error('This share link has expired');
@@ -1682,6 +1720,21 @@ export class ShareService {
       where: { tokenHash },
       include: { secret: true },
     });
+    if (!systemSettingsService.getBoolean('ALLOW_EXTERNAL_SHARE_LINKS', true)) {
+      if (link) {
+        await safeLogAuditEvent({
+          tenantId: link.tenantId,
+          projectId: link.projectId,
+          actorId: 'external-link',
+          actorType: 'EXTERNAL_LINK',
+          action: 'EXTERNAL_LINK_DISABLED_BLOCKED',
+          resourceType: 'EXTERNAL_SHARE_LINK',
+          resourceId: link.id,
+          metadata: { stage: 'REVEAL', secretName: link.secret.name },
+        });
+      }
+      throw new Error('External share links are disabled by administrator policy');
+    }
     if (!link || link.secret.isDeleted) throw new Error('Share link not found');
     if (link.revokedAt) {
       await safeLogAuditEvent({

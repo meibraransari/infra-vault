@@ -11,6 +11,7 @@ import {
   loadDemoDataEndpoint,
   restoreBackupEndpoint,
   revealSystemSetting,
+  revokeGlobalSessionsEndpoint,
   rewrapMasterKeyEndpoint,
   testSystemSmtp,
   updateSystemSettings,
@@ -156,6 +157,25 @@ router.post(
   rbacMiddleware('owner') as any,
   rateLimitMiddleware(5, '60s') as any,
   rewrapMasterKeyEndpoint as any,
+);
+
+/**
+ * @openapi
+ * /api/v1/system-settings/sessions/revoke-all-global:
+ *   post:
+ *     tags: [System Settings]
+ *     summary: Emergency global session kill-switch across all operators (Superadmin OWNER + typed confirmation)
+ *     responses:
+ *       200: { description: All active sessions globally terminated and token epochs bumped }
+ *       400: { description: Missing typed confirmation phrase }
+ *       403: { description: Superadmin OWNER role required }
+ */
+router.post(
+  '/sessions/revoke-all-global',
+  authenticate,
+  rbacMiddleware('owner') as any,
+  rateLimitMiddleware(5, '60s') as any,
+  revokeGlobalSessionsEndpoint as any,
 );
 
 export default router;

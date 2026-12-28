@@ -1,7 +1,8 @@
 'use client';
 
 import { useAuth } from '@/lib/auth-context';
-import { useRouter } from 'next/navigation';
+import * as api from '@/lib/api';
+import { usePathname, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import Sidebar from '@/components/Sidebar';
@@ -11,17 +12,36 @@ import CommandPalette from '@/components/CommandPalette';
 const SIDEBAR_STORAGE_KEY = 'infra_vault_sidebar_collapsed';
 
 export default function DashboardLayout({ children }: { children: React.ReactNode }) {
-  const { isAuthenticated, isLoading, user, idleWarningSeconds, staySignedIn, logout } = useAuth();
+  const { isAuthenticated, isLoading, user, accessToken, idleWarningSeconds, staySignedIn, logout } = useAuth();
   const router = useRouter();
+  const pathname = usePathname();
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [maintenanceBanner, setMaintenanceBanner] = useState('');
+  const [dismissedBannerText, setDismissedBannerText] = useState('');
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
       setCollapsed(localStorage.getItem(SIDEBAR_STORAGE_KEY) === 'true');
     }
   }, []);
+
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    let cancelled = false;
+    api
+      .getPublicSystemSettings(accessToken || undefined)
+      .then(cfg => {
+        if (!cancelled) {
+          setMaintenanceBanner((cfg.maintenanceBannerText || '').trim());
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [isAuthenticated, accessToken, pathname]);
 
   useEffect(() => {
     if (!isLoading && !isAuthenticated) {
@@ -90,6 +110,31 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
           onOpenMobileSidebar={() => setMobileOpen(true)}
           onOpenCommandPalette={() => setPaletteOpen(true)}
         />
+        {maintenanceBanner && dismissedBannerText !== maintenanceBanner && (
+          <div
+            style={{
+              background: 'linear-gradient(90deg, rgba(56, 189, 248, 0.16), rgba(45, 212, 191, 0.12))',
+              borderBottom: '1px solid rgba(56, 189, 248, 0.35)',
+              padding: '0.55rem 2rem',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              gap: '1rem',
+              fontSize: '0.82rem',
+              color: '#e0f2fe',
+            }}
+          >
+            <span>📣 <strong>System Notice:</strong> {maintenanceBanner}</span>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              style={{ padding: '0.18rem 0.55rem', fontSize: '0.72rem' }}
+              onClick={() => setDismissedBannerText(maintenanceBanner)}
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
         {user?.mustChangePassword && (
           <div
             style={{

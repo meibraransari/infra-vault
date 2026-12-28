@@ -28,10 +28,15 @@ function sendShareMutationError(res: Response, err: unknown, fallbackMessage: st
     res.status(404).json({ error: message });
     return;
   }
+  if (message.includes('disabled by system policy') || message.includes('disabled by administrator policy')) {
+    res.status(403).json({ error: message });
+    return;
+  }
   if (
     message.includes('Cannot share') ||
     message.includes('Cannot update a revoked') ||
     message.includes('required') ||
+    message.includes('requires a PIN') ||
     message.includes('cannot be empty') ||
     message.includes('exceeds') ||
     message.includes('Invalid expiration') ||
@@ -882,7 +887,11 @@ export async function getPublicShareMeta(req: Request, res: Response): Promise<v
     res.json(meta);
   } catch (err: any) {
     const msg = err?.message || 'Share link unavailable';
-    const status = msg.includes('not found') ? 404 : 410;
+    const status = msg.includes('disabled by administrator policy')
+      ? 403
+      : msg.includes('not found')
+        ? 404
+        : 410;
     res.status(status).json({ error: msg });
   }
 }
@@ -906,7 +915,7 @@ export async function revealPublicShare(req: Request, res: Response): Promise<vo
     res.json(data);
   } catch (err: any) {
     const msg = err?.message || 'Share link unavailable';
-    if (msg === 'Invalid PIN code') {
+    if (msg === 'Invalid PIN code' || msg.includes('disabled by administrator policy')) {
       res.status(403).json({ error: msg });
       return;
     }

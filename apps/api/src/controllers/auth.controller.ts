@@ -206,10 +206,49 @@ export async function passportLogin(req: Request, res: Response): Promise<void> 
     return;
   }
 
-  const allowedTtls = new Set(['15m', '1h', '4h', '12h', '24h']);
-  const requestedTtl = typeof req.body?.expiresIn === 'string' && allowedTtls.has(req.body.expiresIn.trim())
-    ? req.body.expiresIn.trim()
-    : '1h';
+  const ttlRank: Record<string, number> = {
+    '15m': 900,
+    '1h': 3600,
+    '4h': 14400,
+    '12h': 43200,
+    '24h': 86400,
+  };
+  const configuredMaxTtl = systemSettingsService.get('MAX_PASSPORT_TOKEN_TTL', '24h').trim();
+  const effectiveMaxTtl = ttlRank[configuredMaxTtl] ? configuredMaxTtl : '24h';
+  const explicitTtlRaw = typeof req.body?.expiresIn === 'string' ? req.body.expiresIn.trim() : '';
+
+  if (explicitTtlRaw && ttlRank[explicitTtlRaw] && ttlRank[explicitTtlRaw] > ttlRank[effectiveMaxTtl]) {
+    try {
+      const previewId = await machineIdentityService.validatePassport(rawToken);
+      await safeLogAuditEvent({
+        tenantId: previewId?.tenantId || null,
+        actorId: previewId?.identityId || 'unknown-passport',
+        actorType: 'MACHINE_IDENTITY',
+        action: 'PASSPORT_TTL_DENIED',
+        resourceType: 'MACHINE_IDENTITY',
+        resourceId: previewId?.identityId || 'unknown',
+        ipAddress: extractRequestClientIp(req) || null,
+        metadata: {
+          requestedExpiresIn: explicitTtlRaw,
+          maxPassportTokenTtl: effectiveMaxTtl,
+        },
+      });
+    } catch {
+      // ignore audit failure
+    }
+    res.status(403).json({
+      error: `Requested passport token TTL (${explicitTtlRaw}) exceeds system policy MAX_PASSPORT_TOKEN_TTL (${effectiveMaxTtl}).`,
+      maxPassportTokenTtl: effectiveMaxTtl,
+    });
+    return;
+  }
+
+  const requestedTtl =
+    explicitTtlRaw && ttlRank[explicitTtlRaw]
+      ? explicitTtlRaw
+      : ttlRank['1h'] <= ttlRank[effectiveMaxTtl]
+        ? '1h'
+        : effectiveMaxTtl;
 
   try {
     const identity = await machineIdentityService.validatePassport(rawToken);

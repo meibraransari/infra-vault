@@ -6,6 +6,8 @@ import { getRedisClient, isRedisConnected } from '../config/redis';
 import { encryptionService } from '../services/encryption';
 import { backupService } from '../services/backup.service';
 import { demoSeedService } from '../services/demo-seed.service';
+import { authService } from '../services/user-auth';
+import { sessionManagerService } from '../services/session-manager.service';
 import { systemSettingsService } from '../services/system-settings.service';
 import { safeLogAuditEvent } from '../services/audit.service';
 import { extractRequestClientIp, parseAllowlistEntries } from '../utils/ip-allowlist';
@@ -172,9 +174,18 @@ export async function getSystemInfo(_req: Request, res: Response): Promise<void>
         requireTotp2fa: systemSettingsService.getBoolean('REQUIRE_TOTP_2FA', false),
         requireStrongPassword: systemSettingsService.getBoolean('REQUIRE_STRONG_PASSWORD', false),
         allowSelfJitApproval: systemSettingsService.getBoolean('ALLOW_SELF_JIT_APPROVAL', true),
+        maxJitDurationHours: systemSettingsService.getNumber('MAX_JIT_DURATION_HOURS', 168),
+        requirePassportIpAllowlist: systemSettingsService.getBoolean('REQUIRE_PASSPORT_IP_ALLOWLIST', false),
+        maxPassportTokenTtl: systemSettingsService.get('MAX_PASSPORT_TOKEN_TTL', '24h'),
         vaultReadOnlyMode: systemSettingsService.getBoolean('VAULT_READ_ONLY_MODE', false),
         auditAutoPruneEnabled: systemSettingsService.getBoolean('AUDIT_AUTO_PRUNE_ENABLED', false),
+        trashRetentionDays: systemSettingsService.getNumber('TRASH_RETENTION_DAYS', 30),
+        enableScheduledSecurityDigest: systemSettingsService.getBoolean('ENABLE_SCHEDULED_SECURITY_DIGEST', true),
         maxInternalShareDays: systemSettingsService.getNumber('MAX_INTERNAL_SHARE_DAYS', 365),
+        allowExternalShareLinks: systemSettingsService.getBoolean('ALLOW_EXTERNAL_SHARE_LINKS', true),
+        requireExternalSharePin: systemSettingsService.getBoolean('REQUIRE_EXTERNAL_SHARE_PIN', false),
+        maxExternalShareViews: systemSettingsService.getNumber('MAX_EXTERNAL_SHARE_VIEWS', 10),
+        maintenanceBannerActive: systemSettingsService.get('MAINTENANCE_BANNER_TEXT', '').trim().length > 0,
         defaultRotationDays: systemSettingsService.getNumber('DEFAULT_ROTATION_DAYS', 90),
         accessTokenTtlMinutes: systemSettingsService.getNumber('ACCESS_TOKEN_TTL_MINUTES', 1440),
         trustedProxies: systemSettingsService.get('TRUSTED_PROXIES', config.TRUST_PROXY),
@@ -447,5 +458,81 @@ export async function rewrapMasterKeyEndpoint(req: Request, res: Response): Prom
     res.json({ success: true, summary });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'KEK re-wrap failed' });
+  }
+}
+
+/** POST /api/v1/system-settings/sessions/revoke-all-global — Emergency global session purge (Superadmin OWNER only) */
+export async function revokeGlobalSessionsEndpoint(req: Request, res: Response): Promise<void> {
+  const authCtx = getAuthContext(req);
+  if (authCtx.actorType !== 'USER' || authCtx.role !== 'owner' || !(await assertCallerIsSuperadmin(authCtx.actorId))) {
+    res.status(403).json({ error: 'Forbidden: Only a Superadmin (OWNER) can trigger a global emergency session purge.' });
+    return;
+  }
+
+  const confirmPhrase = typeof req.body?.confirmPhrase === 'string' ? req.body.confirmPhrase.trim() : '';
+  if (confirmPhrase !== 'REVOKE ALL SESSIONS') {
+    res.status(400).json({ error: 'Confirmation phrase "REVOKE ALL SESSIONS" is required.' });
+    return;
+  }
+
+  const keepCurrentSession = req.body?.keepCurrentSession !== false;
+  const userPayload = (req as any).user;
+  const currentJti = userPayload?.jti ? String(userPayload.jti) : undefined;
+  const clientIp = extractRequestClientIp(req);
+  const userAgent = typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : undefined;
+
+  try {
+    const globalSummary = await sessionManagerService.revokeAllActiveGlobally(
+      authCtx.actorId,
+      jti => authService.revokeJti(jti),
+      { keepCurrentJti: keepCurrentSession ? currentJti : undefined },
+    );
+
+    let rotatedSession: { accessToken?: string; refreshToken?: string; revokedOtherCount?: number } | null = null;
+    if (keepCurrentSession) {
+      rotatedSession = await authService.revokeAllSessions(authCtx.actorId, authCtx.tenantId, {
+        currentJti,
+        ipAddress: clientIp,
+        userAgent,
+      });
+      if (rotatedSession.refreshToken) {
+        const proto = typeof req.headers['x-forwarded-proto'] === 'string' ? req.headers['x-forwarded-proto'] : '';
+        const isHttps = req.secure || proto.split(',')[0].trim().toLowerCase() === 'https' || (config.API_URL || '').startsWith('https://');
+        res.cookie('iv_refresh_token', rotatedSession.refreshToken, {
+          httpOnly: true,
+          sameSite: 'strict',
+          secure: isHttps,
+          path: '/api/v1/auth',
+          maxAge: 7 * 24 * 60 * 60 * 1000,
+        });
+      }
+    } else {
+      res.clearCookie('iv_refresh_token', { httpOnly: true, sameSite: 'strict', path: '/api/v1/auth' });
+    }
+
+    await safeLogAuditEvent({
+      tenantId: authCtx.tenantId || null,
+      actorId: authCtx.actorId,
+      actorType: 'USER',
+      action: 'SESSIONS_REVOKED_GLOBAL',
+      resourceType: 'SYSTEM_SETTING',
+      resourceId: 'global-sessions',
+      ipAddress: clientIp || null,
+      metadata: {
+        revokedSessionsCount: globalSummary.revokedSessionsCount + (rotatedSession?.revokedOtherCount || 0),
+        affectedUsersCount: globalSummary.affectedUsersCount,
+        keepCurrentSession,
+      },
+    });
+
+    res.json({
+      success: true,
+      revokedSessionsCount: globalSummary.revokedSessionsCount + (rotatedSession?.revokedOtherCount || 0),
+      affectedUsersCount: globalSummary.affectedUsersCount,
+      keepCurrentSession,
+      ...(rotatedSession?.accessToken ? { accessToken: rotatedSession.accessToken } : {}),
+    });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Global session purge failed' });
   }
 }

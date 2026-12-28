@@ -5,7 +5,10 @@ import prisma from '../../src/lib/prisma';
 import { config } from '../../src/config/env';
 import { authenticate } from '../../src/middlewares/auth';
 import { authService } from '../../src/services/user-auth';
-import { evaluateSessionKickPermission } from '../../src/services/session-manager.service';
+import {
+  evaluateSessionKickPermission,
+  sessionManagerService,
+} from '../../src/services/session-manager.service';
 import { SYSTEM_SETTING_DEFINITIONS, systemSettingsService } from '../../src/services/system-settings.service';
 
 describe('Security: Session Manager Role-Hierarchy Kickout RBAC', () => {
@@ -197,6 +200,69 @@ describe('Security: Session Manager Role-Hierarchy Kickout RBAC', () => {
       expect(resRevoked.statusCode).toBe(401);
       expect(resRevoked.body?.error).toContain('terminated or expired');
       expect(nextRevoked).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('Extended Control Plane Settings & Emergency Global Purge', () => {
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    it('registers all 47 control-plane setting definitions including external share, JIT, passport & trash guardrails', () => {
+      expect(SYSTEM_SETTING_DEFINITIONS.length).toBe(47);
+      const keys = new Set(SYSTEM_SETTING_DEFINITIONS.map(d => d.key));
+      for (const expectedKey of [
+        'MAINTENANCE_BANNER_TEXT',
+        'ALLOW_EXTERNAL_SHARE_LINKS',
+        'REQUIRE_EXTERNAL_SHARE_PIN',
+        'MAX_EXTERNAL_SHARE_VIEWS',
+        'MAX_JIT_DURATION_HOURS',
+        'REQUIRE_PASSPORT_IP_ALLOWLIST',
+        'MAX_PASSPORT_TOKEN_TTL',
+        'TRASH_RETENTION_DAYS',
+        'ENABLE_SCHEDULED_SECURITY_DIGEST',
+      ]) {
+        expect(keys.has(expectedKey)).toBe(true);
+      }
+
+      const maxTtlDef = SYSTEM_SETTING_DEFINITIONS.find(d => d.key === 'MAX_PASSPORT_TOKEN_TTL');
+      expect(maxTtlDef?.valueType).toBe('select');
+      expect(maxTtlDef?.options).toEqual(['15m', '1h', '4h', '12h', '24h']);
+      expect(maxTtlDef?.defaultValue()).toBe('24h');
+
+      const pubAuth = systemSettingsService.getPublicConfig({ includeAuthenticated: true }) as Record<string, unknown>;
+      expect(pubAuth.allowExternalShareLinks).toBe(true);
+      expect(pubAuth.maxExternalShareViews).toBe(10);
+      expect(pubAuth.maxJitDurationHours).toBe(168);
+      expect(pubAuth.trashRetentionDays).toBe(30);
+    });
+
+    it('revokes all active non-caller sessions and increments tokenEpoch across users globally', async () => {
+      const findSpy = vi.spyOn(prisma.userSession, 'findMany').mockResolvedValue([
+        { id: 's-1', userId: 'u-2', jti: 'jti-2', refreshJti: 'rjti-2' },
+        { id: 's-2', userId: 'u-3', jti: 'jti-3', refreshJti: null },
+      ] as any);
+      const updateSessSpy = vi.spyOn(prisma.userSession, 'updateMany').mockResolvedValue({ count: 2 });
+      const updateUserSpy = vi.spyOn(prisma.user, 'updateMany').mockResolvedValue({ count: 2 });
+      const revokedJtis: string[] = [];
+
+      const summary = await sessionManagerService.revokeAllActiveGlobally(
+        'owner-1',
+        async jti => {
+          revokedJtis.push(jti);
+        },
+        { keepCurrentJti: 'owner-current-jti' },
+      );
+
+      expect(findSpy).toHaveBeenCalledOnce();
+      expect(updateSessSpy).toHaveBeenCalledOnce();
+      expect(updateUserSpy).toHaveBeenCalledWith({
+        where: { id: { not: 'owner-1' } },
+        data: { tokenEpoch: { increment: 1 }, tokensValidAfter: expect.any(Date) },
+      });
+      expect(summary.revokedSessionsCount).toBe(2);
+      expect(summary.affectedUsersCount).toBe(2);
+      expect(revokedJtis).toEqual(['jti-2', 'rjti-2', 'jti-3']);
     });
   });
 });

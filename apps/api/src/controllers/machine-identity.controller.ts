@@ -14,6 +14,7 @@ import { SecretService } from '../services/secret-service';
 import { getAuthContext } from '../utils/request';
 import { parseAllowlistEntries, validateAllowlist } from '../utils/ip-allowlist';
 import { safeLogAuditEvent } from '../services/audit.service';
+import { systemSettingsService } from '../services/system-settings.service';
 import { logger } from '../utils/logger';
 import { identityIdSchema, tenantIdSchema } from '../schemas/common-schema';
 
@@ -61,6 +62,22 @@ export async function createPassport(req: Request, res: Response): Promise<void>
         return;
       }
       normalizedIps = ipCheck.normalized;
+    }
+
+    if (systemSettingsService.getBoolean('REQUIRE_PASSPORT_IP_ALLOWLIST', false) && normalizedIps.length === 0) {
+      await safeLogAuditEvent({
+        tenantId: tenantCheck.data,
+        actorId: authCtx.actorId,
+        actorType: authCtx.actorType,
+        action: 'PASSPORT_IP_ALLOWLIST_REQUIRED',
+        resourceType: 'MACHINE_IDENTITY',
+        resourceId: name,
+        metadata: { name, reason: 'REQUIRE_PASSPORT_IP_ALLOWLIST=true' },
+      });
+      res.status(400).json({
+        error: 'System policy requires at least one allowed IP or CIDR subnet for every Machine Passport (REQUIRE_PASSPORT_IP_ALLOWLIST=true).',
+      });
+      return;
     }
 
     const passport = await machineIdentityService.createPassport(
@@ -212,6 +229,21 @@ export async function updatePassport(req: Request, res: Response): Promise<void>
         }
         updates.allowedIps = ipCheck.normalized;
       } else {
+        if (systemSettingsService.getBoolean('REQUIRE_PASSPORT_IP_ALLOWLIST', false)) {
+          await safeLogAuditEvent({
+            tenantId: tenantCheck.data,
+            actorId: authCtx.actorId,
+            actorType: authCtx.actorType,
+            action: 'PASSPORT_IP_ALLOWLIST_REQUIRED',
+            resourceType: 'MACHINE_IDENTITY',
+            resourceId: identityCheck.data,
+            metadata: { reason: 'Cannot clear allowedIps when REQUIRE_PASSPORT_IP_ALLOWLIST=true' },
+          });
+          res.status(400).json({
+            error: 'System policy prevents clearing allowedIps while REQUIRE_PASSPORT_IP_ALLOWLIST is enabled.',
+          });
+          return;
+        }
         updates.allowedIps = [];
       }
     }

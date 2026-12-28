@@ -247,6 +247,10 @@ export default function SettingsPage() {
   const [kickingSessionId, setKickingSessionId] = useState<string | null>(null);
   const [kickConfirmTarget, setKickConfirmTarget] = useState<SessionKickTarget | null>(null);
   const [revokingOtherSessions, setRevokingOtherSessions] = useState(false);
+  const [globalKillModalOpen, setGlobalKillModalOpen] = useState(false);
+  const [globalKillConfirmText, setGlobalKillConfirmText] = useState('');
+  const [globalKillKeepSelf, setGlobalKillKeepSelf] = useState(true);
+  const [globalKillingSessions, setGlobalKillingSessions] = useState(false);
 
   function handleDiscardSystemSettings() {
     const resetMap: Record<string, string> = {};
@@ -527,6 +531,34 @@ export default function SettingsPage() {
       addToast((err as Error).message, 'error');
     } finally {
       setRevokingOtherSessions(false);
+    }
+  }
+
+  async function handleExecuteGlobalSessionKill(e: React.FormEvent) {
+    e.preventDefault();
+    if (!accessToken || !isSuperadmin || globalKillConfirmText.trim() !== 'REVOKE ALL SESSIONS') return;
+    setGlobalKillingSessions(true);
+    try {
+      const res = await api.revokeAllSessionsGlobal(accessToken, {
+        confirmPhrase: globalKillConfirmText.trim(),
+        keepCurrentSession: globalKillKeepSelf,
+      });
+      setGlobalKillModalOpen(false);
+      setGlobalKillConfirmText('');
+      if (res.keepCurrentSession && res.accessToken) {
+        updateTokens(res.accessToken, null);
+        addToast(
+          `Emergency purge complete: terminated ${res.revokedSessionsCount} session(s) across ${res.affectedUsersCount} operator(s).`,
+        );
+        await loadActiveSessions(res.accessToken, activeOrganization?.id);
+      } else {
+        addToast('All global sessions revoked — redirecting to login…');
+        await logout();
+      }
+    } catch (err: unknown) {
+      addToast((err as Error).message, 'error');
+    } finally {
+      setGlobalKillingSessions(false);
     }
   }
 
@@ -1379,13 +1411,22 @@ export default function SettingsPage() {
                                 ? handleSelectSmtpProvider(nextVal)
                                 : updateDraft(item.key, nextVal)
                             }
-                            options={item.options.map(opt => ({
-                              value: opt,
-                              label:
+                            options={item.options.map(opt => {
+                              const ttlLabels: Record<string, string> = {
+                                '15m': '15 Minutes (High Security)',
+                                '1h': '1 Hour (Standard)',
+                                '4h': '4 Hours (Extended CI/CD)',
+                                '12h': '12 Hours (Shift Window)',
+                                '24h': '24 Hours (Max)',
+                              };
+                              const label =
                                 item.key === 'SMTP_PROVIDER' && SMTP_PROVIDER_META[opt]
                                   ? SMTP_PROVIDER_META[opt].label
-                                  : opt,
-                            }))}
+                                  : item.key === 'MAX_PASSPORT_TOKEN_TTL' && ttlLabels[opt]
+                                    ? ttlLabels[opt]
+                                    : opt;
+                              return { value: opt, label };
+                            })}
                           />
                         ) : item.isSecret ? (
                           <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
@@ -1513,6 +1554,26 @@ export default function SettingsPage() {
               >
                 {revokingOtherSessions ? 'Signing Out…' : '🚪 Sign Out Other Devices'}
               </button>
+              {isSuperadmin && (
+                <button
+                  type="button"
+                  className="btn"
+                  style={{
+                    fontSize: '0.76rem',
+                    padding: '0.35rem 0.65rem',
+                    background: 'rgba(225, 29, 72, 0.16)',
+                    border: '1px solid rgba(244, 63, 94, 0.5)',
+                    color: '#fda4af',
+                  }}
+                  onClick={() => {
+                    setGlobalKillConfirmText('');
+                    setGlobalKillKeepSelf(true);
+                    setGlobalKillModalOpen(true);
+                  }}
+                >
+                  🚨 Emergency Purge All Globally
+                </button>
+              )}
               <Link href="/profile" className="btn btn-ghost" style={{ fontSize: '0.76rem', textDecoration: 'none' }}>
                 👤 My History
               </Link>
@@ -2174,6 +2235,58 @@ export default function SettingsPage() {
         onCancel={() => setKickConfirmTarget(null)}
         onConfirm={() => void handleExecuteKickConfirm()}
       />
+
+      {globalKillModalOpen && (
+        <div className="modal-overlay" onClick={() => !globalKillingSessions && setGlobalKillModalOpen(false)}>
+          <div className="modal" style={{ maxWidth: 480, borderColor: 'rgba(244, 63, 94, 0.45)' }} onClick={e => e.stopPropagation()}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
+              <h3 style={{ margin: 0, color: '#fda4af' }}>🚨 Emergency Global Session Purge</h3>
+              <CloseButton onClick={() => !globalKillingSessions && setGlobalKillModalOpen(false)} />
+            </div>
+            <p style={{ fontSize: '0.82rem', color: 'var(--on-surface-variant)', lineHeight: 1.55, marginBottom: 'var(--space-md)' }}>
+              Immediately revoke <strong>every active operator session</strong> across all organizations, blacklist active JTIs in Redis, and increment token epochs so all issued browser/API sessions must re-authenticate.
+            </p>
+            <form onSubmit={handleExecuteGlobalSessionKill} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-md)' }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.8rem', cursor: 'pointer', color: '#e2e8f0' }}>
+                <input
+                  type="checkbox"
+                  checked={globalKillKeepSelf}
+                  onChange={e => setGlobalKillKeepSelf(e.target.checked)}
+                />
+                Keep my current browser session active (rotate my token &amp; boot everyone else)
+              </label>
+              <div>
+                <label className="form-label">Type <code>REVOKE ALL SESSIONS</code> to confirm</label>
+                <input
+                  className="form-input"
+                  style={{ fontFamily: 'var(--font-mono)' }}
+                  placeholder="REVOKE ALL SESSIONS"
+                  value={globalKillConfirmText}
+                  onChange={e => setGlobalKillConfirmText(e.target.value)}
+                  required
+                />
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
+                <button type="button" className="btn btn-ghost" disabled={globalKillingSessions} onClick={() => setGlobalKillModalOpen(false)}>
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="btn"
+                  disabled={globalKillingSessions || globalKillConfirmText.trim() !== 'REVOKE ALL SESSIONS'}
+                  style={{
+                    background: 'linear-gradient(135deg, #be123c, #e11d48)',
+                    color: '#fff',
+                    opacity: globalKillingSessions || globalKillConfirmText.trim() !== 'REVOKE ALL SESSIONS' ? 0.45 : 1,
+                  }}
+                >
+                  {globalKillingSessions ? 'Purging Globally…' : '🚨 Execute Global Purge'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* Floating Sticky Unsaved-Changes Bar */}
       {dirtyKeys.length > 0 && !systemRestricted && (

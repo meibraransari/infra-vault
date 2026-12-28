@@ -30,6 +30,28 @@ export async function createAccessRequest(req: Request, res: Response): Promise<
     return;
   }
 
+  const maxJitHours = Math.max(1, systemSettingsService.getNumber('MAX_JIT_DURATION_HOURS', 168));
+  if (parsed.data.durationHours > maxJitHours) {
+    await safeLogAuditEvent({
+      tenantId: orgCheck.data,
+      projectId: projCheck.data,
+      actorId: authCtx.actorId,
+      actorType: 'USER',
+      action: 'JIT_DURATION_EXCEEDED',
+      resourceType: 'ACCESS_REQUEST',
+      resourceId: projCheck.data,
+      metadata: {
+        requestedHours: parsed.data.durationHours,
+        maxJitHours,
+        requestedRole: parsed.data.requestedRole,
+      },
+    });
+    res.status(400).json({
+      error: `Requested duration (${parsed.data.durationHours}h) exceeds system MAX_JIT_DURATION_HOURS policy (${maxJitHours}h).`,
+    });
+    return;
+  }
+
   try {
     const project = await prisma.project.findFirst({
       where: { id: projCheck.data, tenantId: orgCheck.data },

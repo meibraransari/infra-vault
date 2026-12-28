@@ -247,7 +247,6 @@ export default function VaultExplorerPage() {
   const [vaultConfirm, setVaultConfirm] = useState<
     | { kind: 'soft-delete'; item: api.SecretMeta }
     | { kind: 'bulk-delete'; count: number; secretIds: string[] }
-    | { kind: 'purge-trash'; item: api.TrashSecretItem }
     | null
   >(null);
   const [vaultConfirmBusy, setVaultConfirmBusy] = useState(false);
@@ -286,14 +285,12 @@ export default function VaultExplorerPage() {
   const [credentials, setCredentials] = useState<api.SecretMeta[]>([]);
   const [loading, setLoading] = useState(false);
 
-  // View Modes: List | Compare Envs Diff | Envs & Folders Manager | Trash & Restore
-  const [viewMode, setViewMode] = useState<'list' | 'diff' | 'manage' | 'trash'>('list');
+  // View Modes: List | Compare Envs Diff | Envs & Folders Manager
+  const [viewMode, setViewMode] = useState<'list' | 'diff' | 'manage'>('list');
   const { mode: pageMode, setMode: setPageMode, observer: pageTabObserver } = usePageModeTab('workspace');
   const [credViewMode, setCredViewMode] = useViewMode('infravault_view_vault_creds', 'row');
   const [diffMatrix, setDiffMatrix] = useState<api.DiffMatrixResponse | null>(null);
   const [loadingDiff, setLoadingDiff] = useState(false);
-  const [trashItems, setTrashItems] = useState<api.TrashSecretItem[]>([]);
-  const [loadingTrash, setLoadingTrash] = useState(false);
   const [clipboardClearSeconds, setClipboardClearSeconds] = useState(30);
   const [vaultReadOnlyMode, setVaultReadOnlyMode] = useState(false);
   const [allowExternalShareLinks, setAllowExternalShareLinks] = useState(true);
@@ -1050,43 +1047,6 @@ export default function VaultExplorerPage() {
     setImportText('');
   }
 
-  async function loadTrashItems() {
-    if (!accessToken || !activeProject?.id) return;
-    setLoadingTrash(true);
-    try {
-      const res = await api.listVaultTrash(accessToken, activeProject.id);
-      setTrashItems(res.data || []);
-    } catch (err: unknown) {
-      addToast((err as Error).message, 'error');
-      setTrashItems([]);
-    } finally {
-      setLoadingTrash(false);
-    }
-  }
-
-  async function handleRestoreTrash(item: api.TrashSecretItem) {
-    if (!accessToken || !activeProject?.id) return;
-    try {
-      const res = await api.restoreVaultCredential(accessToken, activeProject.id, item.id);
-      addToast(
-        res.secret.renamedDueToConflict
-          ? `Restored as "${res.secret.name}" (name collision avoided)`
-          : `Restored "${res.secret.name}" to ${res.secret.environment}`,
-      );
-      window.dispatchEvent(new Event('infravault:recycle-bin-updated'));
-      await loadTrashItems();
-      await refreshStructure();
-      await loadCredentials();
-    } catch (err: unknown) {
-      addToast((err as Error).message, 'error');
-    }
-  }
-
-  function handlePurgeTrash(item: api.TrashSecretItem) {
-    if (!accessToken || !activeProject?.id) return;
-    setVaultConfirm({ kind: 'purge-trash', item });
-  }
-
   async function openEditModal(item: api.SecretMeta) {
     if (!accessToken || !activeProject?.id) return;
     try {
@@ -1314,7 +1274,7 @@ export default function VaultExplorerPage() {
     try {
       if (vaultConfirm.kind === 'soft-delete') {
         await api.deleteVaultCredential(accessToken, activeProject.id, vaultConfirm.item.id);
-        addToast(`Moved "${vaultConfirm.item.name}" to Recycle Bin / Vault Trash`);
+        addToast(`Moved "${vaultConfirm.item.name}" to Recycle Bin`);
         window.dispatchEvent(new Event('infravault:recycle-bin-updated'));
         setVaultConfirm(null);
         await Promise.all([refreshStructure(), loadCredentials()]);
@@ -1322,7 +1282,7 @@ export default function VaultExplorerPage() {
         setBulkBusy(true);
         try {
           const res = await api.bulkDeleteVaultCredentials(accessToken, activeProject.id, vaultConfirm.secretIds);
-          addToast(`Moved ${res.deletedCount} credential(s) to Recycle Bin / Vault Trash`);
+          addToast(`Moved ${res.deletedCount} credential(s) to Recycle Bin`);
           window.dispatchEvent(new Event('infravault:recycle-bin-updated'));
           setSelectedSecretIds([]);
           setVaultConfirm(null);
@@ -1330,12 +1290,6 @@ export default function VaultExplorerPage() {
         } finally {
           setBulkBusy(false);
         }
-      } else if (vaultConfirm.kind === 'purge-trash') {
-        await api.purgeVaultCredential(accessToken, activeProject.id, vaultConfirm.item.id);
-        addToast(`Permanently purged "${vaultConfirm.item.originalName}"`);
-        window.dispatchEvent(new Event('infravault:recycle-bin-updated'));
-        setVaultConfirm(null);
-        await loadTrashItems();
       }
     } catch (err: unknown) {
       addToast((err as Error).message, 'error');
@@ -1956,20 +1910,6 @@ export default function VaultExplorerPage() {
             </button>
             <button
               type="button"
-              className={`btn ${viewMode === 'trash' ? 'btn-primary' : 'btn-ghost'}`}
-              onClick={() => {
-                if (viewMode === 'trash') {
-                  setViewMode('list');
-                } else {
-                  setViewMode('trash');
-                  void loadTrashItems();
-                }
-              }}
-            >
-              🗑️ {viewMode === 'trash' ? 'Back to List' : 'Trash'}
-            </button>
-            <button
-              type="button"
               className="btn btn-ghost"
               onClick={() => setBestPracticesOpen(true)}
               title="Open beginner-friendly best-practices blueprint for environments, folders & services"
@@ -2181,93 +2121,6 @@ export default function VaultExplorerPage() {
                             </td>
                           );
                         })}
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
-      ) : viewMode === 'trash' ? (
-        <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
-          <div style={{ padding: 'var(--space-md) var(--space-lg)', borderBottom: '1px solid var(--border-subtle)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
-            <div>
-              <h3 style={{ fontSize: '1rem', margin: 0 }}>🗑️ Deleted Credentials Trash ({trashItems.length})</h3>
-              <p style={{ fontSize: '0.78rem', color: 'var(--outline)', margin: 0, marginTop: 2 }}>
-                Restore soft-deleted credentials (audit logged) or permanently purge them along with all versions and shares.
-              </p>
-            </div>
-            <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
-              <Link href="/recycle-bin" className="btn btn-ghost" style={{ padding: '0.3rem 0.7rem', fontSize: '0.75rem' }}>
-                ♻️ Open Full Recycle Bin →
-              </Link>
-              <button type="button" className="btn btn-ghost" style={{ padding: '0.3rem 0.7rem', fontSize: '0.75rem' }} onClick={() => void loadTrashItems()}>
-                ↻ Refresh
-              </button>
-            </div>
-          </div>
-          {loadingTrash ? (
-            <div style={{ padding: 'var(--space-xl)', textAlign: 'center', color: 'var(--outline)' }}>Loading trash bin…</div>
-          ) : trashItems.length === 0 ? (
-            <div style={{ padding: 'var(--space-xl)', textAlign: 'center', color: 'var(--outline)' }}>
-              Trash is empty. Deleted credentials in {activeProject.name} appear here cleanly before permanent purge.
-            </div>
-          ) : credViewMode === 'card' ? (
-            <div className="entity-cards-grid" style={{ padding: 'var(--space-lg)' }}>
-              {trashItems.map(item => {
-                const def = getCredentialTypeDef(item.credentialType);
-                return (
-                  <div key={item.id} className="surface-item" style={{ padding: '0.9rem', display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
-                      <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 700, color: '#fff' }}>{item.originalName}</span>
-                      <span className="badge" style={{ color: def.color, background: 'var(--surface-container-high)' }}>{def.emoji} {def.shortLabel}</span>
-                    </div>
-                    <div style={{ fontSize: '0.73rem', color: 'var(--on-surface-variant)' }}>
-                      🌿 {item.environment} {item.folderPath ? `› 📂 ${item.folderPath}` : ''} · v{item.version}
-                    </div>
-                    <div style={{ fontSize: '0.71rem', color: 'var(--outline)' }}>
-                      Deleted {item.deletedAt ? new Date(item.deletedAt).toLocaleString() : '—'}
-                    </div>
-                    <div style={{ display: 'flex', gap: '0.4rem', marginTop: 'auto', paddingTop: 4 }}>
-                      <button type="button" className="btn btn-primary" style={{ flex: 1, padding: '0.3rem 0.55rem', fontSize: '0.74rem' }} onClick={() => void handleRestoreTrash(item)}>
-                        ♻️ Restore
-                      </button>
-                      <button type="button" className="vault-scope-btn danger" onClick={() => handlePurgeTrash(item)}>
-                        <IconTrash size={13} /> Purge
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          ) : (
-            <div style={{ overflowX: 'auto' }}>
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>Original Name</th>
-                    <th>Type</th>
-                    <th>Scope</th>
-                    <th>Deleted At</th>
-                    <th style={{ textAlign: 'right' }}>Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {trashItems.map(item => {
-                    const def = getCredentialTypeDef(item.credentialType);
-                    return (
-                      <tr key={item.id} style={{ cursor: 'default' }}>
-                        <td className="secret-name">{item.originalName}</td>
-                        <td><span className="badge" style={{ color: def.color, background: 'var(--surface-container-high)' }}>{def.emoji} {def.shortLabel}</span></td>
-                        <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.76rem' }}>🌿 {item.environment}{item.folderPath ? ` › 📂 ${item.folderPath}` : ''}</td>
-                        <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.74rem', color: 'var(--outline)' }}>{item.deletedAt ? new Date(item.deletedAt).toLocaleString() : '—'}</td>
-                        <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
-                          <div style={{ display: 'inline-flex', gap: '0.35rem' }}>
-                            <button type="button" className="vault-scope-btn accent" onClick={() => void handleRestoreTrash(item)}>♻️ Restore</button>
-                            <button type="button" className="vault-scope-btn danger" onClick={() => handlePurgeTrash(item)}><IconTrash size={13} /> Purge</button>
-                          </div>
-                        </td>
                       </tr>
                     );
                   })}
@@ -4565,44 +4418,30 @@ export default function VaultExplorerPage() {
       <ConfirmActionModal
         open={Boolean(vaultConfirm)}
         tone="danger"
-        icon={vaultConfirm?.kind === 'purge-trash' ? '💥' : '🗑️'}
+        icon="🗑️"
         title={
-          vaultConfirm?.kind === 'purge-trash'
-            ? 'Permanently Purge Credential'
-            : vaultConfirm?.kind === 'bulk-delete'
-              ? `Move ${vaultConfirm.count} Credentials to Trash`
-              : 'Delete Credential (Move to Trash)'
+          vaultConfirm?.kind === 'bulk-delete'
+            ? `Move ${vaultConfirm.count} Credentials to Recycle Bin`
+            : 'Delete Credential (Move to Recycle Bin)'
         }
         subtitle={
-          vaultConfirm?.kind === 'purge-trash'
-            ? 'Irreversible cryptographic erasure from Vault Trash'
-            : vaultConfirm?.kind === 'bulk-delete'
-              ? `Batch vault soft-delete in ${activeEnv}`
-              : 'Zero-trust soft-delete with version & audit trail retention'
+          vaultConfirm?.kind === 'bulk-delete'
+            ? `Batch vault soft-delete in ${activeEnv}`
+            : 'Zero-trust soft-delete with version & audit trail retention'
         }
         itemTitle={
           vaultConfirm?.kind === 'soft-delete'
             ? vaultConfirm.item.name
-            : vaultConfirm?.kind === 'purge-trash'
-              ? vaultConfirm.item.originalName
-              : vaultConfirm?.kind === 'bulk-delete'
-                ? `${vaultConfirm.count} selected credential(s)`
-                : undefined
+            : vaultConfirm?.kind === 'bulk-delete'
+              ? `${vaultConfirm.count} selected credential(s)`
+              : undefined
         }
         itemSubtitle={
           vaultConfirm?.kind === 'soft-delete'
             ? vaultConfirm.item.description || 'Vault credential'
-            : vaultConfirm?.kind === 'purge-trash'
-              ? `Deleted ${vaultConfirm.item.deletedAt ? new Date(vaultConfirm.item.deletedAt).toLocaleString() : '—'}`
-              : undefined
+            : undefined
         }
-        badge={
-          vaultConfirm?.kind === 'purge-trash'
-            ? 'IRREVERSIBLE'
-            : vaultConfirm
-              ? activeEnv.toUpperCase()
-              : undefined
-        }
+        badge={vaultConfirm ? activeEnv.toUpperCase() : undefined}
         details={
           vaultConfirm?.kind === 'soft-delete'
             ? [
@@ -4611,44 +4450,25 @@ export default function VaultExplorerPage() {
                 { label: 'Type', value: getCredentialTypeDef(vaultConfirm.item.credentialType).shortLabel },
                 { label: 'Version', value: `v${vaultConfirm.item.version}`, mono: true },
               ]
-            : vaultConfirm?.kind === 'purge-trash'
-              ? [
-                  { label: 'Environment', value: vaultConfirm.item.environment || activeEnv, mono: true },
-                  { label: 'Folder / Path', value: vaultConfirm.item.folderPath || '/ (Root)', mono: true },
-                  { label: 'Encrypted Type', value: getCredentialTypeDef(vaultConfirm.item.credentialType).shortLabel },
-                ]
-              : undefined
+            : undefined
         }
         message={
-          vaultConfirm?.kind === 'purge-trash' ? (
+          vaultConfirm?.kind === 'bulk-delete' ? (
             <>
-              Permanently purges <strong>{vaultConfirm.item.originalName}</strong> and all its encrypted versions from the database, audited under <code>SECRET_PURGE</code>. This cannot be undone.
-            </>
-          ) : vaultConfirm?.kind === 'bulk-delete' ? (
-            <>
-              All <strong>{vaultConfirm.count}</strong> selected credentials in <code>{activeEnv}</code> will be moved to <strong>Vault Trash</strong> and audited under <code>DELETE</code>. You can restore them anytime from Trash.
+              All <strong>{vaultConfirm.count}</strong> selected credentials in <code>{activeEnv}</code> will be moved to the <strong>Recycle Bin</strong> and audited under <code>DELETE</code>. You can restore or permanently purge them anytime from Recycle Bin.
             </>
           ) : vaultConfirm?.kind === 'soft-delete' ? (
             <>
-              This moves <strong>{vaultConfirm.item.name}</strong> to <strong>Vault Trash</strong> and records a <code>DELETE</code> event in Audit Logs. You can restore it anytime from Vault Trash before retention expires.
+              This moves <strong>{vaultConfirm.item.name}</strong> to the <strong>Recycle Bin</strong> and records a <code>DELETE</code> event in Audit Logs. You can restore it anytime from Recycle Bin before retention expires.
             </>
           ) : null
         }
-        requireCheckboxLabel={
-          vaultConfirm?.kind === 'purge-trash'
-            ? 'I understand this permanently destroys all encrypted versions and cannot be undone.'
-            : undefined
-        }
         confirmLabel={
-          vaultConfirm?.kind === 'purge-trash'
-            ? '💥 Purge Permanently'
-            : vaultConfirm?.kind === 'bulk-delete'
-              ? `🗑️ Move ${vaultConfirm.count} to Trash`
-              : '🗑️ Confirm Delete'
+          vaultConfirm?.kind === 'bulk-delete'
+            ? `🗑️ Move ${vaultConfirm.count} to Recycle Bin`
+            : '🗑️ Confirm Delete'
         }
-        confirmBusyLabel={
-          vaultConfirm?.kind === 'purge-trash' ? 'Purging…' : 'Moving to Trash…'
-        }
+        confirmBusyLabel="Moving to Recycle Bin…"
         busy={vaultConfirmBusy}
         onCancel={() => setVaultConfirm(null)}
         onConfirm={executeVaultConfirm}

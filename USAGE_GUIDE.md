@@ -123,9 +123,7 @@ Click **`+ Add Credential`** to open the scrollable **35-Type Category Picker** 
   - **♻️ Restore:** Click **♻️ Restore** on any item (including soft-deleted **Projects** with all encrypted secrets & shares intact, and removed **Users** restoring org role, custom role & project memberships cleanly while keeping revoked ad-hoc shares revoked) to bring it back safely (`SECRET_RESTORE`, `PROJECT_RESTORE`, `ENV_RESTORE`, `FOLDER_RESTORE`, `MEMBER_RESTORE`, `ROLE_RESTORE`, `WEBHOOK_RESTORE`).
   - **🗑️ Permanent Delete & Empty Recycle Bin:** Click **🗑️ Delete** on any item (with irreversible acknowledgment modal — removing an orphan deleted User account if not in any other org) or **Empty Recycle Bin** (`OWNER`/`ADMIN` typing `EMPTY RECYCLE BIN`) to permanently erase items (`*_PURGE`, `RECYCLE_BIN_EMPTY`).
   - **🛡️ RBAC & Sharing Isolation:** Soft-deleted credentials and projects are automatically excluded from **Shared With Me** (`/shares`) and burn links until restored, `AUDITOR` users have read-only Recycle Bin visibility, and `USER`s see only deleted Vault items inside projects they explicitly belong to.
-- **🗑️ Vault Trash & Restore Bin (`/vault` → Trash):**
-  - Clicking **`🗑️ Delete`** on any credential card/row (or **`🗑️ Move Selected to Trash`** in batch) opens a styled **Confirmation Modal** displaying environment, folder path, type, and active version before performing a soft delete (`isDeleted=true`) into **Trash** (`/vault` Trash button or `/recycle-bin`).
-  - Switch between **Card View** and **Row View** inside Trash to **♻️ Restore** a deleted credential back to its folder (auto-resolving name collisions cleanly) or **💥 Purge Permanently** (with an irreversible-action acknowledgment checkbox and `SECRET_PURGE` audit logging).
+  - **🗑️ Vault Credential Soft-Delete:** Clicking **`🗑️ Delete`** on any credential card/row (or **`🗑️ Move Selected to Trash`** in batch) opens a styled **Confirmation Modal** displaying environment, folder path, type, and active version before moving the item cleanly into the sidebar **Recycle Bin** (`/recycle-bin`).
 
 ---
 

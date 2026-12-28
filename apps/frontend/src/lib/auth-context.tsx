@@ -597,8 +597,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const hasPermission = useCallback(
     (perm: string) => {
-      if (state.user?.role === 'owner' || state.user?.role === 'admin') return true;
-      return Boolean(state.user?.permissions?.includes(perm));
+      if (state.user?.role === 'owner' && !state.user?.customRoleId) return true;
+      if (Array.isArray(state.user?.permissions)) {
+        return state.user.permissions.includes(perm);
+      }
+      return state.user?.role === 'admin';
     },
     [state.user],
   );

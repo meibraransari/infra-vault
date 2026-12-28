@@ -82,12 +82,17 @@ export const rbacMiddleware = (
       service: ['service'],
     };
 
+    const isUnrestrictedOwner = role === 'owner' && !authCtx?.customRoleId;
     const hasCoarseRole = permissionMatrix[requiredRole]?.includes(role) ?? false;
     const hasCustomPerm =
       requiredRole !== 'owner' &&
       Boolean(requiredPermission && permissions.includes(requiredPermission));
 
-    if (!hasCoarseRole && !hasCustomPerm) {
+    const isAllowed = requiredPermission
+      ? isUnrestrictedOwner || (requiredRole === 'owner' ? hasCoarseRole : hasCustomPerm)
+      : hasCoarseRole;
+
+    if (!isAllowed) {
       void safeLogAuditEvent({
         tenantId: tenantId || null,
         actorId: authCtx?.actorId || user?.sub || 'unknown',

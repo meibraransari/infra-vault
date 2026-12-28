@@ -124,9 +124,11 @@ export default function AccessManagementPage() {
     apiUrl: string;
   } | null>(null);
 
-  const isOwner = user?.role === 'owner';
-  const isOrgAdmin = user?.role === 'owner' || user?.role === 'admin' || hasPermission('invite_users');
-  const canManageRoles = user?.role === 'owner' || user?.role === 'admin' || hasPermission('manage_roles');
+  const isOwner = user?.role === 'owner' && !user?.customRoleId;
+  const isOrgAdmin = isOwner || hasPermission('invite_users');
+  const canManageRoles = isOwner || hasPermission('manage_roles');
+  const canManageProjectMembers = isOwner || hasPermission('manage_projects');
+  const canManagePassports = isOwner || hasPermission('manage_identities');
 
   async function loadAll() {
     if (!accessToken || !activeOrganization?.id) return;
@@ -1160,32 +1162,34 @@ export default function AccessManagementPage() {
             <div className="card">Select a Project from the top bar or Workspace Picker first.</div>
           ) : (
             <>
-              <div className="card">
-                <h3 style={{ fontSize: '1rem', marginBottom: 'var(--space-md)' }}>
-                  Assign Project Role for 📁 {activeProject.name}
-                </h3>
-                <form onSubmit={handleAssignProjectMember} style={{ display: 'flex', gap: 'var(--space-sm)', flexWrap: 'wrap', alignItems: 'flex-end' }}>
-                  <div style={{ flex: '1 1 220px' }}>
-                    <label className="form-label">User Email *</label>
-                    <input className="form-input" type="email" placeholder="developer@company.com" value={projEmail} onChange={e => setProjEmail(e.target.value)} required />
-                  </div>
-                  <div style={{ minWidth: 195 }}>
-                    <label className="form-label">Project Role</label>
-                    <SmoothSelect
-                      value={projRole}
-                      onChange={val => setProjRole(val as 'ADMIN' | 'EDITOR' | 'VIEWER')}
-                      options={[
-                        { value: 'VIEWER', label: 'VIEWER (Read Secrets)' },
-                        { value: 'EDITOR', label: 'EDITOR (Create / Edit)' },
-                        { value: 'ADMIN', label: 'ADMIN (Full + Delete)' },
-                      ]}
-                    />
-                  </div>
-                  <button type="submit" className="btn btn-primary" disabled={assigningProj}>
-                    {assigningProj ? 'Saving…' : 'Assign Role'}
-                  </button>
-                </form>
-              </div>
+              {canManageProjectMembers && (
+                <div className="card">
+                  <h3 style={{ fontSize: '1rem', marginBottom: 'var(--space-md)' }}>
+                    Assign Project Role for 📁 {activeProject.name}
+                  </h3>
+                  <form onSubmit={handleAssignProjectMember} style={{ display: 'flex', gap: 'var(--space-sm)', flexWrap: 'wrap', alignItems: 'flex-end' }}>
+                    <div style={{ flex: '1 1 220px' }}>
+                      <label className="form-label">User Email *</label>
+                      <input className="form-input" type="email" placeholder="developer@company.com" value={projEmail} onChange={e => setProjEmail(e.target.value)} required />
+                    </div>
+                    <div style={{ minWidth: 195 }}>
+                      <label className="form-label">Project Role</label>
+                      <SmoothSelect
+                        value={projRole}
+                        onChange={val => setProjRole(val as 'ADMIN' | 'EDITOR' | 'VIEWER')}
+                        options={[
+                          { value: 'VIEWER', label: 'VIEWER (Read Secrets)' },
+                          { value: 'EDITOR', label: 'EDITOR (Create / Edit)' },
+                          { value: 'ADMIN', label: 'ADMIN (Full + Delete)' },
+                        ]}
+                      />
+                    </div>
+                    <button type="submit" className="btn btn-primary" disabled={assigningProj}>
+                      {assigningProj ? 'Saving…' : 'Assign Role'}
+                    </button>
+                  </form>
+                </div>
+              )}
 
               <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
                 <table className="data-table">
@@ -1211,7 +1215,7 @@ export default function AccessManagementPage() {
                           <SmoothSelect
                             compact
                             value={pm.role}
-                            disabled={!isOrgAdmin}
+                            disabled={!canManageProjectMembers}
                             onChange={val => void handleUpdateProjectMemberRole(pm.userId, val as 'ADMIN' | 'EDITOR' | 'VIEWER')}
                             options={[
                               { value: 'VIEWER', label: 'VIEWER (Read Secrets)' },
@@ -1222,7 +1226,7 @@ export default function AccessManagementPage() {
                           />
                         </td>
                         <td style={{ textAlign: 'right' }}>
-                          {isOrgAdmin && (
+                          {canManageProjectMembers && (
                             <button
                               type="button"
                               className="vault-scope-btn danger"
@@ -1465,7 +1469,7 @@ export default function AccessManagementPage() {
                                 <IconCopy size={12} />
                                 <span>Copy Review URL</span>
                               </button>
-                              {isOrgAdmin && (
+                              {(isOrgAdmin || canManageProjectMembers) && (
                                 <>
                                   <button type="button" className="btn btn-primary" style={{ padding: '0.25rem 0.65rem', fontSize: '0.74rem' }} onClick={() => handleReviewJit(req.id, 'APPROVED')}>
                                     Approve
@@ -1533,68 +1537,76 @@ export default function AccessManagementPage() {
 
       {tab === 'passports' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-lg)' }}>
-          <div className="card">
-            <h3 style={{ fontSize: '1rem', marginBottom: 'var(--space-md)' }}>Create Machine Identity Passport</h3>
-            <form onSubmit={handleCreatePassport} style={{ display: 'flex', gap: 'var(--space-sm)', flexWrap: 'wrap', alignItems: 'flex-end' }}>
-              <div style={{ flex: '1 1 200px' }}>
-                <label className="form-label">Service Name *</label>
-                <input className="form-input" placeholder="k8s-prod-worker" value={passportName} onChange={e => setPassportName(e.target.value)} required />
-              </div>
-              <div style={{ flex: '1.5 1 260px' }}>
-                <label className="form-label">Scopes *</label>
-                <SmoothMultiSelect
-                  ariaLabel="Passport Scopes"
-                  values={passportScopes}
-                  onChange={setPassportScopes}
-                  options={passportScopeOptions}
-                  placeholder="Select environment scopes…"
-                  searchPlaceholder="Search or type custom env:action (e.g. uat:read)…"
-                  quickActions={passportScopeQuickActions}
-                  customOptionValidator={query => {
-                    const cleaned = query.trim();
-                    if (!/^(\*|[\w-]+):(read|write|\*)$/.test(cleaned)) return null;
-                    return {
-                      value: cleaned,
-                      label: cleaned,
-                      description: 'Custom environment:action scope',
-                      group: 'Custom Scopes',
-                    };
-                  }}
-                />
-              </div>
-              <div style={{ flex: '1.4 1 250px' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-                  <label className="form-label" style={{ margin: 0 }}>
-                    {requirePassportIpAllowlist
-                      ? `Allowed IPs / Subnets * (Required · JWT ≤ ${maxPassportTokenTtl})`
-                      : `Allowed IPs / Subnets (Optional · JWT ≤ ${maxPassportTokenTtl})`}
-                  </label>
-                  {currentClientIp && (
-                    <button
-                      type="button"
-                      className="calendar-preset-btn"
-                      onClick={() => {
-                        const cur = passportAllowedIps.split(/[\n,;]+/).map(s => s.trim()).filter(Boolean);
-                        if (!cur.includes(currentClientIp)) {
-                          setPassportAllowedIps([...cur, currentClientIp].join(', '));
-                        }
-                      }}
-                    >
-                      + My IP ({currentClientIp})
-                    </button>
-                  )}
+          {canManagePassports ? (
+            <div className="card">
+              <h3 style={{ fontSize: '1rem', marginBottom: 'var(--space-md)' }}>Create Machine Identity Passport</h3>
+              <form onSubmit={handleCreatePassport} style={{ display: 'flex', gap: 'var(--space-sm)', flexWrap: 'wrap', alignItems: 'flex-end' }}>
+                <div style={{ flex: '1 1 200px' }}>
+                  <label className="form-label">Service Name *</label>
+                  <input className="form-input" placeholder="k8s-prod-worker" value={passportName} onChange={e => setPassportName(e.target.value)} required />
                 </div>
-                <input
-                  className="form-input"
-                  style={{ fontFamily: 'var(--font-mono)', fontSize: '0.78rem' }}
-                  placeholder="192.168.1.0/24, 10.0.0.5 (blank = any allowed IP)"
-                  value={passportAllowedIps}
-                  onChange={e => setPassportAllowedIps(e.target.value)}
-                />
-              </div>
-              <button type="submit" className="btn btn-primary">Generate Passport</button>
-            </form>
-          </div>
+                <div style={{ flex: '1.5 1 260px' }}>
+                  <label className="form-label">Scopes *</label>
+                  <SmoothMultiSelect
+                    ariaLabel="Passport Scopes"
+                    values={passportScopes}
+                    onChange={setPassportScopes}
+                    options={passportScopeOptions}
+                    placeholder="Select environment scopes…"
+                    searchPlaceholder="Search or type custom env:action (e.g. uat:read)…"
+                    quickActions={passportScopeQuickActions}
+                    customOptionValidator={query => {
+                      const cleaned = query.trim();
+                      if (!/^(\*|[\w-]+):(read|write|\*)$/.test(cleaned)) return null;
+                      return {
+                        value: cleaned,
+                        label: cleaned,
+                        description: 'Custom environment:action scope',
+                        group: 'Custom Scopes',
+                      };
+                    }}
+                  />
+                </div>
+                <div style={{ flex: '1.4 1 250px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                    <label className="form-label" style={{ margin: 0 }}>
+                      {requirePassportIpAllowlist
+                        ? `Allowed IPs / Subnets * (Required · JWT ≤ ${maxPassportTokenTtl})`
+                        : `Allowed IPs / Subnets (Optional · JWT ≤ ${maxPassportTokenTtl})`}
+                    </label>
+                    {currentClientIp && (
+                      <button
+                        type="button"
+                        className="calendar-preset-btn"
+                        onClick={() => {
+                          const cur = passportAllowedIps.split(/[\n,;]+/).map(s => s.trim()).filter(Boolean);
+                          if (!cur.includes(currentClientIp)) {
+                            setPassportAllowedIps([...cur, currentClientIp].join(', '));
+                          }
+                        }}
+                      >
+                        + My IP ({currentClientIp})
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    className="form-input"
+                    style={{ fontFamily: 'var(--font-mono)', fontSize: '0.78rem' }}
+                    placeholder="192.168.1.0/24, 10.0.0.5 (blank = any allowed IP)"
+                    value={passportAllowedIps}
+                    onChange={e => setPassportAllowedIps(e.target.value)}
+                  />
+                </div>
+                <button type="submit" className="btn btn-primary">Generate Passport</button>
+              </form>
+            </div>
+          ) : (
+            <div className="card" style={{ borderColor: 'var(--border-strong)' }}>
+              <p style={{ margin: 0, fontSize: '0.84rem', color: 'var(--on-surface-variant)' }}>
+                🔒 Creating, editing, or revoking Machine Passports requires the <code>manage_identities</code> permission.
+              </p>
+            </div>
+          )}
 
           <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
             {accessViewMode === 'card' ? (
@@ -1613,7 +1625,7 @@ export default function AccessManagementPage() {
                     <div style={{ fontSize: '0.72rem', color: 'var(--outline)' }}>
                       {p.allowedIps?.length ? `🔒 ${p.allowedIps.join(', ')}` : '🌐 Any allowed IP'}
                     </div>
-                    {p.isActive && (
+                    {p.isActive && canManagePassports && (
                       <div style={{ display: 'flex', gap: '0.35rem', marginTop: 'auto', paddingTop: 4 }}>
                         <button
                           type="button"
@@ -1679,7 +1691,7 @@ export default function AccessManagementPage() {
                     </td>
                     <td style={{ textAlign: 'right' }}>
                       <div style={{ display: 'inline-flex', gap: '0.35rem', alignItems: 'center' }}>
-                        {p.isActive && (
+                        {p.isActive && canManagePassports && (
                           <button
                             type="button"
                             className="vault-scope-btn"
@@ -1692,7 +1704,7 @@ export default function AccessManagementPage() {
                             <span>Edit IPs</span>
                           </button>
                         )}
-                        {p.isActive && (
+                        {p.isActive && canManagePassports && (
                           <button type="button" className="vault-scope-btn danger" onClick={() => handleRevokePassport(p.id)}>
                             Revoke
                           </button>

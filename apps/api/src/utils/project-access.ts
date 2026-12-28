@@ -1,6 +1,7 @@
 import prisma from '../lib/prisma';
 import { AuthContext } from '../middlewares/auth';
 import { safeLogAuditEvent } from '../services/audit.service';
+import { builtinRolesService } from '../services/builtin-roles.service';
 
 export type ProjectAccessLevel = 'VIEWER' | 'EDITOR' | 'ADMIN';
 
@@ -27,6 +28,7 @@ export async function assertProjectAccess(
   authCtx: AuthContext,
   projectId: string,
   required: ProjectAccessLevel,
+  requiredPermissions?: string[],
 ): Promise<{ allowed: true; projectId: string; tenantId: string } | { allowed: false; status: number; error: string }> {
   if (!authCtx.tenantId) {
     return { allowed: false, status: 403, error: 'Forbidden: No organization context' };
@@ -59,13 +61,34 @@ export async function assertProjectAccess(
     return { allowed: false, status: 403, error: 'Forbidden: Not a member of this organization' };
   }
 
-  if (orgMembership.role === 'OWNER' || orgMembership.role === 'ADMIN') {
+  if (!orgMembership.customRole && orgMembership.role === 'OWNER') {
+    return { allowed: true, projectId: project.id, tenantId: project.tenantId };
+  }
+
+  if (!orgMembership.customRole && orgMembership.role === 'ADMIN') {
+    if (requiredPermissions && requiredPermissions.length > 0) {
+      const effectiveAdminPerms = await builtinRolesService.getEffectiveRolePermissions(authCtx.tenantId, 'ADMIN');
+      if (!requiredPermissions.some(p => effectiveAdminPerms.includes(p))) {
+        return {
+          allowed: false,
+          status: 403,
+          error: `Forbidden: Role 'ADMIN' lacks '${requiredPermissions.join(' or ')}' permission`,
+        };
+      }
+    }
     return { allowed: true, projectId: project.id, tenantId: project.tenantId };
   }
 
   // Custom Role enforcement when assigned
   if (orgMembership.customRole) {
     const perms = orgMembership.customRole.permissions;
+    if (requiredPermissions && requiredPermissions.length > 0 && !requiredPermissions.some(p => perms.includes(p))) {
+      return {
+        allowed: false,
+        status: 403,
+        error: `Forbidden: Custom role lacks '${requiredPermissions.join(' or ')}' permission`,
+      };
+    }
     const customLevel = customPermsToProjectLevel(perms);
     const hasOrgWideProjectScope = perms.includes('access_all_projects') || perms.includes('manage_projects');
 
@@ -121,6 +144,13 @@ export async function assertProjectAccess(
   }
 
   if (orgMembership.role === 'AUDITOR') {
+    const effectiveAuditorPerms = await builtinRolesService.getEffectiveRolePermissions(authCtx.tenantId, 'AUDITOR');
+    if (requiredPermissions && requiredPermissions.length > 0) {
+      if (requiredPermissions.some(p => effectiveAuditorPerms.includes(p))) {
+        return { allowed: true, projectId: project.id, tenantId: project.tenantId };
+      }
+      return { allowed: false, status: 403, error: 'Forbidden: Auditors have read-only metadata access' };
+    }
     if (required === 'VIEWER') {
       return { allowed: true, projectId: project.id, tenantId: project.tenantId };
     }

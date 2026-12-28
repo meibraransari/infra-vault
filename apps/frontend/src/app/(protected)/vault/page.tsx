@@ -232,6 +232,8 @@ function buildConnectionSnippet(
 export default function VaultExplorerPage() {
   const {
     accessToken,
+    user,
+    hasPermission,
     organizations,
     activeOrganization,
     projects,
@@ -241,6 +243,62 @@ export default function VaultExplorerPage() {
     refreshOrganizations,
   } = useAuth();
   const { addToast } = useToast();
+
+  const isUnrestrictedOwner =
+    (user?.role === 'owner' || activeOrganization?.role === 'OWNER') && !user?.customRoleId;
+  const isAuditorRole = !user?.customRoleId && activeOrganization?.role === 'AUDITOR';
+  const isCustomOrOrgAdmin = Boolean(user?.customRoleId) || activeOrganization?.role === 'ADMIN';
+  const projRole = activeProject?.role;
+
+  const canRevealCreds = isUnrestrictedOwner
+    ? true
+    : isAuditorRole || isCustomOrOrgAdmin
+      ? hasPermission('read_secrets')
+      : Boolean(projRole);
+  const canManageCreds = isUnrestrictedOwner
+    ? true
+    : isAuditorRole
+      ? false
+      : isCustomOrOrgAdmin
+        ? hasPermission('manage_secrets')
+        : projRole === 'ADMIN' || projRole === 'EDITOR';
+  const canRotateCreds = isUnrestrictedOwner
+    ? true
+    : isAuditorRole
+      ? false
+      : isCustomOrOrgAdmin
+        ? hasPermission('rotate_secrets') || hasPermission('manage_secrets')
+        : projRole === 'ADMIN' || projRole === 'EDITOR';
+  const canDeleteCreds = isUnrestrictedOwner
+    ? true
+    : isAuditorRole
+      ? false
+      : isCustomOrOrgAdmin
+        ? hasPermission('delete_secrets')
+        : projRole === 'ADMIN';
+  const canShareCreds = isUnrestrictedOwner
+    ? true
+    : isAuditorRole
+      ? false
+      : isCustomOrOrgAdmin
+        ? hasPermission('share_secrets')
+        : projRole === 'ADMIN';
+  const canManageEnvs = isUnrestrictedOwner
+    ? true
+    : isAuditorRole
+      ? false
+      : isCustomOrOrgAdmin
+        ? hasPermission('manage_projects') || hasPermission('manage_secrets')
+        : projRole === 'ADMIN';
+  const canDeleteEnvs = isUnrestrictedOwner
+    ? true
+    : isAuditorRole
+      ? false
+      : isCustomOrOrgAdmin
+        ? hasPermission('manage_projects') || hasPermission('delete_secrets')
+        : projRole === 'ADMIN';
+  const canManageFolders = canManageEnvs || canManageCreds;
+  const canDeleteFolders = canDeleteEnvs || canManageCreds;
 
   const [jitNoticeId, setJitNoticeId] = useState<string | null>(null);
   const [urlHandled, setUrlHandled] = useState(false);
@@ -1661,14 +1719,16 @@ export default function VaultExplorerPage() {
               )}
             </button>
             <div className="vault-row-actions">
-              <button
-                type="button"
-                className="vault-mini-btn accent"
-                title={`Create subfolder inside ${node.path}`}
-                onClick={() => openCreateFolderModal(node.path)}
-              >
-                <IconFolderPlus size={13} />
-              </button>
+              {canManageFolders && (
+                <button
+                  type="button"
+                  className="vault-mini-btn accent"
+                  title={`Create subfolder inside ${node.path}`}
+                  onClick={() => openCreateFolderModal(node.path)}
+                >
+                  <IconFolderPlus size={13} />
+                </button>
+              )}
               <button
                 type="button"
                 className="vault-mini-btn"
@@ -1677,22 +1737,26 @@ export default function VaultExplorerPage() {
               >
                 <IconEye size={13} />
               </button>
-              <button
-                type="button"
-                className="vault-mini-btn"
-                title={`Rename / Move / Edit folder ${node.path}`}
-                onClick={() => void openEditFolderByPath(node.path)}
-              >
-                <IconPencil size={13} />
-              </button>
-              <button
-                type="button"
-                className="vault-mini-btn danger"
-                title={`Delete folder ${node.path}`}
-                onClick={() => void openDeleteFolderByPath(node.path)}
-              >
-                <IconTrash size={13} />
-              </button>
+              {canManageFolders && (
+                <button
+                  type="button"
+                  className="vault-mini-btn"
+                  title={`Rename / Move / Edit folder ${node.path}`}
+                  onClick={() => void openEditFolderByPath(node.path)}
+                >
+                  <IconPencil size={13} />
+                </button>
+              )}
+              {canDeleteFolders && (
+                <button
+                  type="button"
+                  className="vault-mini-btn danger"
+                  title={`Delete folder ${node.path}`}
+                  onClick={() => void openDeleteFolderByPath(node.path)}
+                >
+                  <IconTrash size={13} />
+                </button>
+              )}
             </div>
           </div>
           {hasChildren && expanded && (
@@ -1791,29 +1855,35 @@ export default function VaultExplorerPage() {
                 </div>
               </div>
               <div style={{ display: 'flex', gap: '0.3rem', flexWrap: 'wrap' }}>
-                <button
-                  type="button"
-                  className="vault-scope-btn accent"
-                  onClick={() => openCreateFolderModal(node.path)}
-                >
-                  <IconFolderPlus size={12} /> Subfolder
-                </button>
+                {canManageFolders && (
+                  <button
+                    type="button"
+                    className="vault-scope-btn accent"
+                    onClick={() => openCreateFolderModal(node.path)}
+                  >
+                    <IconFolderPlus size={12} /> Subfolder
+                  </button>
+                )}
                 <button type="button" className="vault-scope-btn" onClick={() => void handleViewFolder(node.path)}>
                   <IconEye size={12} /> View
                 </button>
-                <button type="button" className="vault-scope-btn" onClick={() => openEditFolderModal(folderItem)}>
-                  <IconPencil size={12} /> Rename / Move
-                </button>
-                <button
-                  type="button"
-                  className="vault-scope-btn danger"
-                  onClick={() => {
-                    setDeleteFolderTarget(folderItem);
-                    setDeleteFolderMode('unlink');
-                  }}
-                >
-                  <IconTrash size={12} /> Delete
-                </button>
+                {canManageFolders && (
+                  <button type="button" className="vault-scope-btn" onClick={() => openEditFolderModal(folderItem)}>
+                    <IconPencil size={12} /> Rename / Move
+                  </button>
+                )}
+                {canDeleteFolders && (
+                  <button
+                    type="button"
+                    className="vault-scope-btn danger"
+                    onClick={() => {
+                      setDeleteFolderTarget(folderItem);
+                      setDeleteFolderMode('unlink');
+                    }}
+                  >
+                    <IconTrash size={12} /> Delete
+                  </button>
+                )}
               </div>
             </div>
             {folderItem.description && <div style={{ fontSize: '0.76rem', color: 'var(--on-surface-variant)', paddingLeft: 26 }}>{folderItem.description}</div>}
@@ -1941,9 +2011,11 @@ export default function VaultExplorerPage() {
             >
               📊 Export Inventory CSV
             </button>
-            <button type="button" className="btn btn-primary" onClick={openCreateModal}>
-              + Add Credential
-            </button>
+            {canManageCreds && (
+              <button type="button" className="btn btn-primary" onClick={openCreateModal}>
+                + Add Credential
+              </button>
+            )}
           </div>
         }
       />
@@ -2140,18 +2212,20 @@ export default function VaultExplorerPage() {
                   View metadata, rename slugs (cascades across secrets/folders), toggle protection, or delete.
                 </p>
               </div>
-              <div style={{ display: 'flex', gap: '0.35rem' }}>
-                <input
-                  className="form-input"
-                  placeholder="New env (e.g. qa)"
-                  value={customEnvInput}
-                  onChange={e => setCustomEnvInput(e.target.value)}
-                  style={{ width: 135, padding: '0.28rem 0.5rem', fontSize: '0.78rem' }}
-                />
-                <button type="button" className="btn btn-primary" style={{ padding: '0.28rem 0.7rem', fontSize: '0.76rem' }} onClick={() => void handleCreateEnvironmentQuick()}>
-                  + Add Env
-                </button>
-              </div>
+              {canManageEnvs && (
+                <div style={{ display: 'flex', gap: '0.35rem' }}>
+                  <input
+                    className="form-input"
+                    placeholder="New env (e.g. qa)"
+                    value={customEnvInput}
+                    onChange={e => setCustomEnvInput(e.target.value)}
+                    style={{ width: 135, padding: '0.28rem 0.5rem', fontSize: '0.78rem' }}
+                  />
+                  <button type="button" className="btn btn-primary" style={{ padding: '0.28rem 0.7rem', fontSize: '0.76rem' }} onClick={() => void handleCreateEnvironmentQuick()}>
+                    + Add Env
+                  </button>
+                </div>
+              )}
             </div>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
@@ -2198,12 +2272,16 @@ export default function VaultExplorerPage() {
                       <button type="button" className="vault-scope-btn" onClick={() => void handleViewEnvironment(env.slug)}>
                         <IconEye size={12} /> View
                       </button>
-                      <button type="button" className="vault-scope-btn" onClick={() => openEditEnvironment(env)}>
-                        <IconPencil size={12} /> Rename / Edit
-                      </button>
-                      <button type="button" className="vault-scope-btn danger" onClick={() => openDeleteEnvironment(env)}>
-                        <IconTrash size={12} /> Delete
-                      </button>
+                      {canManageEnvs && (
+                        <button type="button" className="vault-scope-btn" onClick={() => openEditEnvironment(env)}>
+                          <IconPencil size={12} /> Rename / Edit
+                        </button>
+                      )}
+                      {canDeleteEnvs && (
+                        <button type="button" className="vault-scope-btn danger" onClick={() => openDeleteEnvironment(env)}>
+                          <IconTrash size={12} /> Delete
+                        </button>
+                      )}
                     </div>
                   </div>
                   {env.description && <div style={{ fontSize: '0.76rem', color: 'var(--on-surface-variant)' }}>{env.description}</div>}
@@ -2248,9 +2326,11 @@ export default function VaultExplorerPage() {
                   })}
                   style={{ width: 'auto', minWidth: 160 }}
                 />
-                <button type="button" className="btn btn-primary" style={{ padding: '0.28rem 0.7rem', fontSize: '0.76rem' }} onClick={() => openCreateFolderModal('')}>
-                  + New Folder
-                </button>
+                {canManageFolders && (
+                  <button type="button" className="btn btn-primary" style={{ padding: '0.28rem 0.7rem', fontSize: '0.76rem' }} onClick={() => openCreateFolderModal('')}>
+                    + New Folder
+                  </button>
+                )}
               </div>
             </div>
 
@@ -2329,28 +2409,32 @@ export default function VaultExplorerPage() {
               </div>
 
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
-                <input
-                  className="form-input"
-                  placeholder="+ Add custom env…"
-                  value={customEnvInput}
-                  onChange={e => setCustomEnvInput(e.target.value)}
-                  onKeyDown={e => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      void handleCreateEnvironmentQuick();
-                    }
-                  }}
-                  style={{ width: 170, padding: '0.26rem 0.58rem', fontSize: '0.74rem', height: 30 }}
-                />
-                <button
-                  type="button"
-                  className="vault-scope-btn accent"
-                  style={{ height: 30 }}
-                  disabled={!customEnvInput.trim()}
-                  onClick={() => void handleCreateEnvironmentQuick()}
-                >
-                  + Add Env
-                </button>
+                {canManageEnvs && (
+                  <>
+                    <input
+                      className="form-input"
+                      placeholder="+ Add custom env…"
+                      value={customEnvInput}
+                      onChange={e => setCustomEnvInput(e.target.value)}
+                      onKeyDown={e => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          void handleCreateEnvironmentQuick();
+                        }
+                      }}
+                      style={{ width: 170, padding: '0.26rem 0.58rem', fontSize: '0.74rem', height: 30 }}
+                    />
+                    <button
+                      type="button"
+                      className="vault-scope-btn accent"
+                      style={{ height: 30 }}
+                      disabled={!customEnvInput.trim()}
+                      onClick={() => void handleCreateEnvironmentQuick()}
+                    >
+                      + Add Env
+                    </button>
+                  </>
+                )}
                 <button
                   type="button"
                   className="vault-scope-btn"
@@ -2450,22 +2534,26 @@ export default function VaultExplorerPage() {
                           >
                             <IconEye size={12} />
                           </button>
-                          <button
-                            type="button"
-                            className="vault-mini-btn"
-                            title={`Rename / Edit ${envMeta?.name || env}`}
-                            onClick={() => void openEditEnvironmentBySlug(env)}
-                          >
-                            <IconPencil size={12} />
-                          </button>
-                          <button
-                            type="button"
-                            className="vault-mini-btn danger"
-                            title={`Delete ${envMeta?.name || env}`}
-                            onClick={() => void openDeleteEnvironmentBySlug(env)}
-                          >
-                            <IconTrash size={12} />
-                          </button>
+                          {canManageEnvs && (
+                            <button
+                              type="button"
+                              className="vault-mini-btn"
+                              title={`Rename / Edit ${envMeta?.name || env}`}
+                              onClick={() => void openEditEnvironmentBySlug(env)}
+                            >
+                              <IconPencil size={12} />
+                            </button>
+                          )}
+                          {canDeleteEnvs && (
+                            <button
+                              type="button"
+                              className="vault-mini-btn danger"
+                              title={`Delete ${envMeta?.name || env}`}
+                              onClick={() => void openDeleteEnvironmentBySlug(env)}
+                            >
+                              <IconTrash size={12} />
+                            </button>
+                          )}
                         </div>
                       </div>
                     );
@@ -2525,15 +2613,17 @@ export default function VaultExplorerPage() {
                       >
                         📘 Best Practices Guide
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => openCreateFolderModal(activeFolder !== '__ALL__' ? activeFolder : '')}
-                        className="vault-scope-btn accent"
-                        style={{ padding: '0.28rem 0.68rem', fontSize: '0.76rem' }}
-                      >
-                        <IconFolderPlus size={13} />
-                        <span>{activeFolder !== '__ALL__' ? `Subfolder in ${activeFolder.split('/').pop()}` : 'New Folder'}</span>
-                      </button>
+                      {canManageFolders && (
+                        <button
+                          type="button"
+                          onClick={() => openCreateFolderModal(activeFolder !== '__ALL__' ? activeFolder : '')}
+                          className="vault-scope-btn accent"
+                          style={{ padding: '0.28rem 0.68rem', fontSize: '0.76rem' }}
+                        >
+                          <IconFolderPlus size={13} />
+                          <span>{activeFolder !== '__ALL__' ? `Subfolder in ${activeFolder.split('/').pop()}` : 'New Folder'}</span>
+                        </button>
+                      )}
                     </div>
                   </div>
 
@@ -2646,36 +2736,50 @@ export default function VaultExplorerPage() {
                 <div style={{ display: 'inline-flex', gap: '0.35rem', flexWrap: 'wrap', alignItems: 'center' }}>
                   {activeFolder === '__ALL__' ? (
                     <>
-                      <button type="button" className="vault-scope-btn accent" onClick={() => openCreateFolderModal('')}>
-                        <IconFolderPlus size={13} /> New Folder
-                      </button>
+                      {canManageFolders && (
+                        <button type="button" className="vault-scope-btn accent" onClick={() => openCreateFolderModal('')}>
+                          <IconFolderPlus size={13} /> New Folder
+                        </button>
+                      )}
                       <button type="button" className="vault-scope-btn" onClick={() => void handleViewEnvironment(activeEnv)}>
                         <IconEye size={13} /> Details
                       </button>
-                      <button type="button" className="vault-scope-btn" onClick={() => void openEditEnvironmentBySlug(activeEnv)}>
-                        <IconPencil size={13} /> Edit
-                      </button>
-                      <button type="button" className="vault-scope-btn danger" onClick={() => void openDeleteEnvironmentBySlug(activeEnv)}>
-                        <IconTrash size={13} /> Delete
-                      </button>
+                      {canManageEnvs && (
+                        <button type="button" className="vault-scope-btn" onClick={() => void openEditEnvironmentBySlug(activeEnv)}>
+                          <IconPencil size={13} /> Edit
+                        </button>
+                      )}
+                      {canDeleteEnvs && (
+                        <button type="button" className="vault-scope-btn danger" onClick={() => void openDeleteEnvironmentBySlug(activeEnv)}>
+                          <IconTrash size={13} /> Delete
+                        </button>
+                      )}
                     </>
                   ) : (
                     <>
-                      <button type="button" className="vault-scope-btn accent" onClick={() => openCreateFolderModal(activeFolder)}>
-                        <IconFolderPlus size={13} /> Subfolder
-                      </button>
+                      {canManageFolders && (
+                        <button type="button" className="vault-scope-btn accent" onClick={() => openCreateFolderModal(activeFolder)}>
+                          <IconFolderPlus size={13} /> Subfolder
+                        </button>
+                      )}
                       <button type="button" className="vault-scope-btn" onClick={() => void handleViewFolder(activeFolder)}>
                         <IconEye size={13} /> Details
                       </button>
-                      <button type="button" className="vault-scope-btn" onClick={() => void openEditFolderByPath(activeFolder)}>
-                        <IconPencil size={13} /> Rename
-                      </button>
-                      <button type="button" className="vault-scope-btn accent" onClick={() => setFolderShareOpen(true)}>
-                        <IconShare size={13} /> Share
-                      </button>
-                      <button type="button" className="vault-scope-btn danger" onClick={() => void openDeleteFolderByPath(activeFolder)}>
-                        <IconTrash size={13} /> Delete
-                      </button>
+                      {canManageFolders && (
+                        <button type="button" className="vault-scope-btn" onClick={() => void openEditFolderByPath(activeFolder)}>
+                          <IconPencil size={13} /> Rename
+                        </button>
+                      )}
+                      {canShareCreds && (
+                        <button type="button" className="vault-scope-btn accent" onClick={() => setFolderShareOpen(true)}>
+                          <IconShare size={13} /> Share
+                        </button>
+                      )}
+                      {canDeleteFolders && (
+                        <button type="button" className="vault-scope-btn danger" onClick={() => void openDeleteFolderByPath(activeFolder)}>
+                          <IconTrash size={13} /> Delete
+                        </button>
+                      )}
                     </>
                   )}
                 </div>
@@ -2719,25 +2823,29 @@ export default function VaultExplorerPage() {
                     ✓ {selectedSecretIds.length} credential(s) selected
                   </span>
                   <div style={{ display: 'inline-flex', gap: '0.45rem', flexWrap: 'wrap' }}>
-                    <button
-                      type="button"
-                      className="vault-scope-btn accent"
-                      disabled={bulkBusy}
-                      onClick={() => {
-                        setBulkMoveTarget(activeFolder !== '__ALL__' ? activeFolder : '');
-                        setBulkMoveOpen(true);
-                      }}
-                    >
-                      📂 Move to Folder
-                    </button>
-                    <button
-                      type="button"
-                      className="vault-scope-btn danger"
-                      disabled={bulkBusy}
-                      onClick={() => void handleBulkDelete()}
-                    >
-                      🗑️ Move Selected to Trash
-                    </button>
+                    {canManageCreds && (
+                      <button
+                        type="button"
+                        className="vault-scope-btn accent"
+                        disabled={bulkBusy}
+                        onClick={() => {
+                          setBulkMoveTarget(activeFolder !== '__ALL__' ? activeFolder : '');
+                          setBulkMoveOpen(true);
+                        }}
+                      >
+                        📂 Move to Folder
+                      </button>
+                    )}
+                    {canDeleteCreds && (
+                      <button
+                        type="button"
+                        className="vault-scope-btn danger"
+                        disabled={bulkBusy}
+                        onClick={() => void handleBulkDelete()}
+                      >
+                        🗑️ Move Selected to Trash
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="vault-scope-btn"
@@ -2780,17 +2888,21 @@ export default function VaultExplorerPage() {
                     Store encrypted API keys, cloud IAM secrets, databases, SSH keys, or .env pairs isolated inside this scope.
                   </p>
                   <div style={{ display: 'flex', gap: '0.55rem', marginTop: '1.15rem', flexWrap: 'wrap', justifyContent: 'center' }}>
-                    <button type="button" className="btn btn-primary" style={{ padding: '0.45rem 0.9rem', fontSize: '0.8rem' }} onClick={openCreateModal}>
-                      + Add Credential
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-ghost"
-                      style={{ padding: '0.45rem 0.9rem', fontSize: '0.8rem' }}
-                      onClick={() => openCreateFolderModal(activeFolder !== '__ALL__' ? activeFolder : '')}
-                    >
-                      <IconFolderPlus size={14} /> {activeFolder !== '__ALL__' ? 'Create Subfolder' : 'Create Folder'}
-                    </button>
+                    {canManageCreds && (
+                      <button type="button" className="btn btn-primary" style={{ padding: '0.45rem 0.9rem', fontSize: '0.8rem' }} onClick={openCreateModal}>
+                        + Add Credential
+                      </button>
+                    )}
+                    {canManageFolders && (
+                      <button
+                        type="button"
+                        className="btn btn-ghost"
+                        style={{ padding: '0.45rem 0.9rem', fontSize: '0.8rem' }}
+                        onClick={() => openCreateFolderModal(activeFolder !== '__ALL__' ? activeFolder : '')}
+                      >
+                        <IconFolderPlus size={14} /> {activeFolder !== '__ALL__' ? 'Create Subfolder' : 'Create Folder'}
+                      </button>
+                    )}
                   </div>
                 </div>
               ) : credViewMode === 'card' ? (
@@ -2852,21 +2964,29 @@ export default function VaultExplorerPage() {
                           </div>
                         )}
                         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.32rem', marginTop: 'auto', paddingTop: '0.45rem', borderTop: '1px solid var(--border-subtle)' }}>
-                          <button type="button" className="vault-scope-btn" onClick={() => handleReveal(item)}>
-                            <IconEye size={13} /> Reveal
-                          </button>
-                          <button type="button" className="vault-scope-btn" onClick={() => openEditModal(item)}>
-                            <IconPencil size={13} /> Edit
-                          </button>
+                          {canRevealCreds && (
+                            <button type="button" className="vault-scope-btn" onClick={() => handleReveal(item)}>
+                              <IconEye size={13} /> Reveal
+                            </button>
+                          )}
+                          {canManageCreds && (
+                            <button type="button" className="vault-scope-btn" onClick={() => openEditModal(item)}>
+                              <IconPencil size={13} /> Edit
+                            </button>
+                          )}
                           <button type="button" className="vault-scope-btn" onClick={() => openHistoryModal(item)}>
                             History
                           </button>
-                          <button type="button" className="vault-scope-btn accent" onClick={() => openShareModal(item)}>
-                            <IconShare size={13} /> Share
-                          </button>
-                          <button type="button" className="vault-scope-btn danger" onClick={() => handleDelete(item)} title={`Delete ${item.name}`}>
-                            <IconTrash size={13} /> Delete
-                          </button>
+                          {canShareCreds && (
+                            <button type="button" className="vault-scope-btn accent" onClick={() => openShareModal(item)}>
+                              <IconShare size={13} /> Share
+                            </button>
+                          )}
+                          {canDeleteCreds && (
+                            <button type="button" className="vault-scope-btn danger" onClick={() => handleDelete(item)} title={`Delete ${item.name}`}>
+                              <IconTrash size={13} /> Delete
+                            </button>
+                          )}
                         </div>
                       </div>
                     );
@@ -3001,21 +3121,29 @@ export default function VaultExplorerPage() {
                             </td>
                             <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
                               <div style={{ display: 'inline-flex', gap: '0.35rem', flexWrap: 'nowrap', justifyContent: 'flex-end', alignItems: 'center' }}>
-                                <button type="button" className="vault-scope-btn" style={{ whiteSpace: 'nowrap' }} onClick={() => handleReveal(item)}>
-                                  <IconEye size={13} /> Reveal
-                                </button>
-                                <button type="button" className="vault-scope-btn" style={{ whiteSpace: 'nowrap' }} onClick={() => openEditModal(item)}>
-                                  <IconPencil size={13} /> Edit
-                                </button>
+                                {canRevealCreds && (
+                                  <button type="button" className="vault-scope-btn" style={{ whiteSpace: 'nowrap' }} onClick={() => handleReveal(item)}>
+                                    <IconEye size={13} /> Reveal
+                                  </button>
+                                )}
+                                {canManageCreds && (
+                                  <button type="button" className="vault-scope-btn" style={{ whiteSpace: 'nowrap' }} onClick={() => openEditModal(item)}>
+                                    <IconPencil size={13} /> Edit
+                                  </button>
+                                )}
                                 <button type="button" className="vault-scope-btn" style={{ whiteSpace: 'nowrap' }} onClick={() => openHistoryModal(item)}>
                                   History
                                 </button>
-                                <button type="button" className="vault-scope-btn accent" style={{ whiteSpace: 'nowrap' }} onClick={() => openShareModal(item)}>
-                                  <IconShare size={13} /> Share
-                                </button>
-                                <button type="button" className="vault-scope-btn danger" style={{ whiteSpace: 'nowrap' }} onClick={() => handleDelete(item)} title={`Delete ${item.name}`}>
-                                  <IconTrash size={13} /> Delete
-                                </button>
+                                {canShareCreds && (
+                                  <button type="button" className="vault-scope-btn accent" style={{ whiteSpace: 'nowrap' }} onClick={() => openShareModal(item)}>
+                                    <IconShare size={13} /> Share
+                                  </button>
+                                )}
+                                {canDeleteCreds && (
+                                  <button type="button" className="vault-scope-btn danger" style={{ whiteSpace: 'nowrap' }} onClick={() => handleDelete(item)} title={`Delete ${item.name}`}>
+                                    <IconTrash size={13} /> Delete
+                                  </button>
+                                )}
                               </div>
                             </td>
                           </tr>
@@ -3683,15 +3811,17 @@ export default function VaultExplorerPage() {
                         </div>
                       </div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap' }}>
-                        <button
-                          type="button"
-                          className="vault-scope-btn"
-                          onClick={() => handleInspectVersion(v.version)}
-                          disabled={inspectingVersion === v.version}
-                        >
-                          {inspectingVersion === v.version ? 'Decrypting…' : isInspecting ? 'Hide Value' : 'Inspect'}
-                        </button>
-                        {!isVersionActive && (
+                        {canRevealCreds && (
+                          <button
+                            type="button"
+                            className="vault-scope-btn"
+                            onClick={() => handleInspectVersion(v.version)}
+                            disabled={inspectingVersion === v.version}
+                          >
+                            {inspectingVersion === v.version ? 'Decrypting…' : isInspecting ? 'Hide Value' : 'Inspect'}
+                          </button>
+                        )}
+                        {!isVersionActive && canRotateCreds && (
                           <button
                             type="button"
                             className="vault-scope-btn accent"

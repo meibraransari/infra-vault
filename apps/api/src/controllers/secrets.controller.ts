@@ -162,7 +162,7 @@ export async function createVaultCredential(req: Request, res: Response): Promis
     return;
   }
 
-  const access = await assertProjectAccess(authCtx, projCheck.data, 'EDITOR');
+  const access = await assertProjectAccess(authCtx, projCheck.data, 'EDITOR', ['manage_secrets']);
   if (!access.allowed) {
     res.status(access.status).json({ error: access.error });
     return;
@@ -247,7 +247,7 @@ export async function getVaultCredentialValue(req: Request, res: Response): Prom
     return;
   }
 
-  const access = await assertProjectAccess(authCtx, projCheck.data, 'VIEWER');
+  const access = await assertProjectAccess(authCtx, projCheck.data, 'VIEWER', ['read_secrets']);
   if (!access.allowed) {
     res.status(access.status).json({ error: access.error });
     return;
@@ -316,7 +316,7 @@ export async function getProjectCredentialValueByName(req: Request, res: Respons
     return;
   }
 
-  const access = await assertProjectAccess(authCtx, projCheck.data, 'VIEWER');
+  const access = await assertProjectAccess(authCtx, projCheck.data, 'VIEWER', ['read_secrets']);
   if (!access.allowed) {
     res.status(access.status).json({ error: access.error });
     return;
@@ -394,7 +394,7 @@ export async function updateVaultCredential(req: Request, res: Response): Promis
     return;
   }
 
-  const access = await assertProjectAccess(authCtx, projCheck.data, 'EDITOR');
+  const access = await assertProjectAccess(authCtx, projCheck.data, 'EDITOR', ['manage_secrets']);
   if (!access.allowed) {
     res.status(access.status).json({ error: access.error });
     return;
@@ -464,7 +464,7 @@ export async function deleteVaultCredential(req: Request, res: Response): Promis
     return;
   }
 
-  const access = await assertProjectAccess(authCtx, projCheck.data, 'ADMIN');
+  const access = await assertProjectAccess(authCtx, projCheck.data, 'ADMIN', ['delete_secrets']);
   if (!access.allowed) {
     res.status(access.status).json({ error: access.error });
     return;
@@ -552,7 +552,7 @@ export async function getVaultSecretVersionValue(req: Request, res: Response): P
     return;
   }
 
-  const access = await assertProjectAccess(authCtx, projCheck.data, 'VIEWER');
+  const access = await assertProjectAccess(authCtx, projCheck.data, 'VIEWER', ['read_secrets']);
   if (!access.allowed) {
     res.status(access.status).json({ error: access.error });
     return;
@@ -605,7 +605,7 @@ export async function activateVaultSecretVersion(req: Request, res: Response): P
     return;
   }
 
-  const access = await assertProjectAccess(authCtx, projCheck.data, 'EDITOR');
+  const access = await assertProjectAccess(authCtx, projCheck.data, 'EDITOR', ['rotate_secrets', 'manage_secrets']);
   if (!access.allowed) {
     res.status(access.status).json({ error: access.error });
     return;
@@ -726,7 +726,7 @@ export async function bulkImportEnv(req: Request, res: Response): Promise<void> 
     return;
   }
 
-  const access = await assertProjectAccess(authCtx, projCheck.data, 'EDITOR');
+  const access = await assertProjectAccess(authCtx, projCheck.data, 'EDITOR', ['manage_secrets']);
   if (!access.allowed) {
     res.status(access.status).json({ error: access.error });
     return;
@@ -1066,7 +1066,7 @@ export async function restoreVaultCredential(req: Request, res: Response): Promi
     return;
   }
 
-  const access = await assertProjectAccess(authCtx, projCheck.data, 'EDITOR');
+  const access = await assertProjectAccess(authCtx, projCheck.data, 'EDITOR', ['manage_secrets', 'delete_secrets']);
   if (!access.allowed) {
     res.status(access.status).json({ error: access.error });
     return;
@@ -1118,7 +1118,7 @@ export async function purgeVaultCredential(req: Request, res: Response): Promise
     return;
   }
 
-  const access = await assertProjectAccess(authCtx, projCheck.data, 'ADMIN');
+  const access = await assertProjectAccess(authCtx, projCheck.data, 'ADMIN', ['delete_secrets']);
   if (!access.allowed) {
     res.status(access.status).json({ error: access.error });
     return;
@@ -1166,7 +1166,7 @@ export async function getProjectRuntimeBundle(req: Request, res: Response): Prom
     return;
   }
 
-  const access = await assertProjectAccess(authCtx, projCheck.data, 'VIEWER');
+  const access = await assertProjectAccess(authCtx, projCheck.data, 'VIEWER', ['read_secrets']);
   if (!access.allowed) {
     res.status(access.status).json({ error: access.error });
     return;
@@ -1312,7 +1312,7 @@ export async function bulkMoveVaultCredentials(req: Request, res: Response): Pro
     return;
   }
 
-  const access = await assertProjectAccess(authCtx, projCheck.data, 'EDITOR');
+  const access = await assertProjectAccess(authCtx, projCheck.data, 'EDITOR', ['manage_secrets']);
   if (!access.allowed) {
     res.status(access.status).json({ error: access.error });
     return;
@@ -1427,7 +1427,7 @@ export async function bulkDeleteVaultCredentials(req: Request, res: Response): P
     return;
   }
 
-  const access = await assertProjectAccess(authCtx, projCheck.data, 'ADMIN');
+  const access = await assertProjectAccess(authCtx, projCheck.data, 'ADMIN', ['delete_secrets']);
   if (!access.allowed) {
     res.status(access.status).json({ error: access.error });
     return;

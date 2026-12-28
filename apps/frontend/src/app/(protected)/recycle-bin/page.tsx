@@ -47,7 +47,7 @@ function notifyRecycleBinChanged() {
 }
 
 export default function RecycleBinPage() {
-  const { accessToken, activeOrganization, projects, user, refreshOrganizations } = useAuth();
+  const { accessToken, activeOrganization, projects, user, refreshOrganizations, hasPermission } = useAuth();
   const { addToast } = useToast();
 
   const { mode: pageMode, setMode: setPageMode, observer: pageTabObserver } = usePageModeTab('workspace');
@@ -87,9 +87,16 @@ export default function RecycleBinPage() {
   const [emptyConfirmText, setEmptyConfirmText] = useState('');
   const [emptying, setEmptying] = useState(false);
 
-  const isOwnerOrAdmin =
-    activeOrganization?.role === 'OWNER' || activeOrganization?.role === 'ADMIN';
-  const isAuditor = !user?.customRoleName && activeOrganization?.role === 'AUDITOR';
+  const isAuditor = !user?.customRoleName && !user?.customRoleId && activeOrganization?.role === 'AUDITOR';
+  const canEmptyRecycleBin =
+    !isAuditor &&
+    ((activeOrganization?.role === 'OWNER' && !user?.customRoleId) ||
+      hasPermission('delete_secrets') ||
+      hasPermission('manage_projects') ||
+      hasPermission('manage_roles') ||
+      hasPermission('manage_webhooks') ||
+      hasPermission('invite_users')) &&
+    items.some(i => i.canPurge);
 
   const loadData = useCallback(async () => {
     if (!accessToken || !activeOrganization?.id) {
@@ -341,7 +348,7 @@ export default function RecycleBinPage() {
             >
               <IconRefresh size={14} /> Refresh
             </button>
-            {isOwnerOrAdmin && counts.total > 0 && (
+            {canEmptyRecycleBin && counts.total > 0 && (
               <button
                 type="button"
                 className="btn"

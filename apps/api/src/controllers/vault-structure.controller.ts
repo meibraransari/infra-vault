@@ -74,7 +74,7 @@ export async function createVaultEnvironment(req: Request, res: Response): Promi
     return;
   }
 
-  const access = await assertProjectAccess(authCtx, projCheck.data, 'ADMIN');
+  const access = await assertProjectAccess(authCtx, projCheck.data, 'ADMIN', ['manage_projects', 'manage_secrets']);
   if (!access.allowed) {
     res.status(access.status).json({ error: access.error });
     return;
@@ -113,7 +113,7 @@ export async function updateVaultEnvironment(req: Request, res: Response): Promi
     return;
   }
 
-  const access = await assertProjectAccess(authCtx, projCheck.data, 'ADMIN');
+  const access = await assertProjectAccess(authCtx, projCheck.data, 'ADMIN', ['manage_projects', 'manage_secrets']);
   if (!access.allowed) {
     res.status(access.status).json({ error: access.error });
     return;
@@ -157,7 +157,7 @@ export async function deleteVaultEnvironment(req: Request, res: Response): Promi
     return;
   }
 
-  const access = await assertProjectAccess(authCtx, projCheck.data, 'ADMIN');
+  const access = await assertProjectAccess(authCtx, projCheck.data, 'ADMIN', ['manage_projects', 'delete_secrets']);
   if (!access.allowed) {
     res.status(access.status).json({ error: access.error });
     return;
@@ -256,7 +256,7 @@ export async function createVaultFolder(req: Request, res: Response): Promise<vo
     return;
   }
 
-  const access = await assertProjectAccess(authCtx, projCheck.data, 'EDITOR');
+  const access = await assertProjectAccess(authCtx, projCheck.data, 'EDITOR', ['manage_projects', 'manage_secrets']);
   if (!access.allowed) {
     res.status(access.status).json({ error: access.error });
     return;
@@ -296,7 +296,7 @@ export async function updateVaultFolder(req: Request, res: Response): Promise<vo
     return;
   }
 
-  const access = await assertProjectAccess(authCtx, projCheck.data, 'EDITOR');
+  const access = await assertProjectAccess(authCtx, projCheck.data, 'EDITOR', ['manage_projects', 'manage_secrets']);
   if (!access.allowed) {
     res.status(access.status).json({ error: access.error });
     return;
@@ -347,8 +347,9 @@ export async function deleteVaultFolder(req: Request, res: Response): Promise<vo
 
   const mode = req.query.mode === 'purge' ? 'purge' : 'unlink';
   const requiredLevel = mode === 'purge' ? 'ADMIN' : 'EDITOR';
+  const reqPerms = mode === 'purge' ? ['manage_projects', 'delete_secrets'] : ['manage_projects', 'manage_secrets'];
 
-  const access = await assertProjectAccess(authCtx, projCheck.data, requiredLevel);
+  const access = await assertProjectAccess(authCtx, projCheck.data, requiredLevel, reqPerms);
   if (!access.allowed) {
     res.status(access.status).json({ error: access.error });
     return;

@@ -21,6 +21,8 @@ const CURATED_ORG_ICONS = ['🏢', '🛡️', '🚀', '☁️', '⚡', '🔐', '
 export default function OrgsAndProjectsPage() {
   const {
     accessToken,
+    user,
+    hasPermission,
     organizations,
     activeOrganization,
     projects,
@@ -29,6 +31,10 @@ export default function OrgsAndProjectsPage() {
     selectProject,
     refreshOrganizations,
   } = useAuth();
+  const isUnrestrictedOwner = activeOrganization?.role === 'OWNER' && !user?.customRoleId;
+  const canManageProjectsInActive = isUnrestrictedOwner || hasPermission('manage_projects');
+  const canManageTenantInActive = isUnrestrictedOwner || hasPermission('manage_tenant');
+  const canShareInActive = isUnrestrictedOwner || hasPermission('share_secrets');
   const { addToast } = useToast();
   const router = useRouter();
   const { mode: pageMode, setMode: setPageMode, observer: pageTabObserver } = usePageModeTab('workspace');
@@ -405,7 +411,8 @@ export default function OrgsAndProjectsPage() {
           <div style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
             {organizations.map(org => {
               const active = org.id === activeOrganization?.id;
-              const isOrgAdmin = org.role === 'OWNER' || org.role === 'ADMIN';
+              const isOrgAdmin = active ? canManageTenantInActive : org.role === 'OWNER' || org.role === 'ADMIN';
+              const canShareOrg = active && (org.role === 'OWNER' && !user?.customRoleId ? true : canShareInActive);
               const isOwner = org.role === 'OWNER';
 
               return (
@@ -452,7 +459,7 @@ export default function OrgsAndProjectsPage() {
                         Edit / Icon
                       </button>
                     )}
-                    {isOrgAdmin && active && (
+                    {canShareOrg && (
                       <button
                         type="button"
                         className="vault-scope-btn accent"
@@ -483,7 +490,7 @@ export default function OrgsAndProjectsPage() {
             </span>
             <span>Projects in {activeOrganization?.name || 'Organization'} ({projects.length})</span>
           </h3>
-          {(activeOrganization?.role === 'OWNER' || activeOrganization?.role === 'ADMIN') && (
+          {canManageProjectsInActive && (
             <form onSubmit={handleCreateProject} style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', marginBottom: 'var(--space-md)', paddingBottom: 'var(--space-md)', borderBottom: '1px solid var(--border-subtle)' }}>
               <div style={{ display: 'flex', gap: '0.5rem' }}>
                 <input className="form-input" placeholder="Project name (e.g. Project Client A)" value={newProjName} onChange={e => setNewProjName(e.target.value)} />
@@ -513,7 +520,8 @@ export default function OrgsAndProjectsPage() {
           <div style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
             {projects.map(p => {
               const active = p.id === activeProject?.id;
-              const isOrgAdmin = activeOrganization?.role === 'OWNER' || activeOrganization?.role === 'ADMIN';
+              const canEditProject = canManageProjectsInActive;
+              const canShareProject = canShareInActive || p.role === 'ADMIN';
 
               return (
                 <div
@@ -567,12 +575,12 @@ export default function OrgsAndProjectsPage() {
                     <button type="button" className="vault-scope-btn" onClick={() => void handleViewProject(p.id)}>
                       View Details
                     </button>
-                    {isOrgAdmin && (
+                    {canEditProject && (
                       <button type="button" className="vault-scope-btn" onClick={() => openEditProject(p)}>
                         Rename / Edit
                       </button>
                     )}
-                    {isOrgAdmin && (
+                    {canShareProject && (
                       <button
                         type="button"
                         className="vault-scope-btn accent"
@@ -587,7 +595,7 @@ export default function OrgsAndProjectsPage() {
                         🔗 Share Project
                       </button>
                     )}
-                    {isOrgAdmin && projects.length > 1 && (
+                    {canEditProject && projects.length > 1 && (
                       <button type="button" className="vault-scope-btn danger" onClick={() => void handleDeleteProject(p.id, p.name)}>
                         Delete
                       </button>

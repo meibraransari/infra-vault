@@ -17,6 +17,8 @@ import Link from 'next/link';
 export default function DashboardPage() {
   const {
     accessToken,
+    user,
+    hasPermission,
     organizations,
     activeOrganization,
     projects,
@@ -24,6 +26,12 @@ export default function DashboardPage() {
     selectProject,
   } = useAuth();
   const { addToast } = useToast();
+
+  const isUnrestrictedOwner =
+    (user?.role === 'owner' || activeOrganization?.role === 'OWNER') && !user?.customRoleId;
+  const canViewGrantedShares = isUnrestrictedOwner || hasPermission('share_secrets');
+  const canViewOrgAudit = isUnrestrictedOwner || hasPermission('read_audit');
+  const canViewWebhooks = isUnrestrictedOwner || hasPermission('manage_webhooks');
 
   const [viewMode, setViewMode] = useViewMode('infravault_view_main_dashboard', 'card');
   const [analytics, setAnalytics] = useState<api.OrganizationAnalyticsResponse | null>(null);
@@ -55,13 +63,25 @@ export default function DashboardPage() {
       .catch(() => setAnalytics(null));
 
     api.listReceivedShares(accessToken).then(r => setReceivedShares(r.data || [])).catch(() => setReceivedShares([]));
-    api.listGrantedShares(accessToken, activeProject?.id).then(r => setGrantedShares(r.data || [])).catch(() => setGrantedShares([]));
-    api
-      .listOrgAudit(accessToken, activeOrganization.id, 12, { projectId: activeProject?.id })
-      .then(r => setAuditEvents(r.data || []))
-      .catch(() => setAuditEvents([]));
-    api.listWebhooks(accessToken, activeOrganization.id).then(r => setWebhooks(r.data || [])).catch(() => setWebhooks([]));
-  }, [accessToken, activeOrganization?.id, activeProject?.id]);
+    if (canViewGrantedShares) {
+      api.listGrantedShares(accessToken, activeProject?.id).then(r => setGrantedShares(r.data || [])).catch(() => setGrantedShares([]));
+    } else {
+      setGrantedShares([]);
+    }
+    if (canViewOrgAudit) {
+      api
+        .listOrgAudit(accessToken, activeOrganization.id, 12, { projectId: activeProject?.id })
+        .then(r => setAuditEvents(r.data || []))
+        .catch(() => setAuditEvents([]));
+    } else {
+      setAuditEvents([]);
+    }
+    if (canViewWebhooks) {
+      api.listWebhooks(accessToken, activeOrganization.id).then(r => setWebhooks(r.data || [])).catch(() => setWebhooks([]));
+    } else {
+      setWebhooks([]);
+    }
+  }, [accessToken, activeOrganization?.id, activeProject?.id, canViewGrantedShares, canViewOrgAudit, canViewWebhooks]);
 
   const categoryPieData = useMemo(() => {
     if (!analytics?.vault.byCredentialType.length) return [];

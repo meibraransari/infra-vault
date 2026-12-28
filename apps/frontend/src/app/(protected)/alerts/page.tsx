@@ -180,8 +180,13 @@ function getChannelBadge(channelType?: string): string {
 }
 
 export default function AlertsPage() {
-  const { accessToken, activeOrganization } = useAuth();
+  const { accessToken, activeOrganization, user, hasPermission } = useAuth();
   const { addToast } = useToast();
+
+  const canManageWebhooks =
+    (user?.role === 'owner' && !user?.customRoleId) ||
+    activeOrganization?.role === 'OWNER' ||
+    hasPermission('manage_webhooks');
 
   const [webhooks, setWebhooks] = useState<api.WebhookItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -221,6 +226,12 @@ export default function AlertsPage() {
 
   const loadWebhooks = useCallback(async () => {
     if (!accessToken || !activeOrganization?.id) return;
+    if (!canManageWebhooks) {
+      setRestricted(true);
+      setWebhooks([]);
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setRestricted(false);
     try {
@@ -232,7 +243,7 @@ export default function AlertsPage() {
     } finally {
       setLoading(false);
     }
-  }, [accessToken, activeOrganization?.id]);
+  }, [accessToken, activeOrganization?.id, canManageWebhooks]);
 
   useEffect(() => {
     void loadWebhooks();

@@ -83,12 +83,11 @@ async function resolveActorCapabilities(authCtx: AuthContext, tenantId: string):
     };
   }
 
-  const isOwner = membership.role === 'OWNER';
-  const isOwnerOrAdmin = isOwner || membership.role === 'ADMIN';
+  const isOwner = membership.role === 'OWNER' && !membership.customRole;
   const isAuditor = !membership.customRole && membership.role === 'AUDITOR';
 
   let permissions = new Set<string>();
-  if (isOwnerOrAdmin) {
+  if (isOwner) {
     permissions = new Set(BUILTIN_ROLE_PERMISSIONS.OWNER);
   } else if (membership.customRole) {
     permissions = new Set(membership.customRole.permissions);
@@ -97,6 +96,13 @@ async function resolveActorCapabilities(authCtx: AuthContext, tenantId: string):
     const match = effectiveBuiltins.find(r => r.id === membership.role);
     permissions = new Set(match?.permissions || BUILTIN_ROLE_PERMISSIONS[membership.role] || []);
   }
+
+  // Only treat ADMIN as full-admin if BuiltinRoleOverride has not restricted their permissions
+  const isOwnerOrAdmin =
+    isOwner ||
+    (!membership.customRole &&
+      membership.role === 'ADMIN' &&
+      BUILTIN_ROLE_PERMISSIONS.ADMIN.every(p => permissions.has(p)));
 
   const projMemberships = await prisma.projectMember.findMany({
     where: {
@@ -1273,63 +1279,28 @@ export class RecycleBinService {
     itemKind?: RecycleBinItemKind | 'ALL',
   ) {
     const caps = await resolveActorCapabilities(authCtx, tenantId);
-    if (!caps.isOwnerOrAdmin) {
-      throw new Error('Forbidden: Only Organization Owners and Admins can empty the Recycle Bin');
+    if (caps.isAuditor) {
+      throw new Error('Forbidden: Auditors have read-only access');
     }
 
-    const kindFilter = itemKind && itemKind !== 'ALL' ? itemKind : null;
+    const kindFilter = itemKind && itemKind !== 'ALL' ? itemKind : undefined;
+    const { items } = await this.listItems(authCtx, tenantId, {
+      type: kindFilter || 'ALL',
+    });
+    const purgeable = items.filter(i => i.canPurge);
+    if (items.length > 0 && purgeable.length === 0) {
+      throw new Error('Forbidden: Missing permission to permanently empty these Recycle Bin items');
+    }
+
     let purgedSecrets = 0;
     let purgedProjects = 0;
     let purgedEntries = 0;
 
-    if (!kindFilter || kindFilter === 'SECRET') {
-      const del = await prisma.secret.deleteMany({
-        where: { tenantId, isDeleted: true },
-      });
-      purgedSecrets = del.count;
-    }
-
-    if (!kindFilter || kindFilter === 'PROJECT') {
-      const deletedProjects = await prisma.project.findMany({
-        where: { tenantId, isDeleted: true },
-        select: { id: true },
-      });
-      for (const p of deletedProjects) {
-        await prisma.recycleBinEntry.deleteMany({ where: { tenantId, projectId: p.id } });
-        await prisma.project.delete({ where: { id: p.id } });
-        purgedProjects += 1;
-      }
-    }
-
-    if (!kindFilter || (kindFilter !== 'SECRET' && kindFilter !== 'PROJECT')) {
-      const entries = await prisma.recycleBinEntry.findMany({
-        where: { tenantId, ...(kindFilter ? { entityType: kindFilter } : {}) },
-      });
-      const relatedIds = entries.flatMap(e => e.relatedSecretIds);
-      if (relatedIds.length > 0) {
-        await prisma.secret.deleteMany({
-          where: { id: { in: relatedIds }, tenantId, isDeleted: true },
-        });
-      }
-      const memberIds = entries
-        .filter(e => e.entityType === 'ORG_MEMBER')
-        .map(e => e.entityId)
-        .filter(id => id && id !== authCtx.actorId);
-
-      const delEntries = await prisma.recycleBinEntry.deleteMany({
-        where: { tenantId, ...(kindFilter ? { entityType: kindFilter } : {}) },
-      });
-      purgedEntries = delEntries.count;
-
-      for (const uid of Array.from(new Set(memberIds))) {
-        const [otherOrgs, otherBin] = await Promise.all([
-          prisma.userTenant.count({ where: { userId: uid } }),
-          prisma.recycleBinEntry.count({ where: { entityType: 'ORG_MEMBER', entityId: uid } }),
-        ]);
-        if (otherOrgs === 0 && otherBin === 0) {
-          await prisma.user.deleteMany({ where: { id: uid } });
-        }
-      }
+    for (const item of purgeable) {
+      await this.purgeItem(authCtx, tenantId, item.itemKind, item.id);
+      if (item.itemKind === 'SECRET') purgedSecrets += 1;
+      else if (item.itemKind === 'PROJECT') purgedProjects += 1;
+      else purgedEntries += 1;
     }
 
     await safeLogAuditEvent({

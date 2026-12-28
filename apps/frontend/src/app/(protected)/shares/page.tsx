@@ -52,7 +52,7 @@ const LEVEL_BADGE: Record<GrantLevel, { icon: string; label: string }> = {
 };
 
 export default function SharesPage() {
-  const { accessToken, activeOrganization, projects } = useAuth();
+  const { accessToken, activeOrganization, projects, user, hasPermission } = useAuth();
   const { addToast } = useToast();
 
   const [tab, setTab] = useState<'received' | 'scopes' | 'granted' | 'external'>('received');
@@ -122,7 +122,9 @@ export default function SharesPage() {
   const [editPayload, setEditPayload] = useState<Record<string, string>>({});
   const [updating, setUpdating] = useState(false);
 
-  const isOrgAdmin = activeOrganization?.role === 'OWNER' || activeOrganization?.role === 'ADMIN';
+  const isOrgAdmin =
+    (activeOrganization?.role === 'OWNER' && !user?.customRoleId) ||
+    hasPermission('share_secrets');
 
   async function loadShares() {
     if (!accessToken) return;
@@ -140,6 +142,15 @@ export default function SharesPage() {
       setReceived([]);
       setReceivedFolders([]);
       setReceivedScopes([]);
+    }
+
+    if (!isOrgAdmin) {
+      setGranted([]);
+      setGrantedFolders([]);
+      setGrantedScopes([]);
+      setGrantedExternal([]);
+      setLoading(false);
+      return;
     }
 
     try {
@@ -164,9 +175,12 @@ export default function SharesPage() {
   }
 
   useEffect(() => {
+    if (!isOrgAdmin && (tab === 'granted' || tab === 'external')) {
+      setTab('received');
+    }
     loadShares();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [accessToken, activeOrganization?.id]);
+  }, [accessToken, activeOrganization?.id, isOrgAdmin]);
 
   // Load Vault summary when Grant modal project changes
   useEffect(() => {
@@ -584,20 +598,24 @@ export default function SharesPage() {
             >
               🌐 Scopes &amp; Folders ({receivedScopes.length + receivedFolders.length})
             </button>
-            <button
-              type="button"
-              className={`btn ${tab === 'granted' ? 'btn-primary' : 'btn-ghost'}`}
-              onClick={() => setTab('granted')}
-            >
-              📤 Granted by Organization ({totalGrantedCount})
-            </button>
-            <button
-              type="button"
-              className={`btn ${tab === 'external' ? 'btn-primary' : 'btn-ghost'}`}
-              onClick={() => setTab('external')}
-            >
-              🔥 External Burn Links ({grantedExternal.length})
-            </button>
+            {isOrgAdmin && (
+              <>
+                <button
+                  type="button"
+                  className={`btn ${tab === 'granted' ? 'btn-primary' : 'btn-ghost'}`}
+                  onClick={() => setTab('granted')}
+                >
+                  📤 Granted by Organization ({totalGrantedCount})
+                </button>
+                <button
+                  type="button"
+                  className={`btn ${tab === 'external' ? 'btn-primary' : 'btn-ghost'}`}
+                  onClick={() => setTab('external')}
+                >
+                  🔥 External Burn Links ({grantedExternal.length})
+                </button>
+              </>
+            )}
           </div>
 
           {tab !== 'external' && (

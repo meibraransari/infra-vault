@@ -63,7 +63,7 @@ export async function createCredentialShare(req: Request, res: Response): Promis
     return;
   }
 
-  const access = await assertProjectAccess(authCtx, projectCheck.data, 'ADMIN');
+  const access = await assertProjectAccess(authCtx, projectCheck.data, 'ADMIN', ['share_secrets']);
   if (!access.allowed) {
     res.status(access.status).json({ error: access.error });
     return;
@@ -108,7 +108,7 @@ export async function listCredentialShares(req: Request, res: Response): Promise
     return;
   }
 
-  const access = await assertProjectAccess(authCtx, projectCheck.data, 'ADMIN');
+  const access = await assertProjectAccess(authCtx, projectCheck.data, 'ADMIN', ['share_secrets']);
   if (!access.allowed) {
     res.status(access.status).json({ error: access.error });
     return;
@@ -374,7 +374,7 @@ export async function createFolderShare(req: Request, res: Response): Promise<vo
     res.status(400).json({ error: 'Invalid projectId' });
     return;
   }
-  const access = await assertProjectAccess(authCtx, projCheck.data, 'ADMIN');
+  const access = await assertProjectAccess(authCtx, projCheck.data, 'ADMIN', ['share_secrets']);
   if (!access.allowed) {
     res.status(access.status).json({ error: access.error });
     return;
@@ -795,7 +795,7 @@ export async function createExternalLink(req: Request, res: Response): Promise<v
     res.status(400).json({ error: 'Invalid projectId or secretId' });
     return;
   }
-  const access = await assertProjectAccess(authCtx, projCheck.data, 'ADMIN');
+  const access = await assertProjectAccess(authCtx, projCheck.data, 'ADMIN', ['share_secrets']);
   if (!access.allowed) {
     res.status(access.status).json({ error: access.error });
     return;
@@ -836,7 +836,7 @@ export async function listExternalLinks(req: Request, res: Response): Promise<vo
     res.status(400).json({ error: 'Invalid projectId or secretId' });
     return;
   }
-  const access = await assertProjectAccess(authCtx, projCheck.data, 'ADMIN');
+  const access = await assertProjectAccess(authCtx, projCheck.data, 'ADMIN', ['share_secrets']);
   if (!access.allowed) {
     res.status(access.status).json({ error: access.error });
     return;
@@ -995,17 +995,17 @@ export async function listShareRecipients(req: Request, res: Response): Promise<
     return;
   }
 
-  // Allow Org OWNER/ADMIN, custom role with share_secrets, OR Project ADMIN on a specific/any org project
+  // Allow Org OWNER, customized role with share_secrets, OR Project ADMIN on a specific/any org project
   const userRole = String((req as any).user?.role || '').toLowerCase();
   const perms: string[] = Array.isArray(authCtx.permissions) ? authCtx.permissions : [];
-  let authorized = userRole === 'owner' || userRole === 'admin' || perms.includes('share_secrets');
+  let authorized = (userRole === 'owner' && !authCtx.customRoleId) || perms.includes('share_secrets');
 
   if (!authorized) {
     const rawProjectId = typeof req.query.projectId === 'string' ? req.query.projectId.trim() : '';
     if (rawProjectId) {
       const pCheck = uuidSchema.safeParse(rawProjectId);
       if (pCheck.success) {
-        const projAccess = await assertProjectAccess(authCtx, pCheck.data, 'ADMIN');
+        const projAccess = await assertProjectAccess(authCtx, pCheck.data, 'ADMIN', ['share_secrets']);
         authorized = projAccess.allowed;
       }
     } else {

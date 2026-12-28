@@ -3,6 +3,7 @@
 import AppPageHeader from '@/components/AppPageHeader';
 import CloseButton from '@/components/CloseButton';
 import ConfirmActionModal from '@/components/ConfirmActionModal';
+import { EmptyState, LoadingState } from '@/components/LoadingState';
 import { AlertsPageDashboard } from '@/components/dashboards/SecurityOpsDashboards';
 import { PageModeTabs, usePageModeTab, useViewMode, ViewModeToggle } from '@/components/PageViewChrome';
 import SmoothMultiSelect, { type SmoothMultiSelectOption } from '@/components/SmoothMultiSelect';
@@ -644,15 +645,17 @@ export default function AlertsPage() {
             </div>
 
             {loading ? (
-              <div style={{ padding: 'var(--space-xl)', textAlign: 'center', color: 'var(--outline)', fontSize: '0.84rem' }}>
-                Loading configured alert channels…
-              </div>
+              <LoadingState label="Loading configured alert channels…" />
             ) : filteredWebhooks.length === 0 ? (
-              <div style={{ padding: 'var(--space-xl)', textAlign: 'center', color: 'var(--outline)', fontSize: '0.84rem' }}>
-                {webhooks.length === 0
-                  ? 'No alert channels configured yet. Add Slack, Google Chat, Discord, Microsoft Teams, PagerDuty, Datadog, Mattermost, Telegram, or Custom SIEM webhooks above to receive real-time alerts.'
-                  : 'No configured alert channels match the current search/filter.'}
-              </div>
+              <EmptyState
+                icon="🔔"
+                title={webhooks.length === 0 ? 'No alert channels configured yet' : 'No matching alert channels'}
+                description={
+                  webhooks.length === 0
+                    ? 'Add Slack, Google Chat, Discord, Microsoft Teams, PagerDuty, Datadog, Mattermost, Telegram, or Custom SIEM webhooks above to receive real-time alerts.'
+                    : 'Try clearing the search query or switching the channel provider filter.'
+                }
+              />
             ) : alertsViewMode === 'card' ? (
               <div className="entity-cards-grid" style={{ padding: 'var(--space-lg)' }}>
                 {filteredWebhooks.map(hook => (

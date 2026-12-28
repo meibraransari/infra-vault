@@ -4,6 +4,7 @@ import AppPageHeader from '@/components/AppPageHeader';
 import CalendarPicker from '@/components/CalendarPicker';
 import CloseButton from '@/components/CloseButton';
 import FolderTreePicker from '@/components/FolderTreePicker';
+import { LoadingState } from '@/components/LoadingState';
 import { SharesPageDashboard } from '@/components/dashboards/VaultOrgDashboards';
 import { IconFolder, IconFolderOpen, IconLink } from '@/components/kv-icons';
 import { PageModeTabs, usePageModeTab, useViewMode, ViewModeToggle } from '@/components/PageViewChrome';
@@ -642,8 +643,8 @@ export default function SharesPage() {
           {tab === 'received' && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-lg)' }}>
               {loading ? (
-                <div className="card" style={{ padding: 'var(--space-xl)', textAlign: 'center', color: 'var(--outline)' }}>
-                  Loading shared credentials…
+                <div className="card" style={{ padding: 0 }}>
+                  <LoadingState label="Loading shared credentials…" />
                 </div>
               ) : filteredReceivedTotal === 0 ? (
                 <div className="card" style={{ padding: 'var(--space-xl)', textAlign: 'center' }}>

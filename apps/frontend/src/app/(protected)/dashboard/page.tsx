@@ -7,6 +7,7 @@ import { useViewMode, ViewModeToggle } from '@/components/PageViewChrome';
 import SmoothSelect from '@/components/SmoothSelect';
 import { IconDashboard, IconFolder, IconFolderOpen } from '@/components/kv-icons';
 import { useAuth } from '@/lib/auth-context';
+import { getAuditActionBadgeClass } from '@/lib/badge-styles';
 import { getCredentialTypeDef } from '@/lib/credential-types';
 import { useToast } from '@/lib/toast-context';
 import * as api from '@/lib/api';
@@ -779,7 +780,7 @@ export default function DashboardPage() {
                 <div key={ev.id} className="surface-item" style={{ padding: '0.52rem 0.75rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem' }}>
                   <div style={{ minWidth: 0 }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                      <span className="badge badge-primary">{ev.action}</span>
+                      <span className={getAuditActionBadgeClass(ev.action)}>{ev.action}</span>
                       <span style={{ fontSize: '0.76rem', color: '#fff', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                         {ev.actorEmail || ev.actorType}
                       </span>
@@ -809,7 +810,7 @@ export default function DashboardPage() {
                         {new Date(ev.createdAt).toLocaleTimeString()}
                       </td>
                       <td style={{ fontSize: '0.76rem' }}>{ev.actorEmail || ev.actorType}</td>
-                      <td><span className="badge badge-primary">{ev.action}</span></td>
+                      <td><span className={getAuditActionBadgeClass(ev.action)}>{ev.action}</span></td>
                       <td style={{ fontSize: '0.75rem' }}>{ev.project?.name || 'Org-wide'}</td>
                     </tr>
                   ))}

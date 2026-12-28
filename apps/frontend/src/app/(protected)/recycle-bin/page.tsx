@@ -5,6 +5,7 @@ import Link from 'next/link';
 import AppPageHeader from '@/components/AppPageHeader';
 import CloseButton from '@/components/CloseButton';
 import ConfirmActionModal from '@/components/ConfirmActionModal';
+import { EmptyState, LoadingState } from '@/components/LoadingState';
 import { BarChart, CHART_PALETTE, DonutPieChart } from '@/components/Charts';
 import { PageModeTabs, usePageModeTab, useViewMode, ViewModeToggle } from '@/components/PageViewChrome';
 import SmoothSelect from '@/components/SmoothSelect';
@@ -562,24 +563,24 @@ export default function RecycleBinPage() {
 
           {/* Items List */}
           {loading ? (
-            <div className="card" style={{ padding: 'var(--space-xl)', textAlign: 'center', color: 'var(--outline)' }}>
-              Loading Recycle Bin…
+            <div className="card" style={{ padding: 0 }}>
+              <LoadingState label="Loading Recycle Bin…" />
             </div>
           ) : restrictedError ? (
             <div className="card" style={{ borderColor: 'rgba(244, 63, 94, 0.35)', color: '#fda4af' }}>
               ⚠️ {restrictedError}
             </div>
           ) : paginatedItems.length === 0 ? (
-            <div className="card" style={{ padding: 'var(--space-xl)', textAlign: 'center', color: 'var(--outline)' }}>
-              <div style={{ fontSize: '2rem', marginBottom: 8 }}>♻️</div>
-              <div style={{ fontWeight: 600, color: 'var(--on-surface)', marginBottom: 4 }}>
-                {counts.total === 0 ? 'Recycle Bin is empty' : 'No deleted items match your filters'}
-              </div>
-              <div style={{ fontSize: '0.82rem' }}>
-                {counts.total === 0
-                  ? 'Deleted credentials, folders, environments, projects, custom roles, and alert channels appear here for safe recovery.'
-                  : 'Try clearing the search query or switching category tabs.'}
-              </div>
+            <div className="card" style={{ padding: 0 }}>
+              <EmptyState
+                icon="♻️"
+                title={counts.total === 0 ? 'Recycle Bin is empty' : 'No deleted items match your filters'}
+                description={
+                  counts.total === 0
+                    ? 'Deleted credentials, folders, environments, projects, users, custom roles, and alert channels appear here for safe recovery.'
+                    : 'Try clearing the search query or switching category tabs.'
+                }
+              />
             </div>
           ) : viewMode === 'card' ? (
             <div

@@ -202,18 +202,64 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
       {idleWarningSeconds !== null && (
         <div className="modal-overlay" style={{ zIndex: 9900 }}>
-          <div className="modal" style={{ maxWidth: 420 }}>
-            <h3 style={{ marginTop: 0, marginBottom: '0.45rem' }}>⏳ Session Expiring Soon</h3>
-            <p style={{ fontSize: '0.84rem', color: 'var(--on-surface-variant)', marginBottom: 'var(--space-md)' }}>
-              You have been inactive. For security, Infra Vault will sign you out automatically in{' '}
-              <strong style={{ color: 'var(--tertiary)', fontFamily: 'var(--font-mono)' }}>{idleWarningSeconds}s</strong>.
-            </p>
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
+          <div
+            className="modal"
+            role="dialog"
+            aria-modal="true"
+            style={{
+              maxWidth: 440,
+              borderColor: 'rgba(245, 158, 11, 0.45)',
+              background: 'linear-gradient(160deg, rgba(16, 22, 34, 0.98), rgba(30, 22, 12, 0.95))',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.7rem', marginBottom: '0.85rem' }}>
+              <div
+                style={{
+                  width: 40,
+                  height: 40,
+                  borderRadius: 'var(--radius-md)',
+                  background: 'rgba(245, 158, 11, 0.16)',
+                  border: '1px solid rgba(245, 158, 11, 0.35)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  fontSize: '1.15rem',
+                  flexShrink: 0,
+                }}
+              >
+                ⏳
+              </div>
+              <div>
+                <h3 style={{ margin: 0, fontSize: '1.02rem', color: '#fcd34d' }}>Session Expiring Soon</h3>
+                <p style={{ margin: '0.2rem 0 0', fontSize: '0.75rem', color: 'var(--outline)' }}>
+                  Automatic inactivity security guard
+                </p>
+              </div>
+            </div>
+            <div
+              style={{
+                padding: '0.75rem 0.9rem',
+                borderRadius: 'var(--radius-md)',
+                background: 'rgba(245, 158, 11, 0.1)',
+                border: '1px solid rgba(245, 158, 11, 0.3)',
+                fontSize: '0.82rem',
+                color: '#fde68a',
+                lineHeight: 1.5,
+                marginBottom: 'var(--space-md)',
+              }}
+            >
+              You have been inactive. For zero-trust security, Infra Vault will sign you out automatically in{' '}
+              <span className="badge badge-warning" style={{ fontFamily: 'var(--font-mono)', fontWeight: 700 }}>
+                {idleWarningSeconds}s
+              </span>
+              .
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', paddingTop: 'var(--space-sm)', borderTop: '1px solid var(--border-subtle)' }}>
               <button type="button" className="btn btn-ghost" onClick={logout}>
                 Sign Out Now
               </button>
               <button type="button" className="btn btn-primary" onClick={staySignedIn}>
-                Stay Signed In
+                ✓ Stay Signed In
               </button>
             </div>
           </div>

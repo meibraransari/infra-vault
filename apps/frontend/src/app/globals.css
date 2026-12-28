@@ -1973,15 +1973,22 @@ textarea.form-input {
     margin-left: 0;
   }
   .main-content-inner {
-    padding: var(--space-lg);
+    padding: var(--space-md);
   }
   .app-topbar {
-    padding: 0.75rem var(--space-lg);
+    padding: 0.75rem var(--space-md);
+  }
+  .modal-overlay {
+    padding: 0.75rem;
+  }
+  .modal {
+    padding: var(--space-md);
+    max-width: 100%;
   }
   .stats-grid {
     grid-template-columns: repeat(2, 1fr);
   }
-  h1 { font-size: 1.75rem; }
+  h1 { font-size: 1.65rem; }
 }
 
 /* ─── Page Mode Tabs & Card/Row View Toggle ──────────────────────────────── */
@@ -2427,4 +2434,38 @@ div[style*="overflowX"]::-webkit-scrollbar-thumb {
 pre::-webkit-scrollbar-thumb:hover,
 div[style*="overflowX"]::-webkit-scrollbar-thumb:hover {
   background: rgba(45, 212, 191, 0.42);
+}
+
+/* ─── Shared UI Loader, Empty State & Overflow Safety ────────────────────── */
+.ui-spinner {
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  border: 2.5px solid rgba(45, 212, 191, 0.18);
+  border-top-color: var(--primary);
+  display: inline-block;
+  animation: uiSpin 0.75s linear infinite;
+}
+
+@keyframes uiSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.empty-state-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  padding: var(--space-xl);
+  text-align: center;
+}
+
+.card,
+.modal,
+.surface-item {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }

@@ -3,6 +3,7 @@
 import AppPageHeader from '@/components/AppPageHeader';
 import CalendarPicker from '@/components/CalendarPicker';
 import { AuditPageDashboard } from '@/components/dashboards/SecurityOpsDashboards';
+import { EmptyState, LoadingState } from '@/components/LoadingState';
 import { PageModeTabs, usePageModeTab, useViewMode, ViewModeToggle } from '@/components/PageViewChrome';
 import SmoothSelect from '@/components/SmoothSelect';
 import {
@@ -13,6 +14,7 @@ import {
   IconShield,
 } from '@/components/kv-icons';
 import { useAuth } from '@/lib/auth-context';
+import { getAuditActionBadgeClass } from '@/lib/badge-styles';
 import { useToast } from '@/lib/toast-context';
 import * as api from '@/lib/api';
 import { Fragment, useEffect, useRef, useState } from 'react';
@@ -541,16 +543,13 @@ export default function AuditPage() {
 
       <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
         {loading ? (
-          <div className="empty-state" style={{ border: 'none', borderRadius: 0 }}>
-            <div style={{ color: 'var(--outline)', fontSize: '0.86rem' }}>Loading audit stream…</div>
-          </div>
+          <LoadingState label="Loading audit stream…" />
         ) : logs.length === 0 ? (
-          <div className="empty-state" style={{ border: 'none', borderRadius: 0 }}>
-            <div style={{ fontWeight: 600 }}>No audit events</div>
-            <p style={{ margin: 0, color: 'var(--outline)', fontSize: '0.82rem' }}>
-              No audit events match the selected filters.
-            </p>
-          </div>
+          <EmptyState
+            icon="📜"
+            title="No audit events found"
+            description="No audit events match the selected organization, action, IP, or date filters."
+          />
         ) : auditViewMode === 'card' ? (
           <div className="entity-cards-grid" style={{ padding: 'var(--space-lg)' }}>
             {logs.map(entry => {
@@ -558,7 +557,7 @@ export default function AuditPage() {
               return (
                 <div key={entry.id} className="surface-item" style={{ padding: '0.9rem', display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
-                    <span className="badge badge-primary">{entry.action}</span>
+                    <span className={getAuditActionBadgeClass(entry.action)}>{entry.action}</span>
                     <span style={{ fontSize: '0.7rem', fontFamily: 'var(--font-mono)', color: 'var(--outline)' }}>{entry.actorType}</span>
                   </div>
                   <div style={{ fontWeight: 600, color: '#fff', fontSize: '0.82rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
@@ -807,7 +806,7 @@ export default function AuditPage() {
                             )}
                           </td>
                           <td style={{ padding: '0.7rem', whiteSpace: 'nowrap', ...(colWidths ? { overflow: 'hidden', textOverflow: 'ellipsis' } : {}) }}>
-                            <span className="badge badge-primary" title={entry.action} style={{ fontSize: '0.69rem' }}>
+                            <span className={getAuditActionBadgeClass(entry.action)} title={entry.action} style={{ fontSize: '0.69rem' }}>
                               {entry.action}
                             </span>
                           </td>
@@ -915,7 +914,7 @@ export default function AuditPage() {
                                 <span style={{ fontSize: '0.76rem', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--primary)' }}>
                                   Audit Event Details
                                 </span>
-                                <span className="badge badge-primary">{entry.action}</span>
+                                <span className={getAuditActionBadgeClass(entry.action)}>{entry.action}</span>
                                 <span
                                   className="badge"
                                   style={{

@@ -3842,7 +3842,7 @@ export default function VaultExplorerPage() {
                               </div>
                             </div>
                             {!isRevoked && !isExpired && (
-                              <button type="button" className="btn btn-ghost" style={{ padding: '0.25rem 0.6rem', fontSize: '0.72rem', color: 'var(--error)' }} onClick={() => handleRevokeShare(s.id)}>
+                              <button type="button" className="vault-scope-btn danger" onClick={() => handleRevokeShare(s.id)}>
                                 Revoke
                               </button>
                             )}
@@ -3925,7 +3925,7 @@ export default function VaultExplorerPage() {
                               <div style={{ fontSize: '0.7rem', color: 'var(--outline)' }}>Expires {new Date(l.expiresAt).toLocaleString()}</div>
                             </div>
                             {!burned && !revoked && (
-                              <button type="button" className="btn btn-ghost" style={{ padding: '0.22rem 0.55rem', fontSize: '0.72rem', color: 'var(--error)' }} onClick={() => handleRevokeExternalLink(l.id)}>
+                              <button type="button" className="vault-scope-btn danger" onClick={() => handleRevokeExternalLink(l.id)}>
                                 Revoke
                               </button>
                             )}
@@ -4281,9 +4281,42 @@ export default function VaultExplorerPage() {
       {/* Delete Folder Confirmation Modal */}
       {deleteFolderTarget && (
         <div className="modal-overlay" onClick={() => setDeleteFolderTarget(null)}>
-          <div className="modal" style={{ maxWidth: 480 }} onClick={e => e.stopPropagation()}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', marginBottom: 6 }}>
-              <h3 style={{ margin: 0 }}>🗑️ Delete Folder: {deleteFolderTarget.path}</h3>
+          <div
+            className="modal"
+            style={{
+              maxWidth: 500,
+              borderColor: 'rgba(244, 63, 94, 0.45)',
+              background: 'linear-gradient(160deg, rgba(16, 22, 34, 0.98), rgba(30, 14, 24, 0.95))',
+            }}
+            onClick={e => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.75rem', marginBottom: '0.85rem' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.7rem', minWidth: 0 }}>
+                <div
+                  style={{
+                    width: 40,
+                    height: 40,
+                    borderRadius: 'var(--radius-md)',
+                    background: 'rgba(244, 63, 94, 0.16)',
+                    border: '1px solid rgba(244, 63, 94, 0.35)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    fontSize: '1.1rem',
+                    flexShrink: 0,
+                  }}
+                >
+                  📂
+                </div>
+                <div style={{ minWidth: 0 }}>
+                  <h3 style={{ margin: 0, fontSize: '1.02rem', color: '#fda4af' }}>
+                    Delete Folder: {deleteFolderTarget.path}
+                  </h3>
+                  <p style={{ margin: '0.2rem 0 0', fontSize: '0.75rem', color: 'var(--outline)' }}>
+                    Recoverable via sidebar Recycle Bin · Audited under FOLDER_DELETE
+                  </p>
+                </div>
+              </div>
               <CloseButton onClick={() => setDeleteFolderTarget(null)} />
             </div>
             <p style={{ fontSize: '0.82rem', color: 'var(--on-surface-variant)', marginBottom: 'var(--space-md)' }}>
@@ -4294,19 +4327,28 @@ export default function VaultExplorerPage() {
               . Choose how to handle stored credentials:
             </p>
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', marginBottom: 'var(--space-lg)' }}>
-              <label style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', fontSize: '0.82rem', cursor: 'pointer' }}>
+              <label style={{ display: 'flex', gap: '0.55rem', alignItems: 'center', padding: '0.55rem 0.7rem', borderRadius: 'var(--radius-md)', background: 'rgba(15, 23, 42, 0.55)', border: '1px solid var(--border-subtle)', fontSize: '0.81rem', cursor: 'pointer' }}>
                 <input type="radio" name="delFolderMode" checked={deleteFolderMode === 'unlink'} onChange={() => setDeleteFolderMode('unlink')} />
                 Move credentials up to parent folder / root (safe — keeps all secrets)
               </label>
-              <label style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', fontSize: '0.82rem', color: 'var(--error)', cursor: 'pointer' }}>
+              <label style={{ display: 'flex', gap: '0.55rem', alignItems: 'center', padding: '0.55rem 0.7rem', borderRadius: 'var(--radius-md)', background: 'rgba(244, 63, 94, 0.1)', border: '1px solid rgba(244, 63, 94, 0.3)', fontSize: '0.81rem', color: '#fecdd3', cursor: 'pointer' }}>
                 <input type="radio" name="delFolderMode" checked={deleteFolderMode === 'purge'} onChange={() => setDeleteFolderMode('purge')} />
-                Soft-delete all credentials inside this folder and its subfolders
+                Move folder &amp; all inside credentials to Recycle Bin
               </label>
             </div>
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', paddingTop: 'var(--space-sm)', borderTop: '1px solid var(--border-subtle)' }}>
               <button type="button" className="btn btn-ghost" onClick={() => setDeleteFolderTarget(null)}>Cancel</button>
-              <button type="button" className="btn btn-primary" style={{ background: 'var(--error)', color: '#fff' }} onClick={() => void handleConfirmDeleteFolder()}>
-                Delete Folder
+              <button
+                type="button"
+                className="btn"
+                style={{
+                  background: 'linear-gradient(135deg, #be123c, #e11d48)',
+                  color: '#fff',
+                  border: '1px solid rgba(251, 113, 133, 0.45)',
+                }}
+                onClick={() => void handleConfirmDeleteFolder()}
+              >
+                🗑️ Delete Folder
               </button>
             </div>
           </div>
@@ -4316,16 +4358,60 @@ export default function VaultExplorerPage() {
       {/* Delete Environment Confirmation Modal */}
       {deleteEnvTarget && (
         <div className="modal-overlay" onClick={() => setDeleteEnvTarget(null)}>
-          <div className="modal" style={{ maxWidth: 480 }} onClick={e => e.stopPropagation()}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', marginBottom: 6 }}>
-              <h3 style={{ margin: 0 }}>🗑️ Delete Environment: {deleteEnvTarget.slug}</h3>
+          <div
+            className="modal"
+            style={{
+              maxWidth: 500,
+              borderColor: 'rgba(244, 63, 94, 0.45)',
+              background: 'linear-gradient(160deg, rgba(16, 22, 34, 0.98), rgba(30, 14, 24, 0.95))',
+            }}
+            onClick={e => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.75rem', marginBottom: '0.85rem' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.7rem', minWidth: 0 }}>
+                <div
+                  style={{
+                    width: 40,
+                    height: 40,
+                    borderRadius: 'var(--radius-md)',
+                    background: 'rgba(244, 63, 94, 0.16)',
+                    border: '1px solid rgba(244, 63, 94, 0.35)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    fontSize: '1.1rem',
+                    flexShrink: 0,
+                  }}
+                >
+                  🌿
+                </div>
+                <div style={{ minWidth: 0 }}>
+                  <h3 style={{ margin: 0, fontSize: '1.02rem', color: '#fda4af' }}>
+                    Delete Environment: {deleteEnvTarget.slug}
+                  </h3>
+                  <p style={{ margin: '0.2rem 0 0', fontSize: '0.75rem', color: 'var(--outline)' }}>
+                    Recoverable via sidebar Recycle Bin · Audited under ENV_DELETE
+                  </p>
+                </div>
+              </div>
               <CloseButton onClick={() => setDeleteEnvTarget(null)} />
             </div>
-            <p style={{ fontSize: '0.82rem', color: 'var(--on-surface-variant)', marginBottom: 'var(--space-md)' }}>
-              This environment currently contains <strong>{deleteEnvTarget.secretCount}</strong> credential(s) and <strong>{deleteEnvTarget.folderCount}</strong> folder(s). Deleting it removes those folders and soft-deletes its credentials.
-            </p>
+            <div
+              style={{
+                padding: '0.75rem 0.9rem',
+                borderRadius: 'var(--radius-md)',
+                background: 'rgba(244, 63, 94, 0.1)',
+                border: '1px solid rgba(244, 63, 94, 0.32)',
+                fontSize: '0.8rem',
+                color: '#fecdd3',
+                marginBottom: 'var(--space-md)',
+              }}
+            >
+              This environment contains <strong>{deleteEnvTarget.secretCount}</strong> credential(s) and{' '}
+              <strong>{deleteEnvTarget.folderCount}</strong> folder(s). Deleting moves this environment, its folders, and its credentials into the <strong>Recycle Bin</strong>.
+            </div>
             {environments.length <= 1 ? (
-              <div style={{ padding: '0.65rem 0.75rem', borderRadius: 'var(--radius-md)', background: 'rgba(244, 63, 94, 0.12)', border: '1px solid rgba(244, 63, 94, 0.35)', fontSize: '0.8rem', color: 'var(--error)', marginBottom: 'var(--space-md)' }}>
+              <div style={{ padding: '0.65rem 0.75rem', borderRadius: 'var(--radius-md)', background: 'rgba(244, 63, 94, 0.12)', border: '1px solid rgba(244, 63, 94, 0.35)', fontSize: '0.8rem', color: '#fda4af', marginBottom: 'var(--space-md)' }}>
                 A project must keep at least one environment. Create another environment before deleting this one.
               </div>
             ) : deleteEnvTarget.isProtected && (
@@ -4334,16 +4420,21 @@ export default function VaultExplorerPage() {
                 🔒 Disable protection lock &amp; confirm deleting <strong>{deleteEnvTarget.slug}</strong>
               </label>
             )}
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', paddingTop: 'var(--space-sm)', borderTop: '1px solid var(--border-subtle)' }}>
               <button type="button" className="btn btn-ghost" onClick={() => setDeleteEnvTarget(null)}>Cancel</button>
               <button
                 type="button"
-                className="btn btn-primary"
-                style={{ background: 'var(--error)', color: '#fff' }}
+                className="btn"
+                style={{
+                  background: 'linear-gradient(135deg, #be123c, #e11d48)',
+                  color: '#fff',
+                  border: '1px solid rgba(251, 113, 133, 0.45)',
+                  opacity: deletingEnv || environments.length <= 1 || (deleteEnvTarget.isProtected && !deleteEnvUnlock) ? 0.55 : 1,
+                }}
                 disabled={deletingEnv || environments.length <= 1 || (deleteEnvTarget.isProtected && !deleteEnvUnlock)}
                 onClick={() => void handleConfirmDeleteEnvironment()}
               >
-                {deletingEnv ? 'Deleting…' : 'Delete Environment'}
+                {deletingEnv ? 'Deleting…' : '🗑️ Delete Environment'}
               </button>
             </div>
           </div>

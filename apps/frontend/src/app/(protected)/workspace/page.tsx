@@ -2,7 +2,7 @@
 
 import AppPageHeader from '@/components/AppPageHeader';
 import { WorkspacePageDashboard } from '@/components/dashboards/VaultOrgDashboards';
-import { IconCompass } from '@/components/kv-icons';
+import { IconCompass, IconFolder, IconFolderOpen } from '@/components/kv-icons';
 import OrgAvatar from '@/components/OrgAvatar';
 import { PageModeTabs, usePageModeTab, useViewMode, ViewModeToggle } from '@/components/PageViewChrome';
 import SmoothSelect from '@/components/SmoothSelect';
@@ -330,7 +330,12 @@ export default function WorkspacePickerPage() {
                   { value: '', label: 'Select Project…' },
                   ...projects.map(p => ({
                     value: p.id,
-                    label: `📁 ${p.name}`,
+                    label: p.name,
+                    icon: (
+                      <span className="vault-folder-icon-wrap" style={{ width: 22, height: 22 }} aria-hidden="true">
+                        {p.id === activeProject?.id ? <IconFolderOpen size={13} /> : <IconFolder size={13} />}
+                      </span>
+                    ),
                     description: `${p.secretCount ?? 0} secrets · ${p.role}`,
                   })),
                 ]}
@@ -452,17 +457,23 @@ export default function WorkspacePickerPage() {
                       <td><span className="badge badge-primary">{org.role}</span></td>
                       <td>
                         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.3rem' }}>
-                          {orgProjects.map(proj => (
-                            <button
-                              key={proj.id}
-                              type="button"
-                              onClick={() => void handleOpenOrgProject(org.id, proj.id)}
-                              className={`vault-scope-btn ${isSelected && proj.id === activeProject?.id ? 'accent' : ''}`}
-                              style={{ padding: '0.2rem 0.5rem', fontSize: '0.72rem' }}
-                            >
-                              {proj.name} ({proj.secretCount ?? 0})
-                            </button>
-                          ))}
+                          {orgProjects.map(proj => {
+                            const isProjActive = isSelected && proj.id === activeProject?.id;
+                            return (
+                              <button
+                                key={proj.id}
+                                type="button"
+                                onClick={() => void handleOpenOrgProject(org.id, proj.id)}
+                                className={`vault-scope-btn ${isProjActive ? 'accent' : ''}`}
+                                style={{ padding: '0.2rem 0.5rem', fontSize: '0.72rem' }}
+                              >
+                                <span className="vault-folder-icon-wrap" style={{ width: 17, height: 17, borderRadius: 4 }} aria-hidden="true">
+                                  {isProjActive ? <IconFolderOpen size={10} /> : <IconFolder size={10} />}
+                                </span>
+                                <span>{proj.name} ({proj.secretCount ?? 0})</span>
+                              </button>
+                            );
+                          })}
                         </div>
                       </td>
                       <td style={{ textAlign: 'right' }}>
@@ -534,6 +545,9 @@ export default function WorkspacePickerPage() {
                             className={`vault-scope-btn ${isProjActive ? 'accent' : ''}`}
                             style={{ padding: '0.26rem 0.62rem', fontSize: '0.74rem' }}
                           >
+                            <span className="vault-folder-icon-wrap" style={{ width: 18, height: 18, borderRadius: 4 }} aria-hidden="true">
+                              {isProjActive ? <IconFolderOpen size={11} /> : <IconFolder size={11} />}
+                            </span>
                             <span>{proj.name}</span>
                             <span className="vault-count-pill">{proj.secretCount ?? 0}</span>
                           </button>

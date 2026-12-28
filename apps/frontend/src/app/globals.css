@@ -1228,7 +1228,8 @@ textarea.form-input {
   flex-shrink: 0;
   transition: background var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
 }
-.vault-tree-row.is-active .vault-folder-icon-wrap {
+.vault-tree-row.is-active .vault-folder-icon-wrap,
+.smooth-select-option.is-selected .vault-folder-icon-wrap {
   background: rgba(45, 212, 191, 0.16);
   border-color: rgba(45, 212, 191, 0.42);
   color: var(--primary);

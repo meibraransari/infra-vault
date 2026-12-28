@@ -15,6 +15,7 @@ import {
   IconCopy,
   IconEye,
   IconFolder,
+  IconFolderOpen,
   IconKey,
   IconLink,
   IconPencil,
@@ -1284,7 +1285,15 @@ export default function AccessManagementPage() {
                 <SmoothSelect
                   value={jitProjectId || activeProject?.id || ''}
                   onChange={setJitProjectId}
-                  options={projects.map(p => ({ value: p.id, label: p.name }))}
+                  options={projects.map(p => ({
+                    value: p.id,
+                    label: p.name,
+                    icon: (
+                      <span className="vault-folder-icon-wrap" style={{ width: 20, height: 20, borderRadius: 5 }} aria-hidden="true">
+                        {p.id === (jitProjectId || activeProject?.id) ? <IconFolderOpen size={12} /> : <IconFolder size={12} />}
+                      </span>
+                    ),
+                  }))}
                 />
               </div>
               <div>

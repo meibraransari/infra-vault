@@ -5,7 +5,7 @@ import CalendarPicker from '@/components/CalendarPicker';
 import CloseButton from '@/components/CloseButton';
 import FolderTreePicker from '@/components/FolderTreePicker';
 import { SharesPageDashboard } from '@/components/dashboards/VaultOrgDashboards';
-import { IconLink } from '@/components/kv-icons';
+import { IconFolder, IconFolderOpen, IconLink } from '@/components/kv-icons';
 import { PageModeTabs, usePageModeTab, useViewMode, ViewModeToggle } from '@/components/PageViewChrome';
 import RecipientSelect from '@/components/RecipientSelect';
 import SmoothSelect from '@/components/SmoothSelect';
@@ -1343,10 +1343,34 @@ export default function SharesPage() {
                       onChange={v => setGrantLevel(v as GrantLevel)}
                       options={[
                         { value: 'TENANT', label: '🏢 Tenant / Organization (All Projects & Secrets)' },
-                        { value: 'PROJECT', label: '📁 Project Level (All Environments & Folders)' },
+                        {
+                          value: 'PROJECT',
+                          label: 'Project Level (All Environments & Folders)',
+                          icon: (
+                            <span className="vault-folder-icon-wrap" style={{ width: 20, height: 20, borderRadius: 5 }} aria-hidden="true">
+                              <IconFolder size={12} />
+                            </span>
+                          ),
+                        },
                         { value: 'ENVIRONMENT', label: '🌿 Environment Level (All Folders in Env)' },
-                        { value: 'FOLDER', label: '📂 Folder Level (Includes nested sub-folders)' },
-                        { value: 'SUBFOLDER', label: '🗂️ Sub-Folder Level (Nested path & children)' },
+                        {
+                          value: 'FOLDER',
+                          label: 'Folder Level (Includes nested sub-folders)',
+                          icon: (
+                            <span className="vault-folder-icon-wrap" style={{ width: 20, height: 20, borderRadius: 5 }} aria-hidden="true">
+                              <IconFolderOpen size={12} />
+                            </span>
+                          ),
+                        },
+                        {
+                          value: 'SUBFOLDER',
+                          label: 'Sub-Folder Level (Nested path & children)',
+                          icon: (
+                            <span className="vault-folder-icon-wrap" style={{ width: 20, height: 20, borderRadius: 5 }} aria-hidden="true">
+                              <IconFolderOpen size={12} />
+                            </span>
+                          ),
+                        },
                         { value: 'CREDENTIAL', label: '🔑 Single Credential Level (Exact secret)' },
                       ]}
                     />
@@ -1358,7 +1382,15 @@ export default function SharesPage() {
                       <SmoothSelect
                         value={grantProjectId}
                         onChange={setGrantProjectId}
-                        options={projects.map(p => ({ value: p.id, label: `📁 ${p.name}` }))}
+                        options={projects.map(p => ({
+                          value: p.id,
+                          label: p.name,
+                          icon: (
+                            <span className="vault-folder-icon-wrap" style={{ width: 20, height: 20, borderRadius: 5 }} aria-hidden="true">
+                              {p.id === grantProjectId ? <IconFolderOpen size={12} /> : <IconFolder size={12} />}
+                            </span>
+                          ),
+                        }))}
                       />
                     </div>
                   )}

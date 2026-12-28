@@ -5,7 +5,7 @@ import { BarChart, CHART_PALETTE, DonutPieChart, MiniSparkline, TrendAreaChart }
 import OrgAvatar from '@/components/OrgAvatar';
 import { useViewMode, ViewModeToggle } from '@/components/PageViewChrome';
 import SmoothSelect from '@/components/SmoothSelect';
-import { IconDashboard } from '@/components/kv-icons';
+import { IconDashboard, IconFolder, IconFolderOpen } from '@/components/kv-icons';
 import { useAuth } from '@/lib/auth-context';
 import { getCredentialTypeDef } from '@/lib/credential-types';
 import { useToast } from '@/lib/toast-context';
@@ -253,7 +253,12 @@ export default function DashboardPage() {
                   { value: '', label: `🌐 All Projects (${projects.length})` },
                   ...projects.map(p => ({
                     value: p.id,
-                    label: `📁 ${p.name}`,
+                    label: p.name,
+                    icon: (
+                      <span className="vault-folder-icon-wrap" style={{ width: 20, height: 20, borderRadius: 5 }} aria-hidden="true">
+                        {p.id === activeProject?.id ? <IconFolderOpen size={12} /> : <IconFolder size={12} />}
+                      </span>
+                    ),
                     description: `${p.secretCount ?? 0} credentials`,
                   })),
                 ]}
@@ -635,9 +640,11 @@ export default function DashboardPage() {
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.4rem' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', minWidth: 0 }}>
-                    <OrgAvatar name={activeOrganization?.name} icon={activeOrganization?.icon} size={22} />
+                    <span className="vault-folder-icon-wrap" style={{ width: 22, height: 22 }} aria-hidden="true">
+                      {activeProject?.id === p.id ? <IconFolderOpen size={13} /> : <IconFolder size={13} />}
+                    </span>
                     <span style={{ fontWeight: 700, color: '#fff', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      📁 {p.name}
+                      {p.name}
                     </span>
                   </div>
                   <span className="badge badge-primary">{String(p.metadata?.criticality || 'STANDARD')}</span>
@@ -689,7 +696,14 @@ export default function DashboardPage() {
               <tbody>
                 {(analytics?.vault.byProject || []).map(p => (
                   <tr key={p.id} style={{ cursor: 'default' }}>
-                    <td style={{ fontWeight: 600, color: '#fff' }}>📁 {p.name}</td>
+                    <td style={{ fontWeight: 600, color: '#fff' }}>
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem' }}>
+                        <span className="vault-folder-icon-wrap" style={{ width: 20, height: 20, borderRadius: 5 }} aria-hidden="true">
+                          {activeProject?.id === p.id ? <IconFolderOpen size={12} /> : <IconFolder size={12} />}
+                        </span>
+                        <span>{p.name}</span>
+                      </span>
+                    </td>
                     <td><span className="badge badge-primary">{String(p.metadata?.criticality || 'STANDARD')}</span></td>
                     <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.75rem' }}>{String(p.metadata?.region || 'global')}</td>
                     <td style={{ fontFamily: 'var(--font-mono)', color: 'var(--primary)', fontWeight: 700 }}>{p.secretCount}</td>

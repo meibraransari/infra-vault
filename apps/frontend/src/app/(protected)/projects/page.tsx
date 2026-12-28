@@ -4,7 +4,7 @@ import AppPageHeader from '@/components/AppPageHeader';
 import CalendarPicker from '@/components/CalendarPicker';
 import CloseButton from '@/components/CloseButton';
 import { ManageOrgsPageDashboard } from '@/components/dashboards/VaultOrgDashboards';
-import { IconBuilding } from '@/components/kv-icons';
+import { IconBuilding, IconFolder, IconFolderOpen } from '@/components/kv-icons';
 import OrgAvatar from '@/components/OrgAvatar';
 import { PageModeTabs, usePageModeTab } from '@/components/PageViewChrome';
 import RecipientSelect from '@/components/RecipientSelect';
@@ -450,8 +450,11 @@ export default function OrgsAndProjectsPage() {
 
         {/* Projects Panel */}
         <div className="card">
-          <h3 style={{ fontSize: '1rem', marginBottom: 'var(--space-md)' }}>
-            📁 Projects in {activeOrganization?.name || 'Organization'} ({projects.length})
+          <h3 style={{ fontSize: '1rem', marginBottom: 'var(--space-md)', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+            <span className="vault-folder-icon-wrap" style={{ width: 26, height: 26 }} aria-hidden="true">
+              <IconFolderOpen size={15} />
+            </span>
+            <span>Projects in {activeOrganization?.name || 'Organization'} ({projects.length})</span>
           </h3>
           {(activeOrganization?.role === 'OWNER' || activeOrganization?.role === 'ADMIN') && (
             <form onSubmit={handleCreateProject} style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', marginBottom: 'var(--space-md)', paddingBottom: 'var(--space-md)', borderBottom: '1px solid var(--border-subtle)' }}>
@@ -496,10 +499,15 @@ export default function OrgsAndProjectsPage() {
                   }}
                 >
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.5rem' }}>
-                    <div style={{ minWidth: 0 }}>
-                      <div style={{ fontWeight: 600 }}>{p.name}</div>
-                      <div style={{ fontSize: '0.73rem', color: 'var(--outline)' }}>
-                        {p.secretCount ?? 0} secrets · {p.memberCount ?? 0} members · Role: {p.role}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', minWidth: 0 }}>
+                      <span className="vault-folder-icon-wrap" style={{ width: 26, height: 26 }} aria-hidden="true">
+                        {active ? <IconFolderOpen size={14} /> : <IconFolder size={14} />}
+                      </span>
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontWeight: 600 }}>{p.name}</div>
+                        <div style={{ fontSize: '0.73rem', color: 'var(--outline)' }}>
+                          {p.secretCount ?? 0} secrets · {p.memberCount ?? 0} members · Role: {p.role}
+                        </div>
                       </div>
                     </div>
                     <button

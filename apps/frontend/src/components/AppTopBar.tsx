@@ -10,6 +10,7 @@ import {
   IconBuilding,
   IconChevronRight,
   IconFolder,
+  IconFolderOpen,
   IconGitHub,
   IconLink,
   IconMenu,
@@ -120,7 +121,15 @@ export default function AppTopBar({
             placeholder="Select project…"
             options={[
               { value: '', label: 'Select project…' },
-              ...projects.map(p => ({ value: p.id, label: p.name })),
+              ...projects.map(p => ({
+                value: p.id,
+                label: p.name,
+                icon: (
+                  <span className="vault-folder-icon-wrap" style={{ width: 20, height: 20, borderRadius: 5 }} aria-hidden="true">
+                    {p.id === activeProject?.id ? <IconFolderOpen size={12} /> : <IconFolder size={12} />}
+                  </span>
+                ),
+              })),
             ]}
             style={{ width: 'fit-content', minWidth: 0, maxWidth: 'min(420px, 40vw)' }}
           />

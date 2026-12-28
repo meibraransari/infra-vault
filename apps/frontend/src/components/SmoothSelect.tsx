@@ -8,6 +8,7 @@ export interface SmoothSelectOption {
   value: string;
   label: string;
   description?: string;
+  icon?: React.ReactNode;
   group?: string;
   disabled?: boolean;
 }
@@ -145,7 +146,18 @@ export default function SmoothSelect({
         style={style}
       >
         <span className="smooth-select-label">
-          {selected ? selected.label : <span style={{ color: 'var(--outline)' }}>{placeholder}</span>}
+          {selected ? (
+            selected.icon ? (
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem', minWidth: 0, maxWidth: '100%' }}>
+                {selected.icon}
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{selected.label}</span>
+              </span>
+            ) : (
+              selected.label
+            )
+          ) : (
+            <span style={{ color: 'var(--outline)' }}>{placeholder}</span>
+          )}
         </span>
         <span className={`smooth-select-chevron ${open ? 'is-open' : ''}`} aria-hidden>
           <IconChevronDown size={14} />
@@ -206,11 +218,14 @@ export default function SmoothSelect({
                             setOpen(false);
                           }}
                         >
-                          <div style={{ minWidth: 0, textAlign: 'left' }}>
-                            <div className="smooth-select-opt-title">{opt.label}</div>
-                            {opt.description && (
-                              <div className="smooth-select-opt-desc">{opt.description}</div>
-                            )}
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', minWidth: 0, textAlign: 'left' }}>
+                            {opt.icon}
+                            <div style={{ minWidth: 0 }}>
+                              <div className="smooth-select-opt-title">{opt.label}</div>
+                              {opt.description && (
+                                <div className="smooth-select-opt-desc">{opt.description}</div>
+                              )}
+                            </div>
                           </div>
                           {active && (
                             <span style={{ color: 'var(--primary)', flexShrink: 0, display: 'inline-flex' }}>

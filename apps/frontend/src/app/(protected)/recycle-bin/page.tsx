@@ -26,6 +26,7 @@ const KIND_META: Record<
   VAULT_FOLDER: { label: 'Folder', shortLabel: 'Folders', emoji: '📂', color: '#f59e0b' },
   CUSTOM_ROLE: { label: 'Custom Role', shortLabel: 'Roles', emoji: '🎭', color: '#a78bfa' },
   WEBHOOK: { label: 'Alert Channel', shortLabel: 'Alerts', emoji: '🔔', color: '#f472b6' },
+  ORG_MEMBER: { label: 'Deleted User', shortLabel: 'Users', emoji: '👤', color: '#818cf8' },
 };
 
 const ALL_KINDS: api.RecycleBinItemKind[] = [
@@ -33,6 +34,7 @@ const ALL_KINDS: api.RecycleBinItemKind[] = [
   'PROJECT',
   'VAULT_ENVIRONMENT',
   'VAULT_FOLDER',
+  'ORG_MEMBER',
   'CUSTOM_ROLE',
   'WEBHOOK',
 ];
@@ -59,6 +61,7 @@ export default function RecycleBinPage() {
     VAULT_FOLDER: 0,
     CUSTOM_ROLE: 0,
     WEBHOOK: 0,
+    ORG_MEMBER: 0,
   });
   const [analytics, setAnalytics] = useState<api.OrganizationAnalyticsResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -104,6 +107,7 @@ export default function RecycleBinPage() {
           VAULT_FOLDER: 0,
           CUSTOM_ROLE: 0,
           WEBHOOK: 0,
+          ORG_MEMBER: 0,
         },
       );
       if (analyticsRes) setAnalytics(analyticsRes);
@@ -313,10 +317,10 @@ export default function RecycleBinPage() {
               </div>
             </div>
             <div className="stat-card">
-              <div className="stat-label">🎭 Roles &amp; Alerts</div>
-              <div className="stat-value">{counts.CUSTOM_ROLE + counts.WEBHOOK}</div>
+              <div className="stat-label">👤 Users, Roles &amp; Alerts</div>
+              <div className="stat-value">{counts.ORG_MEMBER + counts.CUSTOM_ROLE + counts.WEBHOOK}</div>
               <div className="stat-delta neutral">
-                {counts.CUSTOM_ROLE} custom role(s) · {counts.WEBHOOK} alert channel(s)
+                {counts.ORG_MEMBER} user(s) · {counts.CUSTOM_ROLE} role(s) · {counts.WEBHOOK} alert(s)
               </div>
             </div>
           </div>
@@ -757,6 +761,10 @@ export default function RecycleBinPage() {
           purgeTarget?.itemKind === 'PROJECT' ? (
             <>
               Permanently deleting project <strong>{purgeTarget.title}</strong> destroys all environments, folders, encrypted credentials, version history, and micro-shares inside it forever.
+            </>
+          ) : purgeTarget?.itemKind === 'ORG_MEMBER' ? (
+            <>
+              Permanently removes <strong>{purgeTarget.title}</strong> from this organization&apos;s Recycle Bin (and deletes their platform user account if they do not belong to any other organization).
             </>
           ) : (
             <>

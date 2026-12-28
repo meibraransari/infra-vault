@@ -13,7 +13,8 @@ export type RecycleBinItemKind =
   | 'VAULT_ENVIRONMENT'
   | 'VAULT_FOLDER'
   | 'CUSTOM_ROLE'
-  | 'WEBHOOK';
+  | 'WEBHOOK'
+  | 'ORG_MEMBER';
 
 export interface UnifiedRecycleBinItem {
   id: string;
@@ -43,9 +44,11 @@ export interface RecycleBinCounts {
   VAULT_FOLDER: number;
   CUSTOM_ROLE: number;
   WEBHOOK: number;
+  ORG_MEMBER: number;
 }
 
 interface ActorCapabilities {
+  isOwner: boolean;
   isOwnerOrAdmin: boolean;
   isAuditor: boolean;
   permissions: Set<string>;
@@ -55,6 +58,7 @@ interface ActorCapabilities {
 async function resolveActorCapabilities(authCtx: AuthContext, tenantId: string): Promise<ActorCapabilities> {
   if (authCtx.actorType !== 'USER') {
     return {
+      isOwner: false,
       isOwnerOrAdmin: false,
       isAuditor: false,
       permissions: new Set(),
@@ -71,6 +75,7 @@ async function resolveActorCapabilities(authCtx: AuthContext, tenantId: string):
 
   if (!membership) {
     return {
+      isOwner: false,
       isOwnerOrAdmin: false,
       isAuditor: false,
       permissions: new Set(),
@@ -78,7 +83,8 @@ async function resolveActorCapabilities(authCtx: AuthContext, tenantId: string):
     };
   }
 
-  const isOwnerOrAdmin = membership.role === 'OWNER' || membership.role === 'ADMIN';
+  const isOwner = membership.role === 'OWNER';
+  const isOwnerOrAdmin = isOwner || membership.role === 'ADMIN';
   const isAuditor = !membership.customRole && membership.role === 'AUDITOR';
 
   let permissions = new Set<string>();
@@ -106,7 +112,7 @@ async function resolveActorCapabilities(authCtx: AuthContext, tenantId: string):
     projectRoles.set(pm.projectId, pm.role);
   }
 
-  return { isOwnerOrAdmin, isAuditor, permissions, projectRoles };
+  return { isOwner, isOwnerOrAdmin, isAuditor, permissions, projectRoles };
 }
 
 function canViewVaultItem(caps: ActorCapabilities, projectId: string | null): boolean {
@@ -167,6 +173,7 @@ export class RecycleBinService {
     const canSeeProjects = caps.isOwnerOrAdmin || caps.isAuditor || caps.permissions.has('manage_projects');
     const canSeeRoles = caps.isOwnerOrAdmin || caps.isAuditor || caps.permissions.has('manage_roles');
     const canSeeWebhooks = caps.isOwnerOrAdmin || caps.isAuditor || caps.permissions.has('manage_webhooks');
+    const canSeeUsers = caps.isOwnerOrAdmin || caps.isAuditor || caps.permissions.has('invite_users');
 
     const [deletedSecrets, deletedProjects, binEntries] = await Promise.all([
       prisma.secret.findMany({
@@ -344,6 +351,34 @@ export class RecycleBinService {
         continue;
       }
 
+      if (kind === 'ORG_MEMBER') {
+        if (!canSeeUsers) continue;
+        const snapRole = ((entry.snapshot as Record<string, unknown> | null)?.role as string) || 'USER';
+        const canManage =
+          (caps.isOwnerOrAdmin || (!caps.isAuditor && caps.permissions.has('invite_users'))) &&
+          (snapRole !== 'OWNER' || caps.isOwner);
+        allItems.push({
+          id: entry.id,
+          itemKind: 'ORG_MEMBER',
+          entityId: entry.entityId,
+          title: entry.title,
+          subtitle: entry.subtitle,
+          projectId: null,
+          projectName: null,
+          environment: null,
+          folderPath: null,
+          credentialType: null,
+          version: null,
+          deletedById: entry.deletedById,
+          deletedByEmail: entry.deletedByEmail || (entry.deletedById ? userEmails.get(entry.deletedById) || null : null),
+          deletedAt: entry.deletedAt.toISOString(),
+          canRestore: canManage,
+          canPurge: canManage,
+          details: (entry.metadata as Record<string, unknown>) || {},
+        });
+        continue;
+      }
+
       if (kind === 'VAULT_ENVIRONMENT' || kind === 'VAULT_FOLDER') {
         if (!canViewVaultItem(caps, entry.projectId)) continue;
         allItems.push({
@@ -381,6 +416,7 @@ export class RecycleBinService {
       VAULT_FOLDER: 0,
       CUSTOM_ROLE: 0,
       WEBHOOK: 0,
+      ORG_MEMBER: 0,
     };
     for (const item of allItems) {
       counts[item.itemKind] += 1;
@@ -873,6 +909,106 @@ export class RecycleBinService {
       return { itemKind, restored: { envSlug, path: targetPath } };
     }
 
+    if (itemKind === 'ORG_MEMBER') {
+      if (!caps.isOwnerOrAdmin && !caps.permissions.has('invite_users')) {
+        throw new Error('Forbidden: Missing invite_users permission');
+      }
+      const snap = (entry.snapshot || {}) as {
+        userId?: string;
+        email?: string;
+        role?: string;
+        customRoleId?: string | null;
+        projectMemberships?: Array<{ projectId: string; role: string }>;
+      };
+      const targetRole = snap.role || 'USER';
+      if (targetRole === 'OWNER' && !caps.isOwner) {
+        throw new Error('Forbidden: Only an organization OWNER can restore an OWNER');
+      }
+
+      const targetUserId = snap.userId || entry.entityId;
+      const targetUser =
+        (await prisma.user.findUnique({ where: { id: targetUserId }, select: { id: true, email: true } })) ||
+        (snap.email ? await prisma.user.findUnique({ where: { email: snap.email }, select: { id: true, email: true } }) : null);
+      if (!targetUser) {
+        throw new Error('User account no longer exists in platform');
+      }
+
+      let validCustomRoleId: string | null = null;
+      if (snap.customRoleId) {
+        const cr = await prisma.customRole.findFirst({
+          where: { id: snap.customRoleId, tenantId },
+          select: { id: true },
+        });
+        if (cr) validCustomRoleId = cr.id;
+      }
+
+      const validProjIds = new Set<string>();
+      if (Array.isArray(snap.projectMemberships) && snap.projectMemberships.length > 0) {
+        const existingProjects = await prisma.project.findMany({
+          where: {
+            tenantId,
+            isDeleted: false,
+            id: { in: snap.projectMemberships.map(pm => pm.projectId) },
+          },
+          select: { id: true },
+        });
+        for (const ep of existingProjects) validProjIds.add(ep.id);
+      }
+
+      let restoredProjectsCount = 0;
+      await prisma.$transaction(async tx => {
+        await tx.userTenant.upsert({
+          where: { userId_tenantId: { userId: targetUser.id, tenantId } },
+          create: {
+            userId: targetUser.id,
+            tenantId,
+            role: (targetRole as any) || 'USER',
+            customRoleId: validCustomRoleId,
+          },
+          update: {
+            role: (targetRole as any) || 'USER',
+            customRoleId: validCustomRoleId,
+          },
+        });
+
+        for (const pm of snap.projectMemberships || []) {
+          if (!validProjIds.has(pm.projectId)) continue;
+          await tx.projectMember.upsert({
+            where: { userId_projectId: { userId: targetUser.id, projectId: pm.projectId } },
+            create: {
+              userId: targetUser.id,
+              projectId: pm.projectId,
+              role: (pm.role as any) || 'VIEWER',
+            },
+            update: {
+              role: (pm.role as any) || 'VIEWER',
+              jitExpiresAt: null,
+            },
+          });
+          restoredProjectsCount += 1;
+        }
+
+        await tx.recycleBinEntry.delete({ where: { id: entry.id } });
+      });
+
+      await safeLogAuditEvent({
+        tenantId,
+        actorId: authCtx.actorId,
+        actorType: 'USER',
+        action: 'MEMBER_RESTORE',
+        resourceType: 'ORGANIZATION_MEMBER',
+        resourceId: targetUser.id,
+        metadata: {
+          email: targetUser.email,
+          restoredRole: targetRole,
+          restoredProjectsCount,
+          sharesKeptRevoked: true,
+          via: 'RECYCLE_BIN',
+        },
+      });
+      return { itemKind, restored: { userId: targetUser.id, email: targetUser.email, restoredProjectsCount } };
+    }
+
     throw new Error('Unsupported item kind');
   }
 
@@ -1016,6 +1152,50 @@ export class RecycleBinService {
       return { success: true, itemKind, purged: { id: entry.id, title: entry.title } };
     }
 
+    if (itemKind === 'ORG_MEMBER') {
+      if (!caps.isOwnerOrAdmin && !caps.permissions.has('invite_users')) {
+        throw new Error('Forbidden: Missing invite_users permission');
+      }
+      const snap = (entry.snapshot || {}) as { userId?: string; email?: string; role?: string };
+      if ((snap.role || 'USER') === 'OWNER' && !caps.isOwner) {
+        throw new Error('Forbidden: Only an organization OWNER can permanently delete an OWNER');
+      }
+
+      const targetUserId = snap.userId || entry.entityId;
+      let userAccountPurged = false;
+
+      await prisma.$transaction(async tx => {
+        await tx.recycleBinEntry.delete({ where: { id: entry.id } });
+        if (targetUserId && targetUserId !== authCtx.actorId) {
+          const [otherMemberships, otherPendingEntries] = await Promise.all([
+            tx.userTenant.count({ where: { userId: targetUserId } }),
+            tx.recycleBinEntry.count({
+              where: { entityType: 'ORG_MEMBER', entityId: targetUserId },
+            }),
+          ]);
+          if (otherMemberships === 0 && otherPendingEntries === 0) {
+            await tx.user.deleteMany({ where: { id: targetUserId } });
+            userAccountPurged = true;
+          }
+        }
+      });
+
+      await safeLogAuditEvent({
+        tenantId,
+        actorId: authCtx.actorId,
+        actorType: 'USER',
+        action: 'MEMBER_PURGE',
+        resourceType: 'ORGANIZATION_MEMBER',
+        resourceId: targetUserId,
+        metadata: {
+          email: snap.email || entry.title,
+          userAccountPurged,
+          via: 'RECYCLE_BIN',
+        },
+      });
+      return { success: true, itemKind, purged: { id: entry.id, title: entry.title, userAccountPurged } };
+    }
+
     throw new Error('Unsupported item kind');
   }
 
@@ -1063,10 +1243,25 @@ export class RecycleBinService {
           where: { id: { in: relatedIds }, tenantId, isDeleted: true },
         });
       }
+      const memberIds = entries
+        .filter(e => e.entityType === 'ORG_MEMBER')
+        .map(e => e.entityId)
+        .filter(id => id && id !== authCtx.actorId);
+
       const delEntries = await prisma.recycleBinEntry.deleteMany({
         where: { tenantId, ...(kindFilter ? { entityType: kindFilter } : {}) },
       });
       purgedEntries = delEntries.count;
+
+      for (const uid of Array.from(new Set(memberIds))) {
+        const [otherOrgs, otherBin] = await Promise.all([
+          prisma.userTenant.count({ where: { userId: uid } }),
+          prisma.recycleBinEntry.count({ where: { entityType: 'ORG_MEMBER', entityId: uid } }),
+        ]);
+        if (otherOrgs === 0 && otherBin === 0) {
+          await prisma.user.deleteMany({ where: { id: uid } });
+        }
+      }
     }
 
     await safeLogAuditEvent({

@@ -579,7 +579,8 @@ export default function AccessManagementPage() {
         await loadAll();
       } else if (accessConfirm.kind === 'remove-member') {
         await api.removeOrgMember(accessToken, activeOrganization.id, accessConfirm.userId);
-        addToast('Member removed and active organization shares revoked');
+        addToast('Member moved to Recycle Bin and active organization shares revoked');
+        window.dispatchEvent(new Event('infravault:recycle-bin-updated'));
         setAccessConfirm(null);
         await loadAll();
       } else if (accessConfirm.kind === 'revoke-member-shares') {

@@ -2435,6 +2435,7 @@ export interface OrganizationAnalyticsResponse {
       VAULT_FOLDER: number;
       CUSTOM_ROLE: number;
       WEBHOOK: number;
+      ORG_MEMBER?: number;
     };
     versionsCount: number;
     multiVersionSecretsCount: number;
@@ -2558,7 +2559,8 @@ export type RecycleBinItemKind =
   | 'VAULT_ENVIRONMENT'
   | 'VAULT_FOLDER'
   | 'CUSTOM_ROLE'
-  | 'WEBHOOK';
+  | 'WEBHOOK'
+  | 'ORG_MEMBER';
 
 export interface UnifiedRecycleBinItem {
   id: string;
@@ -2588,6 +2590,7 @@ export interface RecycleBinCounts {
   VAULT_FOLDER: number;
   CUSTOM_ROLE: number;
   WEBHOOK: number;
+  ORG_MEMBER: number;
 }
 
 export async function listRecycleBin(

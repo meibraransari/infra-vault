@@ -105,7 +105,9 @@ const ALERT_EVENT_OPTIONS: SmoothMultiSelectOption[] = [
 
   { value: 'MEMBER_INVITE', label: 'MEMBER_INVITE', description: 'Organization member provisioned/invited', group: 'RBAC, Orgs & Settings' },
   { value: 'MEMBER_ROLE_UPDATE', label: 'MEMBER_ROLE_UPDATE', description: 'Member organization role updated', group: 'RBAC, Orgs & Settings' },
-  { value: 'MEMBER_REMOVE', label: 'MEMBER_REMOVE', description: 'Member removed from organization', group: 'RBAC, Orgs & Settings' },
+  { value: 'MEMBER_REMOVE', label: 'MEMBER_REMOVE', description: 'Member removed and moved to Recycle Bin', group: 'RBAC, Orgs & Settings' },
+  { value: 'MEMBER_RESTORE', label: 'MEMBER_RESTORE', description: 'Removed member restored from Recycle Bin', group: 'RBAC, Orgs & Settings' },
+  { value: 'MEMBER_PURGE', label: 'MEMBER_PURGE', description: 'Removed member permanently purged from Recycle Bin', group: 'RBAC, Orgs & Settings' },
   { value: 'SECURITY_DIGEST', label: 'SECURITY_DIGEST', description: 'Scheduled or manual rotation & expiring-share digest', group: 'RBAC, Orgs & Settings' },
   { value: 'ROLE_CREATE', label: 'ROLE_CREATE', description: 'Custom RBAC role created', group: 'RBAC, Orgs & Settings' },
   { value: 'ROLE_UPDATE', label: 'ROLE_UPDATE', description: 'Custom RBAC role updated', group: 'RBAC, Orgs & Settings' },

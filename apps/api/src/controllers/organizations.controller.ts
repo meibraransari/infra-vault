@@ -474,7 +474,10 @@ export async function removeOrgMember(req: Request, res: Response): Promise<void
   try {
     const existing = await prisma.userTenant.findUnique({
       where: { userId_tenantId: { userId: userCheck.data, tenantId: tenantCheck.data } },
-      include: { user: { select: { email: true } } },
+      include: {
+        user: { select: { id: true, email: true, displayName: true } },
+        customRole: { select: { id: true, name: true } },
+      },
     });
     if (!existing) {
       res.status(404).json({ error: 'Member not found' });
@@ -500,6 +503,20 @@ export async function removeOrgMember(req: Request, res: Response): Promise<void
         return;
       }
     }
+
+    const [actorUser, projectMemberships] = await Promise.all([
+      prisma.user.findUnique({
+        where: { id: authCtx.actorId },
+        select: { email: true },
+      }),
+      prisma.projectMember.findMany({
+        where: {
+          userId: userCheck.data,
+          project: { tenantId: tenantCheck.data },
+        },
+        include: { project: { select: { id: true, name: true, isDeleted: true } } },
+      }),
+    ]);
 
     await prisma.projectMember.deleteMany({
       where: {
@@ -535,6 +552,42 @@ export async function removeOrgMember(req: Request, res: Response): Promise<void
           'Automatic offboarding share cleanup on member removal',
         );
 
+    const activeProjectBindings = projectMemberships
+      .filter(pm => !pm.project.isDeleted)
+      .map(pm => ({ projectId: pm.projectId, projectName: pm.project.name, role: pm.role }));
+
+    await prisma.recycleBinEntry.create({
+      data: {
+        tenantId: tenantCheck.data,
+        projectId: null,
+        entityType: 'ORG_MEMBER',
+        entityId: existing.userId,
+        title: existing.user.displayName
+          ? `${existing.user.displayName} (${existing.user.email})`
+          : existing.user.email,
+        subtitle: `Role: ${existing.customRole?.name || existing.role} · ${activeProjectBindings.length} project(s) · ${revokedSummary.totalRevoked} share(s) revoked`,
+        deletedById: authCtx.actorId,
+        deletedByEmail: actorUser?.email || null,
+        snapshot: {
+          userId: existing.userId,
+          email: existing.user.email,
+          displayName: existing.user.displayName,
+          role: existing.role,
+          customRoleId: existing.customRoleId,
+          customRoleName: existing.customRole?.name || null,
+          projectMemberships: activeProjectBindings,
+          revokedSharesCount: revokedSummary.totalRevoked,
+        },
+        metadata: {
+          email: existing.user.email,
+          role: existing.role,
+          customRoleName: existing.customRole?.name || null,
+          projectsCount: activeProjectBindings.length,
+          revokedSharesCount: revokedSummary.totalRevoked,
+        },
+      },
+    });
+
     await safeLogAuditEvent({
       tenantId: tenantCheck.data,
       actorId: authCtx.actorId,
@@ -546,6 +599,8 @@ export async function removeOrgMember(req: Request, res: Response): Promise<void
         email: existing.user.email,
         previousRole: existing.role,
         revokedSharesCount: revokedSummary.totalRevoked,
+        softDeleted: true,
+        recycleBin: true,
       },
     });
 
@@ -931,6 +986,7 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
       VAULT_FOLDER: recycleEntries.filter(e => e.entityType === 'VAULT_FOLDER').length,
       CUSTOM_ROLE: recycleEntries.filter(e => e.entityType === 'CUSTOM_ROLE').length,
       WEBHOOK: recycleEntries.filter(e => e.entityType === 'WEBHOOK').length,
+      ORG_MEMBER: recycleEntries.filter(e => e.entityType === 'ORG_MEMBER').length,
     };
     const unifiedTrashTotal =
       recycleByType.SECRET +
@@ -938,7 +994,8 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
       recycleByType.VAULT_ENVIRONMENT +
       recycleByType.VAULT_FOLDER +
       recycleByType.CUSTOM_ROLE +
-      recycleByType.WEBHOOK;
+      recycleByType.WEBHOOK +
+      recycleByType.ORG_MEMBER;
 
     // ─── Secret distributions & rotation cadence ────────────────────────────
     const envCountMap = new Map<string, number>();

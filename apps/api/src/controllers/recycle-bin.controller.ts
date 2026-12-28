@@ -10,6 +10,7 @@ const VALID_ITEM_KINDS = new Set<RecycleBinItemKind>([
   'VAULT_FOLDER',
   'CUSTOM_ROLE',
   'WEBHOOK',
+  'ORG_MEMBER',
 ]);
 
 /** GET /api/v1/recycle-bin */

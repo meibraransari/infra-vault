@@ -77,13 +77,13 @@ export default function Sidebar({
     { href: '/workspace', label: 'Org & Project', Icon: IconCompass },
     { href: '/vault', label: 'Vault Explorer', Icon: IconLock },
     { href: '/shares', label: 'Shared With Me', Icon: IconLink, badge: sharedCount },
-    { href: '/recycle-bin', label: 'Recycle Bin', Icon: IconTrash, badge: recycleBinCount },
     { href: '/projects', label: 'Manage Orgs', Icon: IconBuilding },
     { href: '/access', label: 'Access & Roles', Icon: IconShield },
     { href: '/audit', label: 'Audit Logs', Icon: IconScroll },
     { href: '/alerts', label: 'Alerts', Icon: IconBell },
     { href: '/runtime-cli', label: 'Runtime CLI', Icon: IconTerminal },
     { href: '/system-info', label: 'System Info', Icon: IconCpu },
+    { href: '/recycle-bin', label: 'Recycle Bin', Icon: IconTrash, badge: recycleBinCount },
     { href: '/settings', label: 'Settings', Icon: IconSettings },
   ];
 

@@ -44,9 +44,9 @@ Every API response includes strict zero-trust headers:
 | :--- | :--- | :--- | :--- |
 | `GET` | `/health` | Public | Returns `{ status: "OK", service: "infra-vault-api", version, redis, swaggerEnabled, timestamp }` |
 | `GET` | `/api/v1/health` | Public | Detailed health controller status |
-| `GET` | `/api-docs/` | Public *(gated by `ENABLE_SWAGGER`)* | Interactive Swagger UI |
-| `GET` | `/docs` | Public *(gated by `ENABLE_SWAGGER`)* | Alias redirecting/serving Swagger UI |
-| `GET` | `/api-docs/swagger.json` | Public *(gated by `ENABLE_SWAGGER`)* | Generated OpenAPI 3.0 JSON specification |
+| `GET` | `/api-docs/` | Bearer / Passport / Docs Cookie *(gated by `ENABLE_SWAGGER`)* | Auth-protected interactive Swagger UI (`401` if unauthenticated) |
+| `GET` | `/docs` | Bearer / Passport / Docs Cookie *(gated by `ENABLE_SWAGGER`)* | Auth-protected alias redirecting to `/api-docs/` (`401` if unauthenticated) |
+| `GET` | `/api-docs/swagger.json` | Bearer / Passport / Docs Cookie *(gated by `ENABLE_SWAGGER`)* | Generated OpenAPI 3.0 JSON specification (`401` if unauthenticated) |
 
 ---
 
@@ -74,7 +74,8 @@ Every API response includes strict zero-trust headers:
 | `GET` | `/api/v1/auth/my-sessions` | Bearer | — | Returns the authenticated user's own latest sessions (`?limit=5`, max 5) with IP, client, auth method, timestamps, and `isCurrent` |
 | `POST` | `/api/v1/auth/sessions/revoke-all` | Bearer | 10 / 300s | Revokes all OTHER active sessions belonging exclusively to the signed-in user, increments `token_epoch`, and rotates current session (`SESSIONS_REVOKED_ALL`) |
 | `POST` | `/api/v1/auth/switch-tenant` | Bearer | 30 / 300s | Switches active organization context `{ tenantId }` and issues freshly scoped JWTs |
-| `POST` | `/api/v1/auth/invite` | Bearer (`ADMIN`) | 20 / 300s | Invites/assigns an existing registered user `{ email, role }` to active organization |
+| `POST` | `/api/v1/auth/invite` | Bearer (`ADMIN` / `invite_users`) | 20 / 300s | Invites/assigns an existing registered user `{ email, role }` to active organization |
+| `POST` | `/api/v1/auth/swagger-session` | Bearer (`USER`) | 30 / 60s | Exchanges a verified Bearer JWT for a 15-minute `HttpOnly` browser cookie (`infra_vault_docs_token`) to open `/api-docs/` and logs `SWAGGER_DOCS_ACCESS` |
 
 ---
 
@@ -184,7 +185,7 @@ Every API response includes strict zero-trust headers:
 | `POST` | `/api/v1/vault/:projectId/environments/:environment/import` | Bearer (`EDITOR`, 20/60s) | Bulk imports parsed `.env` key=value entries (`entries[]`, up to 100 per batch) into optional `folderPath` |
 | `POST` | `/api/v1/vault/:projectId/secrets/bulk-move` | Bearer (`EDITOR`, 20/60s) | Moves selected `{ secretIds[], folderPath }` cleanly across folders with collision checks (`BULK_MOVE`) |
 | `POST` | `/api/v1/vault/:projectId/secrets/bulk-delete` | Bearer (`ADMIN`, 20/60s) | Soft-deletes selected `{ secretIds[] }` into Vault Trash (`BULK_DELETE`) |
-| `GET` | `/api/v1/vault/:projectId/secrets/:secretId/value` | Bearer (`VIEWER`, 60/60s) | Decrypts active credential value/payload in RAM (`?resolve=true` substitutes `${VAR}` placeholders) and logs `ACCESS_VALUE` audit event |
+| `GET` | `/api/v1/vault/:projectId/secrets/:secretId/value` | Bearer (`VIEWER` + `read_secrets`, 60/60s) | Decrypts active credential value/payload in RAM (`?resolve=true` substitutes `${VAR}` placeholders; `AUDITOR` blocked unless `read_secrets` overridden) and logs `ACCESS_VALUE` audit event |
 | `PUT` | `/api/v1/vault/:projectId/secrets/:secretId` | Bearer (`EDITOR`, 30/60s) | Edits credential value/payload/location/description/note (`changeNote?`), creates next sequential `SecretVersion`, **activates it by default**, and logs `UPDATE` |
 | `DELETE` | `/api/v1/vault/:projectId/secrets/:secretId` | Bearer (`ADMIN` / `delete_secrets`, 30/60s) | Soft-deletes credential (`isDeleted=true`, renames slug cleanly to free namespace) and logs `DELETE` |
 
@@ -321,7 +322,7 @@ All runtime flags below live in PostgreSQL (`system_setting` table) and **hot-re
 
 | Method | Path | Auth / Permission | Description |
 | :--- | :--- | :--- | :--- |
-| `GET` | `/api/v1/system-settings/public` | Public *(expanded with Bearer)* | Returns minimal pre-auth flags (`ENABLE_SWAGGER`, `APP_NAME`, `ALLOW_PASSWORD_LOGIN`, `ALLOW_OTP_LOGIN`, `REQUIRE_TOTP_2FA`, `REQUIRE_STRONG_PASSWORD`, `MIN_PASSWORD_LENGTH`, `INVALIDATE_SESSIONS_ON_RESTART`, `globalIpRestrictionEnabled`, `clientIp`) unauthenticated; full runtime policy flags (`VAULT_READ_ONLY_MODE`, `CLIPBOARD_CLEAR_SECONDS`, `SESSION_IDLE_TIMEOUT_MINUTES`, etc.) require a valid Bearer JWT |
+| `GET` | `/api/v1/system-settings/public` | Public *(expanded with DB-verified Bearer)* | Returns minimal pre-auth flags (`ENABLE_SWAGGER`, `APP_NAME`, `ALLOW_PASSWORD_LOGIN`, `ALLOW_OTP_LOGIN`, `REQUIRE_TOTP_2FA`, `REQUIRE_STRONG_PASSWORD`, `MIN_PASSWORD_LENGTH`, `INVALIDATE_SESSIONS_ON_RESTART`, `globalIpRestrictionEnabled`) unauthenticated; full runtime policy flags + `clientIp` require a live DB-verified Bearer JWT |
 | `GET` | `/api/v1/system-settings/info` | Bearer | Returns live API diagnostics (version, Node version, uptime, RSS/heap), **Web Frontend (`infra_vault_web`) container probe status & logging config**, PostgreSQL 18 engine & latency + table counts (including `activeSessions` and `totpEnrolledUsers`), Redis ping latency, and security posture (`allowPasswordLogin`, `allowOtpLogin`, `requireTotp2fa`, `requireStrongPassword`, `vaultReadOnlyMode`, `accessTokenTtlMinutes`, `invalidateSessionsOnRestart`, `maxActiveSessionsPerUser`, `dedicatedAuditHmacSecret`, `trustedProxies`, `enableConsoleLog`, global IP restriction, lockout policies) |
 | `GET` | `/api/v1/system-settings` | Bearer (`ADMIN` / `manage_system_settings`) | Lists all 47 `system_setting` rows grouped by `general`, `swagger`, `smtp`, `security`, `sessions`, `network` (secrets masked) |
 | `PUT` | `/api/v1/system-settings` | Bearer (`ADMIN` / `manage_system_settings`, 30/60s) | Saves `{ settings: { KEY: value } }` to PostgreSQL (validating CIDR/IP & proxy rules, encrypting secrets with AES-256-GCM) and hot-reloads RAM |
@@ -343,3 +344,18 @@ All runtime flags below live in PostgreSQL (`system_setting` table) and **hot-re
 - **Security (`security`):** `ALLOW_PASSWORD_LOGIN`, `ALLOW_OTP_LOGIN`, `REQUIRE_TOTP_2FA`, `OTP_EXPIRY_MINUTES`, `CLIPBOARD_CLEAR_SECONDS`, `AUDIT_RETENTION_DAYS`, `AUDIT_AUTO_PRUNE_ENABLED`, `TRASH_RETENTION_DAYS`, `DEFAULT_ROTATION_DAYS`, `ALLOW_EXTERNAL_SHARE_LINKS`, `REQUIRE_EXTERNAL_SHARE_PIN`, `MAX_EXTERNAL_SHARE_VIEWS`, `MAX_EXTERNAL_SHARE_HOURS`, `MAX_INTERNAL_SHARE_DAYS`, `MIN_PASSWORD_LENGTH`, `REQUIRE_STRONG_PASSWORD`, `MAX_FAILED_LOGIN_ATTEMPTS`, `LOCKOUT_MINUTES`, `ALLOW_SELF_JIT_APPROVAL`, `MAX_JIT_DURATION_HOURS`, `REQUIRE_PASSPORT_IP_ALLOWLIST`, `MAX_PASSPORT_TOKEN_TTL` (`15m` | `1h` | `4h` | `12h` | `24h`), `VAULT_READ_ONLY_MODE`, `ENABLE_SCHEDULED_SECURITY_DIGEST`
 - **Session Management (`sessions`):** `ACCESS_TOKEN_TTL_MINUTES`, `SESSION_IDLE_TIMEOUT_MINUTES`, `INVALIDATE_SESSIONS_ON_RESTART`, `MAX_ACTIVE_SESSIONS_PER_USER`
 - **Network & IP Access (`network`):** `ENABLE_GLOBAL_IP_RESTRICTION`, `GLOBAL_ALLOWED_IPS` *(IPv4/IPv6 addresses & CIDR subnets)*, `TRUSTED_PROXIES`, `ALLOW_INTERNAL_WEBHOOK_URLS`
+
+---
+
+## 🗑️ 10. Unified Sidebar Recycle Bin (`/api/v1/recycle-bin`)
+
+Centralized soft-delete recovery & irreversible purge endpoints enforcing strict component/category permissions (`OWNER` > `ADMIN` > `CustomRole` > `Project ADMIN/EDITOR`, with `AUDITOR` strictly read-only):
+
+| Method | Path | Auth / Permission | Description |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/api/v1/recycle-bin` | Bearer (60/60s, RBAC-filtered) | Lists deleted **Credentials**, **Projects**, **Environments**, **Folders**, **Org Members**, **Custom Roles**, and **Webhooks** within active org + category counts (`?type=&projectId=&search=`) |
+| `POST` | `/api/v1/recycle-bin/:itemKind/:id/restore` | Bearer (`canRestore`, 30/60s) | Restores `{itemKind}` (`SECRET \| PROJECT \| VAULT_ENVIRONMENT \| VAULT_FOLDER \| ORG_MEMBER \| CUSTOM_ROLE \| WEBHOOK`), checks collisions, and logs `*_RESTORE` |
+| `DELETE` | `/api/v1/recycle-bin/:itemKind/:id/purge` | Bearer (`canPurge`, 30/60s) | Permanently erases deleted entry (including orphan User accounts when no org memberships remain) and logs `*_PURGE` |
+| `POST` | `/api/v1/recycle-bin/bulk-restore` | Bearer (20/60s) | Batch restores multiple `{ items: [{ itemKind, id }] }` entries cleanly (`RECYCLE_BIN_BULK_RESTORE`) |
+| `POST` | `/api/v1/recycle-bin/bulk-purge` | Bearer (20/60s) | Batch permanently deletes multiple `{ items: [{ itemKind, id }] }` entries (`RECYCLE_BIN_BULK_PURGE`) |
+| `POST` | `/api/v1/recycle-bin/empty` | Bearer (5/60s, `canPurge` items) | Permanently purges all permitted items (optionally filtered by `{ itemKind }`) and logs `RECYCLE_BIN_EMPTY` |

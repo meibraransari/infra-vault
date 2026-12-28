@@ -291,5 +291,5 @@ Open **`System Info`** (`/system-info`) to inspect:
 | :--- | :--- |
 | **Forgot OTP in local dev** | Ensure `NODE_ENV=development` and `PRINT_OTP_IN_LOG=true`, then check `docker logs infra_vault_api --tail 30`. |
 | **LAN access blocked by CORS** | Add your LAN origin (`http://<LAN_IP>:8082`) under **Settings → `CORS_ORIGINS`** or re-run `bash scripts/start-lan.sh`. |
-| **Swagger `/api-docs` returns `404`** | Enable **Swagger OpenAPI Documentation UI** under **Settings → Swagger** (`ENABLE_SWAGGER=true`). |
+| **Swagger `/api-docs` returns `401` or `404`** | Ensure **Swagger OpenAPI Documentation UI** is enabled under **Settings → Swagger** (`ENABLE_SWAGGER=true`), and open Swagger from **Settings → Open `/api-docs` ↗** (or pass `Authorization: Bearer <token>`) because `/api-docs` and `/docs` require authentication. |
 | **Clean database reset needed** | Run `docker compose down -v && docker compose up -d --build` and verify `All migrations have been successfully applied.` in `docker logs infra_vault_api`. |

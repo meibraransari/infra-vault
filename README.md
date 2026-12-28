@@ -65,15 +65,16 @@ _Encrypt everything in RAM. Share at micro-level with expiry. Own every bit of y
 | **Air-Gapped / Offline Runtime Ready** | **Yes (Local WOFF2 fonts, Swagger & static bundles)** | Partial (telemetry/CDN checks) | Yes | Yes (UI bundled) | No (Cloud SaaS) |
 | **Vault Hierarchy** | `Org → Project → Env → Nested Folders/Subfolders → Secret` | `Org → Project → Env → Folder → Secret` | `Org → Collection → Item` | Mounts + KV Paths | `Workplace → Project → Config` |
 | **Typed Infra Schemas + SSH Keygen** | **35 Infra Templates + `.env` Import/Export + Ed25519 Keygen** | Generic KV (+ integrations) | Login/Card/Note/Identity/SSH | Separate secret engines | Key/Value + `.env` |
-| **True Versioning + Unified Recycle Bin** | **Sequential `v1..vN` + One-Click Reactivate + Sidebar Recycle Bin (Creds, Folders, Envs, Projects, Roles & Alerts)** | Version snapshots + Trash | Password history + Trash | KV v2 versions | Config rollback logs |
-| **6-Tier Time-Bound Micro-Sharing** | **Tenant, Project, Env, Folder, Sub-Folder & Single Secret (`READ`/`WRITE` + Expiry)** | Single-level / Limited | Org Collection / Send | Policy + TTL tokens | Env-wide access |
-| **Burn-After-Reading Drops w/ PIN** | **Yes (`maxViews` atomic counter + bcrypt PIN + Org Manager)** | Secret share links | Bitwarden Send | Cubbyhole wrapping | Limited |
+| **True Versioning + Unified Recycle Bin** | **Sequential `v1..vN` + One-Click Reactivate + Sidebar Recycle Bin (Creds, Folders, Envs, Projects, Users, Roles & Alerts) + Auto-Purge** | Version snapshots + Trash | Password history + Trash | KV v2 versions | Config rollback logs |
+| **6-Tier Time-Bound Micro-Sharing** | **Tenant, Project, Env, Folder, Sub-Folder & Single Secret (`READ`/`WRITE` + Expiry + Searchable Recipients)** | Single-level / Limited | Org Collection / Send | Policy + TTL tokens | Env-wide access |
+| **Burn-After-Reading Drops w/ PIN** | **Yes (`maxViews` atomic counter + bcrypt PIN + Org Manager + Ack/Remaining Receipt)** | Secret share links | Bitwarden Send | Cubbyhole wrapping | Limited |
 | **Offline TOTP 2FA & Org Enforcement** | **Yes (RFC 6238 QR + `REQUIRE_TOTP_2FA` + Recovery Codes)** | Enterprise SSO / 2FA | Built-in TOTP | External OIDC / MFA | Built-in MFA |
-| **Live Session Manager & RBAC Kickout** | **Yes (`user_session` IP/UA + User Self-Signout + Admin Kick)** | Session tokens | Web vault deauth | Lease/Token revoke | Paid audit/sessions |
-| **Custom + Customizable Built-In Roles** | **Yes (`15` permissions across `custom_role` + `builtin_role_override`)** | Paid tier for Custom Roles | Fixed built-in roles | HCL Policies | Paid tier |
-| **Zero-Restart DB Settings Control Plane** | **Yes (`34` hot-reloaded settings + `.ivbackup` & KEK Re-Wrap)** | Restart/env changes required | Admin panel | HCL reload/restart | SaaS UI |
-| **Zero-Trust Auth & IP Hardening** | **JWT `jti` Logout, Lockout, Idle Modal, Global + Passport IP/CIDR** | Token revocation + Enterprise IP | 2FA / Password policy | Auth methods + CIDR tokens | Service tokens + Enterprise IP |
-| **HMAC Audit Chain + SSRF-Safe Alerts** | **100% Action Coverage + Source IPs + 9 Alert Providers (Slack, GChat, Discord, Teams, PagerDuty, Datadog, Mattermost, Telegram, SIEM)** | Paid audit retention | Basic org events | File/Syslog audit | Paid audit logs |
+| **Live Session Manager & RBAC Kickout** | **Yes (`user_session` IP/UA + User Self-Signout + Admin Kick + Owner Global Kill Switch)** | Session tokens | Web vault deauth | Lease/Token revoke | Paid audit/sessions |
+| **Custom + Customizable Built-In Roles** | **Yes (`15` permissions across `custom_role` + `builtin_role_override`, enforced across API & UI components)** | Paid tier for Custom Roles | Fixed built-in roles | HCL Policies | Paid tier |
+| **Zero-Restart DB Settings Control Plane** | **Yes (`47` hot-reloaded settings + 7 SMTP Providers + `.ivbackup` & KEK Re-Wrap)** | Restart/env changes required | Admin panel | HCL reload/restart | SaaS UI |
+| **Zero-Trust Auth & Swagger Security** | **Auth-Protected `/api-docs` & `/docs` (`401`), Restart Session Invalidation, Global + Passport IP/CIDR, Incident Freeze (`423`)** | Token revocation + Enterprise IP | 2FA / Password policy | Auth methods + CIDR tokens | Service tokens + Enterprise IP |
+| **HMAC Audit Chain + SSRF-Safe Alerts** | **100% Action Coverage + Source IPs + 9 Alert Providers (Slack, GChat, Discord, Teams, PagerDuty, Datadog, Mattermost, Telegram, SIEM) + Security Digest** | Paid audit retention | Basic org events | File/Syslog audit | Paid audit logs |
+| **Executive & Per-Page Dashboards** | **Executive Control-Plane Dashboard + 10 In-Page Analytics Dashboards + Metadata Inventory CSV** | Basic overview | Vault list only | Metrics endpoint | Config list only |
 | **Memory-Only Injection CLI & Bundle** | **Yes (`iv-run.sh run \| export \| get`, `--watch` ETag reload, `.infravault.json`, atomic `/runtime-bundle`)** | `infisical run \| export \| watch` | `bw` CLI | `vault kv` / Agent | `doppler run` |
 
 ---
@@ -131,7 +132,7 @@ Express API (:8081)
 - Node.js 18+ *(only if running API/frontend directly outside Docker)*
 
 ### 🌐 Option 1: Automated LAN + Local Launch (Recommended)
-Auto-detects your host LAN IPv4 address, generates cryptographic secrets if missing, configures `CORS_ORIGINS` and `API_URL`, builds the containers, runs all 10 Prisma migrations, and waits for health checks:
+Auto-detects your host LAN IPv4 address, generates cryptographic secrets if missing, configures `CORS_ORIGINS` and `API_URL`, builds the containers, runs all 11 Prisma migrations, and waits for health checks:
 
 ```bash
 git clone https://github.com/meibraransari/infra-vault.git
@@ -155,7 +156,7 @@ docker compose up -d --build
 | :--- | :--- | :--- |
 | **🖥️ Web Console (Next.js)** | `http://localhost:8082` | `http://<LAN_IP>:8082` |
 | **⚡ Control Plane API** | `http://localhost:8081` | `http://<LAN_IP>:8081` |
-| **📘 Swagger OpenAPI UI** | `http://localhost:8081/api-docs/` *(or `/docs`)* | `http://<LAN_IP>:8081/api-docs/` |
+| **📘 Swagger OpenAPI UI** | `http://localhost:8081/api-docs/` *(auth-protected; launch via Settings)* | `http://<LAN_IP>:8081/api-docs/` |
 | **❤️ Health Endpoint** | `http://localhost:8081/health` | `http://<LAN_IP>:8081/health` |
 
 > 🔐 **First-Run Setup:** Open `http://<LAN_IP>:8082` to register the initial **Owner** account (`Organization A` & `Project A` with `Development`, `Quality`, `Staging`, `Production` environments are created automatically, recovery codes can be saved via **💾 Save Code**, and public registration locks after setup). See [**`USAGE_GUIDE.md`**](./USAGE_GUIDE.md) for the full A-to-Z walkthrough.
@@ -193,7 +194,7 @@ Only bootstrap infrastructure and cryptographic keys live in `.env`. All 47 runt
 ## 🛠️ Maintenance & Useful Commands
 
 ```bash
-# 🧹 Clean reset (deletes DB/Redis volumes, runs all 10 Prisma migrations fresh, and rebuilds)
+# 🧹 Clean reset (deletes DB/Redis volumes, runs all 11 Prisma migrations fresh, and rebuilds)
 docker compose down -v && docker compose up -d --build
 
 # 🩺 Inspect container health & API/Web/DB logs

@@ -11,7 +11,6 @@
 
 import jwt from 'jsonwebtoken';
 import bcrypt from 'bcryptjs';
-import nodemailer from 'nodemailer';
 import { randomInt, randomBytes, randomUUID } from 'crypto';
 import prisma from '../lib/prisma';
 import { config } from '../config/env';
@@ -66,36 +65,23 @@ export class EmailService {
     data: { to: string; subject: string; text: string; html: string },
     options?: { isSignup?: boolean },
   ): Promise<{ sentViaSmtp: boolean; printedInLog: boolean }> {
-    const smtpHost = systemSettingsService.get('SMTP_HOST', '').trim();
+    const smtp = systemSettingsService.buildSmtpTransport();
     const isDev = !config.IS_PRODUCTION;
     const isSignup = Boolean(options?.isSignup);
     const consoleAllowedBySetting =
       config.PRINT_OTP_IN_LOG || systemSettingsService.getBoolean('OTP_CONSOLE_FALLBACK', true);
 
     let sentViaSmtp = false;
-    if (smtpHost) {
-      const port = systemSettingsService.getNumber('SMTP_PORT', 587);
-      const secure = systemSettingsService.getBoolean('SMTP_SECURE', port === 465);
-      const user = systemSettingsService.get('SMTP_USER', '').trim();
-      const pass = systemSettingsService.get('SMTP_PASS', '');
-      const from = systemSettingsService.get('SMTP_FROM', 'noreply@infravault.local').trim();
-
-      const transporter = nodemailer.createTransport({
-        host: smtpHost,
-        port,
-        secure,
-        ...(user && pass ? { auth: { user, pass } } : {}),
-      });
-
-      await transporter.sendMail({
-        from,
+    if (smtp.configured && smtp.transporter) {
+      await smtp.transporter.sendMail({
+        from: smtp.from,
         to: data.to,
         subject: data.subject,
         text: data.text,
         html: data.html,
       });
       sentViaSmtp = true;
-      logger.info('[EmailService] SMTP email sent', { to: data.to, host: smtpHost });
+      logger.info('[EmailService] Email dispatched', { to: data.to, provider: smtp.provider, host: smtp.host });
     }
 
     // Strict Security Policy:
@@ -1389,7 +1375,8 @@ export class AuthService {
       };
     }
 
-    const smtpConfigured = Boolean(systemSettingsService.get('SMTP_HOST', '').trim());
+    const smtp = systemSettingsService.buildSmtpTransport();
+    const smtpConfigured = smtp.configured;
 
     if (config.IS_PRODUCTION && !smtpConfigured) {
       return {

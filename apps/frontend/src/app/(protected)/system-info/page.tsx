@@ -444,6 +444,11 @@ export default function SystemInfoPage() {
                 }
               />
               <MetricRow
+                label="SMTP Provider"
+                value={info.services.security.smtpProvider || 'CUSTOM'}
+                mono
+              />
+              <MetricRow
                 label="SMTP &amp; OTP Delivery"
                 value={
                   info.services.security.smtpConfigured

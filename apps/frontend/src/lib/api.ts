@@ -363,6 +363,7 @@ export interface SystemInfoResponse {
       defaultRotationDays?: number;
       accessTokenTtlMinutes?: number;
       trustedProxies?: string;
+      smtpProvider?: string;
       smtpConfigured: boolean;
       otpConsoleFallback: boolean;
       enableConsoleLog?: boolean;
@@ -2049,11 +2050,14 @@ export async function revealSystemSetting(token: string, key: string) {
 }
 
 export async function testSystemSmtp(token: string, to?: string) {
-  return apiFetch<{ ok: boolean; message: string }>('/api/v1/system-settings/test-smtp', {
-    method: 'POST',
-    body: to ? { to } : {},
-    token,
-  });
+  return apiFetch<{ ok: boolean; provider?: string; messageId?: string; message: string }>(
+    '/api/v1/system-settings/test-smtp',
+    {
+      method: 'POST',
+      body: to ? { to } : {},
+      token,
+    },
+  );
 }
 
 export async function getSystemInfo(token: string) {

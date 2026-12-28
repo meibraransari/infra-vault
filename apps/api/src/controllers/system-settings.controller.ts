@@ -178,7 +178,8 @@ export async function getSystemInfo(_req: Request, res: Response): Promise<void>
         defaultRotationDays: systemSettingsService.getNumber('DEFAULT_ROTATION_DAYS', 90),
         accessTokenTtlMinutes: systemSettingsService.getNumber('ACCESS_TOKEN_TTL_MINUTES', 1440),
         trustedProxies: systemSettingsService.get('TRUSTED_PROXIES', config.TRUST_PROXY),
-        smtpConfigured: Boolean(systemSettingsService.get('SMTP_HOST', '').trim()),
+        smtpProvider: systemSettingsService.get('SMTP_PROVIDER', 'CUSTOM'),
+        smtpConfigured: systemSettingsService.buildSmtpTransport().configured,
         otpConsoleFallback: systemSettingsService.getBoolean('OTP_CONSOLE_FALLBACK', true),
         enableConsoleLog: systemSettingsService.getBoolean('ENABLE_CONSOLE_LOG', true),
         logLevel: systemSettingsService.get('LOG_LEVEL', 'INFO'),
@@ -336,6 +337,7 @@ export async function cleanAllDataEndpoint(req: Request, res: Response): Promise
 export async function testSystemSmtp(req: Request, res: Response): Promise<void> {
   const authCtx = getAuthContext(req);
   const recipient = typeof req.body?.to === 'string' && req.body.to.trim() ? req.body.to.trim() : undefined;
+  const activeProvider = systemSettingsService.get('SMTP_PROVIDER', 'CUSTOM');
   try {
     const result = await systemSettingsService.testSmtp(recipient);
     await safeLogAuditEvent({
@@ -345,13 +347,36 @@ export async function testSystemSmtp(req: Request, res: Response): Promise<void>
       action: 'SMTP_TEST',
       resourceType: 'SYSTEM_SETTING',
       resourceId: 'SMTP_CONFIG',
-      metadata: { recipient: recipient || null, ok: result.ok },
+      metadata: {
+        provider: result.provider,
+        mode: recipient ? 'send_test_email' : 'verify_connection',
+        recipient: recipient || null,
+        ok: result.ok,
+        ...(result.messageId ? { messageId: result.messageId } : {}),
+      },
     });
     res.status(result.ok ? 200 : 400).json(result);
   } catch (err) {
+    const errMsg = err instanceof Error ? err.message : 'SMTP verification failed';
+    await safeLogAuditEvent({
+      tenantId: authCtx.tenantId || null,
+      actorId: authCtx.actorId,
+      actorType: authCtx.actorType,
+      action: 'SMTP_TEST',
+      resourceType: 'SYSTEM_SETTING',
+      resourceId: 'SMTP_CONFIG',
+      metadata: {
+        provider: activeProvider,
+        mode: recipient ? 'send_test_email' : 'verify_connection',
+        recipient: recipient || null,
+        ok: false,
+        error: errMsg,
+      },
+    });
     res.status(400).json({
       ok: false,
-      message: err instanceof Error ? err.message : 'SMTP verification failed',
+      provider: activeProvider,
+      message: errMsg,
     });
   }
 }

@@ -93,6 +93,46 @@ describe('Security: Session Manager Role-Hierarchy Kickout RBAC', () => {
     const pubAuth = systemSettingsService.getPublicConfig({ includeAuthenticated: true });
     expect(pubAuth.invalidateSessionsOnRestart).toBe(true);
     expect(pubAuth.maxActiveSessionsPerUser).toBe(0);
+
+    const providerDef = SYSTEM_SETTING_DEFINITIONS.find(d => d.key === 'SMTP_PROVIDER');
+    expect(providerDef?.category).toBe('smtp');
+    expect(providerDef?.valueType).toBe('select');
+    expect(providerDef?.options).toEqual(
+      expect.arrayContaining(['CUSTOM', 'AWS_SES', 'SENDGRID', 'MAILGUN', 'POSTMARK', 'GMAIL', 'MICROSOFT_365']),
+    );
+    expect(providerDef?.defaultValue()).toBe('CUSTOM');
+  });
+
+  it('resolves single active SMTP provider presets safely (AWS SES, SendGrid) without false ready state', () => {
+    vi.spyOn(systemSettingsService, 'get').mockImplementation((key, fallback = '') => {
+      if (key === 'SMTP_PROVIDER') return 'SENDGRID';
+      if (key === 'SMTP_HOST') return '';
+      if (key === 'SMTP_USER') return '';
+      if (key === 'SMTP_PASS') return 'SG.fake-key';
+      if (key === 'SMTP_FROM') return 'ops@example.com';
+      return fallback;
+    });
+    vi.spyOn(systemSettingsService, 'getNumber').mockImplementation((key, fallback = 0) =>
+      key === 'SMTP_PORT' ? 587 : fallback,
+    );
+    vi.spyOn(systemSettingsService, 'getBoolean').mockReturnValue(false);
+
+    const sg = systemSettingsService.buildSmtpTransport();
+    expect(sg.provider).toBe('SENDGRID');
+    expect(sg.host).toBe('smtp.sendgrid.net');
+    expect(sg.user).toBe('apikey');
+    expect(sg.configured).toBe(true);
+    vi.restoreAllMocks();
+
+    vi.spyOn(systemSettingsService, 'get').mockImplementation((key, fallback = '') => {
+      if (key === 'SMTP_PROVIDER') return 'AWS_SES';
+      return fallback;
+    });
+    const sesMissing = systemSettingsService.buildSmtpTransport();
+    expect(sesMissing.provider).toBe('AWS_SES');
+    expect(sesMissing.host).toBe('email-smtp.us-east-1.amazonaws.com');
+    expect(sesMissing.configured).toBe(false);
+    vi.restoreAllMocks();
   });
 
   describe('Middleware Session Validation on Container Restart / Missing UserSession', () => {

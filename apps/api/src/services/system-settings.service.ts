@@ -89,7 +89,17 @@ export const SYSTEM_SETTING_DEFINITIONS: SystemSettingDefinition[] = [
     defaultValue: () => 'true',
   },
 
-  // ─── Email Delivery (SMTP) ──────────────────────────────────────────────
+  // ─── Email Delivery (SMTP — Single Active Provider) ──────────────────────
+  {
+    key: 'SMTP_PROVIDER',
+    category: 'smtp',
+    label: 'Active Mail Provider',
+    description: 'Select the single active outbound mail transport (Custom SMTP, AWS SES, SendGrid, Mailgun, Postmark, Gmail, or Microsoft 365).',
+    valueType: 'select',
+    options: ['CUSTOM', 'AWS_SES', 'SENDGRID', 'MAILGUN', 'POSTMARK', 'GMAIL', 'MICROSOFT_365'],
+    sortOrder: 195,
+    defaultValue: () => 'CUSTOM',
+  },
   {
     key: 'SMTP_HOST',
     category: 'smtp',
@@ -736,7 +746,7 @@ class SystemSettingsService {
       globalIpRestrictionEnabled: this.getBoolean('ENABLE_GLOBAL_IP_RESTRICTION', false),
       invalidateSessionsOnRestart: this.getBoolean('INVALIDATE_SESSIONS_ON_RESTART', true),
       isProduction: config.IS_PRODUCTION,
-      smtpConfigured: Boolean(this.get('SMTP_HOST', '').trim()),
+      smtpConfigured: this.buildSmtpTransport().configured,
     };
 
     if (!includeAuth && !includeLogger) {
@@ -769,37 +779,98 @@ class SystemSettingsService {
     };
   }
 
-  async testSmtp(recipientEmail?: string): Promise<{ ok: boolean; message: string }> {
-    const host = this.get('SMTP_HOST', '').trim();
-    if (!host) {
-      return { ok: false, message: 'SMTP_HOST is not configured.' };
-    }
-    const port = this.getNumber('SMTP_PORT', 587);
-    const secure = this.getBoolean('SMTP_SECURE', port === 465);
-    const user = this.get('SMTP_USER', '').trim();
+  buildSmtpTransport(): {
+    configured: boolean;
+    provider: string;
+    host: string;
+    port: number;
+    secure: boolean;
+    user: string;
+    from: string;
+    transporter: ReturnType<typeof nodemailer.createTransport> | null;
+  } {
+    const provider = (this.get('SMTP_PROVIDER', 'CUSTOM').trim().toUpperCase() || 'CUSTOM');
+    const rawHost = this.get('SMTP_HOST', '').trim();
+    const rawPort = this.getNumber('SMTP_PORT', 587);
+    const rawSecure = this.getBoolean('SMTP_SECURE', rawPort === 465);
+    const rawUser = this.get('SMTP_USER', '').trim();
     const pass = this.get('SMTP_PASS', '');
-    const from = this.get('SMTP_FROM', 'noreply@infravault.local').trim();
+    const from = this.get('SMTP_FROM', 'noreply@infravault.local').trim() || 'noreply@infravault.local';
+
+    const providerDefaults: Record<string, { host: string; port: number; secure: boolean; defaultUser?: string }> = {
+      CUSTOM: { host: '', port: 587, secure: false },
+      AWS_SES: { host: 'email-smtp.us-east-1.amazonaws.com', port: 587, secure: false },
+      SENDGRID: { host: 'smtp.sendgrid.net', port: 587, secure: false, defaultUser: 'apikey' },
+      MAILGUN: { host: 'smtp.mailgun.org', port: 587, secure: false },
+      POSTMARK: { host: 'smtp.postmarkapp.com', port: 587, secure: false },
+      GMAIL: { host: 'smtp.gmail.com', port: 587, secure: false },
+      MICROSOFT_365: { host: 'smtp.office365.com', port: 587, secure: false },
+    };
+
+    const preset = providerDefaults[provider] || providerDefaults.CUSTOM;
+    const host = rawHost || preset.host;
+    const port = rawPort > 0 ? rawPort : preset.port;
+    const secure = rawHost ? rawSecure : preset.secure;
+    const user = rawUser || preset.defaultUser || '';
+
+    const requiresAuth = provider !== 'CUSTOM';
+    const configured = Boolean(host) && (!requiresAuth || Boolean(user && pass));
+
+    if (!host) {
+      return { configured: false, provider, host: '', port, secure, user, from, transporter: null };
+    }
 
     const transporter = nodemailer.createTransport({
       host,
       port,
       secure,
       ...(user && pass ? { auth: { user, pass } } : {}),
+      ...(!secure && port === 587 ? { requireTLS: true } : {}),
+      connectionTimeout: 6000,
+      greetingTimeout: 6000,
+      socketTimeout: 8000,
     });
 
-    await transporter.verify();
+    return { configured, provider, host, port, secure, user, from, transporter };
+  }
 
-    if (recipientEmail) {
-      await transporter.sendMail({
-        from,
-        to: recipientEmail,
-        subject: `${this.get('APP_NAME', 'Infra Vault')} SMTP Test`,
-        text: 'Your Infra Vault SMTP configuration is verified and working.',
-      });
-      return { ok: true, message: `SMTP verified and test email sent to ${recipientEmail}.` };
+  async testSmtp(recipientEmail?: string): Promise<{ ok: boolean; provider: string; messageId?: string; message: string }> {
+    const smtp = this.buildSmtpTransport();
+    if (!smtp.host || !smtp.transporter) {
+      return { ok: false, provider: smtp.provider, message: 'SMTP Server Host is not configured.' };
+    }
+    if (smtp.provider !== 'CUSTOM' && !smtp.configured) {
+      return {
+        ok: false,
+        provider: smtp.provider,
+        message: `Credentials missing for ${smtp.provider}: enter SMTP Username and Password / API Key first.`,
+      };
     }
 
-    return { ok: true, message: `SMTP connection verified against ${host}:${port}.` };
+    await smtp.transporter.verify();
+
+    if (recipientEmail) {
+      const appName = this.get('APP_NAME', 'Infra Vault');
+      const info = await smtp.transporter.sendMail({
+        from: smtp.from,
+        to: recipientEmail,
+        subject: `${appName} Email Delivery Test (${smtp.provider})`,
+        text: `Success! ${appName} verified outbound delivery via ${smtp.provider} (${smtp.host}:${smtp.port}) at ${new Date().toISOString()}.`,
+        html: `<div style="font-family:sans-serif;line-height:1.5"><h3>${appName} Email Delivery Test</h3><p>Outbound email delivery via <strong>${smtp.provider}</strong> (<code>${smtp.host}:${smtp.port}</code>) is verified and working.</p><p style="color:#64748b;font-size:12px">Sent at ${new Date().toISOString()}</p></div>`,
+      });
+      return {
+        ok: true,
+        provider: smtp.provider,
+        messageId: info.messageId,
+        message: `Verified ${smtp.provider} (${smtp.host}:${smtp.port}) and sent test email to ${recipientEmail}.`,
+      };
+    }
+
+    return {
+      ok: true,
+      provider: smtp.provider,
+      message: `Verified ${smtp.provider} SMTP connection against ${smtp.host}:${smtp.port}.`,
+    };
   }
 }
 

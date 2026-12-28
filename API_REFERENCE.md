@@ -321,21 +321,21 @@ All runtime flags below live in PostgreSQL (`system_setting` table) and **hot-re
 | :--- | :--- | :--- | :--- |
 | `GET` | `/api/v1/system-settings/public` | Public *(expanded with Bearer)* | Returns minimal pre-auth flags (`ENABLE_SWAGGER`, `APP_NAME`, `ALLOW_PASSWORD_LOGIN`, `ALLOW_OTP_LOGIN`, `REQUIRE_TOTP_2FA`, `REQUIRE_STRONG_PASSWORD`, `MIN_PASSWORD_LENGTH`, `INVALIDATE_SESSIONS_ON_RESTART`, `globalIpRestrictionEnabled`, `clientIp`) unauthenticated; full runtime policy flags (`VAULT_READ_ONLY_MODE`, `CLIPBOARD_CLEAR_SECONDS`, `SESSION_IDLE_TIMEOUT_MINUTES`, etc.) require a valid Bearer JWT |
 | `GET` | `/api/v1/system-settings/info` | Bearer | Returns live API diagnostics (version, Node version, uptime, RSS/heap), **Web Frontend (`infra_vault_web`) container probe status & logging config**, PostgreSQL 18 engine & latency + table counts (including `activeSessions` and `totpEnrolledUsers`), Redis ping latency, and security posture (`allowPasswordLogin`, `allowOtpLogin`, `requireTotp2fa`, `requireStrongPassword`, `vaultReadOnlyMode`, `accessTokenTtlMinutes`, `invalidateSessionsOnRestart`, `maxActiveSessionsPerUser`, `dedicatedAuditHmacSecret`, `trustedProxies`, `enableConsoleLog`, global IP restriction, lockout policies) |
-| `GET` | `/api/v1/system-settings` | Bearer (`ADMIN` / `manage_system_settings`) | Lists all 37 `system_setting` rows grouped by `general`, `swagger`, `smtp`, `security`, `sessions`, `network` (secrets masked) |
+| `GET` | `/api/v1/system-settings` | Bearer (`ADMIN` / `manage_system_settings`) | Lists all 38 `system_setting` rows grouped by `general`, `swagger`, `smtp`, `security`, `sessions`, `network` (secrets masked) |
 | `PUT` | `/api/v1/system-settings` | Bearer (`ADMIN` / `manage_system_settings`, 30/60s) | Saves `{ settings: { KEY: value } }` to PostgreSQL (validating CIDR/IP & proxy rules, encrypting secrets with AES-256-GCM) and hot-reloads RAM |
 | `POST` | `/api/v1/system-settings/:key/reveal` | Bearer (`ADMIN` / `manage_system_settings`, 20/60s) | Decrypts and reveals an encrypted system setting (audit logged `SYSTEM_SETTING_REVEAL`) |
-| `POST` | `/api/v1/system-settings/test-smtp` | Bearer (`ADMIN` / `manage_system_settings`) | Tests live Nodemailer SMTP settings and optionally dispatches a verification email `{ to? }` |
+| `POST` | `/api/v1/system-settings/test-smtp` | Bearer (`ADMIN` / `manage_system_settings`) | Verifies active `SMTP_PROVIDER` connection (or dispatches a live test email when `{ to }` is provided) with full `SMTP_TEST` audit logging |
 | `POST` | `/api/v1/system-settings/backup/export` | Bearer (`OWNER` Superadmin only, 5/60s) | Exports scrypt + AES-256-GCM encrypted `.ivbackup.json` snapshot `{ passphrase }` (`>= 12` chars) and logs `SYSTEM_BACKUP_EXPORT` |
 | `POST` | `/api/v1/system-settings/backup/restore` | Bearer (`OWNER` Superadmin only, 5/60s) | Decrypts & restores `{ passphrase, confirmPhrase: "RESTORE BACKUP", bundle }` onto live Master KEK (`SYSTEM_BACKUP_RESTORE`) |
 | `POST` | `/api/v1/system-settings/kek/rewrap` | Bearer (`OWNER` Superadmin only, 5/60s) | Re-wraps DB secrets, versions, TOTP keys & settings from `{ previousMasterKeyHex }` onto live `ENCRYPTION_MASTER_KEY` (`KEK_REWRAP`) |
 | `POST` | `/api/v1/system-settings/demo-data` | Bearer (`OWNER` Superadmin only, 5/60s) | Requires `{ confirmDemoLoad: true, confirmPhrase: "LOAD DEMO DATA" }` to prevent accidental seeding in production; creates 5 demo orgs, 15 projects, and 210+ typed credentials |
 | `POST` | `/api/v1/system-settings/danger/clean-all-data` | Bearer (`OWNER` Superadmin only, 5/60s) | Requires 2-step confirmation `{ confirmStepOne: true, confirmPhrase: "DELETE ALL DATA", resetToFactory?: boolean }` to permanently wipe all org/vault/audit data |
 
-### Managed `system_setting` Keys (37 Total)
+### Managed `system_setting` Keys (38 Total)
 
 - **General (`general`):** `APP_NAME`, `APP_BASE_URL`, `CORS_ORIGINS`, `ENABLE_CONSOLE_LOG`, `LOG_LEVEL`
 - **Swagger (`swagger`):** `ENABLE_SWAGGER`
-- **SMTP (`smtp`):** `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS` *(encrypted)*, `SMTP_FROM`, `OTP_CONSOLE_FALLBACK`
+- **SMTP (`smtp`):** `SMTP_PROVIDER` (`CUSTOM` | `AWS_SES` | `SENDGRID` | `MAILGUN` | `POSTMARK` | `GMAIL` | `MICROSOFT_365`), `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS` *(encrypted)*, `SMTP_FROM`, `OTP_CONSOLE_FALLBACK`
 - **Security (`security`):** `ALLOW_PASSWORD_LOGIN`, `ALLOW_OTP_LOGIN`, `REQUIRE_TOTP_2FA`, `OTP_EXPIRY_MINUTES`, `CLIPBOARD_CLEAR_SECONDS`, `AUDIT_RETENTION_DAYS`, `AUDIT_AUTO_PRUNE_ENABLED`, `DEFAULT_ROTATION_DAYS`, `MAX_EXTERNAL_SHARE_HOURS`, `MAX_INTERNAL_SHARE_DAYS`, `MIN_PASSWORD_LENGTH`, `REQUIRE_STRONG_PASSWORD`, `MAX_FAILED_LOGIN_ATTEMPTS`, `LOCKOUT_MINUTES`, `ALLOW_SELF_JIT_APPROVAL`, `VAULT_READ_ONLY_MODE`
 - **Session Management (`sessions`):** `ACCESS_TOKEN_TTL_MINUTES`, `SESSION_IDLE_TIMEOUT_MINUTES`, `INVALIDATE_SESSIONS_ON_RESTART`, `MAX_ACTIVE_SESSIONS_PER_USER`
 - **Network & IP Access (`network`):** `ENABLE_GLOBAL_IP_RESTRICTION`, `GLOBAL_ALLOWED_IPS` *(IPv4/IPv6 addresses & CIDR subnets)*, `TRUSTED_PROXIES`, `ALLOW_INTERNAL_WEBHOOK_URLS`

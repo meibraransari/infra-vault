@@ -93,6 +93,71 @@ const SYSTEM_GROUP_HEADERS: Record<
   },
 };
 
+const SMTP_PROVIDER_META: Record<
+  string,
+  {
+    label: string;
+    host: string;
+    port: string;
+    secure: string;
+    defaultUser?: string;
+    hint: string;
+  }
+> = {
+  CUSTOM: {
+    label: '🔌 Custom SMTP Relay',
+    host: '',
+    port: '587',
+    secure: 'false',
+    hint: 'Connect any internal relay, Postfix/Exim, MailHog, or private SMTP gateway.',
+  },
+  AWS_SES: {
+    label: '☁️ AWS SES (Amazon Simple Email Service)',
+    host: 'email-smtp.us-east-1.amazonaws.com',
+    port: '587',
+    secure: 'false',
+    hint: 'Use your AWS SES SMTP endpoint (`email-smtp.<region>.amazonaws.com`) and IAM-generated SES SMTP Username + Password with a verified From domain.',
+  },
+  SENDGRID: {
+    label: '📧 SendGrid (Twilio SMTP)',
+    host: 'smtp.sendgrid.net',
+    port: '587',
+    secure: 'false',
+    defaultUser: 'apikey',
+    hint: 'Username must be literal `apikey` (auto-filled) and Password must be your SendGrid API Key (`SG.xxx`).',
+  },
+  MAILGUN: {
+    label: '📬 Mailgun SMTP Relay',
+    host: 'smtp.mailgun.org',
+    port: '587',
+    secure: 'false',
+    hint: 'Use `smtp.mailgun.org` (US) or `smtp.eu.mailgun.org` (EU) with your Mailgun domain SMTP login + password.',
+  },
+  POSTMARK: {
+    label: '📮 Postmark Transactional SMTP',
+    host: 'smtp.postmarkapp.com',
+    port: '587',
+    secure: 'false',
+    hint: 'Enter your Postmark Server API Token as both SMTP Username and SMTP Password (`smtp.postmarkapp.com`).',
+  },
+  GMAIL: {
+    label: '✉️ Gmail / Google Workspace SMTP',
+    host: 'smtp.gmail.com',
+    port: '587',
+    secure: 'false',
+    hint: 'Use your Google account email + a 16-character Google App Password (requires 2-Step Verification enabled).',
+  },
+  MICROSOFT_365: {
+    label: '🪟 Microsoft 365 / Exchange Online',
+    host: 'smtp.office365.com',
+    port: '587',
+    secure: 'false',
+    hint: 'Use `smtp.office365.com` (STARTTLS port 587) with Authenticated SMTP enabled on the sender mailbox.',
+  },
+};
+
+const AWS_SES_REGIONS = ['us-east-1', 'us-west-2', 'eu-west-1', 'eu-central-1', 'ap-south-1', 'ap-southeast-1'];
+
 const MASKED_SENTINEL = '__MASKED__';
 
 export default function SettingsPage() {
@@ -123,7 +188,13 @@ export default function SettingsPage() {
   const [savingSystem, setSavingSystem] = useState(false);
   const [currentClientIp, setCurrentClientIp] = useState('');
   const [smtpTestEmail, setSmtpTestEmail] = useState('');
-  const [testingSmtp, setTestingSmtp] = useState(false);
+  const [testingSmtpMode, setTestingSmtpMode] = useState<'verify' | 'send' | null>(null);
+  const [smtpTestResult, setSmtpTestResult] = useState<{
+    ok: boolean;
+    provider?: string;
+    messageId?: string;
+    message: string;
+  } | null>(null);
 
   // Organization guardrails
   const [guardrails, setGuardrails] = useState<api.SecretGuardrailsSettings>({
@@ -477,10 +548,35 @@ export default function SettingsPage() {
     setDraftValues(prev => ({ ...prev, [key]: nextValue }));
   }
 
-  async function handleSaveSystemSettings(onlyKeys?: string[]) {
-    if (!accessToken) return;
+  function handleSelectSmtpProvider(nextProvider: string) {
+    const preset = SMTP_PROVIDER_META[nextProvider] || SMTP_PROVIDER_META.CUSTOM;
+    setSmtpTestResult(null);
+    setDraftValues(prev => {
+      const curUser = (prev['SMTP_USER'] ?? '').trim();
+      const next: Record<string, string> = {
+        ...prev,
+        SMTP_PROVIDER: nextProvider,
+        ...(nextProvider !== 'CUSTOM'
+          ? {
+              SMTP_HOST: preset.host,
+              SMTP_PORT: preset.port,
+              SMTP_SECURE: preset.secure,
+            }
+          : {}),
+      };
+      if (nextProvider === 'SENDGRID' && (!curUser || curUser === 'apikey')) {
+        next['SMTP_USER'] = 'apikey';
+      } else if (nextProvider !== 'SENDGRID' && curUser === 'apikey') {
+        next['SMTP_USER'] = '';
+      }
+      return next;
+    });
+  }
+
+  async function handleSaveSystemSettings(onlyKeys?: string[]): Promise<boolean> {
+    if (!accessToken) return false;
     const keysToSave = onlyKeys ?? dirtyKeys;
-    if (keysToSave.length === 0) return;
+    if (keysToSave.length === 0) return true;
 
     const payload: Record<string, string> = {};
     for (const key of keysToSave) {
@@ -498,8 +594,10 @@ export default function SettingsPage() {
       setDraftValues(refreshed);
       setRevealedSecrets({});
       addToast(`Applied ${res.updatedKeys.length} system setting(s) live in RAM & system_setting`);
+      return true;
     } catch (err: unknown) {
       addToast((err as Error).message, 'error');
+      return false;
     } finally {
       setSavingSystem(false);
     }
@@ -523,19 +621,35 @@ export default function SettingsPage() {
     }
   }
 
-  async function handleTestSmtp() {
+  async function handleTestSmtp(mode: 'verify' | 'send') {
     if (!accessToken) return;
-    setTestingSmtp(true);
+    const targetRecipient = mode === 'send' ? (smtpTestEmail.trim() || user?.email || '') : undefined;
+    if (mode === 'send' && !targetRecipient) {
+      addToast('Enter a recipient email address to send a test email', 'error');
+      return;
+    }
+
+    setTestingSmtpMode(mode);
+    setSmtpTestResult(null);
     try {
-      if (dirtyKeys.length > 0) {
-        await handleSaveSystemSettings();
+      const smtpDirtyKeys = systemSettings
+        .filter(s => s.category === 'smtp' && (draftValues[s.key] ?? s.value) !== s.value)
+        .map(s => s.key);
+      if (smtpDirtyKeys.length > 0) {
+        const savedOk = await handleSaveSystemSettings(smtpDirtyKeys);
+        if (!savedOk) {
+          return;
+        }
       }
-      const res = await api.testSystemSmtp(accessToken, smtpTestEmail.trim() || undefined);
+      const res = await api.testSystemSmtp(accessToken, targetRecipient);
+      setSmtpTestResult(res);
       addToast(res.message, res.ok ? 'success' : 'error');
     } catch (err: unknown) {
-      addToast((err as Error).message, 'error');
+      const msg = (err as Error).message;
+      setSmtpTestResult({ ok: false, message: msg });
+      addToast(msg, 'error');
     } finally {
-      setTestingSmtp(false);
+      setTestingSmtpMode(null);
     }
   }
 
@@ -942,8 +1056,9 @@ export default function SettingsPage() {
                   <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
                     <input
                       className="form-input"
-                      style={{ width: 200, padding: '0.35rem 0.6rem', fontSize: '0.78rem' }}
-                      placeholder="Optional test recipient email"
+                      style={{ width: 230, padding: '0.35rem 0.65rem', fontSize: '0.78rem' }}
+                      type="email"
+                      placeholder={user?.email ? `Test email (default: ${user.email})` : 'Recipient test email'}
                       value={smtpTestEmail}
                       onChange={e => setSmtpTestEmail(e.target.value)}
                     />
@@ -951,10 +1066,19 @@ export default function SettingsPage() {
                       type="button"
                       className="btn btn-ghost"
                       style={{ fontSize: '0.78rem' }}
-                      onClick={handleTestSmtp}
-                      disabled={testingSmtp}
+                      onClick={() => void handleTestSmtp('verify')}
+                      disabled={Boolean(testingSmtpMode) || savingSystem}
                     >
-                      {testingSmtp ? 'Testing…' : '🧪 Verify SMTP'}
+                      {testingSmtpMode === 'verify' ? 'Verifying…' : '🔌 Test Connection'}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      style={{ fontSize: '0.78rem' }}
+                      onClick={() => void handleTestSmtp('send')}
+                      disabled={Boolean(testingSmtpMode) || savingSystem}
+                    >
+                      {testingSmtpMode === 'send' ? 'Sending…' : '📧 Send Test Email'}
                     </button>
                   </div>
                 )}
@@ -1041,6 +1165,89 @@ export default function SettingsPage() {
                   </div>
                 )}
               </div>
+
+              {/* Provider Guidance & Live Test Result inside Email Delivery */}
+              {category === 'smtp' && (() => {
+                const activeProv = draftValues['SMTP_PROVIDER'] || 'CUSTOM';
+                const provInfo = SMTP_PROVIDER_META[activeProv] || SMTP_PROVIDER_META.CUSTOM;
+                return (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem', marginBottom: '0.65rem' }}>
+                    <div
+                      style={{
+                        padding: '0.7rem 0.9rem',
+                        borderRadius: 'var(--radius-md)',
+                        background: 'rgba(45, 212, 191, 0.06)',
+                        border: '1px solid rgba(45, 212, 191, 0.24)',
+                        fontSize: '0.77rem',
+                        lineHeight: 1.5,
+                        color: 'var(--on-surface-variant)',
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                        <strong style={{ color: 'var(--primary)' }}>
+                          Single Active Outbound Transport: {provInfo.label}
+                        </strong>
+                        <span className="badge badge-primary" style={{ fontSize: '0.66rem' }}>
+                          1 Active Provider Mode
+                        </span>
+                      </div>
+                      <div style={{ marginTop: 3 }}>{provInfo.hint}</div>
+
+                      {activeProv === 'AWS_SES' && (
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap', marginTop: '0.45rem' }}>
+                          <span style={{ fontSize: '0.71rem', color: 'var(--outline)', fontFamily: 'var(--font-mono)' }}>
+                            AWS Region:
+                          </span>
+                          {AWS_SES_REGIONS.map(region => {
+                            const expectedHost = `email-smtp.${region}.amazonaws.com`;
+                            const isCurrent = (draftValues['SMTP_HOST'] || '').trim() === expectedHost;
+                            return (
+                              <button
+                                key={region}
+                                type="button"
+                                className={`vault-scope-btn ${isCurrent ? 'accent' : ''}`}
+                                style={{ padding: '0.16rem 0.48rem', fontSize: '0.69rem' }}
+                                onClick={() => updateDraft('SMTP_HOST', expectedHost)}
+                              >
+                                {region}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
+                    {smtpTestResult && (
+                      <div
+                        style={{
+                          padding: '0.6rem 0.85rem',
+                          borderRadius: 'var(--radius-md)',
+                          background: smtpTestResult.ok ? 'rgba(16, 185, 129, 0.1)' : 'rgba(244, 63, 94, 0.1)',
+                          border: smtpTestResult.ok
+                            ? '1px solid rgba(52, 211, 153, 0.35)'
+                            : '1px solid rgba(244, 63, 94, 0.35)',
+                          color: smtpTestResult.ok ? '#6ee7b7' : '#fda4af',
+                          fontSize: '0.78rem',
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          gap: '0.5rem',
+                          flexWrap: 'wrap',
+                        }}
+                      >
+                        <span>
+                          {smtpTestResult.ok ? '✅' : '❌'} {smtpTestResult.message}
+                        </span>
+                        {smtpTestResult.messageId && (
+                          <code style={{ fontSize: '0.7rem', color: 'var(--outline)' }}>
+                            id: {smtpTestResult.messageId}
+                          </code>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               {/* Setting Rows */}
               <div style={{ display: 'flex', flexDirection: 'column' }}>
@@ -1167,8 +1374,18 @@ export default function SettingsPage() {
                         ) : item.valueType === 'select' ? (
                           <SmoothSelect
                             value={val}
-                            onChange={nextVal => updateDraft(item.key, nextVal)}
-                            options={item.options.map(opt => ({ value: opt, label: opt }))}
+                            onChange={nextVal =>
+                              item.key === 'SMTP_PROVIDER'
+                                ? handleSelectSmtpProvider(nextVal)
+                                : updateDraft(item.key, nextVal)
+                            }
+                            options={item.options.map(opt => ({
+                              value: opt,
+                              label:
+                                item.key === 'SMTP_PROVIDER' && SMTP_PROVIDER_META[opt]
+                                  ? SMTP_PROVIDER_META[opt].label
+                                  : opt,
+                            }))}
                           />
                         ) : item.isSecret ? (
                           <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>

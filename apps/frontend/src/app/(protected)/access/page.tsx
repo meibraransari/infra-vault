@@ -2,6 +2,7 @@
 
 import AppPageHeader from '@/components/AppPageHeader';
 import CloseButton from '@/components/CloseButton';
+import ConfirmActionModal from '@/components/ConfirmActionModal';
 import PasswordInput from '@/components/PasswordInput';
 import { AccessPageDashboard } from '@/components/dashboards/SecurityOpsDashboards';
 import { PageModeTabs, usePageModeTab, useViewMode, ViewModeToggle } from '@/components/PageViewChrome';
@@ -37,6 +38,15 @@ export default function AccessManagementPage() {
   const { addToast } = useToast();
 
   const [tab, setTab] = useState<'org' | 'roles' | 'project' | 'jit' | 'passports' | 'sessions'>('org');
+  const [accessConfirm, setAccessConfirm] = useState<
+    | { kind: 'reset-role'; role: api.RoleDefinition }
+    | { kind: 'delete-role'; role: api.RoleDefinition }
+    | { kind: 'remove-member'; userId: string; email: string }
+    | { kind: 'revoke-member-shares'; userId: string; email: string }
+    | { kind: 'revoke-passport'; identityId: string }
+    | null
+  >(null);
+  const [accessConfirmBusy, setAccessConfirmBusy] = useState(false);
   const { mode: pageMode, setMode: setPageMode, observer: pageTabObserver } = usePageModeTab('workspace');
   const [accessViewMode, setAccessViewMode] = useViewMode('infravault_view_access_list', 'row');
 
@@ -317,33 +327,14 @@ export default function AccessManagementPage() {
     }
   }
 
-  async function handleResetBuiltinRole(role: api.RoleDefinition) {
+  function handleResetBuiltinRole(role: api.RoleDefinition) {
     if (!accessToken || !activeOrganization?.id || !role.isSystem) return;
-    if (!confirm(`Reset "${role.id}" back to platform default permissions and description?`)) return;
-    setResettingBuiltin(true);
-    try {
-      await api.resetBuiltinRole(accessToken, activeOrganization.id, role.id);
-      addToast(`Reset built-in role "${role.id}" to defaults`);
-      setRoleModalOpen(false);
-      await refreshOrganizations();
-      await loadAll();
-    } catch (err: unknown) {
-      addToast((err as Error).message, 'error');
-    } finally {
-      setResettingBuiltin(false);
-    }
+    setAccessConfirm({ kind: 'reset-role', role });
   }
 
-  async function handleDeleteCustomRole(role: api.RoleDefinition) {
+  function handleDeleteCustomRole(role: api.RoleDefinition) {
     if (!accessToken || !activeOrganization?.id) return;
-    if (!confirm(`Delete custom role "${role.name}"? Assigned members will fall back to USER.`)) return;
-    try {
-      await api.deleteCustomRole(accessToken, activeOrganization.id, role.id);
-      addToast(`Deleted custom role "${role.name}"`);
-      await loadAll();
-    } catch (err: unknown) {
-      addToast((err as Error).message, 'error');
-    }
+    setAccessConfirm({ kind: 'delete-role', role });
   }
 
   async function handleInviteOrgMember(e: React.FormEvent) {
@@ -387,27 +378,14 @@ export default function AccessManagementPage() {
     }
   }
 
-  async function handleRemoveOrgMember(userId: string, email: string) {
+  function handleRemoveOrgMember(userId: string, email: string) {
     if (!accessToken || !activeOrganization?.id) return;
-    if (!confirm(`Remove ${email} from ${activeOrganization.name}?\n\nThis will also immediately revoke all active micro-shares held by this user in ${activeOrganization.name}.`)) return;
-    try {
-      await api.removeOrgMember(accessToken, activeOrganization.id, userId);
-      addToast('Member removed and active organization shares revoked');
-      await loadAll();
-    } catch (err: unknown) {
-      addToast((err as Error).message, 'error');
-    }
+    setAccessConfirm({ kind: 'remove-member', userId, email });
   }
 
-  async function handleRevokeMemberShares(userId: string, email: string) {
+  function handleRevokeMemberShares(userId: string, email: string) {
     if (!accessToken || !activeOrganization?.id) return;
-    if (!confirm(`Revoke all active Credential, Folder, and Scope shares held by ${email} in ${activeOrganization.name}?`)) return;
-    try {
-      const res = await api.revokeAllSharesForUser(accessToken, { userId, reason: 'Admin offboarding share kill-switch' });
-      addToast(`Revoked ${res.totalRevoked} share(s) for ${email}`);
-    } catch (err: unknown) {
-      addToast((err as Error).message, 'error');
-    }
+    setAccessConfirm({ kind: 'revoke-member-shares', userId, email });
   }
 
   async function handleAssignProjectMember(e: React.FormEvent) {
@@ -572,15 +550,54 @@ export default function AccessManagementPage() {
     }
   }
 
-  async function handleRevokePassport(identityId: string) {
+  function handleRevokePassport(identityId: string) {
     if (!accessToken || !activeOrganization?.id) return;
-    if (!confirm('Revoke this Machine Identity?')) return;
+    setAccessConfirm({ kind: 'revoke-passport', identityId });
+  }
+
+  async function executeAccessConfirm() {
+    if (!accessToken || !activeOrganization?.id || !accessConfirm) return;
+    setAccessConfirmBusy(true);
     try {
-      await api.revokePassport(accessToken, activeOrganization.id, identityId);
-      addToast('Machine Identity revoked');
-      await loadAll();
+      if (accessConfirm.kind === 'reset-role') {
+        setResettingBuiltin(true);
+        try {
+          await api.resetBuiltinRole(accessToken, activeOrganization.id, accessConfirm.role.id);
+          addToast(`Reset built-in role "${accessConfirm.role.id}" to defaults`);
+          setRoleModalOpen(false);
+          setAccessConfirm(null);
+          await refreshOrganizations();
+          await loadAll();
+        } finally {
+          setResettingBuiltin(false);
+        }
+      } else if (accessConfirm.kind === 'delete-role') {
+        await api.deleteCustomRole(accessToken, activeOrganization.id, accessConfirm.role.id);
+        addToast(`Deleted custom role "${accessConfirm.role.name}"`);
+        setAccessConfirm(null);
+        await loadAll();
+      } else if (accessConfirm.kind === 'remove-member') {
+        await api.removeOrgMember(accessToken, activeOrganization.id, accessConfirm.userId);
+        addToast('Member removed and active organization shares revoked');
+        setAccessConfirm(null);
+        await loadAll();
+      } else if (accessConfirm.kind === 'revoke-member-shares') {
+        const res = await api.revokeAllSharesForUser(accessToken, {
+          userId: accessConfirm.userId,
+          reason: 'Admin offboarding share kill-switch',
+        });
+        addToast(`Revoked ${res.totalRevoked} share(s) for ${accessConfirm.email}`);
+        setAccessConfirm(null);
+      } else if (accessConfirm.kind === 'revoke-passport') {
+        await api.revokePassport(accessToken, activeOrganization.id, accessConfirm.identityId);
+        addToast('Machine Identity revoked');
+        setAccessConfirm(null);
+        await loadAll();
+      }
     } catch (err: unknown) {
       addToast((err as Error).message, 'error');
+    } finally {
+      setAccessConfirmBusy(false);
     }
   }
 
@@ -2311,6 +2328,105 @@ export default function AccessManagementPage() {
         busy={Boolean(kickingSessionId)}
         onCancel={() => setKickConfirmTarget(null)}
         onConfirm={() => void executeKickConfirm()}
+      />
+
+      <ConfirmActionModal
+        open={Boolean(accessConfirm)}
+        tone={accessConfirm?.kind === 'reset-role' || accessConfirm?.kind === 'revoke-member-shares' ? 'warning' : 'danger'}
+        icon={
+          accessConfirm?.kind === 'reset-role'
+            ? '↩️'
+            : accessConfirm?.kind === 'revoke-passport'
+              ? '🤖'
+              : accessConfirm?.kind === 'revoke-member-shares'
+                ? '🔗'
+                : accessConfirm?.kind === 'remove-member'
+                  ? '👤'
+                  : '🗑️'
+        }
+        title={
+          accessConfirm?.kind === 'reset-role'
+            ? 'Reset Built-In Role to Defaults'
+            : accessConfirm?.kind === 'delete-role'
+              ? 'Delete Custom Role'
+              : accessConfirm?.kind === 'remove-member'
+                ? 'Remove Organization Member'
+                : accessConfirm?.kind === 'revoke-member-shares'
+                  ? 'Revoke All Active Member Shares'
+                  : 'Revoke Machine Passport'
+        }
+        subtitle={
+          accessConfirm?.kind === 'revoke-passport'
+            ? 'Immediate service-account credential denial'
+            : `Zero-trust RBAC action in ${activeOrganization?.name || 'organization'}`
+        }
+        itemTitle={
+          accessConfirm?.kind === 'reset-role'
+            ? accessConfirm.role.id
+            : accessConfirm?.kind === 'delete-role'
+              ? accessConfirm.role.name
+              : accessConfirm?.kind === 'remove-member' || accessConfirm?.kind === 'revoke-member-shares'
+                ? accessConfirm.email
+                : accessConfirm?.kind === 'revoke-passport'
+                  ? accessConfirm.identityId
+                  : undefined
+        }
+        badge={
+          accessConfirm?.kind === 'reset-role'
+            ? 'SYSTEM DEFAULT'
+            : accessConfirm?.kind === 'delete-role'
+              ? 'CUSTOM ROLE'
+              : accessConfirm?.kind === 'revoke-passport'
+                ? 'SERVICE IDENTITY'
+                : activeOrganization?.name
+        }
+        message={
+          accessConfirm?.kind === 'reset-role' ? (
+            <>
+              Resets built-in role <strong>{accessConfirm.role.id}</strong> back to platform default permissions and description for <strong>{activeOrganization?.name}</strong>.
+            </>
+          ) : accessConfirm?.kind === 'delete-role' ? (
+            <>
+              Deletes custom role <strong>{accessConfirm.role.name}</strong>. All organization members currently assigned this role will automatically fall back to <code>USER</code>.
+            </>
+          ) : accessConfirm?.kind === 'remove-member' ? (
+            <>
+              Removes <strong>{accessConfirm.email}</strong> from <strong>{activeOrganization?.name}</strong> and immediately revokes all active Credential, Folder, and Scope micro-shares held by this member.
+            </>
+          ) : accessConfirm?.kind === 'revoke-member-shares' ? (
+            <>
+              Immediately revokes all active Credential, Folder, and Scope micro-shares held by <strong>{accessConfirm.email}</strong> inside <strong>{activeOrganization?.name}</strong>.
+            </>
+          ) : accessConfirm?.kind === 'revoke-passport' ? (
+            <>
+              Revokes Machine Passport <code>{accessConfirm.identityId}</code>. Any CI/CD runner or automated service authenticating with this identity will fail immediately.
+            </>
+          ) : null
+        }
+        requireCheckboxLabel={
+          accessConfirm?.kind === 'delete-role'
+            ? 'I understand assigned members will immediately fall back to USER.'
+            : accessConfirm?.kind === 'remove-member'
+              ? 'I understand this removes organization access and revokes all active shares for this user.'
+              : accessConfirm?.kind === 'revoke-passport'
+                ? 'I understand services using this Machine Passport will lose Vault access immediately.'
+                : undefined
+        }
+        confirmLabel={
+          accessConfirm?.kind === 'reset-role'
+            ? '↩️ Reset to Default'
+            : accessConfirm?.kind === 'delete-role'
+              ? '🗑️ Delete Custom Role'
+              : accessConfirm?.kind === 'remove-member'
+                ? '👤 Remove Member'
+                : accessConfirm?.kind === 'revoke-member-shares'
+                  ? '🔗 Revoke All Shares'
+                  : '🔒 Revoke Passport'
+        }
+        confirmBusyLabel="Applying…"
+        busy={accessConfirmBusy}
+        onCancel={() => setAccessConfirm(null)}
+        onConfirm={executeAccessConfirm}
       />
         </>
       )}

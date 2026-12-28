@@ -1323,10 +1323,15 @@ textarea.form-input {
 .vault-scope-btn.accent:hover {
   background: rgba(45, 212, 191, 0.18);
 }
+.vault-scope-btn.danger {
+  color: #fda4af;
+  background: rgba(244, 63, 94, 0.08);
+  border-color: rgba(244, 63, 94, 0.22);
+}
 .vault-scope-btn.danger:hover {
-  background: rgba(248, 113, 113, 0.12);
-  border-color: rgba(248, 113, 113, 0.32);
-  color: var(--error);
+  background: rgba(244, 63, 94, 0.18);
+  border-color: rgba(251, 113, 133, 0.45);
+  color: #ffe4e6;
 }
 
 /* ─── Unified Enterprise UI Primitives ───────────────────────────────────── */

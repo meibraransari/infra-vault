@@ -2,6 +2,7 @@
 
 import AppPageHeader from '@/components/AppPageHeader';
 import CloseButton from '@/components/CloseButton';
+import ConfirmActionModal from '@/components/ConfirmActionModal';
 import { AlertsPageDashboard } from '@/components/dashboards/SecurityOpsDashboards';
 import { PageModeTabs, usePageModeTab, useViewMode, ViewModeToggle } from '@/components/PageViewChrome';
 import SmoothMultiSelect, { type SmoothMultiSelectOption } from '@/components/SmoothMultiSelect';
@@ -196,6 +197,8 @@ export default function AlertsPage() {
   const [savingEdit, setSavingEdit] = useState(false);
 
   const [pingingId, setPingingId] = useState<string | null>(null);
+  const [deleteWebhookTarget, setDeleteWebhookTarget] = useState<api.WebhookItem | null>(null);
+  const [deletingWebhook, setDeletingWebhook] = useState(false);
   const [alertSearch, setAlertSearch] = useState('');
   const [filterChannel, setFilterChannel] = useState<'ALL' | api.WebhookChannelType>('ALL');
   const [filterStatus, setFilterStatus] = useState<'ALL' | 'ACTIVE' | 'PAUSED' | 'FAILING'>('ALL');
@@ -364,15 +367,23 @@ export default function AlertsPage() {
     }
   }
 
-  async function handleDelete(hook: api.WebhookItem) {
+  function handleDelete(hook: api.WebhookItem) {
     if (!accessToken || !activeOrganization?.id) return;
-    if (!confirm(`Delete alert channel "${hook.name}"?`)) return;
+    setDeleteWebhookTarget(hook);
+  }
+
+  async function executeDeleteWebhook() {
+    if (!accessToken || !activeOrganization?.id || !deleteWebhookTarget) return;
+    setDeletingWebhook(true);
     try {
-      await api.deleteWebhook(accessToken, activeOrganization.id, hook.id);
-      addToast(`Deleted alert channel "${hook.name}"`);
+      await api.deleteWebhook(accessToken, activeOrganization.id, deleteWebhookTarget.id);
+      addToast(`Deleted alert channel "${deleteWebhookTarget.name}"`);
+      setDeleteWebhookTarget(null);
       await loadWebhooks();
     } catch (err: unknown) {
       addToast((err as Error).message, 'error');
+    } finally {
+      setDeletingWebhook(false);
     }
   }
 
@@ -909,6 +920,35 @@ export default function AlertsPage() {
           </div>
         </div>
       )}
+
+      <ConfirmActionModal
+        open={Boolean(deleteWebhookTarget)}
+        tone="danger"
+        icon="🔕"
+        title="Delete Alert Channel"
+        subtitle="Remove real-time security & vault webhook delivery"
+        itemTitle={deleteWebhookTarget?.name}
+        itemSubtitle={deleteWebhookTarget?.url}
+        badge={deleteWebhookTarget ? api.getWebhookChannelMeta(deleteWebhookTarget.channelType).badge : undefined}
+        details={
+          deleteWebhookTarget
+            ? [
+                { label: 'Channel Provider', value: api.getWebhookChannelMeta(deleteWebhookTarget.channelType).label },
+                { label: 'Subscribed Events', value: `${deleteWebhookTarget.events.length} event filter(s)` },
+              ]
+            : undefined
+        }
+        message={
+          <>
+            Deleting <strong>{deleteWebhookTarget?.name}</strong> immediately stops all outgoing notifications to this endpoint and logs the deletion in Audit Logs.
+          </>
+        }
+        confirmLabel="🗑️ Delete Alert Channel"
+        confirmBusyLabel="Deleting…"
+        busy={deletingWebhook}
+        onCancel={() => setDeleteWebhookTarget(null)}
+        onConfirm={executeDeleteWebhook}
+      />
     </>
   );
 }

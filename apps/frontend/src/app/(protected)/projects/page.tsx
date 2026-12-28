@@ -3,6 +3,7 @@
 import AppPageHeader from '@/components/AppPageHeader';
 import CalendarPicker from '@/components/CalendarPicker';
 import CloseButton from '@/components/CloseButton';
+import ConfirmActionModal from '@/components/ConfirmActionModal';
 import { ManageOrgsPageDashboard } from '@/components/dashboards/VaultOrgDashboards';
 import { IconBuilding, IconFolder, IconFolderOpen } from '@/components/kv-icons';
 import OrgAvatar from '@/components/OrgAvatar';
@@ -37,6 +38,8 @@ export default function OrgsAndProjectsPage() {
   const [newOrgDesc, setNewOrgDesc] = useState('');
   const [newOrgIcon, setNewOrgIcon] = useState('🏢');
   const [creatingOrg, setCreatingOrg] = useState(false);
+  const [deleteProjectTarget, setDeleteProjectTarget] = useState<{ id: string; name: string } | null>(null);
+  const [deletingProject, setDeletingProject] = useState(false);
 
   // Create Project state
   const [newProjName, setNewProjName] = useState('');
@@ -313,16 +316,24 @@ export default function OrgsAndProjectsPage() {
     }
   }
 
-  async function handleDeleteProject(projectId: string, name: string) {
+  function handleDeleteProject(projectId: string, name: string) {
     if (!accessToken || !activeOrganization?.id) return;
-    if (!confirm(`Delete project "${name}" and all its secrets?`)) return;
+    setDeleteProjectTarget({ id: projectId, name });
+  }
+
+  async function executeDeleteProject() {
+    if (!accessToken || !activeOrganization?.id || !deleteProjectTarget) return;
+    setDeletingProject(true);
     try {
-      await api.deleteOrgProject(accessToken, activeOrganization.id, projectId);
+      await api.deleteOrgProject(accessToken, activeOrganization.id, deleteProjectTarget.id);
       await refreshOrganizations();
-      if (activeProject?.id === projectId) selectProject(null);
-      addToast(`Deleted project "${name}"`);
+      if (activeProject?.id === deleteProjectTarget.id) selectProject(null);
+      addToast(`Deleted project "${deleteProjectTarget.name}"`);
+      setDeleteProjectTarget(null);
     } catch (err: unknown) {
       addToast((err as Error).message, 'error');
+    } finally {
+      setDeletingProject(false);
     }
   }
 
@@ -880,6 +891,28 @@ export default function OrgsAndProjectsPage() {
           </div>
         </div>
       )}
+
+      <ConfirmActionModal
+        open={Boolean(deleteProjectTarget)}
+        tone="danger"
+        icon="📁"
+        title="Delete Project & All Vault Secrets"
+        subtitle="Permanent organization workspace removal"
+        itemTitle={deleteProjectTarget?.name}
+        itemSubtitle={activeOrganization?.name ? `Organization: ${activeOrganization.name}` : undefined}
+        badge="IRREVERSIBLE"
+        message={
+          <>
+            Deleting project <strong>{deleteProjectTarget?.name}</strong> permanently deletes all environments, folders, stored credentials, shares, and project bindings inside it.
+          </>
+        }
+        requireCheckboxLabel="I understand this deletes the project and all stored credentials inside it."
+        confirmLabel="🗑️ Delete Project"
+        confirmBusyLabel="Deleting Project…"
+        busy={deletingProject}
+        onCancel={() => setDeleteProjectTarget(null)}
+        onConfirm={executeDeleteProject}
+      />
     </>
   );
 }

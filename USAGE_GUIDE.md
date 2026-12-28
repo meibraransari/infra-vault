@@ -119,8 +119,8 @@ Click **`+ Add Credential`** to open the scrollable **35-Type Category Picker** 
   - Click **⚖️ Compare Envs** to compare credential existence and drift across `Development`, `Quality`, `Staging`, `Production`, or custom environments side by side — and click **+ Add to Env** to promote missing keys into another environment.
 - **📦 Bulk Multi-Select Actions & 🔄 Rotation Cadence Badges:** Select checkboxes across credential cards/rows to **📂 Move to Folder** (`BULK_MOVE`) or **🗑️ Move Selected to Trash** (`BULK_DELETE`) in batch; credentials with `rotationDays` metadata display `🔄 Rotate in Xd` / `⚠️ Rotation Overdue` warnings automatically.
 - **🗑️ Vault Trash & Restore Bin:**
-  - Deleting a credential performs a soft delete (`isDeleted=true`) into **Trash** (`/vault` Trash button).
-  - Switch between **Card View** and **Row View** inside Trash to **♻️ Restore** a deleted credential back to its folder (auto-resolving name collisions cleanly) or **🔥 Purge Permanently** (with audit logging).
+  - Clicking **`🗑️ Delete`** on any credential card/row (or **`🗑️ Move Selected to Trash`** in batch) opens a styled **Confirmation Modal** displaying environment, folder path, type, and active version before performing a soft delete (`isDeleted=true`) into **Trash** (`/vault` Trash button).
+  - Switch between **Card View** and **Row View** inside Trash to **♻️ Restore** a deleted credential back to its folder (auto-resolving name collisions cleanly) or **💥 Purge Permanently** (with an irreversible-action acknowledgment checkbox and `SECRET_PURGE` audit logging).
 
 ---
 

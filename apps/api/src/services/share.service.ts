@@ -1667,7 +1667,8 @@ export class ShareService {
       credentialType: link.secret.credentialType,
       environment: link.secret.environment,
       requiresPin: !!link.pinHash,
-      remainingViews: link.maxViews - link.viewCount,
+      usedViews: link.viewCount,
+      remainingViews: Math.max(0, link.maxViews - link.viewCount),
       maxViews: link.maxViews,
       expiresAt: link.expiresAt,
       note: link.note,
@@ -1682,9 +1683,45 @@ export class ShareService {
       include: { secret: true },
     });
     if (!link || link.secret.isDeleted) throw new Error('Share link not found');
-    if (link.revokedAt) throw new Error('This share link has been revoked');
-    if (link.expiresAt <= now) throw new Error('This share link has expired');
-    if (link.viewCount >= link.maxViews) throw new Error('This one-time share link has already been burned');
+    if (link.revokedAt) {
+      await safeLogAuditEvent({
+        tenantId: link.tenantId,
+        projectId: link.projectId,
+        actorId: 'external-link',
+        actorType: 'EXTERNAL_LINK',
+        action: 'EXTERNAL_LINK_BLOCKED',
+        resourceType: 'EXTERNAL_SHARE_LINK',
+        resourceId: link.id,
+        metadata: { secretName: link.secret.name, reason: 'revoked', viewCount: link.viewCount, maxViews: link.maxViews },
+      });
+      throw new Error('This share link has been revoked');
+    }
+    if (link.expiresAt <= now) {
+      await safeLogAuditEvent({
+        tenantId: link.tenantId,
+        projectId: link.projectId,
+        actorId: 'external-link',
+        actorType: 'EXTERNAL_LINK',
+        action: 'EXTERNAL_LINK_BLOCKED',
+        resourceType: 'EXTERNAL_SHARE_LINK',
+        resourceId: link.id,
+        metadata: { secretName: link.secret.name, reason: 'expired', viewCount: link.viewCount, maxViews: link.maxViews },
+      });
+      throw new Error('This share link has expired');
+    }
+    if (link.viewCount >= link.maxViews) {
+      await safeLogAuditEvent({
+        tenantId: link.tenantId,
+        projectId: link.projectId,
+        actorId: 'external-link',
+        actorType: 'EXTERNAL_LINK',
+        action: 'EXTERNAL_LINK_BLOCKED',
+        resourceType: 'EXTERNAL_SHARE_LINK',
+        resourceId: link.id,
+        metadata: { secretName: link.secret.name, reason: 'exhausted', viewCount: link.viewCount, maxViews: link.maxViews },
+      });
+      throw new Error('This one-time share link has already been burned');
+    }
 
     if (link.pinHash) {
       if (!pin || !(await bcrypt.compare(pin, link.pinHash))) {

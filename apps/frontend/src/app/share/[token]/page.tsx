@@ -13,6 +13,7 @@ interface ShareMeta {
   credentialType: string;
   environment: string;
   requiresPin: boolean;
+  usedViews?: number;
   remainingViews: number;
   maxViews: number;
   expiresAt: string;
@@ -76,9 +77,42 @@ export default function PublicExternalSharePage() {
     }
   }
 
+  async function refreshMetaQuiet() {
+    if (!token) return;
+    try {
+      const res = await api.getPublicShareMeta(token);
+      setMeta(res);
+    } catch (err) {
+      setMeta(null);
+      setError((err as Error).message);
+    }
+  }
+
   useEffect(() => {
     void loadMeta();
   }, [token]);
+
+  // Real-time view counter & burn-status sync while waiting on pre-reveal card
+  useEffect(() => {
+    if (!token || revealed || closedReceipt || !meta) return;
+
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshMetaQuiet();
+      }
+    };
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+    const interval = setInterval(() => {
+      void refreshMetaQuiet();
+    }, 5000);
+
+    return () => {
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+      clearInterval(interval);
+    };
+  }, [token, revealed, closedReceipt, Boolean(meta)]);
 
   async function handleReveal(e: React.FormEvent) {
     e.preventDefault();
@@ -94,6 +128,7 @@ export default function PublicExternalSharePage() {
       setRevealed(data);
     } catch (err) {
       setError((err as Error).message);
+      await refreshMetaQuiet();
     } finally {
       setRevealing(false);
     }
@@ -637,11 +672,25 @@ export default function PublicExternalSharePage() {
                   {meta.environment}
                 </span>
               </div>
-              <div style={{ fontSize: '0.76rem', color: 'var(--outline)' }}>
-                {meta.maxViews === 1
-                  ? '🔥 Burn After Read (1 max view)'
-                  : `👁️ Pending Views: ${meta.remainingViews} of ${meta.maxViews} remaining`}{' '}
-                · Expires {new Date(meta.expiresAt).toLocaleString()}
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', flexWrap: 'wrap', fontSize: '0.76rem', color: 'var(--outline)' }}>
+                <span>
+                  {(() => {
+                    const used = meta.usedViews ?? Math.max(0, meta.maxViews - meta.remainingViews);
+                    return meta.maxViews === 1
+                      ? `🔥 Burn After Read · Viewed ${used} of 1 · ${meta.remainingViews} pending view left`
+                      : `👁️ Viewed ${used} of ${meta.maxViews} · ${meta.remainingViews} pending view(s) remaining`;
+                  })()}{' '}
+                  · Expires {new Date(meta.expiresAt).toLocaleString()}
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  style={{ padding: '0.15rem 0.45rem', fontSize: '0.69rem' }}
+                  title="Sync real-time remaining views"
+                  onClick={() => void refreshMetaQuiet()}
+                >
+                  🔄 Sync
+                </button>
               </div>
               {meta.note && (
                 <div
@@ -674,12 +723,12 @@ export default function PublicExternalSharePage() {
 
             {error && <div style={{ fontSize: '0.8rem', color: 'var(--error)' }}>{error}</div>}
 
-            <button type="submit" className="btn btn-primary" style={{ width: '100%' }} disabled={revealing}>
+            <button type="submit" className="btn btn-primary" style={{ width: '100%' }} disabled={revealing || meta.remainingViews <= 0}>
               {revealing
                 ? 'Decrypting…'
-                : meta.maxViews === 1
-                  ? '🔥 Reveal Credential (Burns Link After Read)'
-                  : `🔓 Reveal Credential (Uses 1 of ${meta.remainingViews} Pending Views)`}
+                : meta.remainingViews <= 1
+                  ? `🔥 Reveal Credential (${meta.remainingViews} of ${meta.maxViews} left · Burns link after read)`
+                  : `🔓 Reveal Credential (${meta.remainingViews} pending of ${meta.maxViews} total views)`}
             </button>
           </form>
         ) : null}

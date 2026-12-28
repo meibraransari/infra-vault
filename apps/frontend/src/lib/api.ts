@@ -38,6 +38,7 @@ async function apiFetch<T>(path: string, opts: FetchOptions = {}): Promise<T> {
       method: opts.method || 'GET',
       headers,
       credentials: 'include',
+      cache: 'no-store',
       body: opts.body ? JSON.stringify(opts.body) : undefined,
     });
   } catch (err) {
@@ -1723,6 +1724,7 @@ export async function getPublicShareMeta(token: string) {
     credentialType: string;
     environment: string;
     requiresPin: boolean;
+    usedViews?: number;
     remainingViews: number;
     maxViews: number;
     expiresAt: string;

@@ -877,6 +877,8 @@ export async function getPublicShareMeta(req: Request, res: Response): Promise<v
   }
   try {
     const meta = await shareService.getExternalShareMeta(token);
+    res.setHeader('Cache-Control', 'no-store, max-age=0');
+    res.setHeader('Pragma', 'no-cache');
     res.json(meta);
   } catch (err: any) {
     const msg = err?.message || 'Share link unavailable';

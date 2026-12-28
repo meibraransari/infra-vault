@@ -244,8 +244,8 @@ Covers **Tenant (`TENANT`)**, **Project (`PROJECT`)**, **Environment (`ENVIRONME
 
 | Method | Path | Auth / Rate Limit | Description |
 | :--- | :--- | :--- | :--- |
-| `GET` | `/api/v1/public/share/:token` | Public (30/60s) | Returns share metadata (`credentialName`, `requiresPin`, `remainingViews`, `maxViews`, `expiresAt`) without revealing secret |
-| `POST` | `/api/v1/public/share/:token/reveal` | Public (15/60s) | Validates optional `{ pin }` (logging `EXTERNAL_LINK_PIN_FAILED` on invalid PIN before `403`), atomically decrements remaining views (`remainingViews`), decrypts value once (returning `viewNumber`, `maxViews`, `remainingViews`, `note`), and logs `EXTERNAL_LINK_ACCESS` |
+| `GET` | `/api/v1/public/share/:token` | Public (60/60s) | Returns real-time non-cached (`no-store`) share metadata (`credentialName`, `requiresPin`, `usedViews`, `remainingViews`, `maxViews`, `expiresAt`) without revealing secret |
+| `POST` | `/api/v1/public/share/:token/reveal` | Public (15/60s) | Validates optional `{ pin }` (logging `EXTERNAL_LINK_PIN_FAILED` / `EXTERNAL_LINK_BLOCKED` on invalid PIN or exhausted/revoked links), atomically increments `viewCount`, decrypts value once (returning `viewNumber`, `maxViews`, `remainingViews`, `note`), and logs `EXTERNAL_LINK_ACCESS` |
 | `POST` | `/api/v1/public/share/:token/acknowledge-close` | Public (30/60s) | Validates `{ copiedConfirmed: true }`, records `EXTERNAL_LINK_ACKNOWLEDGED` in the HMAC audit trail, and returns `{ viewCount, maxViews, remainingViews, expiresAt }` for the recipient Thank You receipt |
 
 ---

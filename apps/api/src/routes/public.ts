@@ -19,7 +19,7 @@ const router = Router();
  *     responses:
  *       200: { description: Share link metadata }
  */
-router.get('/share/:token', rateLimitMiddleware(30, '60s') as any, getPublicShareMeta as any);
+router.get('/share/:token', rateLimitMiddleware(60, '60s') as any, getPublicShareMeta as any);
 
 /**
  * @openapi

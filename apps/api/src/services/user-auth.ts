@@ -473,6 +473,7 @@ export class AuthService {
             createdAt: true,
             updatedAt: true,
             projects: {
+              where: { isDeleted: false },
               select: {
                 id: true,
                 name: true,

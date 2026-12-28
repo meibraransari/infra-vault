@@ -74,6 +74,7 @@ model Tenant {
   accessRequests     AccessRequest[]
   webhooks           WebhookEndpoint[]
   sessions           UserSession[]
+  recycleBinEntries  RecycleBinEntry[]
 
   @@index([slug])
 }
@@ -82,14 +83,17 @@ model Tenant {
 // PROJECTS (Inside an Organization)
 // ==========================================
 model Project {
-  id                  String   @id @default(uuid())
+  id                  String    @id @default(uuid())
   name                String
   slug                String
   description         String?
-  environmentDefaults String[] @default(["development", "quality", "staging", "production"])
+  environmentDefaults String[]  @default(["development", "quality", "staging", "production"])
   metadata            Json?
-  createdAt           DateTime @default(now())
-  updatedAt           DateTime @updatedAt
+  isDeleted           Boolean   @default(false) @map("is_deleted")
+  deletedAt           DateTime? @map("deleted_at")
+  deletedById         String?   @map("deleted_by_id")
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
 
   tenantId            String   @map("tenant_id")
   tenant              Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
@@ -108,6 +112,7 @@ model Project {
 
   @@unique([tenantId, slug])
   @@index([tenantId])
+  @@index([tenantId, isDeleted])
 }
 
 // ==========================================
@@ -359,6 +364,7 @@ model Secret {
   updatedAt      DateTime  @updatedAt
   isDeleted      Boolean   @default(false)
   deletedAt      DateTime?
+  deletedById    String?   @map("deleted_by_id")
   metadata       Json?
 
   tenantId       String    @map("tenant_id")
@@ -605,4 +611,31 @@ model SystemSetting {
 
   @@index([category, sortOrder])
   @@map("system_setting")
+}
+
+// ==========================================
+// UNIFIED RECYCLE BIN (Folders, Envs, Roles, Webhooks)
+// ==========================================
+model RecycleBinEntry {
+  id               String   @id @default(uuid())
+  tenantId         String   @map("tenant_id")
+  tenant           Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  projectId        String?  @map("project_id")
+  entityType       String   @map("entity_type")
+  entityId         String   @map("entity_id")
+  title            String
+  subtitle         String?
+  environment      String?
+  folderPath       String?  @map("folder_path")
+  deletedById      String?  @map("deleted_by_id")
+  deletedByEmail   String?  @map("deleted_by_email")
+  deletedAt        DateTime @default(now()) @map("deleted_at")
+  snapshot         Json
+  relatedSecretIds String[] @default([]) @map("related_secret_ids")
+  metadata         Json?
+
+  @@index([tenantId, deletedAt])
+  @@index([tenantId, entityType, deletedAt])
+  @@index([projectId])
+  @@map("recycle_bin_entry")
 }

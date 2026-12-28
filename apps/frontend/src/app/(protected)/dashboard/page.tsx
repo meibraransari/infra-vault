@@ -517,9 +517,9 @@ export default function DashboardPage() {
                 </div>
               </div>
               <div className="surface-item" style={{ padding: '0.8rem' }}>
-                <div style={{ fontSize: '0.74rem', color: 'var(--outline)' }}>🗑️ Vault Trash &amp; Digest</div>
+                <div style={{ fontSize: '0.74rem', color: 'var(--outline)' }}>🗑️ Recycle Bin &amp; Digest</div>
                 <div style={{ fontWeight: 700, fontSize: '0.9rem', marginTop: 4, color: '#f8fafc', fontFamily: 'var(--font-mono)' }}>
-                  {analytics.vault.trashCount ?? 0} Trashed · {g.trashRetentionDays > 0 ? `${g.trashRetentionDays}d Purge` : 'Keep Forever'}
+                  {analytics.vault.trashCount ?? 0} Deleted · {g.trashRetentionDays > 0 ? `${g.trashRetentionDays}d Purge` : 'Keep Forever'}
                 </div>
                 <div style={{ fontSize: '0.73rem', color: 'var(--on-surface-variant)', marginTop: 3 }}>
                   Daily Digest: {g.enableScheduledSecurityDigest ? 'Scheduled Auto On' : 'Manual Only'}

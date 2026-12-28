@@ -4,6 +4,7 @@ import prisma from '../lib/prisma';
 import { getAuthContext } from '../utils/request';
 import { logger } from '../utils/logger';
 import { safeLogAuditEvent } from '../services/audit.service';
+import { cacheService } from '../services/cache.service';
 import {
   createProjectSchema,
   projectMemberSchema,
@@ -61,6 +62,7 @@ export async function listOrgProjects(req: Request, res: Response): Promise<void
     const projects = await prisma.project.findMany({
       where: {
         tenantId: orgCheck.data,
+        isDeleted: false,
         ...(isOrgAdmin ? {} : { memberships: { some: { userId: authCtx.actorId } } }),
       },
       orderBy: { createdAt: 'asc' },
@@ -196,7 +198,7 @@ export async function getOrgProjectDetails(req: Request, res: Response): Promise
 
   try {
     const project = await prisma.project.findFirst({
-      where: { id: projCheck.data, tenantId: orgCheck.data },
+      where: { id: projCheck.data, tenantId: orgCheck.data, isDeleted: false },
       include: {
         memberships: {
           include: { user: { select: { id: true, email: true } } },
@@ -268,7 +270,7 @@ export async function updateOrgProject(req: Request, res: Response): Promise<voi
 
   try {
     const existing = await prisma.project.findFirst({
-      where: { id: projCheck.data, tenantId: orgCheck.data },
+      where: { id: projCheck.data, tenantId: orgCheck.data, isDeleted: false },
     });
     if (!existing) {
       res.status(404).json({ error: 'Project not found' });
@@ -320,18 +322,31 @@ export async function deleteOrgProject(req: Request, res: Response): Promise<voi
 
   try {
     const existing = await prisma.project.findFirst({
-      where: { id: projCheck.data, tenantId: orgCheck.data },
+      where: { id: projCheck.data, tenantId: orgCheck.data, isDeleted: false },
     });
     if (!existing) {
       res.status(404).json({ error: 'Project not found' });
       return;
     }
 
-    const count = await prisma.project.count({ where: { tenantId: orgCheck.data } });
+    const count = await prisma.project.count({ where: { tenantId: orgCheck.data, isDeleted: false } });
     if (count <= 1) {
       res.status(400).json({ error: 'Organization must retain at least one project' });
       return;
     }
+
+    await prisma.project.update({
+      where: { id: existing.id },
+      data: {
+        isDeleted: true,
+        deletedAt: new Date(),
+        deletedById: authCtx.actorId,
+        slug: `${existing.slug}__deleted_${Date.now()}`,
+      },
+    });
+
+    await cacheService.deleteByPrefix(`secrets:${orgCheck.data}:`);
+    await cacheService.deleteByPrefix(`tenant-secrets:${orgCheck.data}:`);
 
     await safeLogAuditEvent({
       tenantId: orgCheck.data,
@@ -341,10 +356,9 @@ export async function deleteOrgProject(req: Request, res: Response): Promise<voi
       action: 'PROJECT_DELETE',
       resourceType: 'PROJECT',
       resourceId: existing.id,
-      metadata: { name: existing.name },
+      metadata: { name: existing.name, softDeleted: true, recycleBin: true },
     });
 
-    await prisma.project.delete({ where: { id: existing.id } });
     res.json({ success: true });
   } catch {
     res.status(500).json({ error: 'Failed to delete project' });
@@ -371,7 +385,7 @@ export async function listProjectMembers(req: Request, res: Response): Promise<v
 
   try {
     const project = await prisma.project.findFirst({
-      where: { id: projCheck.data, tenantId: orgCheck.data },
+      where: { id: projCheck.data, tenantId: orgCheck.data, isDeleted: false },
       select: { id: true },
     });
     if (!project) {
@@ -432,7 +446,7 @@ export async function upsertProjectMember(req: Request, res: Response): Promise<
 
   try {
     const project = await prisma.project.findFirst({
-      where: { id: projCheck.data, tenantId: orgCheck.data },
+      where: { id: projCheck.data, tenantId: orgCheck.data, isDeleted: false },
       select: { id: true, name: true },
     });
     if (!project) {
@@ -511,7 +525,7 @@ export async function updateProjectMemberRole(req: Request, res: Response): Prom
 
   try {
     const project = await prisma.project.findFirst({
-      where: { id: projCheck.data, tenantId: orgCheck.data },
+      where: { id: projCheck.data, tenantId: orgCheck.data, isDeleted: false },
       select: { id: true },
     });
     if (!project) {
@@ -561,7 +575,7 @@ export async function removeProjectMember(req: Request, res: Response): Promise<
 
   try {
     const project = await prisma.project.findFirst({
-      where: { id: projCheck.data, tenantId: orgCheck.data },
+      where: { id: projCheck.data, tenantId: orgCheck.data, isDeleted: false },
       select: { id: true },
     });
     if (!project) {

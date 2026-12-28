@@ -64,7 +64,7 @@ export class VaultStructureService {
    */
   async syncProjectStructure(tenantId: string, projectId: string): Promise<void> {
     const project = await prisma.project.findFirst({
-      where: { id: projectId, tenantId },
+      where: { id: projectId, tenantId, isDeleted: false },
       select: { environmentDefaults: true },
     });
     if (!project) return;
@@ -420,21 +420,72 @@ export class VaultStructureService {
       throw new Error('Project must retain at least one environment');
     }
 
+    const now = new Date();
+    const actorUser = await prisma.user.findUnique({
+      where: { id: actorId },
+      select: { email: true },
+    });
+
     const deletedSecretsCount = await prisma.$transaction(async tx => {
       const secretsToDelete = await tx.secret.findMany({
         where: { tenantId, projectId, environment: slug, isDeleted: false },
         select: { id: true, name: true },
       });
+      const foldersToDelete = await tx.vaultFolder.findMany({
+        where: { tenantId, projectId, envSlug: slug },
+        orderBy: { path: 'asc' },
+      });
 
-      for (const s of secretsToDelete) {
+      const ts = Date.now();
+      for (let i = 0; i < secretsToDelete.length; i += 1) {
+        const s = secretsToDelete[i];
         await tx.secret.update({
           where: { id: s.id },
           data: {
             isDeleted: true,
-            name: `${s.name}__deleted_${Date.now()}`,
+            deletedAt: now,
+            deletedById: actorId,
+            name: `${s.name}__deleted_${ts}${i}`,
           },
         });
       }
+
+      await tx.recycleBinEntry.create({
+        data: {
+          tenantId,
+          projectId,
+          entityType: 'VAULT_ENVIRONMENT',
+          entityId: existing.id,
+          title: existing.name,
+          subtitle: `${slug} · ${foldersToDelete.length} folder(s) · ${secretsToDelete.length} credential(s)`,
+          environment: slug,
+          deletedById: actorId,
+          deletedByEmail: actorUser?.email || null,
+          deletedAt: now,
+          relatedSecretIds: secretsToDelete.map(s => s.id),
+          snapshot: {
+            env: {
+              name: existing.name,
+              slug: existing.slug,
+              description: existing.description,
+              icon: existing.icon,
+              color: existing.color,
+              isProtected: existing.isProtected,
+              metadata: existing.metadata,
+              sortOrder: existing.sortOrder,
+            },
+            folders: foldersToDelete.map(f => ({
+              path: f.path,
+              description: f.description,
+              metadata: f.metadata,
+            })),
+          },
+          metadata: {
+            folderCount: foldersToDelete.length,
+            secretCount: secretsToDelete.length,
+          },
+        },
+      });
 
       await tx.folderShare.deleteMany({ where: { tenantId, projectId, environment: slug } });
       await tx.scopeShare.deleteMany({ where: { tenantId, projectId, environment: slug, scopeLevel: 'ENVIRONMENT' } });
@@ -818,10 +869,16 @@ export class VaultStructureService {
     const prefix = `${path}/`;
     const parentPath = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
 
+    const now = new Date();
+    const actorUser = await prisma.user.findUnique({
+      where: { id: actorId },
+      select: { email: true },
+    });
+
     const summary = await prisma.$transaction(async tx => {
       const descendants = await tx.vaultFolder.findMany({
         where: { tenantId, projectId, envSlug: slug, path: { startsWith: prefix } },
-        select: { id: true, path: true },
+        select: { id: true, path: true, description: true, metadata: true },
       });
 
       const affectedSecrets = await tx.secret.findMany({
@@ -832,16 +889,20 @@ export class VaultStructureService {
           isDeleted: false,
           OR: [{ folderPath: path }, { folderPath: { startsWith: prefix } }],
         },
-        select: { id: true, name: true },
+        select: { id: true, name: true, folderPath: true },
       });
 
+      const ts = Date.now();
       if (mode === 'purge') {
-        for (const s of affectedSecrets) {
+        for (let i = 0; i < affectedSecrets.length; i += 1) {
+          const s = affectedSecrets[i];
           await tx.secret.update({
             where: { id: s.id },
             data: {
               isDeleted: true,
-              name: `${s.name}__deleted_${Date.now()}`,
+              deletedAt: now,
+              deletedById: actorId,
+              name: `${s.name}__deleted_${ts}${i}`,
             },
           });
         }
@@ -853,6 +914,46 @@ export class VaultStructureService {
           });
         }
       }
+
+      await tx.recycleBinEntry.create({
+        data: {
+          tenantId,
+          projectId,
+          entityType: 'VAULT_FOLDER',
+          entityId: existing.id,
+          title: path,
+          subtitle: `${slug} · ${descendants.length} subfolder(s) · ${affectedSecrets.length} credential(s) (${mode === 'purge' ? 'soft-deleted with folder' : 'moved to parent'})`,
+          environment: slug,
+          folderPath: path,
+          deletedById: actorId,
+          deletedByEmail: actorUser?.email || null,
+          deletedAt: now,
+          relatedSecretIds: mode === 'purge' ? affectedSecrets.map(s => s.id) : [],
+          snapshot: {
+            envSlug: slug,
+            path,
+            description: existing.description,
+            metadata: existing.metadata,
+            mode,
+            parentPath,
+            subfolders: descendants.map(d => ({
+              path: d.path,
+              description: d.description,
+              metadata: d.metadata,
+            })),
+            affectedSecrets: affectedSecrets.map(s => ({
+              id: s.id,
+              folderPath: s.folderPath,
+            })),
+          },
+          metadata: {
+            envSlug: slug,
+            mode,
+            subfoldersDeleted: descendants.length,
+            secretsAffected: affectedSecrets.length,
+          },
+        },
+      });
 
       await tx.folderShare.deleteMany({
         where: {

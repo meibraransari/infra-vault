@@ -573,7 +573,8 @@ export default function AccessManagementPage() {
         }
       } else if (accessConfirm.kind === 'delete-role') {
         await api.deleteCustomRole(accessToken, activeOrganization.id, accessConfirm.role.id);
-        addToast(`Deleted custom role "${accessConfirm.role.name}"`);
+        addToast(`Deleted custom role "${accessConfirm.role.name}" (moved to Recycle Bin)`);
+        window.dispatchEvent(new Event('infravault:recycle-bin-updated'));
         setAccessConfirm(null);
         await loadAll();
       } else if (accessConfirm.kind === 'remove-member') {

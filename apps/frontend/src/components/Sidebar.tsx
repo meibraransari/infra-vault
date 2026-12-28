@@ -25,6 +25,7 @@ import {
   IconSettings,
   IconShield,
   IconTerminal,
+  IconTrash,
 } from '@/components/kv-icons';
 
 interface SidebarProps {
@@ -43,6 +44,7 @@ export default function Sidebar({
   const pathname = usePathname();
   const { user, accessToken, activeOrganization, activeProject, logout } = useAuth();
   const [sharedCount, setSharedCount] = useState(0);
+  const [recycleBinCount, setRecycleBinCount] = useState(0);
   const [infoOpen, setInfoOpen] = useState(false);
 
   useEffect(() => {
@@ -54,11 +56,28 @@ export default function Sidebar({
     ]).then(([c, f, s]) => setSharedCount(c + f + s));
   }, [accessToken, pathname]);
 
+  useEffect(() => {
+    if (!accessToken || !activeOrganization?.id) {
+      setRecycleBinCount(0);
+      return;
+    }
+    const refreshBin = () => {
+      api
+        .listRecycleBin(accessToken)
+        .then(r => setRecycleBinCount(r.counts?.total ?? 0))
+        .catch(() => setRecycleBinCount(0));
+    };
+    refreshBin();
+    window.addEventListener('infravault:recycle-bin-updated', refreshBin);
+    return () => window.removeEventListener('infravault:recycle-bin-updated', refreshBin);
+  }, [accessToken, activeOrganization?.id, pathname]);
+
   const navItems = [
     { href: '/dashboard', label: 'Dashboard', Icon: IconDashboard },
     { href: '/workspace', label: 'Org & Project', Icon: IconCompass },
     { href: '/vault', label: 'Vault Explorer', Icon: IconLock },
     { href: '/shares', label: 'Shared With Me', Icon: IconLink, badge: sharedCount },
+    { href: '/recycle-bin', label: 'Recycle Bin', Icon: IconTrash, badge: recycleBinCount },
     { href: '/projects', label: 'Manage Orgs', Icon: IconBuilding },
     { href: '/access', label: 'Access & Roles', Icon: IconShield },
     { href: '/audit', label: 'Audit Logs', Icon: IconScroll },

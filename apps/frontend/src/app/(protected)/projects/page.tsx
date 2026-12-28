@@ -328,7 +328,8 @@ export default function OrgsAndProjectsPage() {
       await api.deleteOrgProject(accessToken, activeOrganization.id, deleteProjectTarget.id);
       await refreshOrganizations();
       if (activeProject?.id === deleteProjectTarget.id) selectProject(null);
-      addToast(`Deleted project "${deleteProjectTarget.name}"`);
+      addToast(`Deleted project "${deleteProjectTarget.name}" (moved to Recycle Bin)`);
+      window.dispatchEvent(new Event('infravault:recycle-bin-updated'));
       setDeleteProjectTarget(null);
     } catch (err: unknown) {
       addToast((err as Error).message, 'error');
@@ -896,19 +897,19 @@ export default function OrgsAndProjectsPage() {
         open={Boolean(deleteProjectTarget)}
         tone="danger"
         icon="📁"
-        title="Delete Project & All Vault Secrets"
-        subtitle="Permanent organization workspace removal"
+        title="Delete Project (Move to Recycle Bin)"
+        subtitle="Recoverable organization workspace removal"
         itemTitle={deleteProjectTarget?.name}
         itemSubtitle={activeOrganization?.name ? `Organization: ${activeOrganization.name}` : undefined}
-        badge="IRREVERSIBLE"
+        badge="RECOVERABLE IN RECYCLE BIN"
         message={
           <>
-            Deleting project <strong>{deleteProjectTarget?.name}</strong> permanently deletes all environments, folders, stored credentials, shares, and project bindings inside it.
+            Moving project <strong>{deleteProjectTarget?.name}</strong> to the <strong>Recycle Bin</strong> hides its environments, folders, stored credentials, and active shares immediately. You can restore the entire project anytime from <strong>Recycle Bin</strong> in the sidebar, or permanently purge it there.
           </>
         }
-        requireCheckboxLabel="I understand this deletes the project and all stored credentials inside it."
-        confirmLabel="🗑️ Delete Project"
-        confirmBusyLabel="Deleting Project…"
+        requireCheckboxLabel="I understand this disables active vault & shared access for this project until restored."
+        confirmLabel="🗑️ Move Project to Recycle Bin"
+        confirmBusyLabel="Moving Project…"
         busy={deletingProject}
         onCancel={() => setDeleteProjectTarget(null)}
         onConfirm={executeDeleteProject}

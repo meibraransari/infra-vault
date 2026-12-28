@@ -54,7 +54,7 @@ export async function createAccessRequest(req: Request, res: Response): Promise<
 
   try {
     const project = await prisma.project.findFirst({
-      where: { id: projCheck.data, tenantId: orgCheck.data },
+      where: { id: projCheck.data, tenantId: orgCheck.data, isDeleted: false },
       select: { id: true, name: true },
     });
     if (!project) {

@@ -124,7 +124,47 @@ export async function deleteWebhook(req: Request, res: Response): Promise<void> 
   }
 
   try {
-    const deleted = await webhookService.deleteWebhook(orgCheck.data, hookCheck.data);
+    const existing = await prisma.webhookEndpoint.findFirst({
+      where: { id: hookCheck.data, tenantId: orgCheck.data },
+    });
+    if (!existing) {
+      res.status(404).json({ error: 'Webhook not found' });
+      return;
+    }
+
+    const actorUser = await prisma.user.findUnique({
+      where: { id: authCtx.actorId },
+      select: { email: true },
+    });
+
+    await prisma.$transaction(async tx => {
+      await tx.recycleBinEntry.create({
+        data: {
+          tenantId: orgCheck.data,
+          projectId: null,
+          entityType: 'WEBHOOK',
+          entityId: existing.id,
+          title: existing.name,
+          subtitle: `${existing.channelType} · ${existing.events.join(', ')}`,
+          deletedById: authCtx.actorId,
+          deletedByEmail: actorUser?.email || null,
+          snapshot: {
+            name: existing.name,
+            channelType: existing.channelType,
+            url: existing.url,
+            signingSecret: existing.signingSecret,
+            events: existing.events,
+            isActive: existing.isActive,
+          },
+          metadata: {
+            channelType: existing.channelType,
+            eventsCount: existing.events.length,
+          },
+        },
+      });
+      await tx.webhookEndpoint.delete({ where: { id: existing.id } });
+    });
+
     await safeLogAuditEvent({
       tenantId: orgCheck.data,
       actorId: authCtx.actorId,
@@ -132,7 +172,7 @@ export async function deleteWebhook(req: Request, res: Response): Promise<void> 
       action: 'WEBHOOK_DELETE',
       resourceType: 'WEBHOOK',
       resourceId: hookCheck.data,
-      metadata: { name: deleted.name, channelType: deleted.channelType },
+      metadata: { name: existing.name, channelType: existing.channelType, softDeleted: true, recycleBin: true },
     });
     res.json({ success: true });
   } catch (err: any) {

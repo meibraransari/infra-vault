@@ -72,13 +72,14 @@ export class BackupService {
       prisma.tenant.findMany({
         include: {
           projects: {
+            where: { isDeleted: false },
             include: {
               vaultEnvironments: true,
               vaultFolders: true,
             },
           },
           secrets: {
-            where: { isDeleted: false },
+            where: { isDeleted: false, OR: [{ projectId: null }, { project: { isDeleted: false } }] },
             include: {
               versions: { orderBy: { version: 'asc' } },
             },

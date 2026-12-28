@@ -85,14 +85,14 @@ export class SecretService {
   async resolveProjectId(tenantId: string, projectId?: string): Promise<string> {
     if (projectId) {
       const found = await prisma.project.findFirst({
-        where: { id: projectId, tenantId },
+        where: { id: projectId, tenantId, isDeleted: false },
         select: { id: true },
       });
       if (found) return found.id;
     }
 
     const existingDefault = await prisma.project.findFirst({
-      where: { tenantId },
+      where: { tenantId, isDeleted: false },
       orderBy: { createdAt: 'asc' },
       select: { id: true },
     });
@@ -1079,6 +1079,7 @@ export class SecretService {
     name: string,
     projectId?: string,
     folderPath?: string,
+    deletedById?: string,
   ) {
     const secret = await this.getSecret(tenantId, environment, name, projectId, folderPath);
     const tombstoneName = `${name}__deleted_${Date.now()}`;
@@ -1089,12 +1090,13 @@ export class SecretService {
         name: tombstoneName,
         isDeleted: true,
         deletedAt: new Date(),
+        ...(deletedById ? { deletedById } : {}),
         version: { increment: 1 },
       },
     });
   }
 
-  async softDeleteSecretById(tenantId: string, secretId: string, projectId?: string) {
+  async softDeleteSecretById(tenantId: string, secretId: string, projectId?: string, deletedById?: string) {
     const secret = await this.getSecretById(tenantId, secretId, projectId);
     const tombstoneName = `${secret.name}__deleted_${Date.now()}`;
 
@@ -1104,6 +1106,7 @@ export class SecretService {
         name: tombstoneName,
         isDeleted: true,
         deletedAt: new Date(),
+        ...(deletedById ? { deletedById } : {}),
         version: { increment: 1 },
       },
     });
@@ -1126,6 +1129,7 @@ export class SecretService {
         description: true,
         version: true,
         deletedAt: true,
+        deletedById: true,
         updatedAt: true,
       },
     });
@@ -1159,12 +1163,42 @@ export class SecretService {
 
     const restoredName = conflict ? `${baseName}_restored_${Date.now().toString(36)}` : baseName;
 
+    // Ensure target VaultEnvironment & VaultFolder exist if they were deleted meanwhile
+    const envRow = await prisma.vaultEnvironment.upsert({
+      where: { projectId_slug: { projectId, slug: deleted.environment } },
+      create: {
+        tenantId,
+        projectId,
+        name: deleted.environment,
+        slug: deleted.environment,
+      },
+      update: {},
+    });
+    if (deleted.folderPath) {
+      const segments = deleted.folderPath.split('/').filter(Boolean);
+      for (let i = 1; i <= segments.length; i += 1) {
+        const sub = segments.slice(0, i).join('/');
+        await prisma.vaultFolder.upsert({
+          where: { projectId_envSlug_path: { projectId, envSlug: deleted.environment, path: sub } },
+          create: {
+            tenantId,
+            projectId,
+            envSlug: deleted.environment,
+            vaultEnvId: envRow.id,
+            path: sub,
+          },
+          update: {},
+        });
+      }
+    }
+
     const restored = await prisma.secret.update({
       where: { id: deleted.id },
       data: {
         name: restoredName,
         isDeleted: false,
         deletedAt: null,
+        deletedById: null,
       },
       select: {
         id: true,

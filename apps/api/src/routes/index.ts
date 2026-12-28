@@ -10,6 +10,7 @@ import vaultRoutes from './vault';
 import shareRoutes from './shares';
 import publicRoutes from './public';
 import systemSettingsRoutes from './system-settings';
+import recycleBinRoutes from './recycle-bin';
 
 const router = express.Router();
 
@@ -21,6 +22,7 @@ router.use('/vault', vaultRoutes);
 router.use('/shares', shareRoutes);
 router.use('/public', publicRoutes);
 router.use('/system-settings', systemSettingsRoutes);
+router.use('/recycle-bin', recycleBinRoutes);
 router.use('/', orgRoutes);
 
 // Health check endpoint

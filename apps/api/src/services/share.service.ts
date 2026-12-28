@@ -199,6 +199,7 @@ export class ShareService {
         tenantId: params.tenantId,
         ...(params.projectId ? { projectId: params.projectId } : {}),
         isDeleted: false,
+        OR: [{ projectId: null }, { project: { isDeleted: false } }],
       },
       select: {
         id: true,
@@ -446,6 +447,7 @@ export class ShareService {
         revokedAt: null,
         expiresAt: { gt: now },
         secret: { isDeleted: false },
+        OR: [{ projectId: null }, { project: { isDeleted: false } }],
       },
       orderBy: { createdAt: 'desc' },
       select: {
@@ -509,11 +511,11 @@ export class ShareService {
       include: {
         secret: true,
         tenant: { select: { id: true, name: true } },
-        project: { select: { id: true, name: true } },
+        project: { select: { id: true, name: true, isDeleted: true } },
       },
     });
 
-    if (!share || share.secret.isDeleted) {
+    if (!share || share.secret.isDeleted || share.project?.isDeleted) {
       throw new Error('Shared credential not found');
     }
     if (share.revokedAt) {
@@ -585,10 +587,14 @@ export class ShareService {
         id: shareId,
         sharedWithUserId: userId,
       },
-      include: { secret: true, tenant: { select: { name: true } } },
+      include: {
+        secret: true,
+        tenant: { select: { name: true } },
+        project: { select: { isDeleted: true } },
+      },
     });
 
-    if (!share || share.secret.isDeleted) {
+    if (!share || share.secret.isDeleted || share.project?.isDeleted) {
       throw new Error('Shared credential not found');
     }
     if (share.revokedAt) {
@@ -653,7 +659,7 @@ export class ShareService {
     assertInternalShareExpiryWithinLimit(params.expiresAt);
 
     const project = await prisma.project.findFirst({
-      where: { id: params.projectId, tenantId: params.tenantId },
+      where: { id: params.projectId, tenantId: params.tenantId, isDeleted: false },
       select: { id: true, name: true },
     });
     if (!project) throw new Error('Project not found');
@@ -778,6 +784,7 @@ export class ShareService {
         sharedWithUserId: userId,
         revokedAt: null,
         expiresAt: { gt: now },
+        project: { isDeleted: false },
       },
       orderBy: { createdAt: 'desc' },
       include: {
@@ -909,9 +916,12 @@ export class ShareService {
     const now = new Date();
     const fs = await prisma.folderShare.findFirst({
       where: { id: folderShareId, sharedWithUserId: userId },
-      include: { tenant: { select: { name: true } } },
+      include: {
+        tenant: { select: { name: true } },
+        project: { select: { isDeleted: true } },
+      },
     });
-    if (!fs) throw new Error('Folder share not found');
+    if (!fs || fs.project?.isDeleted) throw new Error('Folder share not found');
     if (fs.revokedAt) throw new Error('This folder share has been revoked');
     if (fs.expiresAt <= now) throw new Error('This folder share has expired');
 
@@ -982,9 +992,12 @@ export class ShareService {
     const now = new Date();
     const fs = await prisma.folderShare.findFirst({
       where: { id: folderShareId, sharedWithUserId: userId },
-      include: { tenant: { select: { name: true } } },
+      include: {
+        tenant: { select: { name: true } },
+        project: { select: { isDeleted: true } },
+      },
     });
-    if (!fs) throw new Error('Folder share not found');
+    if (!fs || fs.project?.isDeleted) throw new Error('Folder share not found');
     if (fs.revokedAt) throw new Error('This folder share has been revoked');
     if (fs.expiresAt <= now) throw new Error('This folder share has expired');
     if (fs.permission !== 'WRITE') throw new Error('Folder share is read-only');
@@ -1062,7 +1075,7 @@ export class ShareService {
     if (params.scopeLevel === 'PROJECT' || params.scopeLevel === 'ENVIRONMENT') {
       if (!params.projectId) throw new Error('projectId is required for PROJECT/ENVIRONMENT share');
       const project = await prisma.project.findFirst({
-        where: { id: params.projectId, tenantId: params.tenantId },
+        where: { id: params.projectId, tenantId: params.tenantId, isDeleted: false },
         select: { id: true },
       });
       if (!project) throw new Error('Project not found');
@@ -1264,6 +1277,7 @@ export class ShareService {
         sharedWithUserId: userId,
         revokedAt: null,
         expiresAt: { gt: now },
+        OR: [{ projectId: null }, { project: { isDeleted: false } }],
       },
       orderBy: { createdAt: 'desc' },
       include: {
@@ -1282,6 +1296,7 @@ export class ShareService {
           ...(ss.projectId ? { projectId: ss.projectId } : {}),
           ...(ss.environment ? { environment: ss.environment } : {}),
           isDeleted: false,
+          OR: [{ projectId: null }, { project: { isDeleted: false } }],
         },
         orderBy: [{ environment: 'asc' }, { folderPath: 'asc' }, { name: 'asc' }],
         select: {
@@ -1334,9 +1349,12 @@ export class ShareService {
     const now = new Date();
     const ss = await prisma.scopeShare.findFirst({
       where: { id: scopeShareId, sharedWithUserId: userId },
-      include: { tenant: { select: { name: true } } },
+      include: {
+        tenant: { select: { name: true } },
+        project: { select: { isDeleted: true } },
+      },
     });
-    if (!ss) throw new Error('Scope share not found');
+    if (!ss || ss.project?.isDeleted) throw new Error('Scope share not found');
     if (ss.revokedAt) throw new Error('This scope share has been revoked');
     if (ss.expiresAt <= now) throw new Error('This scope share has expired');
     if (!hasValidScopeShareBounds(ss)) throw new Error('Scope share configuration is invalid');
@@ -1348,6 +1366,7 @@ export class ShareService {
         ...(ss.projectId ? { projectId: ss.projectId } : {}),
         ...(ss.environment ? { environment: ss.environment } : {}),
         isDeleted: false,
+        OR: [{ projectId: null }, { project: { isDeleted: false } }],
       },
     });
     if (!secret) throw new Error('Credential not found within shared scope');
@@ -1503,6 +1522,7 @@ export class ShareService {
         tenantId: params.tenantId,
         ...(params.projectId ? { projectId: params.projectId } : {}),
         isDeleted: false,
+        OR: [{ projectId: null }, { project: { isDeleted: false } }],
       },
       select: { id: true, name: true, environment: true, folderPath: true, tenantId: true, projectId: true },
     });
@@ -1677,6 +1697,7 @@ export class ShareService {
     const link = await prisma.externalShareLink.findUnique({
       where: { tokenHash },
       include: {
+        project: { select: { isDeleted: true } },
         secret: { select: { name: true, credentialType: true, environment: true, isDeleted: true } },
       },
     });
@@ -1695,7 +1716,7 @@ export class ShareService {
       }
       throw new Error('External share links are disabled by administrator policy');
     }
-    if (!link || link.secret.isDeleted) throw new Error('Share link not found');
+    if (!link || link.secret.isDeleted || link.project?.isDeleted) throw new Error('Share link not found');
     if (link.revokedAt) throw new Error('This share link has been revoked');
     if (link.expiresAt <= new Date()) throw new Error('This share link has expired');
     if (link.viewCount >= link.maxViews) throw new Error('This one-time share link has already been burned');
@@ -1718,7 +1739,7 @@ export class ShareService {
     const now = new Date();
     const link = await prisma.externalShareLink.findUnique({
       where: { tokenHash },
-      include: { secret: true },
+      include: { secret: true, project: { select: { isDeleted: true } } },
     });
     if (!systemSettingsService.getBoolean('ALLOW_EXTERNAL_SHARE_LINKS', true)) {
       if (link) {
@@ -1735,7 +1756,7 @@ export class ShareService {
       }
       throw new Error('External share links are disabled by administrator policy');
     }
-    if (!link || link.secret.isDeleted) throw new Error('Share link not found');
+    if (!link || link.secret.isDeleted || link.project?.isDeleted) throw new Error('Share link not found');
     if (link.revokedAt) {
       await safeLogAuditEvent({
         tenantId: link.tenantId,

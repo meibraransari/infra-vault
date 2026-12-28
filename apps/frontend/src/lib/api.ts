@@ -2427,6 +2427,15 @@ export interface OrganizationAnalyticsResponse {
     projectsCount: number;
     secretsCount: number;
     trashCount?: number;
+    recycleBin?: {
+      total: number;
+      SECRET: number;
+      PROJECT: number;
+      VAULT_ENVIRONMENT: number;
+      VAULT_FOLDER: number;
+      CUSTOM_ROLE: number;
+      WEBHOOK: number;
+    };
     versionsCount: number;
     multiVersionSecretsCount: number;
     rotationOverdueCount?: number;
@@ -2539,6 +2548,86 @@ export interface OrganizationAnalyticsResponse {
 export async function getOrganizationAnalytics(token: string, orgId: string, projectId?: string) {
   const qs = projectId ? `?projectId=${encodeURIComponent(projectId)}` : '';
   return apiFetch<OrganizationAnalyticsResponse>(`/api/v1/organizations/${orgId}/analytics${qs}`, { token });
+}
+
+// ─── Unified Recycle Bin ────────────────────────────────────────────────────
+
+export type RecycleBinItemKind =
+  | 'SECRET'
+  | 'PROJECT'
+  | 'VAULT_ENVIRONMENT'
+  | 'VAULT_FOLDER'
+  | 'CUSTOM_ROLE'
+  | 'WEBHOOK';
+
+export interface UnifiedRecycleBinItem {
+  id: string;
+  itemKind: RecycleBinItemKind;
+  entityId: string;
+  title: string;
+  subtitle: string | null;
+  projectId: string | null;
+  projectName: string | null;
+  environment: string | null;
+  folderPath: string | null;
+  credentialType: string | null;
+  version: number | null;
+  deletedById: string | null;
+  deletedByEmail: string | null;
+  deletedAt: string;
+  canRestore: boolean;
+  canPurge: boolean;
+  details: Record<string, unknown>;
+}
+
+export interface RecycleBinCounts {
+  total: number;
+  SECRET: number;
+  PROJECT: number;
+  VAULT_ENVIRONMENT: number;
+  VAULT_FOLDER: number;
+  CUSTOM_ROLE: number;
+  WEBHOOK: number;
+}
+
+export async function listRecycleBin(
+  token: string,
+  params?: { type?: RecycleBinItemKind | 'ALL'; projectId?: string; search?: string },
+) {
+  const sp = new URLSearchParams();
+  if (params?.type && params.type !== 'ALL') sp.set('type', params.type);
+  if (params?.projectId) sp.set('projectId', params.projectId);
+  if (params?.search?.trim()) sp.set('search', params.search.trim());
+  const qs = sp.toString();
+  return apiFetch<{ items: UnifiedRecycleBinItem[]; counts: RecycleBinCounts }>(
+    `/api/v1/recycle-bin${qs ? `?${qs}` : ''}`,
+    { token },
+  );
+}
+
+export async function restoreRecycleBinItem(token: string, itemKind: RecycleBinItemKind, id: string) {
+  return apiFetch<{ itemKind: RecycleBinItemKind; restored: unknown }>(
+    `/api/v1/recycle-bin/${encodeURIComponent(itemKind)}/${encodeURIComponent(id)}/restore`,
+    { method: 'POST', token },
+  );
+}
+
+export async function purgeRecycleBinItem(token: string, itemKind: RecycleBinItemKind, id: string) {
+  return apiFetch<{ success: boolean; itemKind: RecycleBinItemKind }>(
+    `/api/v1/recycle-bin/${encodeURIComponent(itemKind)}/${encodeURIComponent(id)}/purge`,
+    { method: 'DELETE', token },
+  );
+}
+
+export async function emptyRecycleBin(
+  token: string,
+  confirmText: string,
+  type: RecycleBinItemKind | 'ALL' = 'ALL',
+) {
+  return apiFetch<{ success: boolean; totalPurged: number }>(
+    '/api/v1/recycle-bin/empty',
+    { method: 'POST', token, body: { confirmText, type } },
+  );
 }
 
 export async function healthCheck() {

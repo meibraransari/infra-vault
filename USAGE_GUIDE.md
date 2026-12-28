@@ -29,7 +29,7 @@ Welcome to the official end-to-end **Infra Vault** operations manual (`https://g
   ```bash
   bash scripts/start-lan.sh
   ```
-  Automatically detects your host LAN IPv4 address, generates cryptographic secrets if `.env` is missing, configures `API_URL` and `CORS_ORIGINS`, builds the 4 containers (**PostgreSQL 18**, **Redis 8.12**, **API**, **Frontend**), applies all **7 Prisma SQL migrations**, and waits until all healthchecks report healthy.
+  Automatically detects your host LAN IPv4 address, generates cryptographic secrets if `.env` is missing, configures `API_URL` and `CORS_ORIGINS`, builds the 4 containers (**PostgreSQL 18**, **Redis 8.12**, **API**, **Frontend**), applies all **11 tracked Prisma SQL migrations**, and waits until all healthchecks report healthy.
 - **Standard Docker Compose (from `.env.example`):**
   ```bash
   cp .env.example .env
@@ -118,8 +118,13 @@ Click **`+ Add Credential`** to open the scrollable **35-Type Category Picker** 
 - **Compare Envs (`Environment Diff Matrix`):**
   - Click **⚖️ Compare Envs** to compare credential existence and drift across `Development`, `Quality`, `Staging`, `Production`, or custom environments side by side — and click **+ Add to Env** to promote missing keys into another environment.
 - **📦 Bulk Multi-Select Actions & 🔄 Rotation Cadence Badges:** Select checkboxes across credential cards/rows to **📂 Move to Folder** (`BULK_MOVE`) or **🗑️ Move Selected to Trash** (`BULK_DELETE`) in batch; credentials with `rotationDays` metadata display `🔄 Rotate in Xd` / `⚠️ Rotation Overdue` warnings automatically.
-- **🗑️ Vault Trash & Restore Bin:**
-  - Clicking **`🗑️ Delete`** on any credential card/row (or **`🗑️ Move Selected to Trash`** in batch) opens a styled **Confirmation Modal** displaying environment, folder path, type, and active version before performing a soft delete (`isDeleted=true`) into **Trash** (`/vault` Trash button).
+- **♻️ Unified Sidebar Recycle Bin (`/recycle-bin`):**
+  - Open **🗑️ Recycle Bin** from the left sidebar (with live count badge) to inspect all deleted **Credentials**, **Folders**, **Environments**, **Projects**, **Custom Roles**, and **Alert Channels** across your accessible scope (plus **📊 Dashboard** analytics at `/recycle-bin?tab=dashboard`).
+  - **♻️ Restore:** Click **♻️ Restore** on any item (including soft-deleted **Projects** with all encrypted secrets & shares intact!) to bring it back cleanly without name collisions (`SECRET_RESTORE`, `PROJECT_RESTORE`, `ENV_RESTORE`, `FOLDER_RESTORE`, `ROLE_RESTORE`, `WEBHOOK_RESTORE`).
+  - **🗑️ Permanent Delete & Empty Recycle Bin:** Click **🗑️ Delete** on any item (with irreversible acknowledgment modal) or **Empty Recycle Bin** (`OWNER`/`ADMIN` typing `EMPTY RECYCLE BIN`) to permanently erase items (`*_PURGE`, `RECYCLE_BIN_EMPTY`).
+  - **🛡️ RBAC & Sharing Isolation:** Soft-deleted credentials and projects are automatically excluded from **Shared With Me** (`/shares`) and burn links until restored, `AUDITOR` users have read-only Recycle Bin visibility, and `USER`s see only deleted Vault items inside projects they explicitly belong to.
+- **🗑️ Vault Trash & Restore Bin (`/vault` → Trash):**
+  - Clicking **`🗑️ Delete`** on any credential card/row (or **`🗑️ Move Selected to Trash`** in batch) opens a styled **Confirmation Modal** displaying environment, folder path, type, and active version before performing a soft delete (`isDeleted=true`) into **Trash** (`/vault` Trash button or `/recycle-bin`).
   - Switch between **Card View** and **Row View** inside Trash to **♻️ Restore** a deleted credential back to its folder (auto-resolving name collisions cleanly) or **💥 Purge Permanently** (with an irreversible-action acknowledgment checkbox and `SECRET_PURGE` audit logging).
 
 ---

@@ -173,28 +173,51 @@ export class MaintenanceService {
       let totalPurged = 0;
 
       for (const t of tenants) {
-        const delRes = await prisma.secret.deleteMany({
-          where: {
-            tenantId: t.id,
-            isDeleted: true,
-            OR: [
-              { deletedAt: { lt: cutoff } },
-              { deletedAt: null, updatedAt: { lt: cutoff } },
-            ],
-          },
-        });
+        const [delSecrets, delEntries, expiredProjects] = await Promise.all([
+          prisma.secret.deleteMany({
+            where: {
+              tenantId: t.id,
+              isDeleted: true,
+              OR: [
+                { deletedAt: { lt: cutoff } },
+                { deletedAt: null, updatedAt: { lt: cutoff } },
+              ],
+            },
+          }),
+          prisma.recycleBinEntry.deleteMany({
+            where: {
+              tenantId: t.id,
+              deletedAt: { lt: cutoff },
+            },
+          }),
+          prisma.project.findMany({
+            where: {
+              tenantId: t.id,
+              isDeleted: true,
+              deletedAt: { lt: cutoff },
+            },
+            select: { id: true },
+          }),
+        ]);
 
-        if (delRes.count > 0) {
-          totalPurged += delRes.count;
+        for (const proj of expiredProjects) {
+          await prisma.project.delete({ where: { id: proj.id } });
+        }
+
+        const purgedInTenant = delSecrets.count + delEntries.count + expiredProjects.length;
+        if (purgedInTenant > 0) {
+          totalPurged += purgedInTenant;
           await safeLogAuditEvent({
             tenantId: t.id,
             actorId: 'system',
             actorType: 'SYSTEM',
             action: 'SECRET_TRASH_AUTO_PURGE',
-            resourceType: 'SECRET',
+            resourceType: 'RECYCLE_BIN',
             resourceId: t.id,
             metadata: {
-              purgedCount: delRes.count,
+              purgedSecrets: delSecrets.count,
+              purgedEntries: delEntries.count,
+              purgedProjects: expiredProjects.length,
               trashRetentionDays: retentionDays,
               cutoff: cutoff.toISOString(),
             },

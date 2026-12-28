@@ -40,7 +40,7 @@ _Encrypt everything in RAM. Share at micro-level with expiry. Own every bit of y
 | Core Pillar | What You Get Out of the Box |
 | :--- | :--- |
 | **🏢 5-Layer Infrastructure Hierarchy** | `Organization → Project → Environment (Dev / Quality / Staging / Prod / Custom) → Nested Folders (server-9/db) → Typed Credentials`, complete with org avatars, metadata, and guided **① ② ③** onboarding. |
-| **🔐 35 Typed Credentials & Envelope KMS** | Cloud, Database, DevOps, Network, SSH (`Ed25519` RAM keygen), and multi-row `.env` import/export — each protected by a unique **AES-256-GCM DEK** wrapped by `ENCRYPTION_MASTER_KEY`, plus sequential versioning (`v1 → vN`), rollback, rotation tracking, and Vault Trash recovery. |
+| **🔐 35 Typed Credentials & Envelope KMS** | Cloud, Database, DevOps, Network, SSH (`Ed25519` RAM keygen), and multi-row `.env` import/export — each protected by a unique **AES-256-GCM DEK** wrapped by `ENCRYPTION_MASTER_KEY`, plus sequential versioning (`v1 → vN`), rollback, rotation tracking, and a unified sidebar **♻️ Recycle Bin** (Credentials, Folders, Envs, Projects, Roles & Webhooks). |
 | **🔗 6-Tier Time-Bound Micro-Sharing** | Share **Tenant**, **Project**, **Environment**, **Folder**, **Sub-Folder**, or **Single Credential** (`READ` / `WRITE` + expiry) across teams **without** granting permanent org/project membership, plus PIN-protected Burn-After-Reading external drops. |
 | **🛡️ Zero-Trust Auth, 2FA, RBAC & Sessions** | Built-in + Custom 15-permission RBAC roles, **Offline RFC 6238 Authenticator App 2FA (`TOTP`)** with one-click global enforcement (`REQUIRE_TOTP_2FA`), **Active Session Manager** with RBAC-hierarchy kickout, per-user **Recent Signed-In History**, and auto-expiring **JIT elevation**. |
 | **🤖 Machine Passports & Runtime CLI** | Short-lived `bv_...` service identities with **IP/CIDR binding**, `passport-login` JWT exchange, **Infisical-style `iv-run.sh` (`run`, `export`, `get`, `--watch` ETag hot reload)**, `.infravault.json` repo config, and single-call atomic `/runtime-bundle`. |
@@ -65,7 +65,7 @@ _Encrypt everything in RAM. Share at micro-level with expiry. Own every bit of y
 | **Air-Gapped / Offline Runtime Ready** | **Yes (Local WOFF2 fonts, Swagger & static bundles)** | Partial (telemetry/CDN checks) | Yes | Yes (UI bundled) | No (Cloud SaaS) |
 | **Vault Hierarchy** | `Org → Project → Env → Nested Folders/Subfolders → Secret` | `Org → Project → Env → Folder → Secret` | `Org → Collection → Item` | Mounts + KV Paths | `Workplace → Project → Config` |
 | **Typed Infra Schemas + SSH Keygen** | **35 Infra Templates + `.env` Import/Export + Ed25519 Keygen** | Generic KV (+ integrations) | Login/Card/Note/Identity/SSH | Separate secret engines | Key/Value + `.env` |
-| **True Versioning + Trash / Restore** | **Sequential `v1..vN` + One-Click Reactivate + Trash/Restore Bin** | Version snapshots + Trash | Password history + Trash | KV v2 versions | Config rollback logs |
+| **True Versioning + Unified Recycle Bin** | **Sequential `v1..vN` + One-Click Reactivate + Sidebar Recycle Bin (Creds, Folders, Envs, Projects, Roles & Alerts)** | Version snapshots + Trash | Password history + Trash | KV v2 versions | Config rollback logs |
 | **6-Tier Time-Bound Micro-Sharing** | **Tenant, Project, Env, Folder, Sub-Folder & Single Secret (`READ`/`WRITE` + Expiry)** | Single-level / Limited | Org Collection / Send | Policy + TTL tokens | Env-wide access |
 | **Burn-After-Reading Drops w/ PIN** | **Yes (`maxViews` atomic counter + bcrypt PIN + Org Manager)** | Secret share links | Bitwarden Send | Cubbyhole wrapping | Limited |
 | **Offline TOTP 2FA & Org Enforcement** | **Yes (RFC 6238 QR + `REQUIRE_TOTP_2FA` + Recovery Codes)** | Enterprise SSO / 2FA | Built-in TOTP | External OIDC / MFA | Built-in MFA |
@@ -90,7 +90,7 @@ Express API (:8081)
   ├── Redis 8 Rate Limiter, Lockout Tracker, JWT Blocklist & Metadata Cache
   ├── AES-256-GCM Envelope Encryption (Unique DEK per credential wrapped by Master KEK)
   ├── SystemSettingsService (Hot-reloaded from PostgreSQL `system_setting`)
-  └── PostgreSQL 18 (10 Tracked Prisma Migrations in apps/api/prisma/migrations/)
+  └── PostgreSQL 18 (11 Tracked Prisma Migrations in apps/api/prisma/migrations/)
 ```
 
 ```text
@@ -109,7 +109,7 @@ Express API (:8081)
 │   │   ├── entrypoint.sh         # Applies tracked Prisma migrations cleanly on boot
 │   │   ├── prisma/
 │   │   │   ├── schema.prisma     # PostgreSQL 18 Prisma schema
-│   │   │   └── migrations/       # 10 tracked SQL migrations for zero-issue clean installs
+│   │   │   └── migrations/       # 11 tracked SQL migrations for zero-issue clean installs
 │   │   └── src/                  # Express routes, controllers, services, middlewares, schemas
 │   └── frontend/
 │       ├── Dockerfile            # Next.js 16 standalone container (port 8082, lockfile-safe)

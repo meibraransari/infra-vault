@@ -45,11 +45,15 @@ const ALERT_EVENT_OPTIONS: SmoothMultiSelectOption[] = [
   { value: 'ENV_CREATE', label: 'ENV_CREATE', description: 'Environment created', group: 'Environments & Folders' },
   { value: 'ENV_RENAME', label: 'ENV_RENAME', description: 'Environment slug renamed', group: 'Environments & Folders' },
   { value: 'ENV_UPDATE', label: 'ENV_UPDATE', description: 'Environment metadata or protection updated', group: 'Environments & Folders' },
-  { value: 'ENV_DELETE', label: 'ENV_DELETE', description: 'Environment deleted', group: 'Environments & Folders' },
+  { value: 'ENV_DELETE', label: 'ENV_DELETE', description: 'Environment moved to Recycle Bin', group: 'Environments & Folders' },
+  { value: 'ENV_RESTORE', label: 'ENV_RESTORE', description: 'Deleted environment restored from Recycle Bin', group: 'Environments & Folders' },
+  { value: 'ENV_PURGE', label: 'ENV_PURGE', description: 'Deleted environment permanently purged from Recycle Bin', group: 'Environments & Folders' },
   { value: 'FOLDER_CREATE', label: 'FOLDER_CREATE', description: 'Server folder / subfolder created', group: 'Environments & Folders' },
   { value: 'FOLDER_RENAME', label: 'FOLDER_RENAME', description: 'Folder moved or renamed', group: 'Environments & Folders' },
   { value: 'FOLDER_UPDATE', label: 'FOLDER_UPDATE', description: 'Folder server metadata updated', group: 'Environments & Folders' },
-  { value: 'FOLDER_DELETE', label: 'FOLDER_DELETE', description: 'Folder deleted', group: 'Environments & Folders' },
+  { value: 'FOLDER_DELETE', label: 'FOLDER_DELETE', description: 'Folder moved to Recycle Bin', group: 'Environments & Folders' },
+  { value: 'FOLDER_RESTORE', label: 'FOLDER_RESTORE', description: 'Deleted folder restored from Recycle Bin', group: 'Environments & Folders' },
+  { value: 'FOLDER_PURGE', label: 'FOLDER_PURGE', description: 'Deleted folder permanently purged from Recycle Bin', group: 'Environments & Folders' },
 
   { value: 'SHARE_RECIPIENTS_QUERY', label: 'SHARE_RECIPIENTS_QUERY', description: 'Recipient user directory queried during sharing', group: 'Sharing & External Drops' },
   { value: 'SHARE_CREATE', label: 'SHARE_CREATE', description: 'Micro-level user credential share granted', group: 'Sharing & External Drops' },
@@ -377,7 +381,8 @@ export default function AlertsPage() {
     setDeletingWebhook(true);
     try {
       await api.deleteWebhook(accessToken, activeOrganization.id, deleteWebhookTarget.id);
-      addToast(`Deleted alert channel "${deleteWebhookTarget.name}"`);
+      addToast(`Deleted alert channel "${deleteWebhookTarget.name}" (moved to Recycle Bin)`);
+      window.dispatchEvent(new Event('infravault:recycle-bin-updated'));
       setDeleteWebhookTarget(null);
       await loadWebhooks();
     } catch (err: unknown) {

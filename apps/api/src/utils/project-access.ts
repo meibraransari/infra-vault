@@ -33,7 +33,7 @@ export async function assertProjectAccess(
   }
 
   const project = await prisma.project.findFirst({
-    where: { id: projectId, tenantId: authCtx.tenantId },
+    where: { id: projectId, tenantId: authCtx.tenantId, isDeleted: false },
     select: { id: true, tenantId: true },
   });
 

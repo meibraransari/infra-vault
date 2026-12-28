@@ -98,9 +98,9 @@ export async function getOrganizationDetails(req: Request, res: Response): Promi
       include: {
         _count: {
           select: {
-            projects: true,
+            projects: { where: { isDeleted: false } },
             memberships: true,
-            secrets: { where: { isDeleted: false } },
+            secrets: { where: { isDeleted: false, OR: [{ projectId: null }, { project: { isDeleted: false } }] } },
             credentialShares: { where: { revokedAt: null } },
             folderShares: { where: { revokedAt: null } },
           },
@@ -752,6 +752,8 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
       webhooks,
       recentAudits,
       totalAuditCount,
+      deletedProjectsCount,
+      recycleEntries,
     ] = await Promise.all([
       authCtx.actorType === 'USER' && authCtx.actorId
         ? prisma.userTenant.findMany({
@@ -761,9 +763,9 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
                 include: {
                   _count: {
                     select: {
-                      projects: true,
+                      projects: { where: { isDeleted: false } },
                       memberships: true,
-                      secrets: { where: { isDeleted: false } },
+                      secrets: { where: { isDeleted: false, OR: [{ projectId: null }, { project: { isDeleted: false } }] } },
                       credentialShares: { where: { revokedAt: null } },
                     },
                   },
@@ -775,7 +777,7 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
           })
         : Promise.resolve([]),
       prisma.project.findMany({
-        where: { tenantId: tid },
+        where: { tenantId: tid, isDeleted: false },
         include: {
           _count: {
             select: {
@@ -792,7 +794,12 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
         orderBy: { createdAt: 'asc' },
       }),
       prisma.secret.findMany({
-        where: { tenantId: tid, isDeleted: false, ...projectFilter },
+        where: {
+          tenantId: tid,
+          isDeleted: false,
+          OR: [{ projectId: null }, { project: { isDeleted: false } }],
+          ...projectFilter,
+        },
         select: {
           id: true,
           environment: true,
@@ -806,19 +813,29 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
         },
       }),
       prisma.secret.count({
-        where: { tenantId: tid, isDeleted: true, ...projectFilter },
+        where: {
+          tenantId: tid,
+          isDeleted: true,
+          OR: [{ projectId: null }, { project: { isDeleted: false } }],
+          ...projectFilter,
+        },
       }),
       prisma.secretVersion.count({
         where: {
-          secret: { tenantId: tid, isDeleted: false, ...projectFilter },
+          secret: {
+            tenantId: tid,
+            isDeleted: false,
+            OR: [{ projectId: null }, { project: { isDeleted: false } }],
+            ...projectFilter,
+          },
         },
       }),
       prisma.vaultEnvironment.findMany({
-        where: { tenantId: tid, ...projectFilter },
+        where: { tenantId: tid, project: { isDeleted: false }, ...projectFilter },
         select: { id: true, slug: true, name: true, icon: true, color: true, isProtected: true },
       }),
       prisma.vaultFolder.findMany({
-        where: { tenantId: tid, ...projectFilter },
+        where: { tenantId: tid, project: { isDeleted: false }, ...projectFilter },
         select: { id: true, envSlug: true, path: true, createdAt: true },
       }),
       prisma.credentialShare.findMany({
@@ -898,7 +915,30 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
       prisma.auditLog.count({
         where: { tenantId: tid, ...(scopedProjectId ? { projectId: scopedProjectId } : {}) },
       }),
+      scopedProjectId
+        ? Promise.resolve(0)
+        : prisma.project.count({ where: { tenantId: tid, isDeleted: true } }),
+      prisma.recycleBinEntry.findMany({
+        where: { tenantId: tid, ...(scopedProjectId ? { projectId: scopedProjectId } : {}) },
+        select: { entityType: true },
+      }),
     ]);
+
+    const recycleByType = {
+      SECRET: trashCount,
+      PROJECT: deletedProjectsCount,
+      VAULT_ENVIRONMENT: recycleEntries.filter(e => e.entityType === 'VAULT_ENVIRONMENT').length,
+      VAULT_FOLDER: recycleEntries.filter(e => e.entityType === 'VAULT_FOLDER').length,
+      CUSTOM_ROLE: recycleEntries.filter(e => e.entityType === 'CUSTOM_ROLE').length,
+      WEBHOOK: recycleEntries.filter(e => e.entityType === 'WEBHOOK').length,
+    };
+    const unifiedTrashTotal =
+      recycleByType.SECRET +
+      recycleByType.PROJECT +
+      recycleByType.VAULT_ENVIRONMENT +
+      recycleByType.VAULT_FOLDER +
+      recycleByType.CUSTOM_ROLE +
+      recycleByType.WEBHOOK;
 
     // ─── Secret distributions & rotation cadence ────────────────────────────
     const envCountMap = new Map<string, number>();
@@ -1088,7 +1128,11 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
       vault: {
         projectsCount: projects.length,
         secretsCount: secrets.length,
-        trashCount,
+        trashCount: unifiedTrashTotal,
+        recycleBin: {
+          total: unifiedTrashTotal,
+          ...recycleByType,
+        },
         versionsCount: totalSecretVersions,
         multiVersionSecretsCount: multiVersionSecrets,
         rotationOverdueCount,

@@ -741,7 +741,8 @@ export default function VaultExplorerPage() {
         deleteEnvTarget.slug,
         Boolean(deleteEnvTarget.isProtected && deleteEnvUnlock),
       );
-      addToast(`Deleted environment "${deleteEnvTarget.slug}"`);
+      addToast(`Deleted environment "${deleteEnvTarget.slug}" (moved to Recycle Bin)`);
+      window.dispatchEvent(new Event('infravault:recycle-bin-updated'));
       const next = envDetails.find(e => e.slug !== deleteEnvTarget.slug);
       if (activeEnv === deleteEnvTarget.slug && next) {
         setActiveEnv(next.slug);
@@ -892,7 +893,8 @@ export default function VaultExplorerPage() {
         setActiveFolder('__ALL__');
       }
       setDeleteFolderTarget(null);
-      addToast(`Deleted folder "${deleteFolderTarget.path}"`);
+      addToast(`Deleted folder "${deleteFolderTarget.path}" (moved to Recycle Bin)`);
+      window.dispatchEvent(new Event('infravault:recycle-bin-updated'));
       await refreshStructure();
       await loadCredentials();
     } catch (err: unknown) {
@@ -1071,6 +1073,7 @@ export default function VaultExplorerPage() {
           ? `Restored as "${res.secret.name}" (name collision avoided)`
           : `Restored "${res.secret.name}" to ${res.secret.environment}`,
       );
+      window.dispatchEvent(new Event('infravault:recycle-bin-updated'));
       await loadTrashItems();
       await refreshStructure();
       await loadCredentials();
@@ -1311,14 +1314,16 @@ export default function VaultExplorerPage() {
     try {
       if (vaultConfirm.kind === 'soft-delete') {
         await api.deleteVaultCredential(accessToken, activeProject.id, vaultConfirm.item.id);
-        addToast(`Moved "${vaultConfirm.item.name}" to Vault Trash`);
+        addToast(`Moved "${vaultConfirm.item.name}" to Recycle Bin / Vault Trash`);
+        window.dispatchEvent(new Event('infravault:recycle-bin-updated'));
         setVaultConfirm(null);
         await Promise.all([refreshStructure(), loadCredentials()]);
       } else if (vaultConfirm.kind === 'bulk-delete') {
         setBulkBusy(true);
         try {
           const res = await api.bulkDeleteVaultCredentials(accessToken, activeProject.id, vaultConfirm.secretIds);
-          addToast(`Moved ${res.deletedCount} credential(s) to Vault Trash`);
+          addToast(`Moved ${res.deletedCount} credential(s) to Recycle Bin / Vault Trash`);
+          window.dispatchEvent(new Event('infravault:recycle-bin-updated'));
           setSelectedSecretIds([]);
           setVaultConfirm(null);
           await Promise.all([refreshStructure(), loadCredentials()]);
@@ -1328,6 +1333,7 @@ export default function VaultExplorerPage() {
       } else if (vaultConfirm.kind === 'purge-trash') {
         await api.purgeVaultCredential(accessToken, activeProject.id, vaultConfirm.item.id);
         addToast(`Permanently purged "${vaultConfirm.item.originalName}"`);
+        window.dispatchEvent(new Event('infravault:recycle-bin-updated'));
         setVaultConfirm(null);
         await loadTrashItems();
       }
@@ -2192,9 +2198,14 @@ export default function VaultExplorerPage() {
                 Restore soft-deleted credentials (audit logged) or permanently purge them along with all versions and shares.
               </p>
             </div>
-            <button type="button" className="btn btn-ghost" style={{ padding: '0.3rem 0.7rem', fontSize: '0.75rem' }} onClick={() => void loadTrashItems()}>
-              ↻ Refresh
-            </button>
+            <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
+              <Link href="/recycle-bin" className="btn btn-ghost" style={{ padding: '0.3rem 0.7rem', fontSize: '0.75rem' }}>
+                ♻️ Open Full Recycle Bin →
+              </Link>
+              <button type="button" className="btn btn-ghost" style={{ padding: '0.3rem 0.7rem', fontSize: '0.75rem' }} onClick={() => void loadTrashItems()}>
+                ↻ Refresh
+              </button>
+            </div>
           </div>
           {loadingTrash ? (
             <div style={{ padding: 'var(--space-xl)', textAlign: 'center', color: 'var(--outline)' }}>Loading trash bin…</div>

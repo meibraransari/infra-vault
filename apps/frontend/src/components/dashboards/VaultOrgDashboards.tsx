@@ -336,7 +336,7 @@ export function VaultPageDashboard({
           </div>
         </div>
         <div className="stat-card">
-          <div className="stat-label">🗑️ Trash &amp; Retention</div>
+          <div className="stat-label">🗑️ Recycle Bin &amp; Retention</div>
           <div className="stat-value">{v?.trashCount ?? 0}</div>
           <div className="stat-delta neutral">
             {(analytics?.governance?.trashRetentionDays ?? 30) > 0

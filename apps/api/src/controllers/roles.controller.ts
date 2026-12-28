@@ -251,12 +251,41 @@ export async function deleteCustomRole(req: Request, res: Response): Promise<voi
       return;
     }
 
-    await prisma.userTenant.updateMany({
-      where: { tenantId: tenantCheck.data, customRoleId: existing.id },
-      data: { customRoleId: null, role: 'USER' },
+    const actorUser = await prisma.user.findUnique({
+      where: { id: authCtx.actorId },
+      select: { email: true },
     });
 
-    await prisma.customRole.delete({ where: { id: existing.id } });
+    await prisma.$transaction(async tx => {
+      await tx.recycleBinEntry.create({
+        data: {
+          tenantId: tenantCheck.data,
+          projectId: null,
+          entityType: 'CUSTOM_ROLE',
+          entityId: existing.id,
+          title: existing.name,
+          subtitle: existing.description || `Base role: ${existing.baseRole} · ${existing.permissions.length} permission(s)`,
+          deletedById: authCtx.actorId,
+          deletedByEmail: actorUser?.email || null,
+          snapshot: {
+            name: existing.name,
+            slug: existing.slug,
+            description: existing.description,
+            baseRole: existing.baseRole,
+            color: existing.color,
+            permissions: existing.permissions,
+          },
+          metadata: { permissionCount: existing.permissions.length, baseRole: existing.baseRole },
+        },
+      });
+
+      await tx.userTenant.updateMany({
+        where: { tenantId: tenantCheck.data, customRoleId: existing.id },
+        data: { customRoleId: null, role: 'USER' },
+      });
+
+      await tx.customRole.delete({ where: { id: existing.id } });
+    });
 
     await safeLogAuditEvent({
       tenantId: tenantCheck.data,
@@ -265,7 +294,7 @@ export async function deleteCustomRole(req: Request, res: Response): Promise<voi
       action: 'ROLE_DELETE',
       resourceType: 'CUSTOM_ROLE',
       resourceId: existing.id,
-      metadata: { name: existing.name },
+      metadata: { name: existing.name, softDeleted: true, recycleBin: true },
     });
 
     res.json({ success: true });

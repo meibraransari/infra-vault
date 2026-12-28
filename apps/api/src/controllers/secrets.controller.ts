@@ -477,7 +477,7 @@ export async function deleteVaultCredential(req: Request, res: Response): Promis
       res.status(403).json({ error: deleteScopeCheck.error });
       return;
     }
-    await secretService.softDeleteSecretById(access.tenantId, secCheck.data, access.projectId);
+    await secretService.softDeleteSecretById(access.tenantId, secCheck.data, access.projectId, authCtx.actorId);
 
     await secretService.logAudit(
       access.tenantId,
@@ -1004,7 +1004,7 @@ export async function deleteSecret(req: Request, res: Response): Promise<void> {
       authCtx.actorType,
     );
 
-    await secretService.softDeleteSecret(tenantCheck.data, envCheck.data, nameCheck.data);
+    await secretService.softDeleteSecret(tenantCheck.data, envCheck.data, nameCheck.data, undefined, undefined, authCtx.actorId);
     await cacheService.deleteByPrefix(`secrets:${tenantCheck.data}:`);
     await cacheService.deleteByPrefix(`tenant-secrets:${tenantCheck.data}:`);
 
@@ -1462,10 +1462,23 @@ export async function bulkDeleteVaultCredentials(req: Request, res: Response): P
       return;
     }
 
-    const del = await prisma.secret.updateMany({
-      where: { id: { in: targets.map(t => t.id) } },
-      data: { isDeleted: true, deletedAt: new Date() },
+    const now = new Date();
+    const ts = Date.now();
+    await prisma.$transaction(async tx => {
+      for (let i = 0; i < targets.length; i += 1) {
+        const t = targets[i];
+        await tx.secret.update({
+          where: { id: t.id },
+          data: {
+            isDeleted: true,
+            deletedAt: now,
+            deletedById: authCtx.actorId,
+            name: `${t.name}__deleted_${ts}${i}`,
+          },
+        });
+      }
     });
+    const del = { count: targets.length };
 
     await cacheService.deleteByPrefix(`secrets:${access.tenantId}:`);
     await cacheService.deleteByPrefix(`tenant-secrets:${access.tenantId}:`);

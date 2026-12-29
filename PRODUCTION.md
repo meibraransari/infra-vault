@@ -40,7 +40,20 @@ cd /opt/infra-vault
 
 ## 3. Configure
 
-Create `.env` with strong random secrets. Existing values are never replaced:
+### Which command creates `.env`?
+
+Use one of these, not both:
+
+| Where | Command | What it does |
+| :--- | :--- | :--- |
+| **Production server** | `bash -c 'source scripts/lib.sh && ensure_env_file'` | Only creates `.env` with strong random secrets. You set the domain and certificate and start the stack yourself, as described here. |
+| Your computer or a local network, for testing | `bash scripts/start-lan.sh` | Creates the same secrets, sets `localhost` and the LAN IP as addresses, builds and starts the stack, and exports the root certificate. |
+
+> ⚠️ **Do not run `start-lan.sh` on a production server.** While `TLS_CONFIG=internal` is set (the default), every run replaces `PUBLIC_URL` and `SITE_ORIGINS` with `localhost` and the LAN IP. Your domain is then refused with `421`.
+
+Neither command replaces secrets that are already set. If you already have a working `.env`, you need neither.
+
+### Create it for production
 
 ```bash
 bash -c 'source scripts/lib.sh && ensure_env_file'
@@ -59,7 +72,6 @@ TLS_CONFIG=/certs/cert.pem /certs/key.pem
 
 - `SITE_ORIGINS` lists every address people may use, separated by commas. All others are refused with `421`. Leave the port out only if it is 443.
 - **Set the addresses before the first start.** `PUBLIC_URL` and `SITE_ORIGINS` are also copied to the system settings then. If you change them later, change `APP_BASE_URL` and `CORS_ORIGINS` under **Settings → General** as well.
-- `start-lan.sh` is made for trying Infra Vault out in a local network. It is not needed here.
 
 **Now save two values from `.env` in a safe place outside this server**, for example your company's password manager or an offline copy: `ENCRYPTION_MASTER_KEY` and `AUDIT_HMAC_SECRET`. Without the first, no stored secret can be recovered, not even from a backup. Without the second, the audit log can no longer be verified.
 

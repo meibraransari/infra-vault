@@ -6,16 +6,24 @@
  */
 
 import { Request, Response } from 'express';
+import { Prisma } from '@prisma/client';
 import { config } from '../config/env';
-import { SecretService } from '../services/secret-service';
-import { cacheService } from '../services/cache.service';
+import { secretService } from '../services/secret-service';
 import { authService } from '../services/user-auth';
 import { shareService } from '../services/share.service';
-import { sessionManagerService } from '../services/session-manager.service';
+import { liveSessionFilter, sessionManagerService } from '../services/session-manager.service';
+import {
+  canGrantAccess,
+  canManageMember,
+  loadMemberAuthority,
+  PolicyDecision,
+  resolveRoleGrant,
+} from '../services/access-policy';
 import { systemSettingsService } from '../services/system-settings.service';
 import { safeLogAuditEvent } from '../services/audit.service';
 import prisma from '../lib/prisma';
-import { getAuthContext } from '../utils/request';
+import { getAuthContext, isActiveTenant } from '../utils/request';
+import { listAccessibleProjectIds, listVisibleProjects } from '../utils/project-access';
 import { logger } from '../utils/logger';
 import {
   createOrganizationSchema,
@@ -28,7 +36,33 @@ import {
   uuidSchema,
 } from '../schemas/common-schema';
 
-const secretService = new SecretService();
+/** Changes to who owns an organization run one after the other, so two of them cannot remove the last owner. */
+async function withOwnerLock<T>(tenantId: string, change: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
+  return prisma.$transaction(async tx => {
+    await tx.$queryRaw`SELECT id FROM "Tenant" WHERE id = ${tenantId} FOR UPDATE`;
+    return change(tx);
+  });
+}
+
+const isLastOwner = async (tx: Prisma.TransactionClient, tenantId: string, userId: string): Promise<boolean> =>
+  (await tx.userTenant.count({ where: { tenantId, role: 'OWNER', userId: { not: userId } } })) === 0;
+
+async function refuseMemberChange(
+  res: Response,
+  event: { tenantId: string; actorId: string; targetUserId: string; attempted: string },
+  decision: Extract<PolicyDecision, { allowed: false }>,
+): Promise<void> {
+  await safeLogAuditEvent({
+    tenantId: event.tenantId,
+    actorId: event.actorId,
+    actorType: 'USER',
+    action: 'MEMBER_CHANGE_DENIED',
+    resourceType: 'ORGANIZATION_MEMBER',
+    resourceId: event.targetUserId,
+    metadata: { attempted: event.attempted, reason: decision.reason },
+  });
+  res.status(decision.status).json({ error: decision.reason });
+}
 
 /** GET /api/v1/organizations */
 export async function listOrganizations(req: Request, res: Response): Promise<void> {
@@ -87,7 +121,7 @@ export async function getOrganizationDetails(req: Request, res: Response): Promi
     res.status(400).json({ error: 'Invalid organization ID' });
     return;
   }
-  if (authCtx.tenantId && authCtx.tenantId !== tenantCheck.data) {
+  if (!isActiveTenant(authCtx, tenantCheck.data)) {
     res.status(403).json({ error: 'Cross-organization access blocked' });
     return;
   }
@@ -141,7 +175,7 @@ export async function updateOrganization(req: Request, res: Response): Promise<v
     res.status(400).json({ error: 'Invalid organization ID' });
     return;
   }
-  if (authCtx.tenantId && authCtx.tenantId !== tenantCheck.data) {
+  if (!isActiveTenant(authCtx, tenantCheck.data)) {
     res.status(403).json({ error: 'Cross-organization access blocked' });
     return;
   }
@@ -209,7 +243,7 @@ export async function deleteOrganization(req: Request, res: Response): Promise<v
     res.status(400).json({ error: 'Invalid organization ID' });
     return;
   }
-  if (authCtx.tenantId && authCtx.tenantId !== tenantCheck.data) {
+  if (!isActiveTenant(authCtx, tenantCheck.data)) {
     res.status(403).json({ error: 'Cross-organization access blocked' });
     return;
   }
@@ -273,7 +307,7 @@ export async function listOrgMembers(req: Request, res: Response): Promise<void>
     res.status(400).json({ error: 'Invalid organization ID' });
     return;
   }
-  if (authCtx.tenantId && authCtx.tenantId !== tenantCheck.data) {
+  if (!isActiveTenant(authCtx, tenantCheck.data)) {
     res.status(403).json({ error: 'Cross-organization access blocked' });
     return;
   }
@@ -336,7 +370,7 @@ export async function addOrgMember(req: Request, res: Response): Promise<void> {
     res.status(400).json({ error: 'Invalid organization ID' });
     return;
   }
-  if (authCtx.tenantId && authCtx.tenantId !== tenantCheck.data) {
+  if (!isActiveTenant(authCtx, tenantCheck.data)) {
     res.status(403).json({ error: 'Cross-organization access blocked' });
     return;
   }
@@ -347,23 +381,10 @@ export async function addOrgMember(req: Request, res: Response): Promise<void> {
     return;
   }
 
-  const requestedRole = parsed.data.role || 'USER';
-  if (requestedRole === 'OWNER' && authCtx.orgRole !== 'OWNER') {
-    res.status(403).json({ error: 'Only an organization OWNER can provision another OWNER' });
-    return;
-  }
-
-  const result = await authService.inviteUserToTenant(
-    authCtx.actorId,
-    tenantCheck.data,
-    parsed.data.email,
-    requestedRole,
-    parsed.data.password,
-    parsed.data.customRoleId,
-  );
-
+  const result = await authService.inviteUserToTenant(authCtx.actorId, tenantCheck.data, parsed.data);
   if (!result.success) {
-    res.status(400).json({ error: result.message });
+    const status = result.forbidden ? 403 : result.code ? 409 : 400;
+    res.status(status).json({ error: result.message, ...(result.code ? { code: result.code } : {}) });
     return;
   }
 
@@ -381,7 +402,7 @@ export async function updateOrgMemberRole(req: Request, res: Response): Promise<
     res.status(400).json({ error: 'Invalid organization or user ID' });
     return;
   }
-  if (authCtx.tenantId && authCtx.tenantId !== tenantCheck.data) {
+  if (!isActiveTenant(authCtx, tenantCheck.data)) {
     res.status(403).json({ error: 'Cross-organization access blocked' });
     return;
   }
@@ -393,59 +414,53 @@ export async function updateOrgMemberRole(req: Request, res: Response): Promise<
   }
 
   try {
-    const existing = await prisma.userTenant.findUnique({
-      where: { userId_tenantId: { userId: userCheck.data, tenantId: tenantCheck.data } },
-    });
+    const [actor, existing, grant] = await Promise.all([
+      loadMemberAuthority(authCtx.actorId, tenantCheck.data),
+      loadMemberAuthority(userCheck.data, tenantCheck.data),
+      resolveRoleGrant(tenantCheck.data, parsed.data),
+    ]);
     if (!existing) {
       res.status(404).json({ error: 'Member not found' });
       return;
     }
-
-    let nextRole = parsed.data.role;
-    let nextCustomRoleId: string | null = parsed.data.customRoleId ?? null;
-    let nextCustomRoleName: string | null = null;
-
-    if (nextCustomRoleId) {
-      const cr = await prisma.customRole.findFirst({
-        where: { id: nextCustomRoleId, tenantId: tenantCheck.data },
-        select: { id: true, name: true, baseRole: true },
-      });
-      if (!cr) {
-        res.status(404).json({ error: 'Selected custom role not found in organization' });
-        return;
-      }
-      nextRole = cr.baseRole as any;
-      nextCustomRoleName = cr.name;
-    }
-
-    if ((existing.role === 'OWNER' || nextRole === 'OWNER') && authCtx.orgRole !== 'OWNER') {
-      res.status(403).json({ error: 'Only an organization OWNER can assign or modify the OWNER role' });
+    if (!grant) {
+      res.status(404).json({ error: 'Selected custom role not found in organization' });
       return;
     }
-
-    if (userCheck.data === authCtx.actorId && (existing.role !== nextRole || existing.customRoleId !== nextCustomRoleId)) {
+    const isChange = existing.role !== grant.role || existing.customRoleId !== grant.customRoleId;
+    if (userCheck.data === authCtx.actorId && isChange) {
       res.status(400).json({ error: 'You cannot change your own organization role' });
       return;
     }
 
-    if (existing.role === 'OWNER' && nextRole !== 'OWNER') {
-      const ownerCount = await prisma.userTenant.count({
-        where: { tenantId: tenantCheck.data, role: 'OWNER' },
-      });
-      if (ownerCount <= 1) {
-        res.status(400).json({ error: 'Organization must retain at least one OWNER' });
-        return;
-      }
+    const manage = canManageMember(actor, existing);
+    const decision = manage.allowed ? canGrantAccess(actor, grant) : manage;
+    if (!decision.allowed) {
+      await refuseMemberChange(
+        res,
+        {
+          tenantId: tenantCheck.data,
+          actorId: authCtx.actorId,
+          targetUserId: userCheck.data,
+          attempted: `role ${grant.customRoleName || grant.role}`,
+        },
+        decision,
+      );
+      return;
     }
 
-    const updated = await prisma.userTenant.update({
-      where: { userId_tenantId: { userId: userCheck.data, tenantId: tenantCheck.data } },
-      data: {
-        role: nextRole as any,
-        customRoleId: nextCustomRoleId,
-      },
-      include: { user: { select: { email: true } } },
+    const updated = await withOwnerLock(tenantCheck.data, async tx => {
+      if (grant.role !== 'OWNER' && (await isLastOwner(tx, tenantCheck.data, userCheck.data))) return null;
+      return tx.userTenant.update({
+        where: { userId_tenantId: { userId: userCheck.data, tenantId: tenantCheck.data } },
+        data: { role: grant.role, customRoleId: grant.customRoleId },
+        include: { user: { select: { email: true } } },
+      });
     });
+    if (!updated) {
+      res.status(400).json({ error: 'Organization must retain at least one OWNER' });
+      return;
+    }
 
     await safeLogAuditEvent({
       tenantId: tenantCheck.data,
@@ -457,8 +472,8 @@ export async function updateOrgMemberRole(req: Request, res: Response): Promise<
       metadata: {
         email: updated.user.email,
         previousRole: existing.role,
-        newRole: nextRole,
-        ...(nextCustomRoleName ? { customRoleName: nextCustomRoleName } : {}),
+        newRole: grant.role,
+        ...(grant.customRoleName ? { customRoleName: grant.customRoleName } : {}),
       },
     });
 
@@ -479,7 +494,7 @@ export async function removeOrgMember(req: Request, res: Response): Promise<void
     res.status(400).json({ error: 'Invalid organization or user ID' });
     return;
   }
-  if (authCtx.tenantId && authCtx.tenantId !== tenantCheck.data) {
+  if (!isActiveTenant(authCtx, tenantCheck.data)) {
     res.status(403).json({ error: 'Cross-organization access blocked' });
     return;
   }
@@ -502,19 +517,23 @@ export async function removeOrgMember(req: Request, res: Response): Promise<void
       return;
     }
 
-    if (existing.role === 'OWNER' && authCtx.orgRole !== 'OWNER') {
-      res.status(403).json({ error: 'Only an organization OWNER can remove an OWNER' });
+    const [actor, target] = await Promise.all([
+      loadMemberAuthority(authCtx.actorId, tenantCheck.data),
+      loadMemberAuthority(userCheck.data, tenantCheck.data),
+    ]);
+    const decision = target && canManageMember(actor, target);
+    if (decision && !decision.allowed) {
+      await refuseMemberChange(
+        res,
+        {
+          tenantId: tenantCheck.data,
+          actorId: authCtx.actorId,
+          targetUserId: userCheck.data,
+          attempted: 'removal',
+        },
+        decision,
+      );
       return;
-    }
-
-    if (existing.role === 'OWNER') {
-      const ownerCount = await prisma.userTenant.count({
-        where: { tenantId: tenantCheck.data, role: 'OWNER' },
-      });
-      if (ownerCount <= 1) {
-        res.status(400).json({ error: 'Cannot remove the last OWNER of an organization' });
-        return;
-      }
     }
 
     const [actorUser, projectMemberships] = await Promise.all([
@@ -531,29 +550,29 @@ export async function removeOrgMember(req: Request, res: Response): Promise<void
       }),
     ]);
 
-    await prisma.projectMember.deleteMany({
-      where: {
-        userId: userCheck.data,
-        project: { tenantId: tenantCheck.data },
-      },
+    const removed = await withOwnerLock(tenantCheck.data, async tx => {
+      if (await isLastOwner(tx, tenantCheck.data, userCheck.data)) return false;
+      await tx.projectMember.deleteMany({
+        where: { userId: userCheck.data, project: { tenantId: tenantCheck.data } },
+      });
+      await tx.userTenant.delete({
+        where: { userId_tenantId: { userId: userCheck.data, tenantId: tenantCheck.data } },
+      });
+      return true;
     });
+    if (!removed) {
+      res.status(400).json({ error: 'Cannot remove the last OWNER of an organization' });
+      return;
+    }
 
-    await prisma.userTenant.delete({
-      where: { userId_tenantId: { userId: userCheck.data, tenantId: tenantCheck.data } },
-    });
-
-    const kickedJtis = await sessionManagerService.revokeAllActiveForUser(
+    // Membership is checked on every request, so access to this organization ends at once. Sessions
+    // in other organizations are none of this administrator's business and stay as they are.
+    await sessionManagerService.revokeAllActiveForUser(
       userCheck.data,
       authCtx.actorId,
       'Organization membership removed',
+      { tenantId: tenantCheck.data },
     );
-    for (const jti of kickedJtis) {
-      await authService.revokeJti(jti);
-    }
-    await prisma.user.update({
-      where: { id: userCheck.data },
-      data: { tokenEpoch: { increment: 1 }, tokensValidAfter: new Date() },
-    });
 
     const keepShares = req.query.keepShares === 'true';
     const revokedSummary = keepShares
@@ -566,7 +585,8 @@ export async function removeOrgMember(req: Request, res: Response): Promise<void
         );
 
     const activeProjectBindings = projectMemberships
-      .filter(pm => !pm.project.isDeleted)
+      // Temporary access is not brought back by restoring the member
+      .filter(pm => !pm.project.isDeleted && !pm.jitExpiresAt)
       .map(pm => ({ projectId: pm.projectId, projectName: pm.project.name, role: pm.role }));
 
     await prisma.recycleBinEntry.create({
@@ -634,7 +654,7 @@ export async function resetOrgMemberPassword(req: Request, res: Response): Promi
     res.status(400).json({ error: 'Invalid organization or user ID' });
     return;
   }
-  if (authCtx.tenantId && authCtx.tenantId !== tenantCheck.data) {
+  if (!isActiveTenant(authCtx, tenantCheck.data)) {
     res.status(403).json({ error: 'Cross-organization access blocked' });
     return;
   }
@@ -646,25 +666,13 @@ export async function resetOrgMemberPassword(req: Request, res: Response): Promi
   }
 
   try {
-    const existing = await prisma.userTenant.findUnique({
-      where: { userId_tenantId: { userId: userCheck.data, tenantId: tenantCheck.data } },
-    });
-    if (!existing) {
-      res.status(404).json({ error: 'Member not found' });
-      return;
-    }
-    if (existing.role === 'OWNER' && authCtx.orgRole !== 'OWNER') {
-      res.status(403).json({ error: 'Only an organization OWNER can reset an OWNER password' });
-      return;
-    }
-
-    const result = await authService.resetUserPasswordByAdmin(
-      authCtx.actorId,
+    const { status, ...result } = await authService.resetUserPasswordByAdmin(
+      { userId: authCtx.actorId, isPlatformAdmin: Boolean(authCtx.isPlatformAdmin) },
       tenantCheck.data,
       userCheck.data,
       parsed.data.password,
     );
-    res.status(result.success ? 200 : 400).json(result);
+    res.status(status).json(result.success ? result : { ...result, error: result.message });
   } catch {
     res.status(500).json({ error: 'Failed to reset member password' });
   }
@@ -681,7 +689,7 @@ export async function getTenantSettings(req: Request, res: Response): Promise<vo
     return;
   }
 
-  if (authCtx.tenantId && authCtx.tenantId !== tenantCheck.data) {
+  if (!isActiveTenant(authCtx, tenantCheck.data)) {
     res.status(403).json({ error: 'Cross-tenant access blocked' });
     return;
   }
@@ -708,7 +716,7 @@ export async function updateTenantSettings(req: Request, res: Response): Promise
     return;
   }
 
-  if (authCtx.tenantId && authCtx.tenantId !== tenantCheck.data) {
+  if (!isActiveTenant(authCtx, tenantCheck.data)) {
     res.status(403).json({ error: 'Cross-tenant access blocked' });
     return;
   }
@@ -769,7 +777,7 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
     res.status(400).json({ error: 'Invalid organization ID' });
     return;
   }
-  if (authCtx.tenantId && authCtx.tenantId !== tenantCheck.data) {
+  if (!isActiveTenant(authCtx, tenantCheck.data)) {
     res.status(403).json({ error: 'Cross-organization access blocked' });
     return;
   }
@@ -794,7 +802,18 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
     start14d.setUTCHours(0, 0, 0, 0);
     start14d.setUTCDate(start14d.getUTCDate() - 13);
 
-    const projectFilter = scopedProjectId ? { projectId: scopedProjectId } : {};
+    // People see figures for the projects they can see. Audit figures need the audit permission.
+    const visible = await listVisibleProjects(authCtx);
+    if (scopedProjectId && !visible.ids.includes(scopedProjectId)) {
+      res.status(404).json({ error: 'Project not found' });
+      return;
+    }
+    const mayReadAudit = authCtx.orgRole === 'OWNER' || (authCtx.permissions || []).includes('read_audit');
+    const projectFilter = scopedProjectId
+      ? { projectId: scopedProjectId }
+      : visible.all
+        ? {}
+        : { projectId: { in: visible.ids } };
 
     const [
       callerOrgs,
@@ -845,7 +864,7 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
           })
         : Promise.resolve([]),
       prisma.project.findMany({
-        where: { tenantId: tid, isDeleted: false },
+        where: { tenantId: tid, isDeleted: false, ...(visible.all ? {} : { id: { in: visible.ids } }) },
         include: {
           _count: {
             select: {
@@ -948,16 +967,12 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
         },
       }),
       prisma.userSession.findMany({
-        where: {
-          revokedAt: null,
-          expiresAt: { gt: now },
-          user: { memberships: { some: { tenantId: tid } } },
-        },
+        where: { ...liveSessionFilter(now), tenantId: tid, user: { memberships: { some: { tenantId: tid } } } },
         select: { id: true, userId: true, ipAddress: true, authMethod: true },
       }),
       prisma.customRole.count({ where: { tenantId: tid } }),
       prisma.projectMember.count({
-        where: scopedProjectId ? { projectId: scopedProjectId } : { project: { tenantId: tid } },
+        where: { project: { tenantId: tid }, ...projectFilter },
       }),
       prisma.accessRequest.findMany({
         where: { tenantId: tid, ...projectFilter },
@@ -971,23 +986,19 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
         where: { tenantId: tid },
         select: { id: true, name: true, channelType: true, isActive: true, lastStatus: true, lastError: true, lastTriggeredAt: true, events: true },
       }),
-      prisma.auditLog.findMany({
-        where: {
-          tenantId: tid,
-          ...(scopedProjectId ? { projectId: scopedProjectId } : {}),
-          createdAt: { gte: start14d },
-        },
-        select: { action: true, actorType: true, resourceType: true, ipAddress: true, createdAt: true },
-        orderBy: { createdAt: 'asc' },
-      }),
-      prisma.auditLog.count({
-        where: { tenantId: tid, ...(scopedProjectId ? { projectId: scopedProjectId } : {}) },
-      }),
-      scopedProjectId
+      mayReadAudit
+        ? prisma.auditLog.findMany({
+            where: { tenantId: tid, ...projectFilter, createdAt: { gte: start14d } },
+            select: { action: true, actorType: true, resourceType: true, ipAddress: true, createdAt: true },
+            orderBy: { createdAt: 'asc' },
+          })
+        : Promise.resolve([]),
+      mayReadAudit ? prisma.auditLog.count({ where: { tenantId: tid, ...projectFilter } }) : Promise.resolve(0),
+      scopedProjectId || !visible.all
         ? Promise.resolve(0)
         : prisma.project.count({ where: { tenantId: tid, isDeleted: true } }),
       prisma.recycleBinEntry.findMany({
-        where: { tenantId: tid, ...(scopedProjectId ? { projectId: scopedProjectId } : {}) },
+        where: { tenantId: tid, ...projectFilter },
         select: { entityType: true },
       }),
     ]);
@@ -1027,7 +1038,7 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
       }
       if (s.version > 1) multiVersionSecrets += 1;
       const metaRot = Number((s.metadata as Record<string, unknown> | null)?.rotationDays);
-      const defaultRot = systemSettingsService.getNumber('DEFAULT_ROTATION_DAYS', 90);
+      const defaultRot = systemSettingsService.getNumber('DEFAULT_ROTATION_DAYS');
       const rotDays = Number.isFinite(metaRot) && metaRot > 0 ? metaRot : defaultRot;
       if (Number.isFinite(rotDays) && rotDays > 0) {
         const ageDays = Math.floor((now.getTime() - s.updatedAt.getTime()) / (1000 * 60 * 60 * 24));
@@ -1188,6 +1199,7 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
     res.json({
       generatedAt: now.toISOString(),
       scope: { tenantId: tid, projectId: scopedProjectId || null },
+      visibility: { allProjects: visible.all, audit: mayReadAudit },
       portfolio: {
         totalOrganizations: portfolioOrgs.length,
         totalProjects: portfolioOrgs.reduce((s, o) => s + o.projectsCount, 0),
@@ -1254,7 +1266,7 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
         membersCount: memberships.length,
         totpEnrolledCount,
         totpPendingCount: Math.max(0, memberships.length - totpEnrolledCount),
-        requireTotp2fa: systemSettingsService.getBoolean('REQUIRE_TOTP_2FA', false),
+        requireTotp2fa: systemSettingsService.getBoolean('REQUIRE_TOTP_2FA'),
         activeSessionsCount: activeOrgSessions.length,
         uniqueActiveIpsCount: activeIpSet.size,
         sessionsByAuthMethod: Array.from(sessionsByAuthMap.entries()).map(([method, count]) => ({ method, count })),
@@ -1267,7 +1279,7 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
         jitDenied,
         jitTotal: accessRequests.length,
         activeJitLeases,
-        allowSelfJitApproval: systemSettingsService.getBoolean('ALLOW_SELF_JIT_APPROVAL', true),
+        allowSelfJitApproval: systemSettingsService.getBoolean('ALLOW_SELF_JIT_APPROVAL'),
         passportsTotal: passports.length,
         passportsActive: activePassports,
         passportsRevoked: passports.length - activePassports,
@@ -1301,20 +1313,20 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
         dailyTrends: Array.from(dayBuckets.values()),
       },
       governance: {
-        vaultReadOnlyMode: systemSettingsService.getBoolean('VAULT_READ_ONLY_MODE', false),
-        maintenanceBannerActive: systemSettingsService.get('MAINTENANCE_BANNER_TEXT', '').trim().length > 0,
-        allowExternalShareLinks: systemSettingsService.getBoolean('ALLOW_EXTERNAL_SHARE_LINKS', true),
-        requireExternalSharePin: systemSettingsService.getBoolean('REQUIRE_EXTERNAL_SHARE_PIN', false),
-        maxExternalShareViews: systemSettingsService.getNumber('MAX_EXTERNAL_SHARE_VIEWS', 10),
-        maxJitDurationHours: systemSettingsService.getNumber('MAX_JIT_DURATION_HOURS', 168),
-        requirePassportIpAllowlist: systemSettingsService.getBoolean('REQUIRE_PASSPORT_IP_ALLOWLIST', false),
-        maxPassportTokenTtl: systemSettingsService.get('MAX_PASSPORT_TOKEN_TTL', '24h'),
-        trashRetentionDays: systemSettingsService.getNumber('TRASH_RETENTION_DAYS', 30),
-        enableScheduledSecurityDigest: systemSettingsService.getBoolean('ENABLE_SCHEDULED_SECURITY_DIGEST', true),
-        requireTotp2fa: systemSettingsService.getBoolean('REQUIRE_TOTP_2FA', false),
-        globalIpRestrictionEnabled: systemSettingsService.getBoolean('ENABLE_GLOBAL_IP_RESTRICTION', false),
-        allowSelfJitApproval: systemSettingsService.getBoolean('ALLOW_SELF_JIT_APPROVAL', true),
-        auditAutoPruneEnabled: systemSettingsService.getBoolean('AUDIT_AUTO_PRUNE_ENABLED', false),
+        vaultReadOnlyMode: systemSettingsService.getBoolean('VAULT_READ_ONLY_MODE'),
+        maintenanceBannerActive: systemSettingsService.get('MAINTENANCE_BANNER_TEXT').trim().length > 0,
+        allowExternalShareLinks: systemSettingsService.getBoolean('ALLOW_EXTERNAL_SHARE_LINKS'),
+        requireExternalSharePin: systemSettingsService.getBoolean('REQUIRE_EXTERNAL_SHARE_PIN'),
+        maxExternalShareViews: systemSettingsService.getNumber('MAX_EXTERNAL_SHARE_VIEWS'),
+        maxJitDurationHours: systemSettingsService.getNumber('MAX_JIT_DURATION_HOURS'),
+        requirePassportIpAllowlist: systemSettingsService.getBoolean('REQUIRE_PASSPORT_IP_ALLOWLIST'),
+        maxPassportTokenTtl: systemSettingsService.get('MAX_PASSPORT_TOKEN_TTL'),
+        trashRetentionDays: systemSettingsService.getNumber('TRASH_RETENTION_DAYS'),
+        enableScheduledSecurityDigest: systemSettingsService.getBoolean('ENABLE_SCHEDULED_SECURITY_DIGEST'),
+        requireTotp2fa: systemSettingsService.getBoolean('REQUIRE_TOTP_2FA'),
+        globalIpRestrictionEnabled: systemSettingsService.getBoolean('ENABLE_GLOBAL_IP_RESTRICTION'),
+        allowSelfJitApproval: systemSettingsService.getBoolean('ALLOW_SELF_JIT_APPROVAL'),
+        auditAutoPruneEnabled: systemSettingsService.getBoolean('AUDIT_AUTO_PRUNE_ENABLED'),
         dedicatedAuditHmacSecret: Boolean(config.AUDIT_HMAC_SECRET),
       },
     });
@@ -1326,42 +1338,21 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
 
 /** GET /api/v1/tenants/:tenantId/secrets */
 export async function listTenantSecrets(req: Request, res: Response): Promise<void> {
-  const { tenantId } = req.params;
   const authCtx = getAuthContext(req);
-  const tenantCheck = tenantIdSchema.safeParse(tenantId);
-
+  const tenantCheck = tenantIdSchema.safeParse(req.params.tenantId);
   if (!tenantCheck.success) {
     res.status(400).json({ error: 'Invalid tenantId' });
     return;
   }
-
-  if (authCtx.tenantId && authCtx.tenantId !== tenantCheck.data) {
+  if (!isActiveTenant(authCtx, tenantCheck.data)) {
     res.status(403).json({ error: 'Cross-tenant access blocked' });
     return;
   }
 
   try {
-    const cacheKey = `tenant-secrets:${tenantCheck.data}:all`;
-    const cached = await cacheService.getJSON<{ secrets: Array<Record<string, unknown>> }>(cacheKey);
-    if (cached) {
-      await safeLogAuditEvent({
-        tenantId: tenantCheck.data,
-        actorId: authCtx.actorId,
-        actorType: authCtx.actorType,
-        action: 'TENANT_SECRET_LIST',
-        resourceType: 'TENANT',
-        resourceId: tenantCheck.data,
-        metadata: { count: cached.secrets.length, cached: true },
-      });
-      res.json(cached);
-      return;
-    }
-
-    const secrets = await secretService.getSecrets(tenantCheck.data);
-
-    const payload = { secrets };
-    await cacheService.setJSON(cacheKey, payload, 30);
-
+    const secrets = await secretService.getSecrets(tenantCheck.data, {
+      projectIds: await listAccessibleProjectIds(authCtx, 'VIEWER'),
+    });
     await safeLogAuditEvent({
       tenantId: tenantCheck.data,
       actorId: authCtx.actorId,
@@ -1369,10 +1360,10 @@ export async function listTenantSecrets(req: Request, res: Response): Promise<vo
       action: 'TENANT_SECRET_LIST',
       resourceType: 'TENANT',
       resourceId: tenantCheck.data,
-      metadata: { count: secrets.length, cached: false },
+      metadata: { count: secrets.length },
     });
 
-    res.json(payload);
+    res.json({ secrets });
   } catch {
     logger.error('[Organizations:Secrets] Read failed', { tenantId: tenantCheck.data });
     res.status(500).json({ error: 'Failed to read secrets' });
@@ -1393,7 +1384,7 @@ export async function listOrgSessions(req: Request, res: Response): Promise<void
     res.status(403).json({ error: 'Only human users can view session manager' });
     return;
   }
-  if (authCtx.tenantId && authCtx.tenantId !== tenantCheck.data) {
+  if (!isActiveTenant(authCtx, tenantCheck.data)) {
     res.status(403).json({ error: 'Cross-organization access blocked' });
     return;
   }
@@ -1403,7 +1394,7 @@ export async function listOrgSessions(req: Request, res: Response): Promise<void
       actorId: authCtx.actorId,
       orgRole: authCtx.orgRole,
       permissions: authCtx.permissions,
-      currentJti: authCtx.jti,
+      currentSessionId: authCtx.sessionId,
     });
     res.json({ success: true, ...data });
   } catch {
@@ -1426,7 +1417,7 @@ export async function kickOrgSession(req: Request, res: Response): Promise<void>
     res.status(403).json({ error: 'Forbidden' });
     return;
   }
-  if (authCtx.tenantId && authCtx.tenantId !== tenantCheck.data) {
+  if (!isActiveTenant(authCtx, tenantCheck.data)) {
     res.status(403).json({ error: 'Cross-organization access blocked' });
     return;
   }
@@ -1439,9 +1430,8 @@ export async function kickOrgSession(req: Request, res: Response): Promise<void>
         actorId: authCtx.actorId,
         orgRole: authCtx.orgRole,
         permissions: authCtx.permissions,
-        currentJti: authCtx.jti,
+        currentSessionId: authCtx.sessionId,
       },
-      jti => authService.revokeJti(jti),
     );
     if (result.status !== 200) {
       res.status(result.status).json({ error: result.error || 'Failed to kick session' });
@@ -1468,7 +1458,7 @@ export async function kickOrgUserAllSessions(req: Request, res: Response): Promi
     res.status(403).json({ error: 'Forbidden' });
     return;
   }
-  if (authCtx.tenantId && authCtx.tenantId !== tenantCheck.data) {
+  if (!isActiveTenant(authCtx, tenantCheck.data)) {
     res.status(403).json({ error: 'Cross-organization access blocked' });
     return;
   }
@@ -1481,9 +1471,8 @@ export async function kickOrgUserAllSessions(req: Request, res: Response): Promi
         actorId: authCtx.actorId,
         orgRole: authCtx.orgRole,
         permissions: authCtx.permissions,
-        currentJti: authCtx.jti,
+        currentSessionId: authCtx.sessionId,
       },
-      jti => authService.revokeJti(jti),
     );
     if (result.status !== 200) {
       res.status(result.status).json({ error: result.error || 'Failed to kick user sessions' });

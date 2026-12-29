@@ -1,6 +1,6 @@
-import { Router } from 'express';
+import { asyncRouter } from '../utils/async-route';
 import { authenticate } from '../middlewares/auth';
-import { rbacMiddleware } from '../middlewares/rbac';
+import { requireUser } from '../middlewares/rbac';
 import { rateLimitMiddleware } from '../middlewares/rate-limit';
 import { requireWritableControlPlane } from '../middlewares/read-only-mode';
 import {
@@ -44,7 +44,7 @@ import {
   updateVaultFolder,
 } from '../controllers/vault-structure.controller';
 
-const router = Router();
+const router = asyncRouter();
 
 /**
  * @openapi
@@ -55,7 +55,7 @@ const router = Router();
  *     responses:
  *       200: { description: Ephemeral Ed25519 public/private keypair }
  */
-router.post('/tools/generate-ssh', authenticate, generateSshKeypairTool as any);
+router.post('/tools/generate-ssh', authenticate, requireUser, rateLimitMiddleware(30, '60s') as any, generateSshKeypairTool as any);
 
 /**
  * @openapi
@@ -289,6 +289,7 @@ router.get(
 router.get(
   '/:projectId/secrets/:secretId/versions/:version/value',
   authenticate,
+  rateLimitMiddleware(60, '60s') as any,
   getVaultSecretVersionValue as any,
 );
 

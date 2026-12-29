@@ -1,10 +1,12 @@
 import { Request, Response } from 'express';
 import { randomBytes } from 'crypto';
 import prisma from '../lib/prisma';
-import { getAuthContext } from '../utils/request';
+import { getAuthContext, isActiveTenant } from '../utils/request';
+import { assertCanGrantProjectRole, listAccessibleProjectIds, listVisibleProjects } from '../utils/project-access';
 import { logger } from '../utils/logger';
+import { canGrantAccess, loadMemberAuthority, resolveRoleGrant } from '../services/access-policy';
 import { safeLogAuditEvent } from '../services/audit.service';
-import { cacheService } from '../services/cache.service';
+import { authService } from '../services/user-auth';
 import {
   createProjectSchema,
   projectMemberSchema,
@@ -25,10 +27,6 @@ function slugifyName(name: string): string {
   );
 }
 
-function uniqueSlug(base: string): string {
-  return `${base}-${randomBytes(3).toString('hex')}`;
-}
-
 // ─── Organization-Scoped Projects (Organization -> Project -> Env -> Creds) ─
 
 /** GET /api/v1/organizations/:tenantId/projects */
@@ -41,36 +39,22 @@ export async function listOrgProjects(req: Request, res: Response): Promise<void
     res.status(400).json({ error: 'Invalid organization ID' });
     return;
   }
-  if (authCtx.tenantId && authCtx.tenantId !== orgCheck.data) {
+  if (!isActiveTenant(authCtx, orgCheck.data)) {
     res.status(403).json({ error: 'Cross-organization access blocked' });
     return;
   }
 
   try {
-    const orgMembership = await prisma.userTenant.findUnique({
-      where: { userId_tenantId: { userId: authCtx.actorId, tenantId: orgCheck.data } },
-      select: { role: true },
-    });
-    if (!orgMembership) {
-      res.status(403).json({ error: 'Not a member of this organization' });
-      return;
-    }
-
-    const isOrgAdmin =
-      orgMembership.role === 'OWNER' || orgMembership.role === 'ADMIN' || orgMembership.role === 'AUDITOR';
+    const [visible, asAdmin, asEditor] = await Promise.all([
+      listVisibleProjects(authCtx),
+      listAccessibleProjectIds(authCtx, 'ADMIN'),
+      listAccessibleProjectIds(authCtx, 'EDITOR'),
+    ]);
 
     const projects = await prisma.project.findMany({
-      where: {
-        tenantId: orgCheck.data,
-        isDeleted: false,
-        ...(isOrgAdmin ? {} : { memberships: { some: { userId: authCtx.actorId } } }),
-      },
+      where: { tenantId: orgCheck.data, id: { in: visible.ids } },
       orderBy: { createdAt: 'asc' },
       include: {
-        memberships: {
-          where: { userId: authCtx.actorId },
-          select: { role: true },
-        },
         _count: {
           select: {
             secrets: { where: { isDeleted: false } },
@@ -89,9 +73,7 @@ export async function listOrgProjects(req: Request, res: Response): Promise<void
         environmentDefaults: p.environmentDefaults,
         metadata: p.metadata,
         tenantId: p.tenantId,
-        role: orgMembership.role === 'OWNER' || orgMembership.role === 'ADMIN'
-          ? 'ADMIN'
-          : p.memberships[0]?.role || 'VIEWER',
+        role: asAdmin.includes(p.id) ? 'ADMIN' : asEditor.includes(p.id) ? 'EDITOR' : 'VIEWER',
         secretCount: p._count.secrets,
         memberCount: p._count.memberships,
         createdAt: p.createdAt,
@@ -113,7 +95,7 @@ export async function createOrgProject(req: Request, res: Response): Promise<voi
     res.status(400).json({ error: 'Invalid organization ID' });
     return;
   }
-  if (authCtx.tenantId && authCtx.tenantId !== orgCheck.data) {
+  if (!isActiveTenant(authCtx, orgCheck.data)) {
     res.status(403).json({ error: 'Cross-organization access blocked' });
     return;
   }
@@ -191,12 +173,16 @@ export async function getOrgProjectDetails(req: Request, res: Response): Promise
     res.status(400).json({ error: 'Invalid organization or project ID' });
     return;
   }
-  if (authCtx.tenantId && authCtx.tenantId !== orgCheck.data) {
+  if (!isActiveTenant(authCtx, orgCheck.data)) {
     res.status(403).json({ error: 'Cross-organization access blocked' });
     return;
   }
 
   try {
+    if (!(await listVisibleProjects(authCtx)).ids.includes(projCheck.data)) {
+      res.status(404).json({ error: 'Project not found' });
+      return;
+    }
     const project = await prisma.project.findFirst({
       where: { id: projCheck.data, tenantId: orgCheck.data, isDeleted: false },
       include: {
@@ -257,7 +243,7 @@ export async function updateOrgProject(req: Request, res: Response): Promise<voi
     res.status(400).json({ error: 'Invalid organization or project ID' });
     return;
   }
-  if (authCtx.tenantId && authCtx.tenantId !== orgCheck.data) {
+  if (!isActiveTenant(authCtx, orgCheck.data)) {
     res.status(403).json({ error: 'Cross-organization access blocked' });
     return;
   }
@@ -315,7 +301,7 @@ export async function deleteOrgProject(req: Request, res: Response): Promise<voi
     res.status(400).json({ error: 'Invalid organization or project ID' });
     return;
   }
-  if (authCtx.tenantId && authCtx.tenantId !== orgCheck.data) {
+  if (!isActiveTenant(authCtx, orgCheck.data)) {
     res.status(403).json({ error: 'Cross-organization access blocked' });
     return;
   }
@@ -344,9 +330,6 @@ export async function deleteOrgProject(req: Request, res: Response): Promise<voi
         slug: `${existing.slug}__deleted_${Date.now()}`,
       },
     });
-
-    await cacheService.deleteByPrefix(`secrets:${orgCheck.data}:`);
-    await cacheService.deleteByPrefix(`tenant-secrets:${orgCheck.data}:`);
 
     await safeLogAuditEvent({
       tenantId: orgCheck.data,
@@ -378,17 +361,13 @@ export async function listProjectMembers(req: Request, res: Response): Promise<v
     res.status(400).json({ error: 'Invalid organization or project ID' });
     return;
   }
-  if (authCtx.tenantId && authCtx.tenantId !== orgCheck.data) {
+  if (!isActiveTenant(authCtx, orgCheck.data)) {
     res.status(403).json({ error: 'Cross-organization access blocked' });
     return;
   }
 
   try {
-    const project = await prisma.project.findFirst({
-      where: { id: projCheck.data, tenantId: orgCheck.data, isDeleted: false },
-      select: { id: true },
-    });
-    if (!project) {
+    if (!(await listVisibleProjects(authCtx)).ids.includes(projCheck.data)) {
       res.status(404).json({ error: 'Project not found' });
       return;
     }
@@ -433,7 +412,7 @@ export async function upsertProjectMember(req: Request, res: Response): Promise<
     res.status(400).json({ error: 'Invalid organization or project ID' });
     return;
   }
-  if (authCtx.tenantId && authCtx.tenantId !== orgCheck.data) {
+  if (!isActiveTenant(authCtx, orgCheck.data)) {
     res.status(403).json({ error: 'Cross-organization access blocked' });
     return;
   }
@@ -454,21 +433,44 @@ export async function upsertProjectMember(req: Request, res: Response): Promise<
       return;
     }
 
-    const targetUser = await prisma.user.findUnique({
-      where: { email: parsed.data.email.toLowerCase().trim() },
-      select: { id: true, email: true },
-    });
-    if (!targetUser) {
-      res.status(404).json({ error: 'User not found' });
+    const roleGrant = await assertCanGrantProjectRole(authCtx, project.id, parsed.data.role);
+    if (!roleGrant.allowed) {
+      res.status(roleGrant.status).json({ error: roleGrant.error });
       return;
     }
 
-    // Ensure user belongs to the parent organization (as USER if not yet member)
-    await prisma.userTenant.upsert({
-      where: { userId_tenantId: { userId: targetUser.id, tenantId: orgCheck.data } },
-      create: { userId: targetUser.id, tenantId: orgCheck.data, role: 'USER' },
-      update: {},
+    const email = parsed.data.email.toLowerCase().trim();
+    let targetUser = await prisma.user.findFirst({
+      where: { email, memberships: { some: { tenantId: orgCheck.data } } },
+      select: { id: true, email: true },
     });
+    if (!targetUser) {
+      // Adding somebody from outside is an invitation and needs the same right as one. Who may not
+      // invite people also does not learn here whether the address has an account.
+      const [actor, grant] = await Promise.all([
+        loadMemberAuthority(authCtx.actorId, orgCheck.data),
+        resolveRoleGrant(orgCheck.data, { role: 'USER' }),
+      ]);
+      const decision = grant && canGrantAccess(actor, grant);
+      if (!decision?.allowed) {
+        res.status(404).json({ error: 'User not found in this organization' });
+        return;
+      }
+      const invited = await authService.inviteUserToTenant(authCtx.actorId, orgCheck.data, {
+        email,
+        role: 'USER',
+        confirmExistingAccount: parsed.data.confirmExistingAccount,
+      });
+      if (invited.code) {
+        res.status(409).json({ error: invited.message, code: invited.code });
+        return;
+      }
+      if (!invited.success || !invited.userId) {
+        res.status(404).json({ error: 'User not found' });
+        return;
+      }
+      targetUser = { id: invited.userId, email };
+    }
 
     const member = await prisma.projectMember.upsert({
       where: { userId_projectId: { userId: targetUser.id, projectId: project.id } },
@@ -512,7 +514,7 @@ export async function updateProjectMemberRole(req: Request, res: Response): Prom
     res.status(400).json({ error: 'Invalid identifiers' });
     return;
   }
-  if (authCtx.tenantId && authCtx.tenantId !== orgCheck.data) {
+  if (!isActiveTenant(authCtx, orgCheck.data)) {
     res.status(403).json({ error: 'Cross-organization access blocked' });
     return;
   }
@@ -530,6 +532,12 @@ export async function updateProjectMemberRole(req: Request, res: Response): Prom
     });
     if (!project) {
       res.status(404).json({ error: 'Project not found' });
+      return;
+    }
+
+    const roleGrant = await assertCanGrantProjectRole(authCtx, project.id, parsed.data.role);
+    if (!roleGrant.allowed) {
+      res.status(roleGrant.status).json({ error: roleGrant.error });
       return;
     }
 
@@ -551,7 +559,11 @@ export async function updateProjectMemberRole(req: Request, res: Response): Prom
     });
 
     res.json({ success: true, role: updated.role });
-  } catch {
+  } catch (err: any) {
+    if (err?.code === 'P2025') {
+      res.status(404).json({ error: 'Project member not found' });
+      return;
+    }
     res.status(500).json({ error: 'Failed to update project member role' });
   }
 }
@@ -568,7 +580,7 @@ export async function removeProjectMember(req: Request, res: Response): Promise<
     res.status(400).json({ error: 'Invalid identifiers' });
     return;
   }
-  if (authCtx.tenantId && authCtx.tenantId !== orgCheck.data) {
+  if (!isActiveTenant(authCtx, orgCheck.data)) {
     res.status(403).json({ error: 'Cross-organization access blocked' });
     return;
   }
@@ -599,7 +611,11 @@ export async function removeProjectMember(req: Request, res: Response): Promise<
     });
 
     res.json({ success: true });
-  } catch {
+  } catch (err: any) {
+    if (err?.code === 'P2025') {
+      res.status(404).json({ error: 'Project member not found' });
+      return;
+    }
     res.status(500).json({ error: 'Failed to remove project member' });
   }
 }
@@ -659,58 +675,17 @@ export async function createProject(req: Request, res: Response): Promise<void> 
     return;
   }
 
-  const base = slugifyName(name);
-
   try {
-    const tenant = await prisma.tenant.create({
-      data: {
-        name,
-        slug: uniqueSlug(base),
-        settings: { defaultRegion: 'us-east-1' },
-      },
-    });
-
-    await prisma.userTenant.create({
-      data: {
-        userId: authCtx.actorId,
-        tenantId: tenant.id,
-        role: 'OWNER',
-      },
-    });
-
-    await prisma.project.create({
-      data: {
-        name: 'Project A',
-        slug: 'project-a',
-        environmentDefaults: ['development', 'quality', 'staging', 'production'],
-        tenantId: tenant.id,
-      },
-    });
-
-    logger.audit('Organization created', { tenantId: tenant.id, userId: authCtx.actorId });
-    await safeLogAuditEvent({
-      tenantId: tenant.id,
-      actorId: authCtx.actorId,
-      actorType: 'USER',
-      action: 'ORG_CREATE',
-      resourceType: 'ORGANIZATION',
-      resourceId: tenant.id,
-      metadata: { name: tenant.name },
-    });
-
+    const organization = await authService.createOrganization(authCtx.actorId, name);
     res.status(201).json({
       project: {
-        id: tenant.id,
-        name: tenant.name,
-        slug: tenant.slug,
+        id: organization.id,
+        name: organization.name,
+        slug: organization.slug,
         role: 'OWNER',
       },
     });
-  } catch (err: any) {
-    if (err?.code === 'P2002') {
-      res.status(409).json({ error: 'Project slug conflict. Retry request.' });
-      return;
-    }
+  } catch {
     res.status(500).json({ error: 'Failed to create project' });
   }
 }
@@ -718,6 +693,10 @@ export async function createProject(req: Request, res: Response): Promise<void> 
 export async function updateProject(req: Request, res: Response): Promise<void> {
   const authCtx = getAuthContext(req);
   const projectId = req.params.projectId;
+  if (!isActiveTenant(authCtx, projectId)) {
+    res.status(403).json({ error: 'Cross-organization access blocked' });
+    return;
+  }
   const projectName = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
   if (!projectName || projectName.length < 2 || projectName.length > 80) {
     res.status(400).json({ error: 'name must be between 2 and 80 characters' });

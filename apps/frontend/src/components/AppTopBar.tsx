@@ -35,15 +35,11 @@ const ROUTE_LABELS: Record<string, string> = {
 };
 
 interface AppTopBarProps {
-  sidebarCollapsed?: boolean;
-  onToggleSidebar?: () => void;
   onOpenMobileSidebar?: () => void;
   onOpenCommandPalette?: () => void;
 }
 
 export default function AppTopBar({
-  sidebarCollapsed,
-  onToggleSidebar,
   onOpenMobileSidebar,
   onOpenCommandPalette,
 }: AppTopBarProps) {

@@ -6,10 +6,19 @@
  */
 
 import crypto from 'crypto';
+import { Prisma } from '@prisma/client';
 import prisma from '../lib/prisma';
-import { EncryptionService, encryptionService } from './encryption';
+import { config } from '../config/env';
+import {
+  encryptionContext,
+  EncryptionContext,
+  EncryptionService,
+  encryptionService,
+  isLegacyCiphertext,
+  StoredCiphertext,
+} from './encryption';
 import { safeLogAuditEvent } from './audit.service';
-import { systemSettingsService } from './system-settings.service';
+import { prepareRestoredSetting, systemSettingsService } from './system-settings.service';
 
 const BACKUP_FORMAT = 'infra-vault-backup-v1' as const;
 const ENC_SETTING_PREFIX = 'enc:';
@@ -38,38 +47,39 @@ function deriveBackupKey(passphrase: string, salt: Buffer): Buffer {
   return crypto.scryptSync(passphrase, salt, 32, { N: 16384, r: 8, p: 1 });
 }
 
-function decryptSystemSettingRaw(raw: string, isSecret: boolean, encSvc: EncryptionService): { plain: string; ok: boolean } {
-  if (!isSecret || !raw || !raw.startsWith(ENC_SETTING_PREFIX)) {
-    return { plain: raw, ok: true };
+/** A backup with silently missing values is worse than none, so an unreadable record stops the export. */
+function decryptForExport(record: StoredCiphertext, context: EncryptionContext, label: string): string {
+  const result = encryptionService.decrypt(record, context);
+  if (!result.keyValid) {
+    throw new Error(`Backup stopped: ${label} cannot be decrypted with the current master key.`);
   }
-  try {
-    const parsed = JSON.parse(raw.slice(ENC_SETTING_PREFIX.length));
-    const res = encSvc.decrypt(
-      parsed.encryptedData,
-      parsed.encryptedDek,
-      parsed.iv,
-      parsed.authTag,
-      parsed.dekIv,
-      parsed.dekAuthTag,
-    );
-    return { plain: res.decryptedData, ok: res.keyValid };
-  } catch {
-    return { plain: '', ok: false };
-  }
+  return result.decryptedData;
 }
+
+const parseStored = (raw: string): StoredCiphertext | null => {
+  try {
+    return JSON.parse(raw.startsWith(ENC_SETTING_PREFIX) ? raw.slice(ENC_SETTING_PREFIX.length) : raw);
+  } catch {
+    return null;
+  }
+};
 
 export class BackupService {
   async exportEncryptedSnapshot(
     actorId: string,
     tenantId: string | null,
     passphrase: string,
+    options: { onlyTenantId?: string } = {},
   ): Promise<EncryptedBackupBundle> {
+    const { onlyTenantId } = options;
+    const tenantFilter = onlyTenantId ? { tenantId: onlyTenantId } : {};
     if (!passphrase || passphrase.length < 12) {
       throw new Error('Backup passphrase must be at least 12 characters.');
     }
 
     const [tenants, settings, customRoles, builtinOverrides] = await Promise.all([
       prisma.tenant.findMany({
+        where: onlyTenantId ? { id: onlyTenantId } : {},
         include: {
           projects: {
             where: { isDeleted: false },
@@ -87,9 +97,9 @@ export class BackupService {
         },
         orderBy: { createdAt: 'asc' },
       }),
-      prisma.systemSetting.findMany({ orderBy: { sortOrder: 'asc' } }),
-      prisma.customRole.findMany(),
-      prisma.builtinRoleOverride.findMany(),
+      onlyTenantId ? Promise.resolve([]) : prisma.systemSetting.findMany({ orderBy: { sortOrder: 'asc' } }),
+      prisma.customRole.findMany({ where: tenantFilter }),
+      prisma.builtinRoleOverride.findMany({ where: tenantFilter }),
     ]);
 
     let envCount = 0;
@@ -131,30 +141,15 @@ export class BackupService {
       const projectIdToSlug = new Map(t.projects.map(p => [p.id, p.slug]));
       const secrets = t.secrets.map(s => {
         secretCount += 1;
-        const activeDec = encryptionService.decrypt(
-          s.encryptedData,
-          s.encryptedDek,
-          s.iv,
-          s.authTag,
-          s.dekIv,
-          s.dekAuthTag,
-        );
+        const context = encryptionContext.secret(t.id, s.id);
         const versions = s.versions.map(v => {
           versionCount += 1;
-          const vDec = encryptionService.decrypt(
-            v.encryptedData,
-            v.encryptedDek,
-            v.iv,
-            v.authTag,
-            v.dekIv,
-            v.dekAuthTag,
-          );
           return {
             version: v.version,
             isActive: v.isActive,
             credentialType: v.credentialType,
             changeNote: v.changeNote,
-            plaintext: vDec.keyValid ? vDec.decryptedData : '',
+            plaintext: decryptForExport(v, context, `version ${v.version} of credential ${s.name}`),
           };
         });
         return {
@@ -166,7 +161,7 @@ export class BackupService {
           environment: s.environment,
           version: s.version,
           metadata: s.metadata,
-          plaintext: activeDec.keyValid ? activeDec.decryptedData : '',
+          plaintext: decryptForExport(s, context, `credential ${s.name}`),
           versions,
         };
       });
@@ -203,7 +198,9 @@ export class BackupService {
     });
 
     const exportedSettings = settings.map(st => {
-      const dec = decryptSystemSettingRaw(st.value, st.isSecret, encryptionService);
+      const isEncrypted = st.isSecret && st.value.startsWith(ENC_SETTING_PREFIX);
+      const stored = isEncrypted ? parseStored(st.value) : null;
+      if (isEncrypted && !stored) throw new Error(`Backup stopped: setting ${st.key} is damaged.`);
       return {
         key: st.key,
         category: st.category,
@@ -213,7 +210,9 @@ export class BackupService {
         isSecret: st.isSecret,
         options: st.options,
         sortOrder: st.sortOrder,
-        plainValue: dec.ok ? dec.plain : '',
+        plainValue: stored
+          ? decryptForExport(stored, encryptionContext.systemSetting(st.key), `setting ${st.key}`)
+          : st.value,
       };
     });
 
@@ -252,7 +251,7 @@ export class BackupService {
       action: 'SYSTEM_BACKUP_EXPORT',
       resourceType: 'SYSTEM_BACKUP',
       resourceId: BACKUP_FORMAT,
-      metadata: counts,
+      metadata: { ...counts, scope: onlyTenantId ? 'organization' : 'installation' },
     });
 
     return {
@@ -289,10 +288,12 @@ export class BackupService {
     }
 
     let key: Buffer | null = null;
-    let payloadJson = '';
+    let payloadJson: string;
     try {
       key = deriveBackupKey(passphrase, Buffer.from(bundle.saltHex, 'hex'));
-      const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(bundle.ivHex, 'hex'));
+      const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(bundle.ivHex, 'hex'), {
+        authTagLength: 16,
+      });
       decipher.setAuthTag(Buffer.from(bundle.authTagHex, 'hex'));
       payloadJson = decipher.update(bundle.ciphertextHex, 'hex', 'utf8');
       payloadJson += decipher.final('utf8');
@@ -317,27 +318,16 @@ export class BackupService {
     let restoredSecrets = 0;
     let restoredVersions = 0;
     let restoredSettings = 0;
+    let skippedSecrets = 0;
 
     await prisma.$transaction(async tx => {
       for (const st of parsed.systemSettings || []) {
-        const storedValue = st.isSecret && st.plainValue
-          ? ENC_SETTING_PREFIX + JSON.stringify(encryptionService.encrypt(String(st.plainValue)))
-          : String(st.plainValue ?? '');
+        const prepared = prepareRestoredSetting(st.key, st.plainValue);
+        if (!prepared) continue;
         await tx.systemSetting.upsert({
-          where: { key: st.key },
-          update: { value: storedValue, updatedBy: actorId },
-          create: {
-            key: st.key,
-            category: st.category || 'general',
-            label: st.label || st.key,
-            description: st.description || '',
-            value: storedValue,
-            valueType: st.valueType || 'string',
-            isSecret: Boolean(st.isSecret),
-            options: Array.isArray(st.options) ? st.options : [],
-            sortOrder: Number(st.sortOrder) || 0,
-            updatedBy: actorId,
-          },
+          where: { key: prepared.key },
+          update: { value: prepared.value, updatedBy: actorId },
+          create: { ...prepared, updatedBy: actorId },
         });
         restoredSettings += 1;
       }
@@ -449,9 +439,13 @@ export class BackupService {
         }
 
         for (const s of t.secrets || []) {
-          const projectId = s.projectSlug ? projectSlugToId.get(s.projectSlug) ?? null : null;
-          const existingSecret = projectId
-            ? await tx.secret.findUnique({
+          // Every credential belongs to a project. Very old ones without one go to the first project.
+          const projectId = projectSlugToId.get(s.projectSlug) ?? projectSlugToId.values().next().value;
+          if (!projectId) {
+            skippedSecrets += 1;
+            continue;
+          }
+          const existingSecret = await tx.secret.findUnique({
                 where: {
                   tenantId_projectId_environment_folderPath_name: {
                     tenantId: org.id,
@@ -462,13 +456,14 @@ export class BackupService {
                   },
                 },
                 select: { id: true },
-              })
-            : null;
+              });
           if (existingSecret) continue;
 
-          const activeEnc = encryptionService.encrypt(String(s.plaintext ?? ''));
+          const secretId = crypto.randomUUID();
+          const context = encryptionContext.secret(org.id, secretId);
           const createdSecret = await tx.secret.create({
             data: {
+              id: secretId,
               tenantId: org.id,
               projectId,
               name: s.name,
@@ -479,19 +474,12 @@ export class BackupService {
               version: Number(s.version) || 1,
               metadata: s.metadata ?? undefined,
               ownerId: actorId,
-              encryptedData: activeEnc.encryptedData,
-              encryptedDek: activeEnc.encryptedDek,
-              algorithm: activeEnc.algorithm,
-              iv: activeEnc.iv,
-              authTag: activeEnc.authTag,
-              dekIv: activeEnc.dekIv,
-              dekAuthTag: activeEnc.dekAuthTag,
+              ...encryptionService.encrypt(String(s.plaintext ?? ''), context),
             },
           });
           restoredSecrets += 1;
 
           for (const v of s.versions || []) {
-            const vEnc = encryptionService.encrypt(String(v.plaintext ?? ''));
             await tx.secretVersion.create({
               data: {
                 secretId: createdSecret.id,
@@ -500,20 +488,14 @@ export class BackupService {
                 credentialType: v.credentialType || s.credentialType || 'ENV_VAR',
                 changeNote: v.changeNote ?? 'Restored from .ivbackup',
                 createdByUserId: actorId,
-                encryptedData: vEnc.encryptedData,
-                encryptedDek: vEnc.encryptedDek,
-                algorithm: vEnc.algorithm,
-                iv: vEnc.iv,
-                authTag: vEnc.authTag,
-                dekIv: vEnc.dekIv,
-                dekAuthTag: vEnc.dekAuthTag,
+                ...encryptionService.encrypt(String(v.plaintext ?? ''), context),
               },
             });
             restoredVersions += 1;
           }
         }
       }
-    });
+    }, { maxWait: 10_000, timeout: 110_000 });
 
     await systemSettingsService.reloadFromDb();
 
@@ -530,6 +512,7 @@ export class BackupService {
         restoredSecrets,
         restoredVersions,
         restoredSettings,
+        skippedSecrets,
       },
     });
 
@@ -539,151 +522,157 @@ export class BackupService {
       restoredSecrets,
       restoredVersions,
       restoredSettings,
+      skippedSecrets,
     };
   }
 
-  async rewrapMasterKey(
-    actorId: string,
-    tenantId: string | null,
-    previousMasterKeyHex: string,
-  ): Promise<{
-    rewrappedSecrets: number;
-    rewrappedVersions: number;
-    rewrappedSettings: number;
-    rewrappedTotpUsers: number;
-    skippedAlreadyValid: number;
-  }> {
+  /**
+   * Bring every stored ciphertext to the live master key and to the current format, which ties it
+   * to its record. Without a previous key only the format is upgraded. Can be repeated at any time:
+   * records that are up to date are left alone, unreadable ones are counted and not touched.
+   */
+  async rewrapMasterKey(actorId: string, tenantId: string | null, previousMasterKeyHex = '') {
     const cleanHex = previousMasterKeyHex.trim();
-    if (!/^[a-fA-F0-9]{64}$/.test(cleanHex)) {
+    if (cleanHex && !/^[a-fA-F0-9]{64}$/.test(cleanHex)) {
       throw new Error('previousMasterKeyHex must be 64 hex characters (256-bit Master KEK).');
     }
+    const previous = cleanHex ? new EncryptionService(cleanHex) : null;
 
-    const oldSvc = new EncryptionService(cleanHex);
-    let rewrappedSecrets = 0;
-    let rewrappedVersions = 0;
-    let rewrappedSettings = 0;
-    let rewrappedTotpUsers = 0;
-    let skippedAlreadyValid = 0;
+    const summary = {
+      rewrappedSecrets: 0,
+      rewrappedVersions: 0,
+      rewrappedSettings: 0,
+      rewrappedTotpUsers: 0,
+      rewrappedWebhooks: 0,
+      skippedAlreadyValid: 0,
+      unreadable: 0,
+    };
 
-    const [secrets, versions, settings, users] = await Promise.all([
-      prisma.secret.findMany({
-        select: { id: true, encryptedData: true, encryptedDek: true, iv: true, authTag: true, dekIv: true, dekAuthTag: true },
-      }),
-      prisma.secretVersion.findMany({
-        select: { id: true, encryptedData: true, encryptedDek: true, iv: true, authTag: true, dekIv: true, dekAuthTag: true },
-      }),
-      prisma.systemSetting.findMany({ where: { isSecret: true }, select: { key: true, value: true } }),
-      prisma.user.findMany({ where: { totpSecretEncrypted: { not: null } }, select: { id: true, totpSecretEncrypted: true } }),
-    ]);
+    const convert = (record: StoredCiphertext, context: EncryptionContext) => {
+      const live = encryptionService.decrypt(record, context);
+      if (live.keyValid && !isLegacyCiphertext(record)) {
+        summary.skippedAlreadyValid += 1;
+        return null;
+      }
+      const readable = live.keyValid ? live : previous?.decrypt(record, context);
+      if (!readable?.keyValid) {
+        summary.unreadable += 1;
+        return null;
+      }
+      return encryptionService.encrypt(readable.decryptedData, context);
+    };
+    const convertJson = (raw: string, context: EncryptionContext): string | null => {
+      const record = parseStored(raw);
+      if (!record) {
+        summary.unreadable += 1;
+        return null;
+      }
+      const next = convert(record, context);
+      return next && JSON.stringify(next);
+    };
 
+    // The old ciphertext is part of each condition, so a value that somebody changes meanwhile wins.
+    const secrets = await prisma.secret.findMany();
+    const owners = new Map(secrets.map(s => [s.id, s.tenantId]));
     for (const s of secrets) {
-      const liveCheck = encryptionService.decrypt(s.encryptedData, s.encryptedDek, s.iv, s.authTag, s.dekIv, s.dekAuthTag);
-      if (liveCheck.keyValid) {
-        skippedAlreadyValid += 1;
-        continue;
-      }
-      const oldCheck = oldSvc.decrypt(s.encryptedData, s.encryptedDek, s.iv, s.authTag, s.dekIv, s.dekAuthTag);
-      if (oldCheck.keyValid) {
-        const nextEnc = encryptionService.encrypt(oldCheck.decryptedData);
-        await prisma.secret.update({
-          where: { id: s.id },
-          data: {
-            encryptedData: nextEnc.encryptedData,
-            encryptedDek: nextEnc.encryptedDek,
-            iv: nextEnc.iv,
-            authTag: nextEnc.authTag,
-            dekIv: nextEnc.dekIv,
-            dekAuthTag: nextEnc.dekAuthTag,
-          },
-        });
-        rewrappedSecrets += 1;
-      }
+      const next = convert(s, encryptionContext.secret(s.tenantId, s.id));
+      if (!next) continue;
+      const { count } = await prisma.secret.updateMany({
+        where: { id: s.id, encryptedData: s.encryptedData },
+        data: { ...next, updatedAt: s.updatedAt },
+      });
+      summary.rewrappedSecrets += count;
     }
 
-    for (const v of versions) {
-      const liveCheck = encryptionService.decrypt(v.encryptedData, v.encryptedDek, v.iv, v.authTag, v.dekIv, v.dekAuthTag);
-      if (liveCheck.keyValid) {
-        skippedAlreadyValid += 1;
-        continue;
-      }
-      const oldCheck = oldSvc.decrypt(v.encryptedData, v.encryptedDek, v.iv, v.authTag, v.dekIv, v.dekAuthTag);
-      if (oldCheck.keyValid) {
-        const nextEnc = encryptionService.encrypt(oldCheck.decryptedData);
-        await prisma.secretVersion.update({
-          where: { id: v.id },
-          data: {
-            encryptedData: nextEnc.encryptedData,
-            encryptedDek: nextEnc.encryptedDek,
-            iv: nextEnc.iv,
-            authTag: nextEnc.authTag,
-            dekIv: nextEnc.dekIv,
-            dekAuthTag: nextEnc.dekAuthTag,
-          },
-        });
-        rewrappedVersions += 1;
-      }
+    for (const v of await prisma.secretVersion.findMany()) {
+      const next = convert(v, encryptionContext.secret(owners.get(v.secretId) ?? '', v.secretId));
+      if (!next) continue;
+      const { count } = await prisma.secretVersion.updateMany({
+        where: { id: v.id, encryptedData: v.encryptedData },
+        data: next,
+      });
+      summary.rewrappedVersions += count;
     }
 
-    for (const st of settings) {
-      if (!st.value || !st.value.startsWith(ENC_SETTING_PREFIX)) continue;
-      const liveRes = decryptSystemSettingRaw(st.value, true, encryptionService);
-      if (liveRes.ok) {
-        skippedAlreadyValid += 1;
-        continue;
-      }
-      const oldRes = decryptSystemSettingRaw(st.value, true, oldSvc);
-      if (oldRes.ok) {
-        const nextEnc = ENC_SETTING_PREFIX + JSON.stringify(encryptionService.encrypt(oldRes.plain));
-        await prisma.systemSetting.update({ where: { key: st.key }, data: { value: nextEnc, updatedBy: actorId } });
-        rewrappedSettings += 1;
-      }
+    for (const st of await prisma.systemSetting.findMany({ where: { isSecret: true } })) {
+      if (!st.value.startsWith(ENC_SETTING_PREFIX)) continue;
+      const next = convertJson(st.value, encryptionContext.systemSetting(st.key));
+      if (!next) continue;
+      const { count } = await prisma.systemSetting.updateMany({
+        where: { key: st.key, value: st.value },
+        data: { value: ENC_SETTING_PREFIX + next, updatedAt: st.updatedAt },
+      });
+      summary.rewrappedSettings += count;
     }
 
+    const users = await prisma.user.findMany({
+      where: { totpSecretEncrypted: { not: null } },
+      select: { id: true, totpSecretEncrypted: true },
+    });
     for (const u of users) {
-      if (!u.totpSecretEncrypted) continue;
-      try {
-        const p = JSON.parse(u.totpSecretEncrypted);
-        const liveRes = encryptionService.decrypt(p.encryptedData, p.encryptedDek, p.iv, p.authTag, p.dekIv, p.dekAuthTag);
-        if (liveRes.keyValid) {
-          skippedAlreadyValid += 1;
-          continue;
-        }
-        const oldRes = oldSvc.decrypt(p.encryptedData, p.encryptedDek, p.iv, p.authTag, p.dekIv, p.dekAuthTag);
-        if (oldRes.keyValid) {
-          const nextJson = JSON.stringify(encryptionService.encrypt(oldRes.decryptedData));
-          await prisma.user.update({ where: { id: u.id }, data: { totpSecretEncrypted: nextJson } });
-          rewrappedTotpUsers += 1;
-        }
-      } catch {
-        // Ignore malformed legacy entry
-      }
+      const next = convertJson(u.totpSecretEncrypted as string, encryptionContext.totp(u.id));
+      if (!next) continue;
+      const { count } = await prisma.user.updateMany({
+        where: { id: u.id, totpSecretEncrypted: u.totpSecretEncrypted },
+        data: { totpSecretEncrypted: next },
+      });
+      summary.rewrappedTotpUsers += count;
+    }
+
+    const webhooks = await prisma.webhookEndpoint.findMany({
+      select: { id: true, tenantId: true, signingSecret: true },
+    });
+    for (const w of webhooks) {
+      const context = encryptionContext.webhookSigning(w.tenantId, w.id);
+      // Earlier versions stored signing secrets as plain text
+      const next = w.signingSecret.startsWith(ENC_SETTING_PREFIX)
+        ? convertJson(w.signingSecret, context)
+        : JSON.stringify(encryptionService.encrypt(w.signingSecret, context));
+      if (!next) continue;
+      const { count } = await prisma.webhookEndpoint.updateMany({
+        where: { id: w.id, signingSecret: w.signingSecret },
+        data: { signingSecret: ENC_SETTING_PREFIX + next },
+      });
+      summary.rewrappedWebhooks += count;
+    }
+
+    // Deleted webhooks keep their signing secret in the recycle bin
+    const binned = await prisma.recycleBinEntry.findMany({ where: { entityType: 'WEBHOOK' } });
+    for (const entry of binned) {
+      const snapshot = (entry.snapshot || {}) as Record<string, unknown>;
+      const secret = typeof snapshot.signingSecret === 'string' ? snapshot.signingSecret : '';
+      if (!secret) continue;
+      const context = encryptionContext.webhookSigning(entry.tenantId, entry.entityId);
+      const next = secret.startsWith(ENC_SETTING_PREFIX)
+        ? convertJson(secret, context)
+        : JSON.stringify(encryptionService.encrypt(secret, context));
+      if (!next) continue;
+      await prisma.recycleBinEntry.updateMany({
+        where: { id: entry.id },
+        data: { snapshot: { ...snapshot, signingSecret: ENC_SETTING_PREFIX + next } as Prisma.InputJsonObject },
+      });
+      summary.rewrappedWebhooks += 1;
     }
 
     await systemSettingsService.reloadFromDb();
-
     await safeLogAuditEvent({
       tenantId,
       actorId,
-      actorType: 'USER',
+      actorType: actorId === 'server-cli' ? 'SYSTEM' : 'USER',
       action: 'KEK_REWRAP',
       resourceType: 'SYSTEM_SETTING',
       resourceId: 'ENCRYPTION_MASTER_KEY',
-      metadata: {
-        rewrappedSecrets,
-        rewrappedVersions,
-        rewrappedSettings,
-        rewrappedTotpUsers,
-        skippedAlreadyValid,
-      },
+      metadata: summary,
     });
 
-    return {
-      rewrappedSecrets,
-      rewrappedVersions,
-      rewrappedSettings,
-      rewrappedTotpUsers,
-      skippedAlreadyValid,
-    };
+    // Without a key of its own the audit log is signed with one derived from the master key.
+    const warnings =
+      previous && !config.AUDIT_HMAC_SECRET
+        ? [
+            'AUDIT_HMAC_SECRET is not set. Audit records written under the previous master key cannot be verified until it is set to the value printed by "npm run admin -- audit-key".',
+          ]
+        : [];
+    return { ...summary, warnings };
   }
 }
 

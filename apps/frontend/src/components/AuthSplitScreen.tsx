@@ -1,10 +1,12 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import Image from 'next/image';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '@/lib/auth-context';
 import { useToast } from '@/lib/toast-context';
 import * as api from '@/lib/api';
+import PasswordInput from '@/components/PasswordInput';
 import { IconEye, IconEyeOff, IconGitHub } from '@/components/kv-icons';
 
 type LoginTab = 'password' | 'otp';
@@ -15,8 +17,8 @@ export default function AuthSplitScreen() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
-  const [signupOtp, setSignupOtp] = useState('');
-  const [signupOtpSent, setSignupOtpSent] = useState(false);
+  const [setupToken, setSetupToken] = useState('');
+  const [minPasswordLength, setMinPasswordLength] = useState(12);
   const [otp, setOtp] = useState('');
   const [otpSent, setOtpSent] = useState(false);
   const [runtimeEnvInfo, setRuntimeEnvInfo] = useState<{
@@ -29,10 +31,9 @@ export default function AuthSplitScreen() {
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [showOtp, setShowOtp] = useState(false);
-  const [showSignupOtp, setShowSignupOtp] = useState(false);
   const [totpCode, setTotpCode] = useState('');
   const [requiresTotp, setRequiresTotp] = useState(false);
-  const [forcedTotpSetup, setForcedTotpSetup] = useState<{ secret: string; otpauthUrl: string; qrDataUrl: string; enrollToken: string } | null>(null);
+  const [forcedTotpSetup, setForcedTotpSetup] = useState<api.TotpSetup | null>(null);
   const [enrollTotpCode, setEnrollTotpCode] = useState('');
   const [loading, setLoading] = useState(false);
 
@@ -64,6 +65,7 @@ export default function AuthSplitScreen() {
         if (!active) return;
         const allowPass = pub.allowPasswordLogin !== false;
         const allowOtp = pub.allowOtpLogin !== false;
+        if (pub.minPasswordLength) setMinPasswordLength(pub.minPasswordLength);
         setRuntimeEnvInfo({
           isProduction: Boolean(pub.isProduction),
           smtpConfigured: Boolean(pub.smtpConfigured),
@@ -82,23 +84,6 @@ export default function AuthSplitScreen() {
     };
   }, []);
 
-  async function handleSendSignupOtp() {
-    if (!email) {
-      addToast('Enter your Admin Email first', 'error');
-      return;
-    }
-    setLoading(true);
-    try {
-      const res = await api.sendSignupOtp(email);
-      setSignupOtpSent(true);
-      addToast(res.message);
-    } catch (err: unknown) {
-      addToast((err as Error).message, 'error');
-    } finally {
-      setLoading(false);
-    }
-  }
-
   async function handleInitialRegister(e: React.FormEvent) {
     e.preventDefault();
     if (!email || !password) return;
@@ -108,12 +93,11 @@ export default function AuthSplitScreen() {
     }
     setLoading(true);
     try {
-      const res = await register(email, password, undefined, signupOtp.trim() || undefined);
+      const res = await register(email, password, setupToken.trim());
       if (res.success) {
         setConfirmPassword('');
         setPassword('');
-        setSignupOtp('');
-        setSignupOtpSent(false);
+        setSetupToken('');
         if (res.recoveryCodes && res.recoveryCodes.length > 0) {
           setRecoveryCodes(res.recoveryCodes);
         } else {
@@ -221,13 +205,7 @@ export default function AuthSplitScreen() {
     try {
       const res = await api.completeForcedTotpEnrollment(forcedTotpSetup.enrollToken, enrollTotpCode.trim());
       if (res.success && res.accessToken && res.user) {
-        applySession({
-          accessToken: res.accessToken,
-          refreshToken: res.refreshToken,
-          user: res.user,
-          organizations: res.tenants || [],
-          activeProjectId: null,
-        });
+        await applySession(res.accessToken);
         addToast('Authenticator App 2FA enabled and signed in!');
         router.push('/dashboard');
       }
@@ -290,9 +268,13 @@ export default function AuthSplitScreen() {
 
         <div className="relative z-10 flex min-h-0 flex-1 items-center justify-center py-4">
           <div className="flex max-h-full w-full items-center justify-center overflow-hidden rounded-2xl border border-[rgba(148,163,184,0.18)] bg-[#071019] shadow-[0_24px_70px_rgba(0,0,0,0.55)]">
-            <img
+            <Image
               src="/infra-vault-hero.jpg"
               alt="Infra Vault zero-trust infrastructure encryption core"
+              width={1152}
+              height={864}
+              unoptimized
+              loading="eager"
               className="max-h-[74vh] w-full object-cover"
             />
           </div>
@@ -335,11 +317,12 @@ export default function AuthSplitScreen() {
                 </div>
 
                 <div className="flex flex-col items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[#071019] p-3">
-                  <img
+                  <Image
                     src={forcedTotpSetup.qrDataUrl}
                     alt="Mandatory TOTP QR Code"
                     width={160}
                     height={160}
+                    unoptimized
                     style={{ borderRadius: 8, background: '#f8fafc', padding: 6 }}
                   />
                   <div className="text-center">
@@ -482,56 +465,34 @@ export default function AuthSplitScreen() {
                         required
                         autoFocus
                       />
-                      <button
-                        type="button"
-                        className="btn btn-ghost shrink-0"
-                        onClick={handleSendSignupOtp}
-                        disabled={loading || !email}
-                      >
-                        {signupOtpSent ? 'Resend OTP' : 'Send OTP'}
-                      </button>
                     </div>
                   </div>
-                  {signupOtpSent && (
-                    <div className="form-group" style={{ marginBottom: 0 }}>
-                      <label className="form-label" htmlFor="init-signup-otp">
-                        Signup Verification OTP (printed in API log during signup)
-                      </label>
-                      <div className="flex gap-2">
-                        <input
-                          id="init-signup-otp"
-                          type={showSignupOtp ? 'text' : 'password'}
-                          className="form-input"
-                          placeholder="6-digit OTP from API log or email"
-                          value={signupOtp}
-                          onChange={e => setSignupOtp(e.target.value)}
-                          style={{ fontFamily: 'var(--font-mono)', letterSpacing: '0.1em' }}
-                          required
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setShowSignupOtp(v => !v)}
-                          title={showSignupOtp ? 'Hide OTP' : 'View OTP'}
-                          aria-label={showSignupOtp ? 'Hide OTP' : 'View OTP'}
-                          className="btn btn-ghost shrink-0"
-                          style={{ padding: '0 0.75rem' }}
-                        >
-                          {showSignupOtp ? <IconEyeOff size={16} /> : <IconEye size={16} />}
-                        </button>
-                      </div>
-                    </div>
-                  )}
                   <div className="form-group" style={{ marginBottom: 0 }}>
-                    <label className="form-label" htmlFor="init-pass">Password (min 8 chars)</label>
+                    <label className="form-label" htmlFor="init-setup-token">Setup Token</label>
+                    <PasswordInput
+                      id="init-setup-token"
+                      autoComplete="off"
+                      placeholder="One-time token from the server"
+                      value={setupToken}
+                      onChange={e => setSetupToken(e.target.value)}
+                      inputStyle={{ fontFamily: 'var(--font-mono)' }}
+                      required
+                    />
+                    <p className="mt-1.5 text-[11px] text-[var(--on-surface-variant)]">
+                      Create one on the server with <code>docker compose exec api npm run setup:token</code>. It works once, for 30 minutes.
+                    </p>
+                  </div>
+                  <div className="form-group" style={{ marginBottom: 0 }}>
+                    <label className="form-label" htmlFor="init-pass">Password (min {minPasswordLength} chars)</label>
                     <div className="flex gap-2">
                       <input
                         id="init-pass"
                         type={showPassword ? 'text' : 'password'}
                         className="form-input"
-                        placeholder="Minimum 8 characters"
+                        placeholder={`Minimum ${minPasswordLength} characters`}
                         value={password}
                         onChange={e => setPassword(e.target.value)}
-                        minLength={8}
+                        minLength={minPasswordLength}
                         required
                       />
                       <button
@@ -556,7 +517,7 @@ export default function AuthSplitScreen() {
                         placeholder="Re-enter password"
                         value={confirmPassword}
                         onChange={e => setConfirmPassword(e.target.value)}
-                        minLength={8}
+                        minLength={minPasswordLength}
                         required
                       />
                       <button
@@ -575,7 +536,7 @@ export default function AuthSplitScreen() {
                     type="submit"
                     className="btn btn-primary"
                     style={{ width: '100%', padding: '0.72rem 1rem', marginTop: '0.35rem' }}
-                    disabled={loading || !email || password.length < 8 || !confirmPassword}
+                    disabled={loading || !email || !setupToken || password.length < minPasswordLength || !confirmPassword}
                   >
                     {loading ? 'Initializing…' : 'Register Admin Account →'}
                   </button>

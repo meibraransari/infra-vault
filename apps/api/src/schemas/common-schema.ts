@@ -40,12 +40,55 @@ export const folderPathSchema = z
 
 export const identityIdSchema = z.string().uuid('identityId must be a valid UUID');
 
+const MAX_PASSPORT_LIFETIME_MS = 366 * 24 * 60 * 60 * 1000;
+
+const passportScopeSchema = z
+  .string()
+  .trim()
+  .max(80)
+  .regex(
+    /^(\*|[a-zA-Z0-9][\w-]*):(read|write|\*)$/,
+    'Expected "env:action", for example "dev:read", "prod:write" or "*:read"',
+  );
+
+const passportFields = {
+  name: z.string().trim().min(1, 'name is required').max(100),
+  scopes: z.array(passportScopeSchema).min(1, 'Choose at least one scope').max(50).transform(v => Array.from(new Set(v))),
+  // Accepts a list or a comma separated string; every entry is validated by the controller
+  allowedIps: z.union([z.string().max(4000), z.array(z.string().max(64)).max(200)]),
+  projectId: uuidSchema,
+};
+
+export const createPassportSchema = z.object({
+  name: passportFields.name,
+  scopes: passportFields.scopes,
+  projectId: passportFields.projectId,
+  allowedIps: passportFields.allowedIps.nullable().optional(),
+  expiresAt: z
+    .string()
+    .datetime({ message: 'expiresAt must be a valid ISO datetime', offset: true })
+    .refine(v => new Date(v).getTime() > Date.now(), 'expiresAt must be in the future')
+    .refine(v => new Date(v).getTime() <= Date.now() + MAX_PASSPORT_LIFETIME_MS, 'expiresAt must be within one year')
+    .nullable()
+    .optional(),
+});
+
+export const updatePassportSchema = z.object({
+  name: passportFields.name.optional(),
+  scopes: passportFields.scopes.optional(),
+  projectId: passportFields.projectId.optional(),
+  allowedIps: passportFields.allowedIps.nullable().optional(),
+});
+
 export const emailSchema = z.string().trim().email('email must be valid');
+
+const totpCodeSchema = z.string().trim().regex(/^\d{6}$/, 'TOTP code must be 6 digits');
 
 export const registerRequestSchema = z.object({
   email: emailSchema,
-  password: z.string().min(8, 'password must be at least 8 characters'),
-  otp: z.string().trim().min(6).max(16).optional(),
+  password: z.string().min(8, 'password must be at least 8 characters').max(128),
+  // One-time token printed by "npm run setup:token" on the server
+  setupToken: z.string().trim().min(20, 'This is not a complete setup token. Create one on the server and copy the whole line after "Setup token:"').max(200),
   tenantName: z.string().trim().min(2).max(80).optional(),
   organizationName: z.string().trim().min(2).max(80).optional(),
 });
@@ -59,34 +102,38 @@ export const loginRequestSchema = z
     email: emailSchema,
     otp: z.string().trim().min(6).max(64).optional(),
     password: z.string().min(1).max(256).optional(),
-    totpCode: z.string().trim().regex(/^\d{6}$/, 'TOTP code must be 6 digits').optional(),
+    totpCode: totpCodeSchema.optional(),
   })
   .refine(data => Boolean(data.otp || data.password), {
     message: 'Either password or otp is required',
   });
 
 export const totpVerifySchema = z.object({
-  code: z.string().trim().regex(/^\d{6}$/, 'TOTP code must be 6 digits'),
+  code: totpCodeSchema,
 });
 
 export const totpForcedEnrollSchema = z.object({
-  enrollToken: z.string().trim().min(20),
-  code: z.string().trim().regex(/^\d{6}$/, 'TOTP code must be 6 digits'),
+  enrollToken: z.string().trim().min(20).max(2000),
+  code: totpCodeSchema,
 });
 
 export const totpDisableSchema = z.object({
-  password: z.string().min(1).optional(),
-  code: z.string().trim().regex(/^\d{6}$/, 'TOTP code must be 6 digits').optional(),
-}).refine(d => Boolean(d.password || d.code), {
-  message: 'Provide your password or current 6-digit TOTP code',
+  password: z.string().min(1, 'password is required').max(256),
+  code: totpCodeSchema,
 });
 
-export const refreshRequestSchema = z.object({
-  refreshToken: z.string().trim().min(20).optional(),
+export const reauthenticateSchema = z.object({
+  password: z.string().min(1, 'password is required').max(256),
+  totpCode: totpCodeSchema.optional(),
 });
 
 export const switchTenantRequestSchema = z.object({
   tenantId: tenantIdSchema,
+});
+
+export const refreshRequestSchema = z.object({
+  /** The organization this browser tab works in */
+  tenantId: tenantIdSchema.optional(),
 });
 
 export const inviteUserRequestSchema = z.object({
@@ -94,6 +141,7 @@ export const inviteUserRequestSchema = z.object({
   role: z.enum(['USER', 'ADMIN', 'OWNER', 'AUDITOR']).optional(),
   customRoleId: z.string().uuid().nullable().optional(),
   password: z.string().min(8).max(128).optional(),
+  confirmExistingAccount: z.boolean().optional(),
 });
 
 export const updateOrgMemberRoleSchema = z.object({
@@ -222,6 +270,7 @@ export const updateVaultFolderSchema = z.object({
 
 export const projectMemberSchema = z.object({
   email: emailSchema,
+  confirmExistingAccount: z.boolean().optional(),
   role: z.enum(['ADMIN', 'EDITOR', 'VIEWER']).default('VIEWER'),
 });
 
@@ -231,6 +280,7 @@ export const updateProjectMemberRoleSchema = z.object({
 
 export const createShareSchema = z.object({
   email: emailSchema,
+  confirmExistingAccount: z.boolean().optional(),
   permission: z.enum(['READ', 'WRITE']).default('READ'),
   expiresAt: z
     .string()
@@ -243,6 +293,7 @@ export const createFolderShareSchema = z.object({
   environment: environmentSchema,
   folderPath: folderPathSchema.refine(v => v.length > 0, 'folderPath is required'),
   email: emailSchema,
+  confirmExistingAccount: z.boolean().optional(),
   permission: z.enum(['READ', 'WRITE']).default('READ'),
   expiresAt: z
     .string()
@@ -256,6 +307,7 @@ export const createScopeShareSchema = z.object({
   projectId: uuidSchema.optional(),
   environment: environmentSchema.optional(),
   email: emailSchema,
+  confirmExistingAccount: z.boolean().optional(),
   permission: z.enum(['READ', 'WRITE']).default('READ'),
   expiresAt: z
     .string()
@@ -289,7 +341,7 @@ export const revealExternalLinkSchema = z.object({
 });
 
 export const changePasswordSchema = z.object({
-  currentPassword: z.string().min(1, 'currentPassword is required'),
+  currentPassword: z.string().min(1, 'currentPassword is required').max(256),
   newPassword: z.string().min(8, 'newPassword must be at least 8 characters').max(128),
 });
 

@@ -5,24 +5,22 @@ import OrgAvatar from '@/components/OrgAvatar';
 import { useViewMode, ViewModeToggle } from '@/components/PageViewChrome';
 import { getCredentialTypeDef } from '@/lib/credential-types';
 import * as api from '@/lib/api';
+import { useNow } from '@/lib/use-now';
 import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 
 function useOrgAnalytics(accessToken: string | null, orgId?: string, projectId?: string) {
   const [data, setData] = useState<api.OrganizationAnalyticsResponse | null>(null);
-  const [loading, setLoading] = useState(false);
 
   useEffect(() => {
     if (!accessToken || !orgId) return;
-    setLoading(true);
     api
       .getOrganizationAnalytics(accessToken, orgId, projectId)
       .then(setData)
-      .catch(() => setData(null))
-      .finally(() => setLoading(false));
+      .catch(() => setData(null));
   }, [accessToken, orgId, projectId]);
 
-  return { data, loading };
+  return data;
 }
 
 /* ───────────────────────────────────────────────────────────────────────────
@@ -44,7 +42,7 @@ export function WorkspacePageDashboard({
   onOpenVault: (orgId: string, projectId: string) => void;
 }) {
   const [viewMode, setViewMode] = useViewMode('infravault_view_workspace_dash', 'card');
-  const { data: analytics } = useOrgAnalytics(accessToken, activeOrganization?.id);
+  const analytics = useOrgAnalytics(accessToken, activeOrganization?.id);
 
   const portfolio = analytics?.portfolio;
   const orgRows = portfolio?.organizations || organizations.map(o => ({
@@ -59,7 +57,7 @@ export function WorkspacePageDashboard({
     sharesCount: o.counts?.credentialShares ?? 0,
   }));
 
-  const projRows = analytics?.vault.byProject || [];
+  const projRows = useMemo(() => analytics?.vault.byProject || [], [analytics]);
 
   const criticalityPie = useMemo(() => {
     const map = new Map<string, number>();
@@ -250,7 +248,7 @@ export function VaultPageDashboard({
   onSelectEnvironment: (envSlug: string) => void;
 }) {
   const [viewMode, setViewMode] = useViewMode('infravault_view_vault_dash', 'card');
-  const { data: analytics } = useOrgAnalytics(accessToken, activeOrganization?.id, activeProject?.id);
+  const analytics = useOrgAnalytics(accessToken, activeOrganization?.id, activeProject?.id);
 
   const typePie = useMemo(() => {
     const source = analytics?.vault.byCredentialType || [];
@@ -469,9 +467,9 @@ export function SharesPageDashboard({
   grantedFolders: api.FolderShareItem[];
 }) {
   const [viewMode, setViewMode] = useViewMode('infravault_view_shares_dash', 'card');
-  const { data: analytics } = useOrgAnalytics(accessToken, activeOrganization?.id);
+  const analytics = useOrgAnalytics(accessToken, activeOrganization?.id);
 
-  const now = Date.now();
+  const now = useNow();
   const activeGranted = granted.filter(s => !s.revokedAt && new Date(s.expiresAt).getTime() > now);
   const expiredOrRevoked = granted.length - activeGranted.length;
   const expiringBuckets = useMemo(() => {
@@ -717,7 +715,7 @@ export function ManageOrgsPageDashboard({
   onSelectOrg: (orgId: string) => void;
 }) {
   const [viewMode, setViewMode] = useViewMode('infravault_view_orgs_dash', 'card');
-  const { data: analytics } = useOrgAnalytics(accessToken, activeOrganization?.id);
+  const analytics = useOrgAnalytics(accessToken, activeOrganization?.id);
 
   const orgRows = analytics?.portfolio.organizations || organizations.map(o => ({
     id: o.id,

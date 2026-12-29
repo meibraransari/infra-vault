@@ -1,0 +1,21 @@
+version: 2
+updates:
+  - package-ecosystem: npm
+    directories: ['/', '/apps/api', '/apps/frontend']
+    schedule: { interval: weekly }
+    groups:
+      minor-and-patch:
+        update-types: [minor, patch]
+  - package-ecosystem: docker
+    directories: ['/apps/api', '/apps/frontend']
+    schedule: { interval: weekly }
+    ignore:
+      # Stay on the Node.js 24 LTS line
+      - dependency-name: node
+        update-types: ['version-update:semver-major']
+  - package-ecosystem: docker-compose
+    directory: '/'
+    schedule: { interval: weekly }
+  - package-ecosystem: github-actions
+    directory: '/'
+    schedule: { interval: weekly }

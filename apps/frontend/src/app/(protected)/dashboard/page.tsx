@@ -3,7 +3,7 @@
 import AppPageHeader from '@/components/AppPageHeader';
 import { BarChart, CHART_PALETTE, DonutPieChart, MiniSparkline, TrendAreaChart } from '@/components/Charts';
 import OrgAvatar from '@/components/OrgAvatar';
-import { useViewMode, ViewModeToggle } from '@/components/PageViewChrome';
+import { AuditHiddenNotice, useViewMode, ViewModeToggle } from '@/components/PageViewChrome';
 import SmoothSelect from '@/components/SmoothSelect';
 import { IconDashboard, IconFolder, IconFolderOpen } from '@/components/kv-icons';
 import { useAuth } from '@/lib/auth-context';
@@ -11,6 +11,7 @@ import { getAuditActionBadgeClass } from '@/lib/badge-styles';
 import { getCredentialTypeDef } from '@/lib/credential-types';
 import { useToast } from '@/lib/toast-context';
 import * as api from '@/lib/api';
+import { useNow } from '@/lib/use-now';
 import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 
@@ -33,24 +34,23 @@ export default function DashboardPage() {
   const canViewOrgAudit = isUnrestrictedOwner || hasPermission('read_audit');
   const canViewWebhooks = isUnrestrictedOwner || hasPermission('manage_webhooks');
 
+  const now = useNow();
   const [viewMode, setViewMode] = useViewMode('infravault_view_main_dashboard', 'card');
   const [analytics, setAnalytics] = useState<api.OrganizationAnalyticsResponse | null>(null);
   const [receivedShares, setReceivedShares] = useState<api.ReceivedShareItem[]>([]);
-  const [grantedShares, setGrantedShares] = useState<api.CredentialShareItem[]>([]);
-  const [auditEvents, setAuditEvents] = useState<api.AuditEntry[]>([]);
-  const [webhooks, setWebhooks] = useState<api.WebhookItem[]>([]);
+  const [loadedGrantedShares, setGrantedShares] = useState<api.CredentialShareItem[]>([]);
+  const [loadedAuditEvents, setAuditEvents] = useState<api.AuditEntry[]>([]);
+  const [loadedWebhooks, setWebhooks] = useState<api.WebhookItem[]>([]);
+  // Nothing loaded earlier stays visible once the permission is gone.
+  const grantedShares = canViewGrantedShares ? loadedGrantedShares : [];
+  const auditEvents = canViewOrgAudit ? loadedAuditEvents : [];
+  const webhooks = canViewWebhooks ? loadedWebhooks : [];
   const [apiStatus, setApiStatus] = useState<'checking' | 'online' | 'offline'>('checking');
-  const [apiVersion, setApiVersion] = useState('');
-  const [redisStatus, setRedisStatus] = useState('');
 
   useEffect(() => {
     api
       .healthCheck()
-      .then(h => {
-        setApiStatus('online');
-        setApiVersion(h.version);
-        setRedisStatus(h.redis || 'connected');
-      })
+      .then(() => setApiStatus('online'))
       .catch(() => setApiStatus('offline'));
   }, []);
 
@@ -65,21 +65,15 @@ export default function DashboardPage() {
     api.listReceivedShares(accessToken).then(r => setReceivedShares(r.data || [])).catch(() => setReceivedShares([]));
     if (canViewGrantedShares) {
       api.listGrantedShares(accessToken, activeProject?.id).then(r => setGrantedShares(r.data || [])).catch(() => setGrantedShares([]));
-    } else {
-      setGrantedShares([]);
     }
     if (canViewOrgAudit) {
       api
         .listOrgAudit(accessToken, activeOrganization.id, 12, { projectId: activeProject?.id })
         .then(r => setAuditEvents(r.data || []))
         .catch(() => setAuditEvents([]));
-    } else {
-      setAuditEvents([]);
     }
     if (canViewWebhooks) {
       api.listWebhooks(accessToken, activeOrganization.id).then(r => setWebhooks(r.data || [])).catch(() => setWebhooks([]));
-    } else {
-      setWebhooks([]);
     }
   }, [accessToken, activeOrganization?.id, activeProject?.id, canViewGrantedShares, canViewOrgAudit, canViewWebhooks]);
 
@@ -140,7 +134,7 @@ export default function DashboardPage() {
   }, [analytics]);
 
   const activeGrantedShares = grantedShares.filter(
-    s => !s.revokedAt && new Date(s.expiresAt).getTime() > Date.now(),
+    s => !s.revokedAt && new Date(s.expiresAt).getTime() > now,
   );
 
   const moduleHighlights = useMemo(() => {
@@ -232,6 +226,8 @@ export default function DashboardPage() {
           </div>
         }
       />
+
+      <AuditHiddenNotice />
 
       {/* Compact Scope Bar (Org context comes from TopBar/Sidebar switcher) */}
       <div
@@ -367,7 +363,7 @@ export default function DashboardPage() {
           </div>
           <div className="stat-value" style={{ fontSize: '1.05rem', marginTop: 4 }}>
             <span className={`status-led ${apiStatus === 'online' ? 'active' : 'error'}`}>
-              {apiStatus === 'online' ? `v${apiVersion} · Redis ${redisStatus}` : 'API Offline'}
+              {apiStatus === 'online' ? 'API Online' : 'API Offline'}
             </span>
           </div>
           <div className="stat-delta positive" style={{ marginTop: 8 }}>

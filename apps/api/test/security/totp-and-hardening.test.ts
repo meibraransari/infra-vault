@@ -16,7 +16,7 @@ import {
   validateAllowlist,
   validateTrustedProxyList,
 } from '../../src/utils/ip-allowlist';
-import { EncryptionService } from '../../src/services/encryption';
+import { encryptionContext, EncryptionService } from '../../src/services/encryption';
 import { computeRuntimeBundleEtag, flattenCredentialToEnvVars } from '../../src/utils/runtime-bundle';
 import { updateProfileSchema } from '../../src/schemas/common-schema';
 
@@ -71,26 +71,13 @@ describe('Security: Offline TOTP, SSRF Guard & IP Allowlists', () => {
     const oldEnc = new EncryptionService(oldKey);
     const newEnc = new EncryptionService(newKey);
 
-    const wrappedOld = oldEnc.encrypt('SUPER_SECRET_DB_PASS');
+    const context = encryptionContext.secret('tenant-1', 'secret-1');
+    const wrappedOld = oldEnc.encrypt('SUPER_SECRET_DB_PASS', context);
     expect(
-      newEnc.decrypt(
-        wrappedOld.encryptedData,
-        wrappedOld.encryptedDek,
-        wrappedOld.iv,
-        wrappedOld.authTag,
-        wrappedOld.dekIv,
-        wrappedOld.dekAuthTag,
-      ).keyValid,
+      newEnc.decrypt(wrappedOld, context).keyValid,
     ).toBe(false);
 
-    const decryptedOld = oldEnc.decrypt(
-      wrappedOld.encryptedData,
-      wrappedOld.encryptedDek,
-      wrappedOld.iv,
-      wrappedOld.authTag,
-      wrappedOld.dekIv,
-      wrappedOld.dekAuthTag,
-    );
+    const decryptedOld = oldEnc.decrypt(wrappedOld, context);
     expect(decryptedOld.keyValid).toBe(true);
     expect(decryptedOld.decryptedData).toBe('SUPER_SECRET_DB_PASS');
   });

@@ -23,6 +23,7 @@ Include it in the \`Authorization: Bearer <token>\` header.
 
 ### 2. Machine Identity Passport (CLI / Services)  
 Create a Machine Identity via \`POST /api/v1/identities/{tenantId}/passports\` (admin only).
+It works in one project, within its scopes and from its allowed addresses.
 The raw token is shown **once**. Use it in the \`X-Passport-Token\` header.
 
 ## Organization & Project Isolation
@@ -74,10 +75,14 @@ Data is isolated by Organization and Project, with optional micro-level time-bou
         // ─── Auth ───────────────────────────────────────────────────────────
         RegisterRequest: {
           type: 'object',
-          required: ['email', 'password'],
+          required: ['email', 'password', 'setupToken'],
           properties: {
             email: { type: 'string', format: 'email', example: 'user@example.com' },
-            password: { type: 'string', minLength: 8, example: 'secureP@ss123' },
+            password: { type: 'string', minLength: 12, example: 'a-Long-Passphrase-42' },
+            setupToken: {
+              type: 'string',
+              description: 'One-time token created on the server with "npm run setup:token". Valid for 30 minutes.',
+            },
             tenantName: {
               type: 'string',
               description: 'Optional workspace name. Auto-generated from email if omitted.',
@@ -87,18 +92,24 @@ Data is isolated by Organization and Project, with optional micro-level time-bou
         },
         LoginRequest: {
           type: 'object',
-          required: ['email', 'otp'],
+          description: 'Either password or otp is required. Accounts with an authenticator also need totpCode.',
+          required: ['email'],
           properties: {
             email: { type: 'string', format: 'email' },
-            otp: { type: 'string', example: '123456' },
+            password: { type: 'string' },
+            otp: { type: 'string', description: 'Code sent by email, or a recovery code', example: '123456' },
+            totpCode: { type: 'string', pattern: '^[0-9]{6}$', example: '123456' },
           },
         },
         LoginResponse: {
           type: 'object',
           properties: {
             success: { type: 'boolean' },
-            accessToken: { type: 'string', description: 'JWT access token (30m TTL)' },
-            refreshToken: { type: 'string', description: 'JWT refresh token (7d TTL)' },
+            accessToken: {
+              type: 'string',
+              description: 'Short-lived JWT access token. The refresh token is sent only as an HttpOnly cookie.',
+            },
+            expiresIn: { type: 'integer', description: 'Lifetime of the access token in seconds', example: 900 },
             message: { type: 'string' },
             user: {
               type: 'object',
@@ -167,7 +178,7 @@ Data is isolated by Organization and Project, with optional micro-level time-bou
         // ─── Machine Identities ─────────────────────────────────────────────
         CreatePassportRequest: {
           type: 'object',
-          required: ['name', 'scopes'],
+          required: ['name', 'projectId', 'scopes'],
           properties: {
             name: {
               type: 'string',
@@ -179,6 +190,13 @@ Data is isolated by Organization and Project, with optional micro-level time-bou
               items: { type: 'string' },
               example: ['prod:read', 'dev:read'],
               description: 'Access scopes in "env:action" format. Wildcard: "*:read"',
+            },
+            projectId: { type: 'string', format: 'uuid', description: 'The only project this passport works in' },
+            allowedIps: {
+              type: 'array',
+              items: { type: 'string' },
+              example: ['10.0.0.0/24'],
+              description: 'Addresses the passport may be used from. Required while REQUIRE_PASSPORT_IP_ALLOWLIST is on.',
             },
             expiresAt: {
               type: 'string',

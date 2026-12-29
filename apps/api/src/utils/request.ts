@@ -7,41 +7,26 @@
 import { Request } from 'express';
 import { AuthContext } from '../middlewares/auth';
 
-/**
- * Extract the authenticated user's ID from the request.
- * Falls back to 'system' for unauthenticated/service contexts.
- */
-export function getUserId(req: Request): string {
-  const reqAny = req as any;
-  return reqAny.authContext?.actorId || reqAny.userId || reqAny.user?.sub || 'system';
-}
+const ANONYMOUS: AuthContext = Object.freeze({
+  actorId: 'anonymous',
+  actorType: 'USER',
+  tenantId: '',
+  permissions: [],
+}) as AuthContext;
 
 /**
- * Extract the full auth context from the request.
- * Provides a normalized interface regardless of auth method (JWT or Passport).
+ * The verified identity behind the request, as set by authenticate(). Requests that did not pass
+ * through it get an identity without organization or permissions, which every check refuses.
  */
 export function getAuthContext(req: Request): AuthContext {
-  const reqAny = req as any;
-
-  if (reqAny.authContext) {
-    return reqAny.authContext;
-  }
-
-  // Fallback: construct from legacy req.user
-  return {
-    actorId: reqAny.user?.sub || 'system',
-    actorType: reqAny.user?.actorType || 'USER',
-    tenantId: reqAny.user?.tenantId || reqAny.tenantId,
-    email: reqAny.user?.email,
-    role: reqAny.user?.role,
-    permissions: reqAny.user?.permissions,
-  };
+  return (req as any).authContext || ANONYMOUS;
 }
 
-/**
- * Extract tenant ID from request — checks authContext first, then params.
- */
-export function getTenantId(req: Request): string | undefined {
-  const reqAny = req as any;
-  return reqAny.authContext?.tenantId || reqAny.tenantId || req.params.tenantId;
+export function getUserId(req: Request): string {
+  return getAuthContext(req).actorId;
+}
+
+/** True when the request acts inside the given organization. An empty context never matches. */
+export function isActiveTenant(authCtx: AuthContext, tenantId: string): boolean {
+  return Boolean(authCtx.tenantId) && authCtx.tenantId === tenantId;
 }

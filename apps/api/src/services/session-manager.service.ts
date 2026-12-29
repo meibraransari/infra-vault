@@ -1,3 +1,5 @@
+import { randomUUID } from 'crypto';
+import { Prisma, UserSession } from '@prisma/client';
 import prisma from '../lib/prisma';
 import { safeLogAuditEvent } from './audit.service';
 import { systemSettingsService } from './system-settings.service';
@@ -9,12 +11,32 @@ const ROLE_RANK: Record<string, number> = {
   USER: 1,
 };
 
+const MINUTE_MS = 60_000;
+const HOUR_MS = 60 * MINUTE_MS;
+
+/** Two tabs may renew at the same moment. The slower one is told to retry instead of being treated as theft. */
+const CONCURRENT_REFRESH_GRACE_MS = 30_000;
+
 export interface SessionActor {
   actorId: string;
   orgRole?: string;
   permissions?: string[];
-  currentJti?: string;
+  currentSessionId?: string;
 }
+
+export interface ClientInfo {
+  ipAddress?: string | null;
+  userAgent?: string | null;
+}
+
+export type SessionProblem = 'missing' | 'revoked' | 'expired' | 'idle';
+
+export const SESSION_PROBLEM_MESSAGES: Record<SessionProblem, string> = {
+  missing: 'Session not found or invalidated after restart. Please sign in again.',
+  revoked: 'Session was terminated or expired. Please sign in again.',
+  expired: 'Session was terminated or expired. Please sign in again.',
+  idle: 'Session ended after a period of inactivity. Please sign in again.',
+};
 
 export function getEffectiveRoleRank(role?: string | null): number {
   if (!role) return 1;
@@ -28,10 +50,7 @@ export function evaluateSessionKickPermission(
 ): { allowed: boolean; reason?: string } {
   const actorPerms = actor.permissions || [];
   const actorUpper = (actor.orgRole || 'USER').toUpperCase();
-  const hasKickCapability =
-    actorUpper === 'OWNER' ||
-    actorUpper === 'ADMIN' ||
-    actorPerms.includes('invite_users');
+  const hasKickCapability = actorUpper === 'OWNER' || actorPerms.includes('invite_users');
 
   if (!hasKickCapability) {
     return {
@@ -63,84 +82,117 @@ export function evaluateSessionKickPermission(
   return { allowed: true };
 }
 
-class SessionManagerService {
-  async recordSession(params: {
-    userId: string;
-    tenantId?: string | null;
-    jti: string;
-    refreshJti?: string | null;
-    ipAddress?: string | null;
-    userAgent?: string | null;
-    authMethod?: string;
-    epoch?: number;
-    ttlDays?: number;
-  }): Promise<void> {
-    const expiresAt = new Date(Date.now() + (params.ttlDays ?? 7) * 24 * 60 * 60 * 1000);
-    const trimmedUa = params.userAgent ? params.userAgent.slice(0, 400) : null;
-    const trimmedIp = params.ipAddress ? params.ipAddress.slice(0, 128) : null;
+function clientFields(client?: ClientInfo) {
+  return {
+    ...(client?.ipAddress ? { ipAddress: client.ipAddress.slice(0, 128) } : {}),
+    ...(client?.userAgent ? { userAgent: client.userAgent.slice(0, 400) } : {}),
+  };
+}
 
-    await prisma.userSession.create({
+/** Idle and absolute limits, read live from System Settings and enforced on the server. */
+export function sessionLimits(): { idleMs: number; absoluteMs: number } {
+  const idleMinutes = Math.max(0, systemSettingsService.getNumber('SESSION_IDLE_TIMEOUT_MINUTES'));
+  const absoluteHours = Math.min(
+    168,
+    Math.max(1, systemSettingsService.getNumber('SESSION_ABSOLUTE_TIMEOUT_HOURS')),
+  );
+  return { idleMs: idleMinutes * MINUTE_MS, absoluteMs: absoluteHours * HOUR_MS };
+}
+
+export function findSessionProblem(
+  session: Pick<UserSession, 'revokedAt' | 'expiresAt' | 'lastActiveAt'> | null | undefined,
+  now = Date.now(),
+): SessionProblem | null {
+  if (!session) return 'missing';
+  if (session.revokedAt) return 'revoked';
+  if (session.expiresAt.getTime() <= now) return 'expired';
+  const { idleMs } = sessionLimits();
+  if (idleMs > 0 && now - session.lastActiveAt.getTime() >= idleMs) return 'idle';
+  return null;
+}
+
+/** The same conditions as findSessionProblem(), as a database filter. */
+export function liveSessionFilter(now = new Date()): Prisma.UserSessionWhereInput {
+  const { idleMs } = sessionLimits();
+  return {
+    revokedAt: null,
+    expiresAt: { gt: now },
+    ...(idleMs > 0 ? { lastActiveAt: { gt: new Date(now.getTime() - idleMs) } } : {}),
+  };
+}
+
+export type RefreshOutcome =
+  | { ok: true; session: UserSession; refreshJti: string }
+  | { ok: false; reason: SessionProblem | 'superseded' | 'reused' };
+
+class SessionManagerService {
+  /** Start a session after a completed sign-in. Its absolute end is fixed here and never moves. */
+  async createSession(
+    params: {
+      userId: string;
+      tenantId?: string | null;
+      authMethod: string;
+      epoch: number;
+    } & ClientInfo,
+  ): Promise<{ session: UserSession; refreshJti: string }> {
+    const now = new Date();
+    const refreshJti = randomUUID();
+    const session = await prisma.userSession.create({
       data: {
         userId: params.userId,
         tenantId: params.tenantId || null,
-        jti: params.jti,
-        refreshJti: params.refreshJti || null,
-        ipAddress: trimmedIp,
-        userAgent: trimmedUa,
-        authMethod: params.authMethod || 'PASSWORD',
-        epoch: params.epoch ?? 1,
-        expiresAt,
+        jti: randomUUID(),
+        refreshJti,
+        authMethod: params.authMethod,
+        epoch: params.epoch,
+        refreshedAt: now,
+        reauthenticatedAt: now,
+        lastActiveAt: now,
+        expiresAt: new Date(now.getTime() + sessionLimits().absoluteMs),
+        ...clientFields(params),
       },
     });
+    await this.enforceConcurrencyLimit(session);
+    return { session, refreshJti };
+  }
 
-    const maxConcurrent = systemSettingsService.getNumber('MAX_ACTIVE_SESSIONS_PER_USER', 0);
-    if (maxConcurrent > 0) {
-      const now = new Date();
-      const activeSessions = await prisma.userSession.findMany({
-        where: {
-          userId: params.userId,
-          revokedAt: null,
-          expiresAt: { gt: now },
-        },
-        orderBy: [{ lastActiveAt: 'desc' }, { createdAt: 'desc' }],
-        select: { id: true },
-      });
+  private async enforceConcurrencyLimit(session: UserSession): Promise<void> {
+    const maxConcurrent = systemSettingsService.getNumber('MAX_ACTIVE_SESSIONS_PER_USER');
+    if (maxConcurrent <= 0) return;
 
-      if (activeSessions.length > maxConcurrent) {
-        const toEvictIds = activeSessions.slice(maxConcurrent).map(s => s.id);
-        await prisma.userSession.updateMany({
-          where: { id: { in: toEvictIds }, revokedAt: null },
-          data: {
-            revokedAt: now,
-            revokedBy: 'system-concurrency-policy',
-            revokeReason: `Exceeded MAX_ACTIVE_SESSIONS_PER_USER (${maxConcurrent})`,
-          },
-        });
+    const active = await prisma.userSession.findMany({
+      where: { userId: session.userId, ...liveSessionFilter() },
+      orderBy: [{ lastActiveAt: 'desc' }, { createdAt: 'desc' }],
+      select: { id: true },
+    });
+    const evicted = active.slice(maxConcurrent).map(s => s.id);
+    if (evicted.length === 0) return;
 
-        await safeLogAuditEvent({
-          tenantId: params.tenantId || null,
-          actorId: params.userId,
-          actorType: 'USER',
-          action: 'SESSION_CONCURRENCY_EVICT',
-          resourceType: 'USER_SESSION',
-          resourceId: params.userId,
-          ipAddress: trimmedIp || undefined,
-          metadata: {
-            maxConcurrent,
-            evictedCount: toEvictIds.length,
-            evictedSessionIds: toEvictIds,
-          },
-        });
-      }
-    }
+    await prisma.userSession.updateMany({
+      where: { id: { in: evicted }, revokedAt: null },
+      data: {
+        revokedAt: new Date(),
+        revokedBy: 'system-concurrency-policy',
+        revokeReason: `Exceeded MAX_ACTIVE_SESSIONS_PER_USER (${maxConcurrent})`,
+      },
+    });
+    await safeLogAuditEvent({
+      tenantId: session.tenantId,
+      actorId: session.userId,
+      actorType: 'USER',
+      action: 'SESSION_CONCURRENCY_EVICT',
+      resourceType: 'USER_SESSION',
+      resourceId: session.userId,
+      ipAddress: session.ipAddress || undefined,
+      metadata: { maxConcurrent, evictedCount: evicted.length, evictedSessionIds: evicted },
+    });
   }
 
   async revokeAllActiveOnServerRestart(): Promise<number> {
-    const now = new Date();
     const result = await prisma.userSession.updateMany({
       where: { revokedAt: null },
       data: {
-        revokedAt: now,
+        revokedAt: new Date(),
         revokedBy: 'system-restart',
         revokeReason: 'Container / API server restarted (INVALIDATE_SESSIONS_ON_RESTART)',
       },
@@ -159,196 +211,144 @@ class SessionManagerService {
     return result.count;
   }
 
-  async rotateOrCreateOnRefresh(params: {
-    oldRefreshJti?: string;
-    userId: string;
-    tenantId?: string | null;
-    newAccessJti: string;
-    newRefreshJti: string;
-    ipAddress?: string | null;
-    userAgent?: string | null;
-    epoch?: number;
-  }): Promise<{ revoked: boolean }> {
-    const now = new Date();
-    const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
-
-    if (params.oldRefreshJti) {
-      const existing = await prisma.userSession.findUnique({
-        where: { refreshJti: params.oldRefreshJti },
-        select: { id: true, revokedAt: true },
-      });
-
-      if (existing) {
-        if (existing.revokedAt) {
-          return { revoked: true };
-        }
-        await prisma.userSession.update({
-          where: { id: existing.id },
-          data: {
-            jti: params.newAccessJti,
-            refreshJti: params.newRefreshJti,
-            lastActiveAt: now,
-            expiresAt,
-            ...(params.ipAddress ? { ipAddress: params.ipAddress.slice(0, 128) } : {}),
-            ...(params.userAgent ? { userAgent: params.userAgent.slice(0, 400) } : {}),
-          },
-        });
-        return { revoked: false };
-      }
-    }
-
-    await this.recordSession({
-      userId: params.userId,
-      tenantId: params.tenantId,
-      jti: params.newAccessJti,
-      refreshJti: params.newRefreshJti,
-      ipAddress: params.ipAddress,
-      userAgent: params.userAgent,
-      authMethod: 'REFRESH',
-      epoch: params.epoch,
-    });
-    return { revoked: false };
-  }
-
-  async updateOnTenantSwitch(params: {
-    currentJti?: string;
-    userId: string;
-    newTenantId: string;
-    newAccessJti: string;
-    newRefreshJti: string;
-    ipAddress?: string | null;
-    userAgent?: string | null;
-    epoch?: number;
-  }): Promise<void> {
-    const now = new Date();
-    if (params.currentJti) {
-      const existing = await prisma.userSession.findUnique({
-        where: { jti: params.currentJti },
-        select: { id: true, revokedAt: true },
-      });
-      if (existing && !existing.revokedAt) {
-        await prisma.userSession.update({
-          where: { id: existing.id },
-          data: {
-            tenantId: params.newTenantId,
-            jti: params.newAccessJti,
-            refreshJti: params.newRefreshJti,
-            lastActiveAt: now,
-            ...(params.ipAddress ? { ipAddress: params.ipAddress.slice(0, 128) } : {}),
-            ...(params.userAgent ? { userAgent: params.userAgent.slice(0, 400) } : {}),
-          },
-        });
-        return;
-      }
-    }
-
-    await this.recordSession({
-      userId: params.userId,
-      tenantId: params.newTenantId,
-      jti: params.newAccessJti,
-      refreshJti: params.newRefreshJti,
-      ipAddress: params.ipAddress,
-      userAgent: params.userAgent,
-      authMethod: 'SWITCH_ORG',
-      epoch: params.epoch,
-    });
-  }
-
-  async markRevokedByTokenJtis(jtis: string[], revokedBy: string, reason: string): Promise<void> {
-    const clean = jtis.filter(Boolean);
-    if (clean.length === 0) return;
+  /** Record real user activity. Background requests never get here, so they cannot keep a session alive. */
+  async recordActivity(session: Pick<UserSession, 'id' | 'lastActiveAt'>, client?: ClientInfo): Promise<void> {
+    const { idleMs } = sessionLimits();
+    const interval = idleMs > 0 ? Math.min(MINUTE_MS, idleMs / 4) : MINUTE_MS;
+    if (Date.now() - session.lastActiveAt.getTime() < interval) return;
     await prisma.userSession.updateMany({
+      where: { id: session.id, ...liveSessionFilter() },
+      data: { lastActiveAt: new Date(), ...(client?.ipAddress ? { ipAddress: client.ipAddress.slice(0, 128) } : {}) },
+    });
+  }
+
+  /**
+   * Exchange a refresh token for the next one in a single conditional update, so of any number of
+   * simultaneous attempts exactly one succeeds. Does not count as activity and does not move the
+   * absolute end of the session.
+   */
+  async rotateRefreshToken(
+    params: { sessionId: string; userId: string; refreshJti: string } & ClientInfo,
+  ): Promise<RefreshOutcome> {
+    const now = new Date();
+    const nextRefreshJti = randomUUID();
+    const rotated = await prisma.userSession.updateMany({
       where: {
-        revokedAt: null,
-        OR: [{ jti: { in: clean } }, { refreshJti: { in: clean } }],
+        id: params.sessionId,
+        userId: params.userId,
+        refreshJti: params.refreshJti,
+        ...liveSessionFilter(now),
       },
       data: {
-        revokedAt: new Date(),
-        revokedBy,
-        revokeReason: reason,
+        refreshJti: nextRefreshJti,
+        previousRefreshJti: params.refreshJti,
+        refreshedAt: now,
+        ...clientFields(params),
       },
     });
+
+    const session = await prisma.userSession.findFirst({
+      where: { id: params.sessionId, userId: params.userId },
+    });
+    if (rotated.count === 1 && session) return { ok: true, session, refreshJti: nextRefreshJti };
+
+    const problem = findSessionProblem(session, now.getTime());
+    if (problem || !session) return { ok: false, reason: problem || 'missing' };
+
+    const justReplaced =
+      session.previousRefreshJti === params.refreshJti &&
+      session.refreshedAt !== null &&
+      now.getTime() - session.refreshedAt.getTime() < CONCURRENT_REFRESH_GRACE_MS;
+    if (justReplaced) return { ok: false, reason: 'superseded' };
+
+    // An older token came back: somebody holds a copy. End the session for both holders.
+    await prisma.userSession.updateMany({
+      where: { id: session.id, revokedAt: null },
+      data: { revokedAt: now, revokedBy: 'system-token-reuse', revokeReason: 'Refresh token was used twice' },
+    });
+    await safeLogAuditEvent({
+      tenantId: session.tenantId,
+      actorId: session.userId,
+      actorType: 'USER',
+      action: 'SESSION_REFRESH_REUSE',
+      resourceType: 'USER_SESSION',
+      resourceId: session.id,
+      ipAddress: params.ipAddress || undefined,
+      metadata: { revoked: true },
+    });
+    return { ok: false, reason: 'reused' };
   }
 
+  /**
+   * After a security change (password, authenticator, sign out everywhere): give the current session
+   * new credentials and the new epoch. Returns null when it is no longer active.
+   */
+  async renewCurrentSession(
+    params: { sessionId: string; userId: string; epoch: number; tenantId?: string } & ClientInfo,
+  ): Promise<{ session: UserSession; refreshJti: string } | null> {
+    const refreshJti = randomUUID();
+    const updated = await prisma.userSession.updateMany({
+      where: { id: params.sessionId, userId: params.userId, ...liveSessionFilter() },
+      data: {
+        refreshJti,
+        previousRefreshJti: null,
+        refreshedAt: new Date(),
+        epoch: params.epoch,
+        ...(params.tenantId ? { tenantId: params.tenantId } : {}),
+        ...clientFields(params),
+      },
+    });
+    if (updated.count !== 1) return null;
+    const session = await prisma.userSession.findUniqueOrThrow({ where: { id: params.sessionId } });
+    return { session, refreshJti };
+  }
+
+  /** The refresh token stays the same, so other tabs of this browser are not disturbed. */
+  async setActiveTenant(sessionId: string, userId: string, tenantId: string): Promise<UserSession | null> {
+    const updated = await prisma.userSession.updateMany({
+      where: { id: sessionId, userId, ...liveSessionFilter() },
+      data: { tenantId },
+    });
+    return updated.count === 1 ? prisma.userSession.findUnique({ where: { id: sessionId } }) : null;
+  }
+
+  async markReauthenticated(sessionId: string, userId: string): Promise<Date | null> {
+    const now = new Date();
+    const updated = await prisma.userSession.updateMany({
+      where: { id: sessionId, userId, ...liveSessionFilter(now) },
+      data: { reauthenticatedAt: now, lastActiveAt: now },
+    });
+    return updated.count === 1 ? now : null;
+  }
+
+  async revokeSession(sessionId: string, userId: string, revokedBy: string, reason: string): Promise<boolean> {
+    const result = await prisma.userSession.updateMany({
+      where: { id: sessionId, userId, revokedAt: null },
+      data: { revokedAt: new Date(), revokedBy, revokeReason: reason },
+    });
+    return result.count === 1;
+  }
+
+  /** Revoke a user's sessions, optionally only those working in one organization. Returns how many ended. */
   async revokeAllActiveForUser(
     userId: string,
     revokedBy: string,
     reason: string,
-    excludeJti?: string,
-  ): Promise<string[]> {
-    const active = await prisma.userSession.findMany({
+    options?: { exceptSessionId?: string; tenantId?: string },
+  ): Promise<number> {
+    const result = await prisma.userSession.updateMany({
       where: {
         userId,
         revokedAt: null,
-        ...(excludeJti ? { jti: { not: excludeJti } } : {}),
+        ...(options?.exceptSessionId ? { id: { not: options.exceptSessionId } } : {}),
+        ...(options?.tenantId ? { tenantId: options.tenantId } : {}),
       },
-      select: { id: true, jti: true, refreshJti: true },
+      data: { revokedAt: new Date(), revokedBy, revokeReason: reason },
     });
-
-    if (active.length === 0) return [];
-
-    await prisma.userSession.updateMany({
-      where: { id: { in: active.map(s => s.id) }, revokedAt: null },
-      data: {
-        revokedAt: new Date(),
-        revokedBy,
-        revokeReason: reason,
-      },
-    });
-
-    const jtis: string[] = [];
-    for (const s of active) {
-      if (s.jti) jtis.push(s.jti);
-      if (s.refreshJti) jtis.push(s.refreshJti);
-    }
-    return jtis;
+    return result.count;
   }
 
-  async rotateCurrentSessionOnEpochBump(params: {
-    userId: string;
-    tenantId: string;
-    currentJti?: string;
-    newAccessJti: string;
-    newRefreshJti: string;
-    epoch: number;
-    ipAddress?: string | null;
-    userAgent?: string | null;
-    authMethod?: string;
-  }): Promise<void> {
-    if (params.currentJti) {
-      const current = await prisma.userSession.findUnique({
-        where: { jti: params.currentJti },
-        select: { id: true, userId: true, revokedAt: true },
-      });
-      if (current && current.userId === params.userId && !current.revokedAt) {
-        await prisma.userSession.update({
-          where: { id: current.id },
-          data: {
-            jti: params.newAccessJti,
-            refreshJti: params.newRefreshJti,
-            epoch: params.epoch,
-            lastActiveAt: new Date(),
-            ...(params.ipAddress ? { ipAddress: params.ipAddress.slice(0, 128) } : {}),
-            ...(params.userAgent ? { userAgent: params.userAgent.slice(0, 400) } : {}),
-          },
-        });
-        return;
-      }
-    }
-
-    await this.recordSession({
-      userId: params.userId,
-      tenantId: params.tenantId,
-      jti: params.newAccessJti,
-      refreshJti: params.newRefreshJti,
-      ipAddress: params.ipAddress,
-      userAgent: params.userAgent,
-      authMethod: params.authMethod || 'SESSION_ROTATION',
-      epoch: params.epoch,
-    });
-  }
-
-  async getMyRecentSessions(userId: string, currentJti?: string, limit = 5) {
+  async getMyRecentSessions(userId: string, currentSessionId?: string, limit = 5) {
     const safeLimit = Math.min(5, Math.max(1, limit));
     const rows = await prisma.userSession.findMany({
       where: { userId },
@@ -361,12 +361,9 @@ class SessionManagerService {
 
     const now = Date.now();
     return rows.map(row => {
-      const isCurrent = Boolean(currentJti && row.jti === currentJti && !row.revokedAt);
-      const status: 'ACTIVE' | 'EXPIRED' | 'REVOKED' = row.revokedAt
-        ? 'REVOKED'
-        : row.expiresAt.getTime() <= now
-          ? 'EXPIRED'
-          : 'ACTIVE';
+      const problem = findSessionProblem(row, now);
+      const status: 'ACTIVE' | 'EXPIRED' | 'REVOKED' =
+        problem === null ? 'ACTIVE' : problem === 'revoked' ? 'REVOKED' : 'EXPIRED';
       return {
         id: row.id,
         ipAddress: row.ipAddress || 'unknown',
@@ -379,26 +376,22 @@ class SessionManagerService {
         revokedAt: row.revokedAt,
         revokeReason: row.revokeReason,
         status,
-        isCurrent,
+        isCurrent: row.id === currentSessionId && problem === null,
       };
     });
   }
 
+  /** Sessions currently working in this organization. What members do in other ones is not shown here. */
   async listOrgActiveSessions(tenantId: string, actor: SessionActor) {
     const actorUpper = (actor.orgRole || 'USER').toUpperCase();
     const actorPerms = actor.permissions || [];
-    const canViewAll =
-      actorUpper === 'OWNER' ||
-      actorUpper === 'ADMIN' ||
-      actorUpper === 'AUDITOR' ||
-      actorPerms.includes('invite_users') ||
-      actorPerms.includes('read_audit');
+    const canKickAny = actorUpper === 'OWNER' || actorPerms.includes('invite_users');
+    const canViewAll = canKickAny || actorPerms.includes('read_audit');
 
-    const now = new Date();
     const rows = await prisma.userSession.findMany({
       where: {
-        revokedAt: null,
-        expiresAt: { gt: now },
+        ...liveSessionFilter(),
+        tenantId,
         user: {
           memberships: {
             some: { tenantId },
@@ -435,7 +428,7 @@ class SessionManagerService {
       const m = row.user.memberships[0];
       const orgRole = m?.role || 'USER';
       const customBase = m?.customRole?.baseRole || null;
-      const isCurrent = Boolean(actor.currentJti && row.jti === actor.currentJti);
+      const isCurrent = row.id === actor.currentSessionId;
       const kickCheck = isCurrent
         ? { allowed: false, reason: 'Current active session' }
         : evaluateSessionKickPermission(actor, orgRole, customBase);
@@ -466,11 +459,6 @@ class SessionManagerService {
       };
     });
 
-    const canKickAny =
-      actorUpper === 'OWNER' ||
-      actorUpper === 'ADMIN' ||
-      actorPerms.includes('invite_users');
-
     return {
       scope: canViewAll ? ('organization' as const) : ('self' as const),
       canKickAny,
@@ -482,7 +470,6 @@ class SessionManagerService {
     tenantId: string,
     sessionId: string,
     actor: SessionActor,
-    revokeJtiFn: (jti: string) => Promise<void>,
   ): Promise<{
     status: number;
     error?: string;
@@ -507,7 +494,7 @@ class SessionManagerService {
       },
     });
 
-    if (!target || target.user.memberships.length === 0) {
+    if (!target || target.tenantId !== tenantId || target.user.memberships.length === 0) {
       return { status: 404, error: 'Active session not found in this organization.' };
     }
 
@@ -515,7 +502,7 @@ class SessionManagerService {
       return { status: 400, error: 'Session is already terminated.' };
     }
 
-    if (actor.currentJti && target.jti === actor.currentJti) {
+    if (target.id === actor.currentSessionId) {
       return { status: 400, error: 'Cannot kick your own current active session. Use Sign Out instead.' };
     }
 
@@ -529,17 +516,12 @@ class SessionManagerService {
       return { status: 403, error: check.reason || 'Forbidden' };
     }
 
-    await prisma.userSession.update({
-      where: { id: target.id },
-      data: {
-        revokedAt: new Date(),
-        revokedBy: actor.actorId,
-        revokeReason: 'Kicked out by organization administrator',
-      },
-    });
-
-    if (target.jti) await revokeJtiFn(target.jti);
-    if (target.refreshJti) await revokeJtiFn(target.refreshJti);
+    await this.revokeSession(
+      target.id,
+      target.userId,
+      actor.actorId,
+      'Kicked out by organization administrator',
+    );
 
     await safeLogAuditEvent({
       tenantId,
@@ -568,11 +550,11 @@ class SessionManagerService {
     };
   }
 
+  /** Ends the member's sessions in this organization. Sessions in other organizations are not affected. */
   async kickAllSessionsForUser(
     tenantId: string,
     targetUserId: string,
     actor: SessionActor,
-    revokeJtiFn: (jti: string) => Promise<void>,
   ): Promise<{
     status: number;
     error?: string;
@@ -600,27 +582,12 @@ class SessionManagerService {
       return { status: 403, error: check.reason || 'Forbidden' };
     }
 
-    const excludeSelfJti = targetUserId === actor.actorId ? actor.currentJti : undefined;
-    const jtis = await this.revokeAllActiveForUser(
+    const revokedCount = await this.revokeAllActiveForUser(
       targetUserId,
       actor.actorId,
       'All user sessions terminated by organization administrator',
-      excludeSelfJti,
+      { tenantId, exceptSessionId: targetUserId === actor.actorId ? actor.currentSessionId : undefined },
     );
-
-    for (const jti of jtis) {
-      await revokeJtiFn(jti);
-    }
-
-    // Also bump tokenEpoch when kicking another member so any legacy pre-migration tokens fail immediately
-    if (targetUserId !== actor.actorId) {
-      await prisma.user.update({
-        where: { id: targetUserId },
-        data: { tokenEpoch: { increment: 1 }, tokensValidAfter: new Date() },
-      });
-    }
-
-    const revokedSessionCount = Math.ceil(jtis.length / 2);
 
     await safeLogAuditEvent({
       tenantId,
@@ -632,61 +599,44 @@ class SessionManagerService {
       metadata: {
         targetEmail: membership.user.email,
         targetRole: membership.role,
-        revokedTokens: jtis.length,
+        revokedSessions: revokedCount,
       },
     });
 
     return {
       status: 200,
-      revokedCount: revokedSessionCount,
+      revokedCount,
       targetEmail: membership.user.email,
     };
   }
 
   async revokeAllActiveGlobally(
     actorId: string,
-    revokeJtiFn: (jti: string) => Promise<void>,
-    options?: { keepCurrentJti?: string },
+    options?: { keepSessionId?: string },
   ): Promise<{ revokedSessionsCount: number; affectedUsersCount: number }> {
-    const excludeJti = options?.keepCurrentJti;
-    const active = await prisma.userSession.findMany({
-      where: {
-        revokedAt: null,
-        ...(excludeJti ? { jti: { not: excludeJti } } : {}),
+    const where: Prisma.UserSessionWhereInput = {
+      revokedAt: null,
+      ...(options?.keepSessionId ? { id: { not: options.keepSessionId } } : {}),
+    };
+    const affected = await prisma.userSession.findMany({ where, select: { userId: true }, distinct: ['userId'] });
+    const revoked = await prisma.userSession.updateMany({
+      where,
+      data: {
+        revokedAt: new Date(),
+        revokedBy: actorId,
+        revokeReason: 'Emergency global session kill-switch executed by a platform administrator',
       },
-      select: { id: true, userId: true, jti: true, refreshJti: true },
     });
 
-    if (active.length > 0) {
-      await prisma.userSession.updateMany({
-        where: { id: { in: active.map(s => s.id) }, revokedAt: null },
-        data: {
-          revokedAt: new Date(),
-          revokedBy: actorId,
-          revokeReason: 'Emergency global session kill-switch executed by Superadmin',
-        },
-      });
-    }
-
-    const userIds = new Set<string>();
-    for (const s of active) {
-      userIds.add(s.userId);
-      if (s.jti) await revokeJtiFn(s.jti);
-      if (s.refreshJti) await revokeJtiFn(s.refreshJti);
-    }
-
-    const bumpRes = await prisma.user.updateMany({
-      where: excludeJti ? { id: { not: actorId } } : {},
+    await prisma.user.updateMany({
+      where: options?.keepSessionId ? { id: { not: actorId } } : {},
       data: {
         tokenEpoch: { increment: 1 },
         tokensValidAfter: new Date(),
       },
     });
 
-    return {
-      revokedSessionsCount: active.length,
-      affectedUsersCount: Math.max(userIds.size, bumpRes.count),
-    };
+    return { revokedSessionsCount: revoked.count, affectedUsersCount: affected.length };
   }
 }
 

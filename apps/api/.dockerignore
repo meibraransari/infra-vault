@@ -1,6 +1,10 @@
 node_modules
 dist
+coverage
 .git
 .env
-.env.local
+.env.*
 *.md
+test
+src/__tests__
+**/*.test.ts

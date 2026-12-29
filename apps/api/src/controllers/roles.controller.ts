@@ -1,9 +1,11 @@
 import { Request, Response } from 'express';
 import { randomBytes } from 'crypto';
 import prisma from '../lib/prisma';
-import { getAuthContext } from '../utils/request';
+import { getAuthContext, isActiveTenant } from '../utils/request';
+import { canEditRole, loadMemberAuthority } from '../services/access-policy';
 import { safeLogAuditEvent } from '../services/audit.service';
 import {
+  BUILTIN_ROLE_PERMISSIONS,
   PERMISSION_CATALOG,
   VALID_PERMISSION_KEYS,
 } from '../config/permissions';
@@ -27,6 +29,39 @@ function slugifyRoleName(name: string): string {
   );
 }
 
+type RoleDefinition = { baseRole: string; customRoleId?: string | null; permissions: string[] };
+
+/**
+ * Checks the role as it is and as it would become, so that nobody hands out more than they hold or
+ * takes over a role above their own. Answers the request itself when the change is not allowed.
+ */
+async function mayChangeRole(
+  req: Request,
+  res: Response,
+  tenantId: string,
+  versions: RoleDefinition[],
+  roleLabel: string,
+): Promise<boolean> {
+  const authCtx = getAuthContext(req);
+  const actor = await loadMemberAuthority(authCtx.actorId, tenantId);
+  for (const version of versions) {
+    const decision = canEditRole(actor, version);
+    if (decision.allowed) continue;
+    await safeLogAuditEvent({
+      tenantId,
+      actorId: authCtx.actorId,
+      actorType: 'USER',
+      action: 'ROLE_CHANGE_DENIED',
+      resourceType: 'CUSTOM_ROLE',
+      resourceId: roleLabel,
+      metadata: { reason: decision.reason, method: req.method },
+    });
+    res.status(decision.status).json({ error: decision.reason });
+    return false;
+  }
+  return true;
+}
+
 /** GET /api/v1/organizations/:tenantId/roles */
 export async function listOrgRoles(req: Request, res: Response): Promise<void> {
   const authCtx = getAuthContext(req);
@@ -35,7 +70,7 @@ export async function listOrgRoles(req: Request, res: Response): Promise<void> {
     res.status(400).json({ error: 'Invalid organization ID' });
     return;
   }
-  if (authCtx.tenantId && authCtx.tenantId !== tenantCheck.data) {
+  if (!isActiveTenant(authCtx, tenantCheck.data)) {
     res.status(403).json({ error: 'Cross-organization access blocked' });
     return;
   }
@@ -89,7 +124,7 @@ export async function createCustomRole(req: Request, res: Response): Promise<voi
     res.status(400).json({ error: 'Invalid organization ID' });
     return;
   }
-  if (authCtx.tenantId && authCtx.tenantId !== tenantCheck.data) {
+  if (!isActiveTenant(authCtx, tenantCheck.data)) {
     res.status(403).json({ error: 'Cross-organization access blocked' });
     return;
   }
@@ -107,6 +142,9 @@ export async function createCustomRole(req: Request, res: Response): Promise<voi
   }
 
   try {
+    const definition = { baseRole: parsed.data.baseRole, permissions: parsed.data.permissions };
+    if (!(await mayChangeRole(req, res, tenantCheck.data, [definition], parsed.data.name))) return;
+
     const slug = `${slugifyRoleName(parsed.data.name)}-${randomBytes(2).toString('hex')}`;
     const role = await prisma.customRole.create({
       data: {
@@ -155,7 +193,7 @@ export async function updateCustomRole(req: Request, res: Response): Promise<voi
     res.status(400).json({ error: 'Invalid organization or role ID' });
     return;
   }
-  if (authCtx.tenantId && authCtx.tenantId !== tenantCheck.data) {
+  if (!isActiveTenant(authCtx, tenantCheck.data)) {
     res.status(403).json({ error: 'Cross-organization access blocked' });
     return;
   }
@@ -182,6 +220,13 @@ export async function updateCustomRole(req: Request, res: Response): Promise<voi
       res.status(404).json({ error: 'Custom role not found' });
       return;
     }
+    const current = { baseRole: existing.baseRole, customRoleId: existing.id, permissions: existing.permissions };
+    const next = {
+      baseRole: parsed.data.baseRole || existing.baseRole,
+      customRoleId: existing.id,
+      permissions: parsed.data.permissions || existing.permissions,
+    };
+    if (!(await mayChangeRole(req, res, tenantCheck.data, [current, next], existing.name))) return;
 
     const updated = await prisma.customRole.update({
       where: { id: existing.id },
@@ -237,7 +282,7 @@ export async function deleteCustomRole(req: Request, res: Response): Promise<voi
     res.status(400).json({ error: 'Invalid organization or role ID' });
     return;
   }
-  if (authCtx.tenantId && authCtx.tenantId !== tenantCheck.data) {
+  if (!isActiveTenant(authCtx, tenantCheck.data)) {
     res.status(403).json({ error: 'Cross-organization access blocked' });
     return;
   }
@@ -250,6 +295,8 @@ export async function deleteCustomRole(req: Request, res: Response): Promise<voi
       res.status(404).json({ error: 'Custom role not found' });
       return;
     }
+    const current = { baseRole: existing.baseRole, customRoleId: existing.id, permissions: existing.permissions };
+    if (!(await mayChangeRole(req, res, tenantCheck.data, [current], existing.name))) return;
 
     const actorUser = await prisma.user.findUnique({
       where: { id: authCtx.actorId },
@@ -312,15 +359,10 @@ export async function updateBuiltinRole(req: Request, res: Response): Promise<vo
     res.status(400).json({ error: 'Invalid organization ID or built-in role key' });
     return;
   }
-  if (authCtx.tenantId && authCtx.tenantId !== tenantCheck.data) {
+  if (!isActiveTenant(authCtx, tenantCheck.data)) {
     res.status(403).json({ error: 'Cross-organization access blocked' });
     return;
   }
-  if (roleKeyRaw === 'OWNER' && authCtx.orgRole !== 'OWNER' && authCtx.role !== 'owner') {
-    res.status(403).json({ error: 'Only an Organization Owner can modify the OWNER role' });
-    return;
-  }
-
   const parsed = updateBuiltinRoleSchema.safeParse(req.body);
   if (!parsed.success || Object.keys(parsed.data).length === 0) {
     res.status(400).json({ error: 'Invalid built-in role update payload', details: parsed.error?.flatten() });
@@ -336,6 +378,13 @@ export async function updateBuiltinRole(req: Request, res: Response): Promise<vo
   }
 
   try {
+    const current = await builtinRolesService.getEffectiveRolePermissions(tenantCheck.data, roleKeyRaw);
+    const versions = [current, ...(parsed.data.permissions ? [parsed.data.permissions] : [])].map(permissions => ({
+      baseRole: roleKeyRaw,
+      permissions,
+    }));
+    if (!(await mayChangeRole(req, res, tenantCheck.data, versions, roleKeyRaw))) return;
+
     await builtinRolesService.upsertOverride(tenantCheck.data, roleKeyRaw, parsed.data);
     const countMap = new Map<string, number>();
     const memberCount = await prisma.userTenant.count({
@@ -374,16 +423,17 @@ export async function resetBuiltinRole(req: Request, res: Response): Promise<voi
     res.status(400).json({ error: 'Invalid organization ID or built-in role key' });
     return;
   }
-  if (authCtx.tenantId && authCtx.tenantId !== tenantCheck.data) {
+  if (!isActiveTenant(authCtx, tenantCheck.data)) {
     res.status(403).json({ error: 'Cross-organization access blocked' });
     return;
   }
-  if (roleKeyRaw === 'OWNER' && authCtx.orgRole !== 'OWNER' && authCtx.role !== 'owner') {
-    res.status(403).json({ error: 'Only an Organization Owner can reset the OWNER role' });
-    return;
-  }
-
   try {
+    const versions = [
+      await builtinRolesService.getEffectiveRolePermissions(tenantCheck.data, roleKeyRaw),
+      [...BUILTIN_ROLE_PERMISSIONS[roleKeyRaw]],
+    ].map(permissions => ({ baseRole: roleKeyRaw, permissions }));
+    if (!(await mayChangeRole(req, res, tenantCheck.data, versions, roleKeyRaw))) return;
+
     await builtinRolesService.resetOverride(tenantCheck.data, roleKeyRaw);
     const countMap = new Map<string, number>();
     const memberCount = await prisma.userTenant.count({

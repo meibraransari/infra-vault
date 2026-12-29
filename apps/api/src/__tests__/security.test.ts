@@ -4,7 +4,8 @@ import { app } from './helpers/setup';
 
 describe('Vulnerability: Security Headers & CSRF', () => {
   it('SEC-1: API should return strict security headers powered by Helmet', async () => {
-    const res = await request(app).get('/api/health'); // Public endpoint
+    // HSTS only has a meaning on HTTPS, and is only sent there
+    const res = await request(app).get('/api/health').set('X-Forwarded-Proto', 'https');
     
     expect(res.headers).toHaveProperty('x-dns-prefetch-control');
     expect(res.headers['x-frame-options']?.toUpperCase() || '').toBe('DENY');

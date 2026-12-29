@@ -1,12 +1,24 @@
 /** Infra Vault API client — type-safe HTTP client for the control plane */
 
+import {
+  bearerFor,
+  configureRenewal,
+  heldToken,
+  isHeld,
+  needsRenewal,
+  renewAccessToken,
+} from './session-token.ts';
+
 export function getApiBase(): string {
   const configured = process.env.NEXT_PUBLIC_API_URL?.trim();
-  if (configured && configured.toLowerCase() !== 'auto') {
+  const mode = configured?.toLowerCase();
+  if (configured && mode !== 'auto' && mode !== 'same-origin') {
     return configured.replace(/\/+$/, '');
   }
 
   if (typeof window !== 'undefined') {
+    // Behind the HTTPS gateway, the web app and the API share one address
+    if (mode === 'same-origin') return window.location.origin;
     const apiPort = process.env.NEXT_PUBLIC_API_PORT || '8081';
     return `${window.location.protocol}//${window.location.hostname}:${apiPort}`;
   }
@@ -17,75 +29,166 @@ export function getApiBase(): string {
   );
 }
 
+export interface TotpSetup {
+  secret: string;
+  otpauthUrl: string;
+  qrDataUrl: string;
+  enrollToken: string;
+}
+
+export interface ApiError extends Error {
+  status?: number;
+  code?: string;
+  requiresTotp?: boolean;
+  requiresTotpSetup?: boolean;
+  totpSetup?: TotpSetup;
+}
+
+interface ErrorBody {
+  error?: string;
+  /** What the server found wrong with each field of a form */
+  details?: { formErrors?: string[]; fieldErrors?: Record<string, string[] | undefined> } | null;
+  code?: string;
+  clientIp?: string;
+  requiresTotp?: boolean;
+  requiresTotpSetup?: boolean;
+  totpSetup?: TotpSetup;
+}
+
 interface FetchOptions {
   method?: string;
   body?: unknown;
   token?: string;
+  /** Sent on a timer rather than by the user, so it must not keep the session alive. */
+  background?: boolean;
+}
+
+// The server demands this header on routes that act on the session cookie alone.
+const CSRF_HEADER = { 'X-InfraVault-CSRF': '1' };
+
+const RENEWABLE_CODES = new Set(['TOKEN_INVALID', 'MEMBERSHIP_REMOVED']);
+
+function announce(name: string, detail?: unknown): void {
+  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(name, { detail }));
+}
+
+let askForPassword: (() => Promise<boolean>) | null = null;
+
+/** The signed-in area registers the dialog that opens when the server wants the password again. */
+export function setReauthenticationPrompt(prompt: (() => Promise<boolean>) | null): void {
+  askForPassword = prompt;
+}
+
+let askAboutAccount: ((message: string) => Promise<boolean>) | null = null;
+
+/** The same for the question whether an account from outside the organization is the right person. */
+export function setExistingAccountPrompt(prompt: ((message: string) => Promise<boolean>) | null): void {
+  askAboutAccount = prompt;
+}
+
+configureRenewal(tenantId =>
+  fetch(`${getApiBase()}/api/v1/auth/refresh`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...CSRF_HEADER },
+    credentials: 'include',
+    cache: 'no-store',
+    body: JSON.stringify({ tenantId }),
+  }),
+);
+
+async function readError(res: Response): Promise<ErrorBody> {
+  try {
+    return ((await res.clone().json()) as ErrorBody) || {};
+  } catch {
+    return {};
+  }
+}
+
+/** Renew the access token. False means that the request it was for cannot be repeated. */
+async function renew(): Promise<boolean> {
+  const result = await renewAccessToken();
+  if (result === 'signed-out') announce('infravault:unauthorized');
+  if (result === 'changed') announce('infravault:session-changed');
+  return result === 'renewed';
+}
+
+function describeError(res: Response, body: ErrorBody): string {
+  const summary = body.error || `Request failed: ${res.status}`;
+  const fields = Object.entries(body.details?.fieldErrors ?? {}).map(([field, problems]) => `${field}: ${problems?.[0]}`);
+  const problems = [...(body.details?.formErrors ?? []), ...fields];
+  return problems.length > 0 ? `${summary} – ${problems.join('; ')}` : summary;
+}
+
+function toApiError(res: Response, body: ErrorBody): ApiError {
+  const err = new Error(describeError(res, body)) as ApiError;
+  err.status = res.status;
+  if (body.code) err.code = body.code;
+  if (body.requiresTotp) err.requiresTotp = true;
+  if (body.requiresTotpSetup) err.requiresTotpSetup = true;
+  if (body.totpSetup) err.totpSetup = body.totpSetup;
+  return err;
+}
+
+/** Send a request and return the successful response. Everything else is thrown as an ApiError. */
+async function request(path: string, opts: FetchOptions = {}): Promise<Response> {
+  const { token } = opts;
+
+  let { body } = opts;
+
+  const send = async (): Promise<Response> => {
+    try {
+      return await fetch(`${getApiBase()}${path}`, {
+        method: opts.method || 'GET',
+        headers: {
+          'Content-Type': 'application/json',
+          ...CSRF_HEADER,
+          ...(opts.background ? { 'X-InfraVault-Background': '1' } : {}),
+          ...(token ? { Authorization: `Bearer ${bearerFor(token)}` } : {}),
+        },
+        credentials: 'include',
+        cache: 'no-store',
+        body: body ? JSON.stringify(body) : undefined,
+      });
+    } catch (err) {
+      if (token) announce('infravault:api-unreachable');
+      throw err;
+    }
+  };
+
+  if (token && needsRenewal(token)) await renew();
+  let res = await send();
+
+  if (token && res.status === 401 && isHeld(token) && RENEWABLE_CODES.has((await readError(res)).code || '')) {
+    if (await renew()) res = await send();
+  }
+  if (token && res.status === 403 && askForPassword && (await readError(res)).code === 'REAUTH_REQUIRED') {
+    if (await askForPassword()) res = await send();
+  }
+  if (token && res.status === 409 && askAboutAccount) {
+    const question = await readError(res);
+    if (question.code === 'EXISTING_ACCOUNT' && (await askAboutAccount(question.error || ''))) {
+      body = { ...(body as object), confirmExistingAccount: true };
+      res = await send();
+    }
+  }
+  if (res.ok) return res;
+
+  const problem = await readError(res);
+  // A late answer to a token that is no longer in use says nothing about the present session.
+  if (token && res.status === 401 && isHeld(token)) announce('infravault:unauthorized');
+  if (token && [502, 503, 504].includes(res.status)) announce('infravault:api-unreachable');
+  if (res.status === 403 && problem.code === 'IP_RESTRICTED') {
+    announce('infravault:ip-restricted', { clientIp: problem.clientIp, message: problem.error });
+  }
+  if (res.status === 403 && problem.code === 'PASSWORD_CHANGE_REQUIRED') {
+    announce('infravault:password-change-required');
+  }
+  throw toApiError(res, problem);
 }
 
 async function apiFetch<T>(path: string, opts: FetchOptions = {}): Promise<T> {
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-  };
-
-  if (opts.token) {
-    headers['Authorization'] = `Bearer ${opts.token}`;
-  }
-
-  let res: Response;
-  try {
-    res = await fetch(`${getApiBase()}${path}`, {
-      method: opts.method || 'GET',
-      headers,
-      credentials: 'include',
-      cache: 'no-store',
-      body: opts.body ? JSON.stringify(opts.body) : undefined,
-    });
-  } catch (err) {
-    if (opts.token && typeof window !== 'undefined' && !path.includes('/auth/login')) {
-      window.dispatchEvent(new CustomEvent('infravault:api-unreachable'));
-    }
-    throw err;
-  }
-
-  let data: any = {};
-  try {
-    data = await res.json();
-  } catch {
-    data = {};
-  }
-
-  if (res.status === 401 && opts.token && typeof window !== 'undefined' && !path.includes('/auth/login')) {
-    window.dispatchEvent(new CustomEvent('infravault:unauthorized'));
-  }
-
-  if ((res.status === 502 || res.status === 503 || res.status === 504) && opts.token && typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent('infravault:api-unreachable'));
-  }
-
-  if (res.status === 403 && data?.code === 'IP_RESTRICTED' && typeof window !== 'undefined') {
-    window.dispatchEvent(
-      new CustomEvent('infravault:ip-restricted', {
-        detail: { clientIp: data.clientIp, message: data.error },
-      }),
-    );
-  }
-
-  if (!res.ok) {
-    const err = new Error(data.error || `Request failed: ${res.status}`) as Error & {
-      requiresTotp?: boolean;
-      requiresTotpSetup?: boolean;
-      totpSetup?: { secret: string; otpauthUrl: string; qrDataUrl: string; enrollToken: string };
-      code?: string;
-    };
-    if (data?.requiresTotp) err.requiresTotp = true;
-    if (data?.requiresTotpSetup) err.requiresTotpSetup = true;
-    if (data?.totpSetup) err.totpSetup = data.totpSetup;
-    if (data?.code) err.code = data.code;
-    throw err;
-  }
-
-  return data as T;
+  const res = await request(path, opts);
+  return (await res.json().catch(() => ({}))) as T;
 }
 
 // ─── Types ─────────────────────────────────────────────────────────────────
@@ -633,6 +736,9 @@ export interface MachineIdentity {
   name: string;
   scopes: string[];
   allowedIps?: string[];
+  /** Null for passports from before passports belonged to a project: they are refused until one is set. */
+  projectId?: string | null;
+  project?: { id: string; name: string } | null;
   isActive: boolean;
   expiresAt: string | null;
   createdAt: string;
@@ -665,7 +771,7 @@ export async function getSetupStatus() {
   return apiFetch<{ initialized: boolean }>('/api/v1/auth/setup-status');
 }
 
-export async function register(email: string, password: string, organizationName?: string, otp?: string) {
+export async function register(email: string, password: string, setupToken: string) {
   return apiFetch<{
     success: boolean;
     message: string;
@@ -675,14 +781,7 @@ export async function register(email: string, password: string, organizationName
     recoveryCodes?: string[];
   }>('/api/v1/auth/register', {
     method: 'POST',
-    body: { email, password, ...(otp ? { otp } : {}), organizationName, tenantName: organizationName },
-  });
-}
-
-export async function sendSignupOtp(email: string) {
-  return apiFetch<{ message: string }>('/api/v1/auth/signup/otp', {
-    method: 'POST',
-    body: { email },
+    body: { email, password, setupToken },
   });
 }
 
@@ -698,9 +797,8 @@ export async function login(email: string, credentials: { password?: string; otp
     success: boolean;
     requiresTotp?: boolean;
     requiresTotpSetup?: boolean;
-    totpSetup?: { secret: string; otpauthUrl: string; qrDataUrl: string; enrollToken: string };
+    totpSetup?: TotpSetup;
     accessToken?: string;
-    refreshToken?: string;
     message: string;
     user?: {
       id: string;
@@ -725,7 +823,6 @@ export async function completeForcedTotpEnrollment(enrollToken: string, code: st
   return apiFetch<{
     success: boolean;
     accessToken: string;
-    refreshToken: string;
     message: string;
     user: {
       id: string;
@@ -765,22 +862,28 @@ export async function passportLogin(passportToken: string, expiresIn: '15m' | '1
   });
 }
 
-export async function logoutSession(token: string, refreshTokenStr?: string | null) {
-  return apiFetch<{ success: boolean; message: string }>('/api/v1/auth/logout', {
-    method: 'POST',
-    body: refreshTokenStr ? { refreshToken: refreshTokenStr } : {},
-    token,
-  });
+/** Ends the session through its cookie, so it also works when the access token has run out. */
+export async function logoutSession() {
+  return apiFetch<{ success: boolean; message: string }>('/api/v1/auth/logout', { method: 'POST' });
 }
 
-export async function refreshToken(refreshTokenStr: string) {
-  return apiFetch<{
-    success: boolean;
-    accessToken?: string;
-    refreshToken?: string;
-  }>('/api/v1/auth/refresh', {
+/** Seconds until the server ends the session: at the latest, and without further activity. */
+export interface SessionTimeLeft {
+  endsInSeconds: number;
+  idleEndsInSeconds: number | null;
+  idleLimitSeconds: number | null;
+}
+
+export async function reportActivity(token: string) {
+  return apiFetch<{ session: SessionTimeLeft | null }>('/api/v1/auth/activity', { method: 'POST', token });
+}
+
+/** Confirm the password (and authenticator code) before a sensitive action. */
+export async function reauthenticate(token: string, input: { password: string; totpCode?: string }) {
+  return apiFetch<{ success: boolean; message: string }>('/api/v1/auth/reauthenticate', {
     method: 'POST',
-    body: { refreshToken: refreshTokenStr },
+    body: input,
+    token,
   });
 }
 
@@ -808,8 +911,10 @@ export async function getMe(token: string) {
     tenantId: string;
     permissions?: string[];
     mustChangePassword?: boolean;
+    isPlatformAdmin?: boolean;
+    session?: SessionTimeLeft | null;
     organizations?: OrganizationSummary[];
-  }>('/api/v1/auth/me', { token });
+  }>('/api/v1/auth/me', { token, background: true });
 }
 
 export async function getUserProfile(token: string) {
@@ -837,7 +942,7 @@ export async function updateUserProfile(
 }
 
 export async function changePassword(token: string, currentPassword: string, newPassword: string) {
-  return apiFetch<{ success: boolean; message: string; accessToken?: string; refreshToken?: string }>('/api/v1/auth/change-password', {
+  return apiFetch<{ success: boolean; message: string; accessToken?: string }>('/api/v1/auth/change-password', {
     method: 'POST',
     body: { currentPassword, newPassword },
     token,
@@ -852,6 +957,10 @@ export async function setupTotp(token: string) {
   });
 }
 
+export async function cancelTotpSetup(token: string) {
+  return apiFetch<{ success: boolean }>('/api/v1/auth/totp/setup', { method: 'DELETE', token });
+}
+
 export async function enableTotp(token: string, code: string) {
   return apiFetch<{ success: boolean; message: string }>('/api/v1/auth/totp/enable', {
     method: 'POST',
@@ -860,8 +969,8 @@ export async function enableTotp(token: string, code: string) {
   });
 }
 
-export async function disableTotp(token: string, input: { password?: string; code?: string }) {
-  return apiFetch<{ success: boolean; message: string; accessToken?: string; refreshToken?: string }>('/api/v1/auth/totp/disable', {
+export async function disableTotp(token: string, input: { password: string; code: string }) {
+  return apiFetch<{ success: boolean; message: string; accessToken?: string }>('/api/v1/auth/totp/disable', {
     method: 'POST',
     body: input,
     token,
@@ -895,7 +1004,6 @@ export async function revokeAllSessions(token: string) {
     revokedOtherCount?: number;
     message: string;
     accessToken?: string;
-    refreshToken?: string;
   }>('/api/v1/auth/sessions/revoke-all', {
     method: 'POST',
     body: {},
@@ -931,7 +1039,6 @@ export async function switchTenant(token: string, tenantId: string) {
   return apiFetch<{
     success: boolean;
     accessToken?: string;
-    refreshToken?: string;
     message: string;
     organization?: OrganizationSummary;
   }>('/api/v1/auth/switch-tenant', {
@@ -1715,23 +1822,7 @@ export async function exportVaultInventory(
 ): Promise<Blob | { exportedAt: string; count: number; data: unknown[] }> {
   const params = new URLSearchParams({ format });
   if (environment) params.set('environment', environment);
-  const url = `${getApiBase()}/api/v1/vault/${projectId}/inventory?${params.toString()}`;
-  const res = await fetch(url, {
-    method: 'GET',
-    headers: { Authorization: `Bearer ${token}` },
-    credentials: 'include',
-  });
-  if (!res.ok) {
-    const errText = await res.text();
-    let msg = `Inventory export failed (${res.status})`;
-    try {
-      const parsed = JSON.parse(errText);
-      if (parsed?.error) msg = parsed.error;
-    } catch {
-      // ignore
-    }
-    throw new Error(msg);
-  }
+  const res = await request(`/api/v1/vault/${projectId}/inventory?${params.toString()}`, { token });
   return format === 'csv' ? res.blob() : res.json();
 }
 
@@ -1870,9 +1961,9 @@ export async function revokeExternalLink(token: string, linkId: string) {
 
 export async function getPublicShareMeta(token: string) {
   return apiFetch<{
-    credentialName: string;
-    credentialType: string;
-    environment: string;
+    credentialName: string | null;
+    credentialType: string | null;
+    environment: string | null;
     requiresPin: boolean;
     usedViews?: number;
     remainingViews: number;
@@ -2004,10 +2095,7 @@ export async function downloadAuditExport(
   format: 'csv' | 'json',
   scope: 'org' | 'all' = 'org',
 ) {
-  const res = await fetch(`${getApiBase()}/api/v1/organizations/${orgId}/audit/export?format=${format}&scope=${scope}`, {
-    headers: { Authorization: `Bearer ${token}` },
-  });
-  if (!res.ok) throw new Error('Failed to export audit logs');
+  const res = await request(`/api/v1/organizations/${orgId}/audit/export?format=${format}&scope=${scope}`, { token });
   const blob = await res.blob();
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -2026,10 +2114,7 @@ export async function listPassports(token: string, tenantId: string) {
 export async function createPassport(
   token: string,
   tenantId: string,
-  name: string,
-  scopes: string[],
-  expiresAt?: string,
-  allowedIps?: string[],
+  input: { name: string; projectId: string; scopes: string[]; expiresAt?: string; allowedIps?: string[] },
 ) {
   return apiFetch<{
     message: string;
@@ -2045,7 +2130,7 @@ export async function createPassport(
     };
   }>(`/api/v1/identities/${tenantId}/passports`, {
     method: 'POST',
-    body: { name, scopes, expiresAt, ...(allowedIps && allowedIps.length > 0 ? { allowedIps } : {}) },
+    body: input,
     token,
   });
 }
@@ -2054,7 +2139,7 @@ export async function updatePassport(
   token: string,
   tenantId: string,
   identityId: string,
-  updates: { name?: string; scopes?: string[]; allowedIps?: string[] },
+  updates: { name?: string; scopes?: string[]; allowedIps?: string[]; projectId?: string },
 ) {
   return apiFetch<{ data: MachineIdentity }>(`/api/v1/identities/${tenantId}/passports/${identityId}`, {
     method: 'PATCH',
@@ -2113,7 +2198,20 @@ export async function updateOrgSettings(token: string, orgId: string, settings: 
   });
 }
 
+export interface BaselineException {
+  key: string;
+  expected: string;
+  current: string;
+  owner: string | null;
+  approvedAt: string | null;
+  reviewBy: string | null;
+  needsReview: boolean;
+}
+
 export interface SystemSettingItem {
+  /** What the security baseline asks for, and the exception if the value differs. */
+  baseline?: string | null;
+  exception?: BaselineException | null;
   key: string;
   category: 'general' | 'swagger' | 'smtp' | 'security' | 'sessions' | 'network' | string;
   label: string;
@@ -2136,20 +2234,7 @@ export async function createSwaggerSession(token: string) {
 }
 
 export async function getPublicSystemSettings(explicitToken?: string) {
-  let token = explicitToken;
-  if (!token && typeof window !== 'undefined') {
-    try {
-      const raw = localStorage.getItem('infra_vault_auth');
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (typeof parsed?.accessToken === 'string' && parsed.accessToken) {
-          token = parsed.accessToken;
-        }
-      }
-    } catch {
-      token = undefined;
-    }
-  }
+  const token = explicitToken || heldToken() || undefined;
   return apiFetch<{
     appName: string;
     appBaseUrl: string;
@@ -2189,6 +2274,14 @@ export async function getPublicSystemSettings(explicitToken?: string) {
 
 export async function listSystemSettings(token: string) {
   return apiFetch<{ data: SystemSettingItem[] }>('/api/v1/system-settings', { token });
+}
+
+/** Accept a setting that differs from the security baseline for another review period. */
+export async function approveSettingException(token: string, key: string) {
+  return apiFetch<{ success: boolean; data: SystemSettingItem[] }>(
+    `/api/v1/system-settings/${encodeURIComponent(key)}/approve-exception`,
+    { method: 'POST', token },
+  );
 }
 
 export async function updateSystemSettings(token: string, settings: Record<string, string>) {
@@ -2383,7 +2476,6 @@ export async function cleanAllData(
     };
     session?: {
       accessToken: string;
-      refreshToken: string;
       user: {
         id: string;
         email: string;
@@ -2672,5 +2764,5 @@ export async function bulkPurgeRecycleBinItems(
 }
 
 export async function healthCheck() {
-  return apiFetch<{ status: string; version: string; timestamp?: string; service?: string; redis?: string; swaggerEnabled?: boolean }>('/health');
+  return apiFetch<{ status: string }>('/health');
 }

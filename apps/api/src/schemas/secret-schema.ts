@@ -41,7 +41,9 @@ export const CREDENTIAL_TYPES = [
 
 export type CredentialType = (typeof CREDENTIAL_TYPES)[number];
 
-export const credentialTypeSchema = z.enum(CREDENTIAL_TYPES).default('ENV_VAR');
+const credentialTypeEnum = z.enum(CREDENTIAL_TYPES);
+
+export const credentialTypeSchema = credentialTypeEnum.default('ENV_VAR');
 
 export const SecretSchema = z
   .object({
@@ -52,12 +54,12 @@ export const SecretSchema = z
       .max(128)
       .regex(/^[A-Z0-9._:-]+$/i, 'Secret name contains invalid characters'),
     value: z.string().max(16384, 'Secret value is too large').optional(),
-    payload: z.record(z.any()).optional(),
-    credentialType: credentialTypeSchema.optional().default('ENV_VAR'),
+    payload: z.record(z.string(), z.any()).optional(),
+    credentialType: credentialTypeSchema,
     folderPath: folderPathSchema.optional().default(''),
     description: z.string().trim().max(500).optional(),
     metadata: z
-      .record(z.any())
+      .record(z.string(), z.any())
       .default({})
       .refine(v => JSON.stringify(v).length <= 8192, {
         message: 'Metadata is too large',
@@ -75,14 +77,16 @@ export const SecretSchema = z
 export const UpdateSecretSchema = z
   .object({
     value: z.string().max(16384, 'Secret value is too large').optional(),
-    payload: z.record(z.any()).optional(),
-    credentialType: credentialTypeSchema.optional(),
-    environment: environmentSchema.optional(),
+    payload: z.record(z.string(), z.any()).optional(),
+    // No default here: zod 4 applies defaults inside optional fields, which would
+    // silently reset an existing credential to ENV_VAR on every partial update.
+    credentialType: credentialTypeEnum.optional(),
+    environment: environmentSchema.transform(value => value.toLowerCase()).optional(),
     folderPath: folderPathSchema.optional(),
     description: z.string().trim().max(500).optional(),
     changeNote: z.string().trim().max(240).optional(),
     metadata: z
-      .record(z.any())
+      .record(z.string(), z.any())
       .optional()
       .refine(v => !v || JSON.stringify(v).length <= 8192, {
         message: 'Metadata is too large',

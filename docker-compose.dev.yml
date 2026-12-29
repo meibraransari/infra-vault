@@ -1,0 +1,18 @@
+# Local development only: makes the database and Redis reachable from this computer.
+# docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d postgres redis
+services:
+  postgres:
+    ports:
+      - '127.0.0.1:5432:5432'
+    networks:
+      - dev
+  redis:
+    ports:
+      - '127.0.0.1:6379:6379'
+    networks:
+      - dev
+
+networks:
+  # An internal network cannot publish ports
+  dev:
+    driver: bridge

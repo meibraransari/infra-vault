@@ -13,14 +13,17 @@ import SmoothSelect from '@/components/SmoothSelect';
 import { useAuth } from '@/lib/auth-context';
 import { useToast } from '@/lib/toast-context';
 import { getCredentialTypeDef } from '@/lib/credential-types';
+import { useLatestRequest } from '@/lib/use-latest-request';
+import { useNow } from '@/lib/use-now';
+import { useResetOnChange } from '@/lib/use-reset-on-change';
 import * as api from '@/lib/api';
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 
 type GrantLevel = 'TENANT' | 'PROJECT' | 'ENVIRONMENT' | 'FOLDER' | 'SUBFOLDER' | 'CREDENTIAL';
 type LevelFilter = 'ALL' | GrantLevel;
 
-function formatTimeRemaining(iso: string): string {
-  const diff = new Date(iso).getTime() - Date.now();
+function formatTimeRemaining(iso: string, now: number): string {
+  const diff = new Date(iso).getTime() - now;
   if (diff <= 0) return 'Expired';
   const mins = Math.floor(diff / 60000);
   if (mins < 60) return `${mins}m left`;
@@ -51,9 +54,51 @@ const LEVEL_BADGE: Record<GrantLevel, { icon: string; label: string }> = {
   CREDENTIAL: { icon: '🔑', label: 'SINGLE CREDENTIAL' },
 };
 
+interface GrantedLists {
+  credentials: api.CredentialShareItem[];
+  folders: api.FolderShareItem[];
+  scopes: api.ScopeShareItem[];
+  external: api.GrantedExternalShareLinkItem[];
+}
+
+const NOTHING_GRANTED: GrantedLists = { credentials: [], folders: [], scopes: [], external: [] };
+
+/** Everything shared with the signed-in user, or empty lists when loading fails. */
+function fetchReceivedLists(token: string) {
+  return Promise.all([
+    api.listReceivedShares(token),
+    api.listReceivedFolderShares(token),
+    api.listReceivedScopeShares(token),
+  ])
+    .then(([rec, recF, recS]) => ({
+      credentials: rec.data || [],
+      folders: recF.data || [],
+      scopes: recS.data || [],
+    }))
+    .catch(() => ({ credentials: [], folders: [], scopes: [] }));
+}
+
+/** Everything the organization has granted, or empty lists when loading fails. */
+function fetchGrantedLists(token: string): Promise<GrantedLists> {
+  return Promise.all([
+    api.listGrantedShares(token),
+    api.listGrantedFolderShares(token),
+    api.listGrantedScopeShares(token),
+    api.listGrantedExternalLinks(token),
+  ])
+    .then(([gr, grF, grS, grExt]) => ({
+      credentials: gr.data || [],
+      folders: grF.data || [],
+      scopes: grS.data || [],
+      external: grExt.data || [],
+    }))
+    .catch(() => NOTHING_GRANTED);
+}
+
 export default function SharesPage() {
   const { accessToken, activeOrganization, projects, user, hasPermission } = useAuth();
   const { addToast } = useToast();
+  const now = useNow();
 
   const [tab, setTab] = useState<'received' | 'scopes' | 'granted' | 'external'>('received');
   const { mode: pageMode, setMode: setPageMode, observer: pageTabObserver } = usePageModeTab('workspace');
@@ -126,72 +171,56 @@ export default function SharesPage() {
     (activeOrganization?.role === 'OWNER' && !user?.customRoleId) ||
     hasPermission('share_secrets');
 
+  const startRequest = useLatestRequest();
+
+  const fetchShares = useCallback(async () => {
+    const isLatest = startRequest();
+    if (!accessToken) return;
+    await fetchReceivedLists(accessToken).then(lists => {
+      if (!isLatest()) return;
+      setReceived(lists.credentials);
+      setReceivedFolders(lists.folders);
+      setReceivedScopes(lists.scopes);
+    });
+    if (!isLatest()) return;
+    await (isOrgAdmin ? fetchGrantedLists(accessToken) : Promise.resolve(NOTHING_GRANTED)).then(lists => {
+      if (!isLatest()) return;
+      setGranted(lists.credentials);
+      setGrantedFolders(lists.folders);
+      setGrantedScopes(lists.scopes);
+      setGrantedExternal(lists.external);
+      setLoading(false);
+    });
+  }, [accessToken, isOrgAdmin, startRequest]);
+
   async function loadShares() {
     if (!accessToken) return;
     setLoading(true);
-    try {
-      const [rec, recF, recS] = await Promise.all([
-        api.listReceivedShares(accessToken),
-        api.listReceivedFolderShares(accessToken),
-        api.listReceivedScopeShares(accessToken),
-      ]);
-      setReceived(rec.data || []);
-      setReceivedFolders(recF.data || []);
-      setReceivedScopes(recS.data || []);
-    } catch {
-      setReceived([]);
-      setReceivedFolders([]);
-      setReceivedScopes([]);
-    }
-
-    if (!isOrgAdmin) {
-      setGranted([]);
-      setGrantedFolders([]);
-      setGrantedScopes([]);
-      setGrantedExternal([]);
-      setLoading(false);
-      return;
-    }
-
-    try {
-      const [gr, grF, grS, grExt] = await Promise.all([
-        api.listGrantedShares(accessToken),
-        api.listGrantedFolderShares(accessToken),
-        api.listGrantedScopeShares(accessToken),
-        api.listGrantedExternalLinks(accessToken),
-      ]);
-      setGranted(gr.data || []);
-      setGrantedFolders(grF.data || []);
-      setGrantedScopes(grS.data || []);
-      setGrantedExternal(grExt.data || []);
-    } catch {
-      setGranted([]);
-      setGrantedFolders([]);
-      setGrantedScopes([]);
-      setGrantedExternal([]);
-    } finally {
-      setLoading(false);
-    }
+    await fetchShares();
   }
 
+  useResetOnChange(JSON.stringify([accessToken, activeOrganization?.id, isOrgAdmin]), () => {
+    if (accessToken) setLoading(true);
+  });
+
   useEffect(() => {
-    if (!isOrgAdmin && (tab === 'granted' || tab === 'external')) {
-      setTab('received');
-    }
-    loadShares();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [accessToken, activeOrganization?.id, isOrgAdmin]);
+    void fetchShares();
+  }, [fetchShares, activeOrganization?.id]);
+
+  if (!isOrgAdmin && (tab === 'granted' || tab === 'external')) setTab('received');
+
+  // The Grant modal starts with the first project.
+  const firstProjectId = projects[0]?.id;
+  if (grantModalOpen && accessToken && !grantProjectId && firstProjectId) setGrantProjectId(firstProjectId);
 
   // Load Vault summary when Grant modal project changes
   useEffect(() => {
-    if (!grantModalOpen || !accessToken) return;
-    const pid = grantProjectId || projects[0]?.id || '';
-    if (!pid) return;
-    if (!grantProjectId) setGrantProjectId(pid);
-
+    if (!grantModalOpen || !accessToken || !grantProjectId) return;
+    let cancelled = false;
     api
-      .getVaultSummary(accessToken, pid)
+      .getVaultSummary(accessToken, grantProjectId)
       .then(sum => {
+        if (cancelled) return;
         const envs = sum.environments?.length ? sum.environments : ['development', 'quality', 'staging', 'production'];
         setGrantEnvs(envs);
         if (!envs.includes(grantEnv)) {
@@ -200,27 +229,38 @@ export default function SharesPage() {
         setGrantFolders(sum.folders || []);
       })
       .catch(() => {
-        setGrantFolders([]);
+        if (!cancelled) setGrantFolders([]);
       });
-  }, [grantModalOpen, grantProjectId, accessToken, projects, grantEnv]);
+    return () => {
+      cancelled = true;
+    };
+  }, [grantModalOpen, grantProjectId, accessToken, grantEnv]);
 
   // Load secrets when picking Single Credential in Grant modal
+  const pickingSecret = Boolean(
+    grantModalOpen && accessToken && grantLevel === 'CREDENTIAL' && grantProjectId && grantEnv,
+  );
+  useResetOnChange(pickingSecret, () => setGrantSecrets([]));
   useEffect(() => {
-    if (!grantModalOpen || !accessToken || grantLevel !== 'CREDENTIAL' || !grantProjectId || !grantEnv) {
-      setGrantSecrets([]);
-      return;
-    }
+    if (!pickingSecret || !accessToken) return;
+    let cancelled = false;
     api
       .listVaultCredentials(accessToken, grantProjectId, grantEnv)
       .then(res => {
+        if (cancelled) return;
         const list = res.data || [];
         setGrantSecrets(list);
         if (list.length > 0 && !list.some(s => s.id === grantSecretId)) {
           setGrantSecretId(list[0].id);
         }
       })
-      .catch(() => setGrantSecrets([]));
-  }, [grantModalOpen, accessToken, grantLevel, grantProjectId, grantEnv, grantSecretId]);
+      .catch(() => {
+        if (!cancelled) setGrantSecrets([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [pickingSecret, accessToken, grantProjectId, grantEnv, grantSecretId]);
 
   function openRevealModal(data: {
     sourceKind: 'CREDENTIAL' | 'FOLDER' | 'SCOPE';
@@ -700,7 +740,7 @@ export default function SharesPage() {
                                   {item.credential.folderPath ? ` › 📂 ${item.credential.folderPath}` : ''}
                                 </div>
                                 <div style={{ fontSize: '0.72rem', color: 'var(--tertiary)', fontWeight: 600 }}>
-                                  ⏳ {formatTimeRemaining(item.expiresAt)}
+                                  ⏳ {formatTimeRemaining(item.expiresAt, now)}
                                 </div>
                                 <button type="button" className="btn btn-primary" style={{ marginTop: 'auto', padding: '0.32rem 0.65rem', fontSize: '0.76rem' }} onClick={() => handleReveal(item.shareId)}>
                                   👁️ Access Credential
@@ -754,7 +794,7 @@ export default function SharesPage() {
                                       </span>
                                     </td>
                                     <td style={{ whiteSpace: 'nowrap' }}>
-                                      <div style={{ fontSize: '0.78rem', color: 'var(--tertiary)', fontWeight: 600 }}>{formatTimeRemaining(item.expiresAt)}</div>
+                                      <div style={{ fontSize: '0.78rem', color: 'var(--tertiary)', fontWeight: 600 }}>{formatTimeRemaining(item.expiresAt, now)}</div>
                                       <div style={{ fontSize: '0.7rem', color: 'var(--outline)', fontFamily: 'var(--font-mono)', marginTop: 2 }}>{new Date(item.expiresAt).toLocaleString()}</div>
                                     </td>
                                     <td style={{ fontSize: '0.78rem', fontFamily: 'var(--font-mono)', whiteSpace: 'nowrap' }}>{item.sharedBy.email}</td>
@@ -783,11 +823,11 @@ export default function SharesPage() {
                             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                               <span className="badge">{isSub ? '🗂️ SUB-FOLDER SHARE' : '📂 FOLDER SHARE'}</span>
                               <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 600, color: 'var(--primary)' }}>
-                                🏢 {fs.organization.name} › 📁 {fs.project.name} › 🌿 {fs.environment} › 📂 {fs.folderPath}/*
+                                🏢 {fs.organization.name} › 📁 {fs.project.name} › 🌿 {fs.environment} › 📂 {`${fs.folderPath}/*`}
                               </span>
                             </div>
                             <div style={{ fontSize: '0.74rem', color: 'var(--outline)', marginTop: 4 }}>
-                              Shared by {fs.sharedBy.email} · {formatTimeRemaining(fs.expiresAt)} ({new Date(fs.expiresAt).toLocaleString()})
+                              Shared by {fs.sharedBy.email} · {formatTimeRemaining(fs.expiresAt, now)} ({new Date(fs.expiresAt).toLocaleString()})
                               {fs.note ? ` · ${fs.note}` : ''}
                             </div>
                           </div>
@@ -834,7 +874,7 @@ export default function SharesPage() {
                               </span>
                             </div>
                             <div style={{ fontSize: '0.74rem', color: 'var(--outline)', marginTop: 4 }}>
-                              Shared by {ss.sharedBy.email} · {formatTimeRemaining(ss.expiresAt)} ({new Date(ss.expiresAt).toLocaleString()}) · {ss.credentials.length} credential(s)
+                              Shared by {ss.sharedBy.email} · {formatTimeRemaining(ss.expiresAt, now)} ({new Date(ss.expiresAt).toLocaleString()}) · {ss.credentials.length} credential(s)
                               {ss.note ? ` · ${ss.note}` : ''}
                             </div>
                           </div>
@@ -895,7 +935,7 @@ export default function SharesPage() {
                               </span>
                             </div>
                             <div style={{ fontSize: '0.74rem', color: 'var(--outline)', marginTop: 2 }}>
-                              Shared by {ss.sharedBy.email} · {formatTimeRemaining(ss.expiresAt)}
+                              Shared by {ss.sharedBy.email} · {formatTimeRemaining(ss.expiresAt, now)}
                             </div>
                           </div>
                           <span className="badge badge-primary">{ss.permission}</span>
@@ -930,11 +970,11 @@ export default function SharesPage() {
                           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                             <span className="badge">{fs.folderPath.includes('/') ? '🗂️ SUB-FOLDER' : '📂 FOLDER'}</span>
                             <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 600, color: 'var(--primary)' }}>
-                              {fs.organization.name} › {fs.project.name} › {fs.environment} › {fs.folderPath}/*
+                              {fs.organization.name} › {fs.project.name} › {fs.environment} › {`${fs.folderPath}/*`}
                             </span>
                           </div>
                           <div style={{ fontSize: '0.74rem', color: 'var(--outline)', marginTop: 2 }}>
-                            Shared by {fs.sharedBy.email} · {formatTimeRemaining(fs.expiresAt)}
+                            Shared by {fs.sharedBy.email} · {formatTimeRemaining(fs.expiresAt, now)}
                           </div>
                         </div>
                         <span className="badge badge-primary">{fs.permission}</span>
@@ -989,7 +1029,7 @@ export default function SharesPage() {
                       <tbody>
                         {filteredGrantedScopes.map(ss => {
                           const isRevoked = !!ss.revokedAt;
-                          const isExpired = !isRevoked && new Date(ss.expiresAt).getTime() <= Date.now();
+                          const isExpired = !isRevoked && new Date(ss.expiresAt).getTime() <= now;
                           const meta = LEVEL_BADGE[ss.scopeLevel];
                           const scopeLabel =
                             ss.scopeLevel === 'TENANT'
@@ -1011,7 +1051,7 @@ export default function SharesPage() {
                                 ) : isExpired ? (
                                   <span style={{ color: 'var(--tertiary)' }}>Expired</span>
                                 ) : (
-                                  <span style={{ color: 'var(--primary)' }}>Active · {formatTimeRemaining(ss.expiresAt)}</span>
+                                  <span style={{ color: 'var(--primary)' }}>Active · {formatTimeRemaining(ss.expiresAt, now)}</span>
                                 )}
                               </td>
                               <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
@@ -1062,7 +1102,7 @@ export default function SharesPage() {
                   <div className="entity-cards-grid" style={{ padding: 'var(--space-lg)' }}>
                     {filteredGranted.map(s => {
                       const isRevoked = !!s.revokedAt;
-                      const isExpired = !isRevoked && new Date(s.expiresAt).getTime() <= Date.now();
+                      const isExpired = !isRevoked && new Date(s.expiresAt).getTime() <= now;
                       return (
                         <div key={s.id} className="surface-item" style={{ padding: '0.9rem', display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
                           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
@@ -1080,7 +1120,7 @@ export default function SharesPage() {
                           </div>
                           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 'auto', paddingTop: 4 }}>
                             <span style={{ fontSize: '0.74rem', color: isRevoked ? 'var(--error)' : isExpired ? 'var(--tertiary)' : 'var(--primary)' }}>
-                              {isRevoked ? 'Revoked' : isExpired ? 'Expired' : `Active · ${formatTimeRemaining(s.expiresAt)}`}
+                              {isRevoked ? 'Revoked' : isExpired ? 'Expired' : `Active · ${formatTimeRemaining(s.expiresAt, now)}`}
                             </span>
                             {!isRevoked && !isExpired && (
                               <div style={{ display: 'inline-flex', gap: '0.35rem' }}>
@@ -1126,7 +1166,7 @@ export default function SharesPage() {
                       <tbody>
                         {filteredGranted.map(s => {
                           const isRevoked = !!s.revokedAt;
-                          const isExpired = !isRevoked && new Date(s.expiresAt).getTime() <= Date.now();
+                          const isExpired = !isRevoked && new Date(s.expiresAt).getTime() <= now;
                           return (
                             <tr key={s.id} style={{ cursor: 'default' }}>
                               <td>
@@ -1144,7 +1184,7 @@ export default function SharesPage() {
                                 ) : isExpired ? (
                                   <span style={{ color: 'var(--tertiary)', fontSize: '0.78rem' }}>Expired</span>
                                 ) : (
-                                  <span style={{ color: 'var(--primary)', fontSize: '0.78rem' }}>Active · {formatTimeRemaining(s.expiresAt)}</span>
+                                  <span style={{ color: 'var(--primary)', fontSize: '0.78rem' }}>Active · {formatTimeRemaining(s.expiresAt, now)}</span>
                                 )}
                               </td>
                               <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
@@ -1206,7 +1246,7 @@ export default function SharesPage() {
                       <tbody>
                         {filteredGrantedFolders.map(fs => {
                           const isRevoked = !!fs.revokedAt;
-                          const isExpired = !isRevoked && new Date(fs.expiresAt).getTime() <= Date.now();
+                          const isExpired = !isRevoked && new Date(fs.expiresAt).getTime() <= now;
                           const isSub = fs.folderPath.includes('/');
                           const label = `📁 ${fs.project?.name} › 🌿 ${fs.environment} › ${fs.folderPath}/*`;
                           return (
@@ -1218,7 +1258,7 @@ export default function SharesPage() {
                               <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.76rem' }}>{fs.sharedWithUser.email}</td>
                               <td><span className="badge badge-primary">{fs.permission}</span></td>
                               <td style={{ whiteSpace: 'nowrap', fontSize: '0.76rem' }}>
-                                {isRevoked ? 'Revoked' : isExpired ? 'Expired' : `Active · ${formatTimeRemaining(fs.expiresAt)}`}
+                                {isRevoked ? 'Revoked' : isExpired ? 'Expired' : `Active · ${formatTimeRemaining(fs.expiresAt, now)}`}
                               </td>
                               <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
                                 {!isRevoked && !isExpired && (
@@ -1271,7 +1311,7 @@ export default function SharesPage() {
                   {grantedExternal.map(link => {
                     const isBurned = link.viewCount >= link.maxViews;
                     const isRevoked = !!link.revokedAt;
-                    const isExpired = !isRevoked && new Date(link.expiresAt).getTime() <= Date.now();
+                    const isExpired = !isRevoked && new Date(link.expiresAt).getTime() <= now;
                     return (
                       <div key={link.id} className="surface-item" style={{ padding: '0.9rem', display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
@@ -1285,7 +1325,7 @@ export default function SharesPage() {
                         </div>
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 'auto', paddingTop: 4 }}>
                           <span style={{ fontSize: '0.74rem', color: isRevoked || isBurned ? 'var(--error)' : isExpired ? 'var(--tertiary)' : 'var(--primary)' }}>
-                            {isRevoked ? 'Revoked' : isBurned ? 'Burned' : isExpired ? 'Expired' : `Active · ${formatTimeRemaining(link.expiresAt)}`}
+                            {isRevoked ? 'Revoked' : isBurned ? 'Burned' : isExpired ? 'Expired' : `Active · ${formatTimeRemaining(link.expiresAt, now)}`}
                           </span>
                           {!isRevoked && !isExpired && !isBurned && (
                             <button type="button" className="vault-scope-btn danger" onClick={() => void handleRevokeExternal(link.id)}>
@@ -1314,7 +1354,7 @@ export default function SharesPage() {
                       {grantedExternal.map(link => {
                         const isBurned = link.viewCount >= link.maxViews;
                         const isRevoked = !!link.revokedAt;
-                        const isExpired = !isRevoked && new Date(link.expiresAt).getTime() <= Date.now();
+                        const isExpired = !isRevoked && new Date(link.expiresAt).getTime() <= now;
                         return (
                           <tr key={link.id} style={{ cursor: 'default' }}>
                             <td>
@@ -1326,7 +1366,7 @@ export default function SharesPage() {
                             <td><span className="badge badge-primary">{link.viewCount} / {link.maxViews}</span></td>
                             <td style={{ whiteSpace: 'nowrap', fontSize: '0.76rem' }}>{link.pinProtected ? '🔐 PIN' : 'Public'}</td>
                             <td style={{ whiteSpace: 'nowrap', fontSize: '0.76rem' }}>
-                              {isRevoked ? 'Revoked' : isBurned ? 'Burned' : isExpired ? 'Expired' : `Active · ${formatTimeRemaining(link.expiresAt)}`}
+                              {isRevoked ? 'Revoked' : isBurned ? 'Burned' : isExpired ? 'Expired' : `Active · ${formatTimeRemaining(link.expiresAt, now)}`}
                             </td>
                             <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.75rem', whiteSpace: 'nowrap' }}>{link.createdBy?.email || '—'}</td>
                             <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>

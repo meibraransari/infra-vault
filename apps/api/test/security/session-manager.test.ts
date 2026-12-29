@@ -1,14 +1,12 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import jwt from 'jsonwebtoken';
 import type { Request, Response, NextFunction } from 'express';
 import prisma from '../../src/lib/prisma';
-import { config } from '../../src/config/env';
 import { authenticate } from '../../src/middlewares/auth';
-import { authService } from '../../src/services/user-auth';
 import {
   evaluateSessionKickPermission,
   sessionManagerService,
 } from '../../src/services/session-manager.service';
+import { signToken } from '../../src/utils/tokens';
 import { SYSTEM_SETTING_DEFINITIONS, systemSettingsService } from '../../src/services/system-settings.service';
 
 describe('Security: Session Manager Role-Hierarchy Kickout RBAC', () => {
@@ -83,7 +81,10 @@ describe('Security: Session Manager Role-Hierarchy Kickout RBAC', () => {
     expect(maxConcDef?.defaultValue()).toBe('0');
 
     const pubAnon = systemSettingsService.getPublicConfig();
-    expect(pubAnon.invalidateSessionsOnRestart).toBe(true);
+    expect('invalidateSessionsOnRestart' in pubAnon).toBe(false);
+    expect('globalIpRestrictionEnabled' in pubAnon).toBe(false);
+    expect(pubAnon.requireTotp2fa).toBe(true);
+    expect(pubAnon.minPasswordLength).toBe(12);
     expect(pubAnon.allowPasswordLogin).toBe(true);
     expect(pubAnon.allowOtpLogin).toBe(true);
     expect('vaultReadOnlyMode' in pubAnon).toBe(false);
@@ -107,17 +108,15 @@ describe('Security: Session Manager Role-Hierarchy Kickout RBAC', () => {
   });
 
   it('resolves single active SMTP provider presets safely (AWS SES, SendGrid) without false ready state', () => {
-    vi.spyOn(systemSettingsService, 'get').mockImplementation((key, fallback = '') => {
+    vi.spyOn(systemSettingsService, 'get').mockImplementation(key => {
       if (key === 'SMTP_PROVIDER') return 'SENDGRID';
       if (key === 'SMTP_HOST') return '';
       if (key === 'SMTP_USER') return '';
       if (key === 'SMTP_PASS') return 'SG.fake-key';
       if (key === 'SMTP_FROM') return 'ops@example.com';
-      return fallback;
+      return '';
     });
-    vi.spyOn(systemSettingsService, 'getNumber').mockImplementation((key, fallback = 0) =>
-      key === 'SMTP_PORT' ? 587 : fallback,
-    );
+    vi.spyOn(systemSettingsService, 'getNumber').mockImplementation(key => (key === 'SMTP_PORT' ? 587 : 0));
     vi.spyOn(systemSettingsService, 'getBoolean').mockReturnValue(false);
 
     const sg = systemSettingsService.buildSmtpTransport();
@@ -127,9 +126,9 @@ describe('Security: Session Manager Role-Hierarchy Kickout RBAC', () => {
     expect(sg.configured).toBe(true);
     vi.restoreAllMocks();
 
-    vi.spyOn(systemSettingsService, 'get').mockImplementation((key, fallback = '') => {
+    vi.spyOn(systemSettingsService, 'get').mockImplementation(key => {
       if (key === 'SMTP_PROVIDER') return 'AWS_SES';
-      return fallback;
+      return '';
     });
     const sesMissing = systemSettingsService.buildSmtpTransport();
     expect(sesMissing.provider).toBe('AWS_SES');
@@ -144,23 +143,9 @@ describe('Security: Session Manager Role-Hierarchy Kickout RBAC', () => {
     });
 
     it('rejects a Bearer JWT carrying a jti when its userSession record is missing or revoked', async () => {
-      vi.spyOn(systemSettingsService, 'getBoolean').mockImplementation((key, fallback) =>
-        key === 'ENABLE_GLOBAL_IP_RESTRICTION' ? false : Boolean(fallback),
-      );
-      vi.spyOn(authService, 'isJtiRevoked').mockResolvedValue(false);
-      vi.spyOn(prisma.user, 'findUnique').mockResolvedValue({
-        id: 'user-1',
-        email: 'ops@example.com',
-        tokenEpoch: 1,
-        tokensValidAfter: null,
-      } as any);
-      const findSessionSpy = vi.spyOn(prisma.userSession, 'findUnique').mockResolvedValue(null);
+      const findSessionSpy = vi.spyOn(prisma.userSession, 'findFirst').mockResolvedValue(null);
 
-      const token = jwt.sign(
-        { sub: 'user-1', email: 'ops@example.com', tenantId: 'org-1', epoch: 1, jti: 'missing-jti' },
-        config.JWT_SECRET,
-        { expiresIn: '1h' },
-      );
+      const { token } = signToken('access', { sub: 'user-1', sid: 'sess-1', tenantId: 'org-1', epoch: 1 }, 3600);
 
       const makeRes = () => {
         const res: Partial<Response> & { statusCode?: number; body?: any } = {};
@@ -208,8 +193,8 @@ describe('Security: Session Manager Role-Hierarchy Kickout RBAC', () => {
       vi.restoreAllMocks();
     });
 
-    it('registers all 47 control-plane setting definitions including external share, JIT, passport & trash guardrails', () => {
-      expect(SYSTEM_SETTING_DEFINITIONS.length).toBe(47);
+    it('registers all 48 control-plane setting definitions including external share, JIT, passport & trash guardrails', () => {
+      expect(SYSTEM_SETTING_DEFINITIONS.length).toBe(48);
       const keys = new Set(SYSTEM_SETTING_DEFINITIONS.map(d => d.key));
       for (const expectedKey of [
         'MAINTENANCE_BANNER_TEXT',
@@ -231,38 +216,33 @@ describe('Security: Session Manager Role-Hierarchy Kickout RBAC', () => {
       expect(maxTtlDef?.defaultValue()).toBe('24h');
 
       const pubAuth = systemSettingsService.getPublicConfig({ includeAuthenticated: true }) as Record<string, unknown>;
-      expect(pubAuth.allowExternalShareLinks).toBe(true);
+      expect(pubAuth.allowExternalShareLinks).toBe(false);
       expect(pubAuth.maxExternalShareViews).toBe(10);
       expect(pubAuth.maxJitDurationHours).toBe(168);
       expect(pubAuth.trashRetentionDays).toBe(30);
     });
 
     it('revokes all active non-caller sessions and increments tokenEpoch across users globally', async () => {
-      const findSpy = vi.spyOn(prisma.userSession, 'findMany').mockResolvedValue([
-        { id: 's-1', userId: 'u-2', jti: 'jti-2', refreshJti: 'rjti-2' },
-        { id: 's-2', userId: 'u-3', jti: 'jti-3', refreshJti: null },
-      ] as any);
+      const findSpy = vi
+        .spyOn(prisma.userSession, 'findMany')
+        .mockResolvedValue([{ userId: 'u-2' }, { userId: 'u-3' }] as any);
       const updateSessSpy = vi.spyOn(prisma.userSession, 'updateMany').mockResolvedValue({ count: 2 });
       const updateUserSpy = vi.spyOn(prisma.user, 'updateMany').mockResolvedValue({ count: 2 });
-      const revokedJtis: string[] = [];
 
-      const summary = await sessionManagerService.revokeAllActiveGlobally(
-        'owner-1',
-        async jti => {
-          revokedJtis.push(jti);
-        },
-        { keepCurrentJti: 'owner-current-jti' },
-      );
+      const summary = await sessionManagerService.revokeAllActiveGlobally('owner-1', {
+        keepSessionId: 'current-session',
+      });
 
       expect(findSpy).toHaveBeenCalledOnce();
-      expect(updateSessSpy).toHaveBeenCalledOnce();
+      expect(updateSessSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { revokedAt: null, id: { not: 'current-session' } } }),
+      );
       expect(updateUserSpy).toHaveBeenCalledWith({
         where: { id: { not: 'owner-1' } },
         data: { tokenEpoch: { increment: 1 }, tokensValidAfter: expect.any(Date) },
       });
       expect(summary.revokedSessionsCount).toBe(2);
       expect(summary.affectedUsersCount).toBe(2);
-      expect(revokedJtis).toEqual(['jti-2', 'rjti-2', 'jti-3']);
     });
   });
 });

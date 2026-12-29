@@ -19,6 +19,8 @@ import {
 } from '@/components/kv-icons';
 import { useAuth } from '@/lib/auth-context';
 import { useToast } from '@/lib/toast-context';
+import { useLatestRequest } from '@/lib/use-latest-request';
+import { useResetOnChange } from '@/lib/use-reset-on-change';
 import * as api from '@/lib/api';
 import { useCallback, useEffect, useState } from 'react';
 
@@ -188,9 +190,14 @@ export default function AlertsPage() {
     activeOrganization?.role === 'OWNER' ||
     hasPermission('manage_webhooks');
 
+  const orgId = activeOrganization?.id;
+  const canLoad = Boolean(accessToken && orgId);
+  const denied = canLoad && !canManageWebhooks;
+
   const [webhooks, setWebhooks] = useState<api.WebhookItem[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [restricted, setRestricted] = useState(false);
+  const [loading, setLoading] = useState(!denied);
+  const [restricted, setRestricted] = useState(denied);
+  const startRequest = useLatestRequest();
   const { mode: pageMode, setMode: setPageMode, observer: pageTabObserver } = usePageModeTab('workspace');
   const [alertsViewMode, setAlertsViewMode] = useViewMode('infravault_view_alerts_list', 'row');
 
@@ -224,30 +231,41 @@ export default function AlertsPage() {
     payload: unknown;
   } | null>(null);
 
-  const loadWebhooks = useCallback(async () => {
-    if (!accessToken || !activeOrganization?.id) return;
-    if (!canManageWebhooks) {
-      setRestricted(true);
-      setWebhooks([]);
-      setLoading(false);
-      return;
-    }
-    setLoading(true);
-    setRestricted(false);
-    try {
-      const res = await api.listWebhooks(accessToken, activeOrganization.id);
-      setWebhooks(res.data || []);
-    } catch {
-      setRestricted(true);
-      setWebhooks([]);
-    } finally {
-      setLoading(false);
-    }
-  }, [accessToken, activeOrganization?.id, canManageWebhooks]);
+  const fetchWebhooks = useCallback(async () => {
+    const isLatest = startRequest();
+    if (!accessToken || !orgId || !canManageWebhooks) return;
+    await api
+      .listWebhooks(accessToken, orgId)
+      .then(res => {
+        if (isLatest()) setWebhooks(res.data || []);
+      })
+      .catch(() => {
+        if (!isLatest()) return;
+        setRestricted(true);
+        setWebhooks([]);
+      })
+      .finally(() => {
+        if (isLatest()) setLoading(false);
+      });
+  }, [accessToken, orgId, canManageWebhooks, startRequest]);
+
+  function beginLoading() {
+    setLoading(canLoad && !denied);
+    setRestricted(denied);
+    if (denied) setWebhooks([]);
+  }
+
+  useResetOnChange(JSON.stringify([accessToken, orgId, canManageWebhooks]), beginLoading);
 
   useEffect(() => {
-    void loadWebhooks();
-  }, [loadWebhooks]);
+    void fetchWebhooks();
+  }, [fetchWebhooks]);
+
+  async function loadWebhooks() {
+    if (!canLoad) return;
+    beginLoading();
+    await fetchWebhooks();
+  }
 
   const activeChannelMeta = CHANNEL_OPTIONS.find(c => c.value === channelType) || CHANNEL_OPTIONS[0];
 
@@ -869,6 +887,9 @@ export default function AlertsPage() {
                   }}
                   required
                 />
+                <p style={{ fontSize: 12, marginTop: 6, color: 'var(--on-surface-variant)' }}>
+                  The secret part is hidden. Leave the address as it is to keep it, or enter the complete new one.
+                </p>
               </div>
 
               <div>

@@ -1,6 +1,6 @@
 'use client';
 
-import React from 'react';
+import Image from 'next/image';
 
 interface UserAvatarProps {
   name?: string | null;
@@ -39,10 +39,14 @@ export default function UserAvatar({
 
   if (avatarUrl) {
     return (
-      <img
+      <Image
         src={avatarUrl}
         alt={`${name || email || 'Operator'} avatar`}
         title={title || name || email || 'Operator'}
+        width={size}
+        height={size}
+        unoptimized
+        loading="eager"
         style={{
           width: size,
           height: size,

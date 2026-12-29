@@ -1,6 +1,6 @@
 # 📖 Infra Vault — Complete A-to-Z Usage Guide
 
-Welcome to the official end-to-end **Infra Vault** operations manual (`https://github.com/meibraransari/infra-vault`). This guide walks through every workflow across the Web Console (`:8082`), REST Control Plane (`:8081`), and Memory-Only Runtime CLI (`scripts/iv-run.sh`). See also [**`README.md`**](./README.md), [**`FEATURES.md`**](./FEATURES.md), and [**`API_REFERENCE.md`**](./API_REFERENCE.md).
+Welcome to the official end-to-end **Infra Vault** operations manual (`https://github.com/meibraransari/infra-vault`). This guide walks through every workflow across the Web Console (`:8443`), REST Control Plane (`:8443/api/v1`), and Memory-Only Runtime CLI (`scripts/iv-run.sh`). See also [**`README.md`**](./README.md), [**`FEATURES.md`**](./FEATURES.md), and [**`API_REFERENCE.md`**](./API_REFERENCE.md).
 
 ---
 
@@ -15,9 +15,9 @@ Welcome to the official end-to-end **Infra Vault** operations manual (`https://g
 7. [🛡️ RBAC Role Manager, Users & JIT Temporary Elevation](#-7-rbac-role-manager-users--jit-temporary-elevation)
 8. [🤖 Machine Passports, IP Binding & Memory-Only Runtime CLI](#-8-machine-passports-ip-binding--memory-only-runtime-cli)
 9. [📜 Forensic Audit Logs & HMAC Chain Verification](#-9-forensic-audit-logs--hmac-chain-verification)
-10. [🔔 Multi-Channel Security Alerts (Slack, Google Chat & SIEM)](#-10-multi-channel-security-alerts-slack-google-chat--siem)
+10. [🔔 Multi-Channel Security Alerts (Slack, Google Chat & SIEM)](#-10-multi-channel-security-alerts-9-providers-slack-discord-teams-pagerduty-datadog--siem)
 11. [⚙️ Database System Settings, Global IP Rules, Demo Seeder & Danger Zone](#-11-database-system-settings-global-ip-rules-demo-seeder--danger-zone)
-12. [👤 Operator Profile, Avatars & Recovery Codes](#-12-operator-profile-avatars--recovery-codes)
+12. [👤 Operator Profile, Avatars & Recovery Codes](#-12-operator-profile-offline-totp-2fa-avatars--recovery-codes)
 13. [🖥️ Live System Info & Troubleshooting](#-13-live-system-info--troubleshooting)
 
 ---
@@ -29,7 +29,9 @@ Welcome to the official end-to-end **Infra Vault** operations manual (`https://g
   ```bash
   bash scripts/start-lan.sh
   ```
-  Automatically detects your host LAN IPv4 address, generates cryptographic secrets if `.env` is missing, configures `API_URL` and `CORS_ORIGINS`, builds the 4 containers (**PostgreSQL 18**, **Redis 8.12**, **API**, **Frontend**), applies all **11 tracked Prisma SQL migrations**, and waits until all healthchecks report healthy.
+  Automatically detects your host LAN IPv4 address, generates cryptographic secrets if `.env` is missing, sets the HTTPS addresses, builds the containers (**HTTPS gateway**, **PostgreSQL 18**, **Redis 8.12**, **API**, **Frontend**), applies all **12 tracked Prisma SQL migrations**, waits until all healthchecks report healthy, and saves the root certificate `deploy/certs/infra-vault-ca.crt`. Import it on every device that opens the vault.
+- **Production:** follow [`PRODUCTION.md`](./PRODUCTION.md).
+- **Updating an existing installation:** see [`UPGRADING.md`](./UPGRADING.md).
 - **Standard Docker Compose (from `.env.example`):**
   ```bash
   cp .env.example .env
@@ -39,11 +41,10 @@ Welcome to the official end-to-end **Infra Vault** operations manual (`https://g
 - **100% Air-Gapped / Offline Runtime:** All frontend JS, CSS, SVG/PNG graphics, Swagger UI (`swagger-ui-dist`), and WOFF2 fonts (`@fontsource/space-grotesk`, `@fontsource/inter`, `@fontsource/roboto-mono`) are compiled inside the Docker images — browsers make **zero** external requests to Google Fonts or public CDNs.
 
 ### B. Initial Owner Registration (First-Run Lock)
-1. Open **`http://<LAN_IP>:8082`** (non-scrolling split-screen login page).
+1. Create a setup token on the server: `docker compose exec api npm run setup:token` (valid once, for 30 minutes). Then open **`https://<LAN_IP>:8443`** (non-scrolling split-screen login page).
 2. Because no users exist yet, the **First-Run Setup** card is active on the right panel:
-   - Enter your **Email**, **Password** *(enforces `MIN_PASSWORD_LENGTH`)*, and click **Send Verification OTP**.
-   - Check the API logs (`docker logs infra_vault_api` when `PRINT_OTP_IN_LOG=true` during initial signup) or your SMTP inbox for the 6-digit OTP code.
-   - Click **Complete Initial Setup**.
+   - Enter your **Email**, the **Setup Token** and a **Password** *(enforces `MIN_PASSWORD_LENGTH`)*.
+   - Click **Register Admin Account**. At the first sign-in you connect an authenticator app.
 3. Infra Vault automatically provisions **Organization A** and **Project A** (with `Development`, `Quality`, `Staging`, `Production` environments), generates **8 single-use Recovery Codes** (click **💾 Save Code** to save `infravault-recovery-codes.txt`), and **permanently locks public self-registration**.
 
 ### C. Signing In, OTP Behavior, Lockouts & Session Lifecycle
@@ -185,12 +186,12 @@ Open **`Access & Roles`** (`/access`):
 Open **`Access & Roles` → `Machine Passports`** (`/access`) and **`Runtime CLI`** (`/runtime-cli`):
 
 1. **Create a Machine Passport (`bv_...`):**
-   - Select one or more scopes using the **Scopes Dropdown (`SmoothMultiSelect`)** (e.g., `*:read`, `production:read`, `staging:write`, or custom env slugs).
-   - *(Optional)* Bind **Allowed IPs / CIDR Subnets** (e.g., `10.24.0.0/16, 192.168.1.50`) — editable anytime via **Edit IPs**. Any call from an unauthorized IP is blocked with `403` and logged as `PASSPORT_IP_DENIED`.
+   - Select the **project** the passport belongs to, then one or more scopes using the **Scopes Dropdown (`SmoothMultiSelect`)** (e.g., `*:read`, `production:read`, `staging:write`, or custom env slugs).
+   - Bind **Allowed IPs / CIDR Subnets** (e.g., `10.24.0.0/16, 192.168.1.50`) — editable anytime via **Edit IPs**. Any call from an unauthorized IP is blocked with `403` and logged as `PASSPORT_IP_DENIED`.
    - Copy the one-time `bv_...` token immediately.
 2. **Option A — REST API Login (`POST /api/v1/auth/passport-login`):**
    ```bash
-   curl -X POST http://192.168.1.11:8081/api/v1/auth/passport-login \
+   curl --cacert deploy/certs/infra-vault-ca.crt -X POST https://192.168.1.11:8443/api/v1/auth/passport-login \
      -H "Content-Type: application/json" \
      -d '{"token":"bv_xxxxxxxx","expiresIn":"1h"}'
    ```
@@ -202,7 +203,6 @@ Open **`Access & Roles` → `Machine Passports`** (`/access`) and **`Runtime CLI
        --url https://vault.company.com \
        --project <PROJECT_ID> \
        --env production \
-       --token "$INFRA_VAULT_TOKEN" \
        --api-login \
        --watch --interval 60 \
        -- node server.js
@@ -211,7 +211,7 @@ Open **`Access & Roles` → `Machine Passports`** (`/access`) and **`Runtime CLI
    - **CI/CD Export & Single-Secret Fetch (`export` & `get`):**
      ```bash
      # Export resolved environment variables for CI pipelines
-     bash scripts/iv-run.sh export --env production --token "$INFRA_VAULT_TOKEN" --format dotenv
+     bash scripts/iv-run.sh export --env production --format dotenv
 
      # Fetch one structured credential field
      bash scripts/iv-run.sh get POSTGRES_PRIMARY --field password --env production
@@ -259,11 +259,11 @@ Open **`Settings`** (`/settings` — changes save to PostgreSQL `system_setting`
   2. **📘 Swagger OpenAPI UI:** Toggle `ENABLE_SWAGGER` (`/api-docs`, `/api-docs/swagger.json` & `/docs`) on/off live. Every Swagger route enforces authentication (`401 Unauthorized` without a valid Bearer JWT, Machine Passport, or authenticated browser docs session opened via **Open `/api-docs` ↗** in Settings).
   3. **📧 Email Delivery (Single-Active Mail Provider & Test Console):** Pick **one** active outbound mail provider in **`SMTP_PROVIDER`** (**🔌 Custom SMTP**, **☁️ AWS SES** with quick region pills, **📧 SendGrid**, **📬 Mailgun**, **📮 Postmark**, **✉️ Gmail**, **🪟 Microsoft 365**) — selecting a provider auto-populates recommended host/port/TLS defaults, encrypts `SMTP_PASS` at rest with AES-256-GCM *(with `Reveal` button)*, and includes **`🔌 Test Connection`** and **`📧 Send Test Email`** diagnostics (audited under `SMTP_TEST`).
   4. **🔒 Auth, Lockout, Burn-Links, Passports, JIT & Security Policy:** `ALLOW_PASSWORD_LOGIN`, **`ALLOW_OTP_LOGIN`** *(default enabled; toggling off removes the OTP tab on the login UI and blocks `/api/v1/auth/otp/send` + OTP login with HTTP `403` and `OTP_LOGIN_BLOCKED` audit logging)*, **`REQUIRE_TOTP_2FA`** *(with quick header button **📱 Force TOTP 2FA for All Users** enforcing offline QR enrollment at login)*, **`🧹 Run Retention Cleanup Now`** (`OWNER` on-demand execution of trash & audit retention cleanup), `MIN_PASSWORD_LENGTH`, **`REQUIRE_STRONG_PASSWORD`**, `MAX_FAILED_LOGIN_ATTEMPTS`, `LOCKOUT_MINUTES`, **`ALLOW_SELF_JIT_APPROVAL`**, **`MAX_JIT_DURATION_HOURS`** *(1–720h ceiling for JIT requests)*, **`REQUIRE_PASSPORT_IP_ALLOWLIST`** *(mandatory CIDR/IP binding on Machine Passports)*, **`MAX_PASSPORT_TOKEN_TTL`** *(ceiling on Passport JWT lifetime: `15m`, `1h`, `4h`, `12h`, `24h`)*, **`ALLOW_EXTERNAL_SHARE_LINKS`**, **`REQUIRE_EXTERNAL_SHARE_PIN`**, **`MAX_EXTERNAL_SHARE_VIEWS`** *(burn-link master switch, mandatory PIN, and max view count cap)*, **`VAULT_READ_ONLY_MODE`** *(Incident Read-Only Freeze switch)*, `OTP_EXPIRY_MINUTES`, `CLIPBOARD_CLEAR_SECONDS`, **`DEFAULT_ROTATION_DAYS`**, `AUDIT_RETENTION_DAYS`, **`AUDIT_AUTO_PRUNE_ENABLED`**, **`TRASH_RETENTION_DAYS`** *(auto-purge soft-deleted Vault Trash secrets after N days)*, **`ENABLE_SCHEDULED_SECURITY_DIGEST`** *(automated daily webhook Security Digest toggle)*, `MAX_EXTERNAL_SHARE_HOURS`, **`MAX_INTERNAL_SHARE_DAYS`**.
-  5. **💻 Session Management:** Configure **`ACCESS_TOKEN_TTL_MINUTES`**, **`SESSION_IDLE_TIMEOUT_MINUTES`**, **`INVALIDATE_SESSIONS_ON_RESTART`** *(default enabled: revokes active sessions on API container restart so browsers force immediate re-login)*, and **`MAX_ACTIVE_SESSIONS_PER_USER`** *(optional concurrency cap evicting oldest sessions)*, manage **Live Active Sessions** directly in Settings (`OWNER`/`ADMIN` can inspect & kick user sessions per RBAC hierarchy; `USER`/`AUDITOR` see their own active sessions with **🚪 Sign Out Other Devices**), and allow `OWNER` Superadmins to trigger **🚨 Emergency Purge All Globally** (`"REVOKE ALL SESSIONS"` confirmation) during security incidents.
+  5. **💻 Session Management:** Configure **`ACCESS_TOKEN_TTL_MINUTES`**, **`SESSION_IDLE_TIMEOUT_MINUTES`**, **`INVALIDATE_SESSIONS_ON_RESTART`** *(default enabled: revokes active sessions on API container restart so browsers force immediate re-login)*, and **`MAX_ACTIVE_SESSIONS_PER_USER`** *(optional concurrency cap evicting oldest sessions)*, manage **Live Active Sessions** directly in Settings (`OWNER`/`ADMIN` can inspect & kick user sessions per RBAC hierarchy; `USER`/`AUDITOR` see their own active sessions with **🚪 Sign Out Other Devices**), and allow platform administrators to trigger **🚨 Emergency Purge All Globally** (`"REVOKE ALL SESSIONS"` confirmation) during security incidents.
   6. **🌐 Network & IP / Subnet Restrictions:** Enable **`ENABLE_GLOBAL_IP_RESTRICTION`**, specify **`GLOBAL_ALLOWED_IPS`** (IPv4/IPv6/CIDR ranges, e.g. `192.168.1.0/24, 10.0.0.0/8`), configure **`TRUSTED_PROXIES`** *(hot-reloaded proxy presets/CIDRs for `X-Forwarded-For` resolution)*, and toggle `ALLOW_INTERNAL_WEBHOOK_URLS`.
-- **💾 Backup & KEK Recovery (`OWNER` Superadmin Only):** Export scrypt + AES-256-GCM encrypted `.ivbackup.json` snapshots, restore cleanly onto a target server, or migrate legacy records after changing `ENCRYPTION_MASTER_KEY` via **Master KEK Rotation Re-Wrap**.
-- **🎭 Load Dummy Demo Data (`OWNER` Superadmin Only):** Enforces a **production-safety confirmation modal** (acknowledgment checkbox + typing `LOAD DEMO DATA`, verified server-side) before seeding **5 Organizations, 15 Projects, custom environments, nested folders, 210+ typed credentials, active multi-level shares, JIT requests, Machine Passports, and Alert webhooks** for demonstrations.
-- **☢️ Clean All Data — Danger Zone (`OWNER` Superadmin Only):** Requires a **2-step confirmation** (checkbox + typing `DELETE ALL DATA`) before wiping all data cleanly (with an option for full factory reset).
+- **💾 Backup & KEK Recovery (Platform Administrators Only):** Export scrypt + AES-256-GCM encrypted `.ivbackup.json` snapshots, restore cleanly onto a target server, or convert remaining records with **Master KEK Rotation Re-Wrap**. To change `ENCRYPTION_MASTER_KEY`, use `rotate-key` on the server as described in [`PRODUCTION.md`](./PRODUCTION.md#rotating-encryption_master_key): until the records are converted, nobody with an authenticator can sign in. For complete backups of the database, use `bash scripts/backup.sh`.
+- **🎭 Load Dummy Demo Data (Platform Administrators Only):** Enforces a **production-safety confirmation modal** (acknowledgment checkbox + typing `LOAD DEMO DATA`, verified server-side) before seeding **5 Organizations, 15 Projects, custom environments, nested folders, 210+ typed credentials, active multi-level shares, JIT requests, Machine Passports, and Alert webhooks** for demonstrations.
+- **☢️ Clean All Data — Danger Zone (Platform Administrators Only):** Requires a **2-step confirmation** (checkbox + typing `DELETE ALL DATA`) before wiping all data cleanly (with an option for full factory reset).
 
 ---
 
@@ -282,14 +282,22 @@ Open your avatar chip in the top-right bar or navigate to **`/profile`**:
 
 Open **`System Info`** (`/system-info`) to inspect:
 - **⚡ Control Plane API (`infra_vault_api`):** Node.js version, platform, uptime, RSS/heap memory, and base URL.
-- **🌐 Web Frontend (`infra_vault_web`):** Live HTTP container probe health & latency, active container port (`8082`), **`ENABLE_CONSOLE_LOG`** status (`ENABLED` / `MUTED`), and active **`LOG_LEVEL`**.
+- **🌐 Web Frontend (`infra_vault_web`):** Live HTTP container probe health & latency, **`ENABLE_CONSOLE_LOG`** status (`ENABLED` / `MUTED`), and active **`LOG_LEVEL`**.
 - **🗄️ PostgreSQL 18 & Redis 8:** Engine version, live ping latencies, and 8 real-time table counts (**Orgs**, **Projects**, **Users**, **Credentials**, **Custom Roles**, **Settings**, **Active Sessions**, and **TOTP 2FA Users**).
 - **📱 2FA, Session & IP Guardrails + Hardened Runtime Subsystems:** **`REQUIRE_TOTP_2FA`** enforcement status (`ENFORCED` / `OPTIONAL`), TOTP enrollment coverage, live operator sessions, Global IP/CIDR allowlist state, AES-256-GCM DEK/KEK cipher status, HMAC audit signer state (**Dedicated Secret** or **Domain-Separated Subkey**), Next.js CSP + `HttpOnly` refresh cookies, Docker `cap_drop: [ALL]` isolation, and password/lockout/idle security policies.
 
 ### Common Troubleshooting
 | Symptom | Cause & Fix |
 | :--- | :--- |
+| **Browser warns about the certificate** | Import `deploy/certs/infra-vault-ca.crt` (written by `scripts/start-lan.sh`) as a trusted root certificate, or set your own certificate in `TLS_CONFIG`. After `docker compose down -v` the gateway creates a new certificate authority, so import the new file. |
+| **`gateway-certs` is unhealthy** | `docker compose logs gateway-certs` names the reason, for example a missing file in `deploy/certs`, a key that does not belong to the certificate, or a wrong address in `SITE_ORIGINS`. It tries again every minute. |
+| **Answer `421`** | The address in the browser is not in `SITE_ORIGINS`. Add it in `.env` and run `docker compose up -d`. |
+| **"Infra Vault is not available right now" or `503`** | The gateway runs, but the web app or API does not answer. See `docker compose ps` and `docker compose logs api frontend`. |
+| **Answer `429` from the gateway** | More than 100 requests per second from one address. Automated clients should wait and use `/runtime-bundle` instead of single requests. |
+| **Lost authenticator and recovery codes** | A server operator runs `docker compose exec api npm run admin -- reset-mfa <email>`. |
+| **Every client has the same IP address** | Docker Desktop (Windows, macOS) hides the real address of clients, so IP allowlists and per-IP limits cannot tell them apart. Run production on a Linux host. |
+| **Passport answers `PASSPORT_UNBOUND`** | It was created before passports belonged to a project. Bind it under **Access & Roles → Machine Passports**. |
 | **Forgot OTP in local dev** | Ensure `NODE_ENV=development` and `PRINT_OTP_IN_LOG=true`, then check `docker logs infra_vault_api --tail 30`. |
-| **LAN access blocked by CORS** | Add your LAN origin (`http://<LAN_IP>:8082`) under **Settings → `CORS_ORIGINS`** or re-run `bash scripts/start-lan.sh`. |
+| **LAN access blocked by CORS** | Add your address (`https://<LAN_IP>:8443`) to `SITE_ORIGINS` in `.env` and run `docker compose up -d`, or re-run `bash scripts/start-lan.sh`. |
 | **Swagger `/api-docs` returns `401` or `404`** | Ensure **Swagger OpenAPI Documentation UI** is enabled under **Settings → Swagger** (`ENABLE_SWAGGER=true`), and open Swagger from **Settings → Open `/api-docs` ↗** (or pass `Authorization: Bearer <token>`) because `/api-docs` and `/docs` require authentication. |
-| **Clean database reset needed** | Run `docker compose down -v && docker compose up -d --build` and verify `All migrations have been successfully applied.` in `docker logs infra_vault_api`. |
+| **Clean database reset needed** | This deletes all organizations, accounts and secrets. Run `docker compose down -v && docker compose up -d --build` and verify `All migrations have been successfully applied.` in `docker compose logs migrate`. |

@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { useAuth } from '@/lib/auth-context';
 import { useToast } from '@/lib/toast-context';
 import * as api from '@/lib/api';
+import { useResetOnChange } from '@/lib/use-reset-on-change';
 import CloseButton from '@/components/CloseButton';
 import { IconSearch } from '@/components/kv-icons';
 
@@ -38,17 +39,16 @@ export default function CommandPalette({ open, onClose }: CommandPaletteProps) {
     projects,
     switchOrganization,
     selectProject,
+    user,
   } = useAuth();
 
   const [query, setQuery] = useState('');
   const [orgSecrets, setOrgSecrets] = useState<api.SecretMeta[]>([]);
 
+  useResetOnChange(open, () => setQuery(''));
+
   useEffect(() => {
-    if (!open) {
-      setQuery('');
-      return;
-    }
-    if (accessToken && activeOrganization?.id) {
+    if (open && accessToken && activeOrganization?.id) {
       api
         .listOrgSecrets(accessToken, activeOrganization.id)
         .then(r => setOrgSecrets(r.secrets || []))
@@ -67,6 +67,7 @@ export default function CommandPalette({ open, onClose }: CommandPaletteProps) {
     }> = [];
 
     for (const nav of NAV_COMMANDS) {
+      if (nav.href === '/system-info' && !user?.isPlatformAdmin) continue;
       list.push({
         id: nav.id,
         label: nav.label,
@@ -126,7 +127,7 @@ export default function CommandPalette({ open, onClose }: CommandPaletteProps) {
     return list
       .filter(it => `${it.label} ${it.hint}`.toLowerCase().includes(q))
       .slice(0, 16);
-  }, [query, organizations, projects, orgSecrets, router, onClose, switchOrganization, selectProject, addToast]);
+  }, [query, organizations, projects, orgSecrets, router, onClose, switchOrganization, selectProject, addToast, user?.isPlatformAdmin]);
 
   if (!open) return null;
 

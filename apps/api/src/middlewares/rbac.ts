@@ -1,192 +1,167 @@
 /**
- * RBAC Middleware — Role-Based Access Control + Scope Validation
+ * RBAC Middleware — Role-Based Access Control for human users
  *
- * Supports two authorization models:
- * 1. Role-based (human users): owner > admin > viewer
- * 2. Scope-based (Machine Identities): "env:action" format
- *
- * All checks enforce tenant isolation — cross-tenant access is always denied.
+ * Machine identities are refused by default. The few operations they may perform go through
+ * assertProjectAccess(), which checks project, environment and action.
  */
 
 import { Request, Response, NextFunction } from 'express';
-import { MachineIdentityService } from '../services/machine-identity.service';
 import { PermissionKey } from '../config/permissions';
 import { safeLogAuditEvent } from '../services/audit.service';
+import { safeRequestPath } from '../utils/redact';
+import { getAuthContext } from '../utils/request';
+import { AuthContext } from './auth';
 
-export type Role = 'owner' | 'admin' | 'auditor' | 'viewer' | 'service';
+export type Role = 'owner' | 'admin' | 'auditor' | 'viewer';
 
-export interface RBACContext extends Request {
-  tenantId?: string;
-  role: Role;
-  userId: string;
-  userEmail?: string;
-  user?: any;
-  authContext?: any;
+const ROLE_MATRIX: Record<Role, Role[]> = {
+  owner: ['owner'],
+  admin: ['owner', 'admin'],
+  auditor: ['owner', 'admin', 'auditor'],
+  viewer: ['owner', 'admin', 'auditor', 'viewer'],
+};
+
+/** Actions for the whole installation need a proof of identity that is at most this old. */
+export const FRESH_AUTH_WINDOW_MS = 10 * 60 * 1000;
+
+async function auditDenial(req: Request, authCtx: AuthContext, metadata: Record<string, unknown>): Promise<void> {
+  await safeLogAuditEvent({
+    tenantId: authCtx.tenantId || null,
+    actorId: authCtx.actorId,
+    actorType: authCtx.actorType,
+    action: 'RBAC_DENIED',
+    resourceType: 'RBAC',
+    resourceId: safeRequestPath(req).slice(0, 120),
+    metadata: { ...metadata, method: req.method },
+  });
 }
 
+async function refuseMachine(req: Request, res: Response, authCtx: AuthContext): Promise<void> {
+  await auditDenial(req, authCtx, { reason: 'machine identity on a human-only function' });
+  res.status(403).json({
+    error: 'Forbidden: Machine identities cannot use this function',
+    code: 'MACHINE_NOT_ALLOWED',
+  });
+}
+
+function hasIdentity(req: Request): boolean {
+  return Boolean((req as any).authContext);
+}
+
+/** Only human users, without any further role requirement. */
+export const requireUser = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  if (!hasIdentity(req)) {
+    res.status(401).json({ error: 'Unauthorized' });
+    return;
+  }
+  const authCtx = getAuthContext(req);
+  if (authCtx.actorType !== 'USER') {
+    await refuseMachine(req, res, authCtx);
+    return;
+  }
+  next();
+};
+
 /**
- * Role-Based Middleware — for human user endpoints
- *
- * Checks role hierarchy: owner > admin > viewer
+ * Requires a role in the active organization or, when `requiredPermission` is given, exactly that
+ * permission. The organization in the URL must be the active one.
  */
-export const rbacMiddleware = (
-  requiredRole: Role,
-  requiredPermission?: PermissionKey,
-) => {
-  return async (req: Request, res: Response, next: NextFunction) => {
-    const reqAny = req as any;
-    const authCtx = reqAny.authContext;
-    const user = reqAny.user;
-
-    if (!user && !authCtx) {
-      return res.status(401).json({ error: 'Unauthorized' });
+export const rbacMiddleware = (requiredRole: Role, requiredPermission?: PermissionKey) => {
+  return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    if (!hasIdentity(req)) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+    const authCtx = getAuthContext(req);
+    if (authCtx.actorType !== 'USER') {
+      await refuseMachine(req, res, authCtx);
+      return;
     }
 
-    // Machine Identities with SERVICE role can access if scope allows
-    if (authCtx?.actorType === 'MACHINE_IDENTITY') {
-      // Service accounts bypass role matrix — they use scope-based access
-      (req as RBACContext).tenantId = authCtx.tenantId;
-      (req as RBACContext).role = 'service';
-      return next();
+    if (!authCtx.tenantId) {
+      res.status(403).json({ error: 'Forbidden: No tenant context' });
+      return;
+    }
+    if (req.params.tenantId && req.params.tenantId !== authCtx.tenantId) {
+      res.status(403).json({ error: 'Forbidden: Cross-tenant access denied' });
+      return;
     }
 
-    // Human user — check live DB-synced role + custom role permissions
-    const role = (user?.role as Role) || 'viewer';
-    const permissions: string[] = Array.isArray(authCtx?.permissions)
-      ? authCtx.permissions
-      : Array.isArray(user?.permissions)
-        ? user.permissions
-        : [];
+    const role = (authCtx.role as Role) || 'viewer';
+    const isUnrestrictedOwner = role === 'owner' && !authCtx.customRoleId;
+    const hasCoarseRole = ROLE_MATRIX[requiredRole].includes(role);
 
-    // Derive tenantId from JWT only — NEVER trust request headers for tenant context
-    const tenantId = authCtx?.tenantId || user?.tenantId;
-
-    if (!tenantId) {
-      return res.status(403).json({ error: 'Forbidden: No tenant context' });
-    }
-
-    // Cross-tenant isolation: if URL has tenantId, validate it matches
-    const urlTenantId = req.params.tenantId;
-    if (urlTenantId && urlTenantId !== tenantId) {
-      return res.status(403).json({
-        error: 'Forbidden: Cross-tenant access denied',
-      });
-    }
-
-    // Coarse role hierarchy check OR granular custom role permission check
-    const permissionMatrix: Record<Role, Role[]> = {
-      owner: ['owner'],
-      admin: ['owner', 'admin'],
-      auditor: ['owner', 'admin', 'auditor'],
-      viewer: ['owner', 'admin', 'auditor', 'viewer'],
-      service: ['service'],
-    };
-
-    const isUnrestrictedOwner = role === 'owner' && !authCtx?.customRoleId;
-    const hasCoarseRole = permissionMatrix[requiredRole]?.includes(role) ?? false;
-    const hasCustomPerm =
-      requiredRole !== 'owner' &&
-      Boolean(requiredPermission && permissions.includes(requiredPermission));
-
-    const isAllowed = requiredPermission
-      ? isUnrestrictedOwner || (requiredRole === 'owner' ? hasCoarseRole : hasCustomPerm)
-      : hasCoarseRole;
+    let isAllowed: boolean;
+    if (isUnrestrictedOwner) isAllowed = true;
+    else if (requiredRole === 'owner') isAllowed = false;
+    else if (requiredPermission) isAllowed = (authCtx.permissions || []).includes(requiredPermission);
+    // A custom role is defined by its permissions, so its base role alone opens nothing beyond reading.
+    else isAllowed = hasCoarseRole && (requiredRole === 'viewer' || !authCtx.customRoleId);
 
     if (!isAllowed) {
-      void safeLogAuditEvent({
-        tenantId: tenantId || null,
-        actorId: authCtx?.actorId || user?.sub || 'unknown',
-        actorType: authCtx?.actorType || 'USER',
-        action: 'RBAC_DENIED',
-        resourceType: 'RBAC',
-        resourceId: (req.originalUrl || req.path || '/').split('?')[0].slice(0, 120),
-        metadata: {
-          requiredRole,
-          requiredPermission: requiredPermission || null,
-          actualRole: role,
-          customRoleName: authCtx?.customRoleName || null,
-          method: req.method,
-        },
+      await auditDenial(req, authCtx, {
+        requiredRole,
+        requiredPermission: requiredPermission || null,
+        actualRole: role,
+        customRoleName: authCtx.customRoleName || null,
       });
-      return res.status(403).json({
-        error: `Forbidden: Requires '${requiredPermission || requiredRole}', you have '${authCtx?.customRoleName || role}'`,
+      res.status(403).json({
+        error: `Forbidden: Requires '${requiredPermission || requiredRole}', you have '${authCtx.customRoleName || role}'`,
       });
+      return;
     }
-
-    // Attach to request for downstream handlers
-    (req as RBACContext).tenantId = tenantId;
-    (req as RBACContext).role = role;
-
     next();
   };
 };
 
 /**
- * Scope-Based Middleware — for Machine Identity (Passport) endpoints
- *
- * Validates that the Passport's scopes include the required action
- * for the requested environment.
- *
- * Example: scopeMiddleware('read') on GET /:tenantId/envs/dev/secrets/:name/value
- *   → checks that scopes include "dev:read" or "*:read"
+ * Functions that concern the whole installation. Being the owner of an organization is not enough:
+ * anybody can create one.
  */
-export const scopeMiddleware = (
-  requiredAction: string,
-) => {
-  return async (req: Request, res: Response, next: NextFunction) => {
-    const reqAny = req as any;
-    const authCtx = reqAny.authContext;
-    const user = reqAny.user;
-
-    // For human users (JWT), fall back to role-based — viewers can read
-    if (!authCtx || authCtx.actorType === 'USER') {
-      const role = user?.role || 'viewer';
-      const roleActionMap: Record<string, string[]> = {
-        owner: ['read', 'write'],
-        admin: ['read', 'write'],
-        viewer: ['read'],
-      };
-      if (roleActionMap[role]?.includes(requiredAction)) {
-        return next();
-      }
-      return res.status(403).json({ error: `Forbidden: Role '${role}' cannot '${requiredAction}'` });
-    }
-
-    // For Machine Identities — check scopes
-    const scopes: string[] = authCtx.scopes || [];
-    const environment = req.params.environment;
-
-    if (!environment) {
-      return res.status(400).json({ error: 'Environment parameter required for scope validation' });
-    }
-
-    const requiredScope = `${environment}:${requiredAction}`;
-
-    if (!MachineIdentityService.canAccess(scopes, requiredScope)) {
-      return res.status(403).json({
-        error: `Forbidden: Passport lacks scope '${requiredScope}'`,
-      });
-    }
-
-    next();
-  };
-};
-
-/**
- * Tenant Isolation Middleware
- * Ensures requests stay within the same tenant context.
- */
-export const tenantIsolationMiddleware = async (req: Request, res: Response, next: NextFunction) => {
-  const reqAny = req as any;
-  const tenantId = reqAny.authContext?.tenantId || reqAny.tenantId;
-  const urlTenantId = req.params.tenantId;
-
-  if (tenantId && urlTenantId && tenantId !== urlTenantId) {
-    return res.status(403).json({
-      error: 'Cross-tenant access denied',
-    });
+export const requirePlatformAdmin = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  if (!hasIdentity(req)) {
+    res.status(401).json({ error: 'Unauthorized' });
+    return;
   }
+  const authCtx = getAuthContext(req);
+  if (authCtx.actorType !== 'USER') {
+    await refuseMachine(req, res, authCtx);
+    return;
+  }
+  if (!authCtx.isPlatformAdmin) {
+    await auditDenial(req, authCtx, { requiredRole: 'platform_admin', actualRole: authCtx.role || null });
+    res.status(403).json({
+      error: 'Forbidden: Only a platform administrator can do this',
+      code: 'PLATFORM_ADMIN_REQUIRED',
+    });
+    return;
+  }
+  next();
+};
 
+export function isFreshlyAuthenticated(authCtx: AuthContext, now = Date.now()): boolean {
+  const provenAt = authCtx.reauthenticatedAt?.getTime();
+  return provenAt !== undefined && now - provenAt < FRESH_AUTH_WINDOW_MS;
+}
+
+/** The client reacts to REAUTH_REQUIRED by asking for the password and repeating the request. */
+export const requireFreshAuth = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  if (!hasIdentity(req)) {
+    res.status(401).json({ error: 'Unauthorized' });
+    return;
+  }
+  const authCtx = getAuthContext(req);
+  if (authCtx.actorType !== 'USER') {
+    await refuseMachine(req, res, authCtx);
+    return;
+  }
+  if (!isFreshlyAuthenticated(authCtx)) {
+    res.status(403).json({
+      error: 'Confirm your identity to continue',
+      code: 'REAUTH_REQUIRED',
+    });
+    return;
+  }
   next();
 };
 

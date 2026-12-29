@@ -4,11 +4,13 @@
  * Business logic lives in controllers/auth.controller.ts
  */
 
-import { Router } from 'express';
+import { asyncRouter } from '../utils/async-route';
 import { authenticate } from '../middlewares/auth';
-import { rbacMiddleware } from '../middlewares/rbac';
+import { rbacMiddleware, requireFreshAuth, requireUser } from '../middlewares/rbac';
 import { rateLimitMiddleware } from '../middlewares/rate-limit';
+import { requireCsrfHeader } from '../middlewares/transport';
 import {
+  cancelTotpSetup,
   changePassword,
   completeForcedTotpEnrollment,
   createSwaggerSession,
@@ -16,8 +18,9 @@ import {
   enableTotp,
   getMySessions,
   getSetupStatus,
+  reauthenticate,
+  recordActivity,
   register,
-  sendSignupOtp,
   sendOtp,
   login,
   logout,
@@ -33,7 +36,10 @@ import {
   inviteUser,
 } from '../controllers/auth.controller';
 
-const router = Router();
+const router = asyncRouter();
+
+// A signed-in person. Machine identities have no account, so nothing here is for them.
+const signedIn = [authenticate, requireUser] as any[];
 
 /**
  * @openapi
@@ -45,15 +51,18 @@ const router = Router();
  *     responses:
  *       200: { description: Setup status flag }
  */
-router.get('/setup-status', getSetupStatus as any);
+router.get('/setup-status', getSetupStatus);
 
 /**
  * @openapi
  * /api/v1/auth/register:
  *   post:
  *     tags: [Authentication]
- *     summary: Register a new user
- *     description: Creates a new user, auto-creates a tenant, and returns backup recovery codes (shown ONCE).
+ *     summary: Create the first administrator
+ *     description: >
+ *       Works once per installation and needs the one-time token printed by `npm run setup:token` on the
+ *       server. Creates the administrator, an organization and a project, and returns backup recovery
+ *       codes (shown ONCE).
  *     security: []
  *     requestBody:
  *       required: true
@@ -65,33 +74,11 @@ router.get('/setup-status', getSetupStatus as any);
  *       201:
  *         description: User registered successfully. Save recovery codes immediately.
  *       400:
- *         description: Invalid input or user already exists
- */
-router.post('/register', rateLimitMiddleware(5, '300s') as any, register as any);
-
-/**
- * @openapi
- * /api/v1/auth/signup/otp:
- *   post:
- *     tags: [Authentication]
- *     summary: Send verification OTP during initial admin signup
- *     description: >
- *       Generates a 6-digit signup verification OTP before initial setup is completed.
- *       Printed to API server logs in development or during initial signup bootstrap; emailed if SMTP is configured.
- *     security: []
- *     requestBody:
- *       required: true
- *       content:
- *         application/json:
- *           schema:
- *             $ref: '#/components/schemas/OTPRequest'
- *     responses:
- *       200:
- *         description: Signup OTP generated
+ *         description: Invalid input, or a wrong, used or expired setup token
  *       403:
- *         description: Initial setup already complete
+ *         description: Initial setup is already complete
  */
-router.post('/signup/otp', rateLimitMiddleware(5, '300s') as any, sendSignupOtp as any);
+router.post('/register', rateLimitMiddleware(5, '300s') as any, register);
 
 /**
  * @openapi
@@ -110,18 +97,18 @@ router.post('/signup/otp', rateLimitMiddleware(5, '300s') as any, sendSignupOtp 
  *       200:
  *         description: OTP sent (or message returned to prevent enumeration)
  */
-router.post('/otp/send', rateLimitMiddleware(5, '300s') as any, sendOtp as any);
+router.post('/otp/send', rateLimitMiddleware(5, '300s') as any, sendOtp);
 
 /**
  * @openapi
  * /api/v1/auth/login:
  *   post:
  *     tags: [Authentication]
- *     summary: Login with email and OTP (or recovery code)
+ *     summary: Sign in with password, emailed code or recovery code
  *     description: >
- *       Authenticates using a 6-digit OTP or a backup recovery code.
- *       Returns JWT tokens scoped to the user's primary tenant,
- *       plus a list of all tenants the user belongs to.
+ *       Accounts with an authenticator app also need `totpCode`; the API answers `requiresTotp` when it
+ *       is missing. Returns a short-lived access token and the organizations of the user. The refresh
+ *       token is set as an HttpOnly cookie and is not part of the response.
  *     security: []
  *     requestBody:
  *       required: true
@@ -131,12 +118,12 @@ router.post('/otp/send', rateLimitMiddleware(5, '300s') as any, sendOtp as any);
  *             $ref: '#/components/schemas/LoginRequest'
  *     responses:
  *       200:
- *         description: Login successful, returns JWT tokens + tenant list
+ *         description: Login successful, returns the access token and tenant list
  *       400:
  *         description: Invalid credentials or OTP
  */
-router.post('/login', rateLimitMiddleware(10, '300s') as any, login as any);
-router.post('/totp/enroll-complete', rateLimitMiddleware(15, '300s') as any, completeForcedTotpEnrollment as any);
+router.post('/login', rateLimitMiddleware(10, '300s') as any, login);
+router.post('/totp/enroll-complete', rateLimitMiddleware(15, '300s') as any, completeForcedTotpEnrollment);
 
 /**
  * @openapi
@@ -168,32 +155,32 @@ router.post('/totp/enroll-complete', rateLimitMiddleware(15, '300s') as any, com
  *       401:
  *         description: Invalid, revoked, or expired passport
  */
-router.post('/passport-login', rateLimitMiddleware(20, '60s') as any, passportLogin as any);
+router.post('/passport-login', rateLimitMiddleware(20, '60s') as any, passportLogin);
 
 /**
  * @openapi
  * /api/v1/auth/refresh:
  *   post:
  *     tags: [Authentication]
- *     summary: Refresh access token
+ *     summary: Exchange the session cookie for a new access token
+ *     description: >
+ *       Uses the `iv_refresh_token` cookie set at sign-in and replaces it. Each cookie value works once.
+ *       Requires the header `X-InfraVault-CSRF: 1`.
  *     security: []
- *     requestBody:
- *       required: true
- *       content:
- *         application/json:
- *           schema:
- *             type: object
- *             required: [refreshToken]
- *             properties:
- *               refreshToken:
- *                 type: string
+ *     parameters:
+ *       - in: header
+ *         name: X-InfraVault-CSRF
+ *         required: true
+ *         schema: { type: string, enum: ['1'] }
  *     responses:
  *       200:
- *         description: Token refreshed successfully
+ *         description: New access token
  *       401:
- *         description: Invalid refresh token
+ *         description: The session has ended
+ *       409:
+ *         description: Another request renewed the session at the same time; try again
  */
-router.post('/refresh', rateLimitMiddleware(20, '300s') as any, refreshToken as any);
+router.post('/refresh', requireCsrfHeader, rateLimitMiddleware(120, '300s') as any, refreshToken);
 
 /**
  * @openapi
@@ -207,7 +194,7 @@ router.post('/refresh', rateLimitMiddleware(20, '300s') as any, refreshToken as 
  *       401:
  *         description: Unauthorized
  */
-router.get('/me', authenticate, getMe as any);
+router.get('/me', ...signedIn, getMe);
 
 /**
  * @openapi
@@ -223,15 +210,49 @@ router.get('/me', authenticate, getMe as any);
  *     responses:
  *       200: { description: Updated profile }
  */
-router.get('/profile', authenticate, getProfile as any);
-router.patch('/profile', authenticate, rateLimitMiddleware(20, '60s') as any, updateProfile as any);
-router.post('/change-password', authenticate, rateLimitMiddleware(10, '300s') as any, changePassword as any);
-router.post('/recovery-codes/regenerate', authenticate, rateLimitMiddleware(5, '300s') as any, regenerateRecoveryCodes as any);
-router.post('/totp/setup', authenticate, rateLimitMiddleware(10, '300s') as any, setupTotp as any);
-router.post('/totp/enable', authenticate, rateLimitMiddleware(15, '300s') as any, enableTotp as any);
-router.post('/totp/disable', authenticate, rateLimitMiddleware(10, '300s') as any, disableTotp as any);
-router.get('/my-sessions', authenticate, getMySessions as any);
-router.post('/sessions/revoke-all', authenticate, rateLimitMiddleware(10, '300s') as any, revokeAllSessions as any);
+router.get('/profile', ...signedIn, getProfile);
+router.patch('/profile', ...signedIn, rateLimitMiddleware(20, '60s') as any, updateProfile);
+router.post('/change-password', ...signedIn, rateLimitMiddleware(10, '300s') as any, changePassword);
+
+/**
+ * @openapi
+ * /api/v1/auth/reauthenticate:
+ *   post:
+ *     tags: [Authentication]
+ *     summary: Confirm your identity again
+ *     description: >
+ *       Actions for the whole installation and changes to the ways of signing in answer
+ *       `REAUTH_REQUIRED` unless the session proved its password (and authenticator code, if enabled)
+ *       within the last 10 minutes.
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [password]
+ *             properties:
+ *               password: { type: string }
+ *               totpCode: { type: string, example: "123456" }
+ *     responses:
+ *       200: { description: Identity confirmed }
+ *       400: { description: Wrong password or code }
+ */
+router.post('/reauthenticate', ...signedIn, rateLimitMiddleware(10, '300s') as any, reauthenticate);
+router.post('/activity', ...signedIn, recordActivity);
+router.post(
+  '/recovery-codes/regenerate',
+  ...signedIn,
+  requireFreshAuth as any,
+  rateLimitMiddleware(5, '300s') as any,
+  regenerateRecoveryCodes,
+);
+router.post('/totp/setup', ...signedIn, requireFreshAuth as any, rateLimitMiddleware(10, '300s') as any, setupTotp);
+router.delete('/totp/setup', ...signedIn, cancelTotpSetup);
+router.post('/totp/enable', ...signedIn, rateLimitMiddleware(15, '300s') as any, enableTotp);
+router.post('/totp/disable', ...signedIn, rateLimitMiddleware(10, '300s') as any, disableTotp);
+router.get('/my-sessions', ...signedIn, getMySessions);
+router.post('/sessions/revoke-all', ...signedIn, rateLimitMiddleware(10, '300s') as any, revokeAllSessions);
 
 /**
  * @openapi
@@ -240,7 +261,7 @@ router.post('/sessions/revoke-all', authenticate, rateLimitMiddleware(10, '300s'
  *     tags: [Authentication]
  *     summary: Switch active tenant context
  *     description: >
- *       Issues a new JWT scoped to a different tenant the user belongs to.
+ *       Issues a new access token scoped to a different tenant the user belongs to.
  *       Requires the user to be an active member of the target tenant.
  *     requestBody:
  *       required: true
@@ -255,11 +276,11 @@ router.post('/sessions/revoke-all', authenticate, rateLimitMiddleware(10, '300s'
  *                 format: uuid
  *     responses:
  *       200:
- *         description: New JWT tokens scoped to the target tenant
+ *         description: New access token scoped to the target tenant
  *       403:
  *         description: Not a member of the target tenant
  */
-router.post('/switch-tenant', authenticate, rateLimitMiddleware(30, '300s') as any, switchTenant as any);
+router.post('/switch-tenant', ...signedIn, rateLimitMiddleware(30, '300s') as any, switchTenant);
 
 /**
  * @openapi
@@ -268,8 +289,8 @@ router.post('/switch-tenant', authenticate, rateLimitMiddleware(30, '300s') as a
  *     tags: [Authentication]
  *     summary: Invite a user to your tenant
  *     description: >
- *       OWNER or ADMIN can invite a registered user to join their tenant.
- *       The invitee gets the specified role (USER or ADMIN).
+ *       Requires the `invite_users` permission. Nobody can assign a role above their own; only an
+ *       OWNER can add another OWNER.
  *     requestBody:
  *       required: true
  *       content:
@@ -283,16 +304,21 @@ router.post('/switch-tenant', authenticate, rateLimitMiddleware(30, '300s') as a
  *                 format: email
  *               role:
  *                 type: string
- *                 enum: [USER, ADMIN]
+ *                 enum: [USER, AUDITOR, ADMIN, OWNER]
  *                 default: USER
+ *               customRoleId:
+ *                 type: string
+ *                 format: uuid
  *     responses:
  *       200:
  *         description: User added to tenant
  *       400:
  *         description: User not found or already a member
+ *       403:
+ *         description: The role is above what the caller may assign
  */
-router.post('/invite', authenticate, rbacMiddleware('admin', 'invite_users') as any, rateLimitMiddleware(20, '300s') as any, inviteUser as any);
-router.post('/swagger-session', authenticate, rateLimitMiddleware(30, '60s') as any, createSwaggerSession as any);
-router.post('/logout', authenticate, logout as any);
+router.post('/invite', authenticate, rbacMiddleware('admin', 'invite_users') as any, rateLimitMiddleware(20, '300s') as any, inviteUser);
+router.post('/swagger-session', ...signedIn, rateLimitMiddleware(30, '60s') as any, createSwaggerSession);
+router.post('/logout', requireCsrfHeader, logout);
 
 export default router;

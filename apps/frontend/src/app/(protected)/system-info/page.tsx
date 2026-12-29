@@ -1,10 +1,11 @@
 'use client';
 
 import AppPageHeader from '@/components/AppPageHeader';
-import { IconActivity, IconCpu, IconLock, IconRefresh, IconShield } from '@/components/kv-icons';
+import { IconActivity, IconCpu, IconLock, IconRefresh } from '@/components/kv-icons';
 import { useAuth } from '@/lib/auth-context';
 import { useToast } from '@/lib/toast-context';
 import * as api from '@/lib/api';
+import { useResetOnChange } from '@/lib/use-reset-on-change';
 import { useCallback, useEffect, useState } from 'react';
 
 function formatUptime(seconds: number): string {
@@ -83,28 +84,32 @@ function MetricRow({ label, value, mono = false }: { label: string; value: React
   );
 }
 
-export default function SystemInfoPage() {
+function SystemInfo() {
   const { accessToken } = useAuth();
   const { addToast } = useToast();
   const [info, setInfo] = useState<api.SystemInfoResponse | null>(null);
   const [loading, setLoading] = useState(true);
 
-  const loadInfo = useCallback(async () => {
+  const fetchInfo = useCallback(() => {
     if (!accessToken) return;
-    setLoading(true);
-    try {
-      const res = await api.getSystemInfo(accessToken);
-      setInfo(res);
-    } catch (err: unknown) {
-      addToast((err as Error).message, 'error');
-    } finally {
-      setLoading(false);
-    }
+    api
+      .getSystemInfo(accessToken)
+      .then(setInfo)
+      .catch((err: unknown) => addToast((err as Error).message, 'error'))
+      .finally(() => setLoading(false));
   }, [accessToken, addToast]);
 
+  useResetOnChange(accessToken, () => setLoading(Boolean(accessToken)));
+
   useEffect(() => {
-    void loadInfo();
-  }, [loadInfo]);
+    fetchInfo();
+  }, [fetchInfo]);
+
+  function handleRefresh() {
+    if (!accessToken) return;
+    setLoading(true);
+    fetchInfo();
+  }
 
   return (
     <>
@@ -118,7 +123,7 @@ export default function SystemInfoPage() {
             type="button"
             className="vault-scope-btn accent"
             style={{ border: '1px solid rgba(45, 212, 191, 0.3)', padding: '0.45rem 0.85rem', fontSize: '0.8rem' }}
-            onClick={() => void loadInfo()}
+            onClick={handleRefresh}
             disabled={loading}
           >
             <IconRefresh size={14} />
@@ -490,6 +495,26 @@ export default function SystemInfoPage() {
           </div>
         </div>
       )}
+    </>
+  );
+}
+
+export default function SystemInfoPage() {
+  const { user } = useAuth();
+  if (user?.isPlatformAdmin) return <SystemInfo />;
+  return (
+    <>
+      <AppPageHeader
+        kicker="Cluster Telemetry & Versions"
+        title="System Info & Service Health"
+        icon={<IconCpu size={20} />}
+        description="Server details are available to platform administrators only."
+      />
+      <div className="card">
+        <p style={{ margin: 0, color: 'var(--outline)' }}>
+          Ask a platform administrator if you need the state of this installation.
+        </p>
+      </div>
     </>
   );
 }

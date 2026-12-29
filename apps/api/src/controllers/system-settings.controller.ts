@@ -1,5 +1,4 @@
 import { Request, Response } from 'express';
-import jwt from 'jsonwebtoken';
 import prisma from '../lib/prisma';
 import { config } from '../config/env';
 import { getRedisClient, isRedisConnected } from '../config/redis';
@@ -11,58 +10,24 @@ import { maintenanceService } from '../services/maintenance.service';
 import { sessionManagerService } from '../services/session-manager.service';
 import { systemSettingsService } from '../services/system-settings.service';
 import { safeLogAuditEvent } from '../services/audit.service';
-import { extractRequestClientIp, parseAllowlistEntries } from '../utils/ip-allowlist';
+import { resolveSession } from '../middlewares/auth';
+import { extractRequestClientIp, isTrustedProxyIp, parseAllowlistEntries } from '../utils/ip-allowlist';
+import { clearSessionCookies } from '../utils/cookies';
 import { getAuthContext } from '../utils/request';
+import { sendFailure } from '../utils/client-error';
+import { verifyToken } from '../utils/tokens';
+import { sendSession } from './auth.controller';
 
 /** GET /api/v1/system-settings/public */
 export async function getPublicSystemSettings(req: Request, res: Response): Promise<void> {
-  let includeAuthenticated = false;
-  const authHeader = req.headers.authorization;
-  if (authHeader && authHeader.startsWith('Bearer ')) {
-    const token = authHeader.slice(7).trim();
-    if (token) {
-      try {
-        const decoded = jwt.verify(token, config.JWT_SECRET) as {
-          sub?: string;
-          epoch?: number;
-          jti?: string;
-        };
-        const jtiBlocked = decoded?.jti ? await authService.isJtiRevoked(String(decoded.jti)) : false;
-        if (!jtiBlocked && decoded?.sub) {
-          const dbUser = await prisma.user.findUnique({
-            where: { id: String(decoded.sub) },
-            select: { id: true, tokenEpoch: true },
-          });
-          if (dbUser && (decoded.epoch === undefined || Number(decoded.epoch) === dbUser.tokenEpoch)) {
-            if (decoded.jti) {
-              const sess = await prisma.userSession.findUnique({
-                where: { jti: String(decoded.jti) },
-                select: { revokedAt: true, expiresAt: true },
-              });
-              if (sess && !sess.revokedAt && sess.expiresAt > new Date()) {
-                includeAuthenticated = true;
-              }
-            } else {
-              includeAuthenticated = true;
-            }
-          }
-        }
-      } catch {
-        includeAuthenticated = false;
-      }
-    }
-  }
+  const header = req.headers.authorization || '';
+  const claims = header.startsWith('Bearer ') ? verifyToken('access', header.slice(7).trim()) : null;
+  const includeAuthenticated = claims ? (await resolveSession(claims)).ok : false;
 
+  // The web container asks for its log settings directly. Anything that came through a proxy did not.
   const clientIp = extractRequestClientIp(req);
-  const isInternalContainerRequest =
-    clientIp === '127.0.0.1' ||
-    clientIp === '::1' ||
-    clientIp.startsWith('172.') ||
-    clientIp.startsWith('10.');
-  const hostHeader = typeof req.headers.host === 'string' ? req.headers.host.toLowerCase() : '';
   const includeWebLogger =
-    isInternalContainerRequest &&
-    (hostHeader.startsWith('api:') || req.headers['x-infravault-web-logger'] === '1');
+    !req.headers['x-forwarded-for'] && isTrustedProxyIp(req.socket.remoteAddress, 'loopback,uniquelocal');
 
   res.json({
     ...systemSettingsService.getPublicConfig({ includeAuthenticated, includeWebLogger }),
@@ -75,7 +40,7 @@ export async function getSystemInfo(_req: Request, res: Response): Promise<void>
   const mem = process.memoryUsage();
 
   // Probe PostgreSQL version & aggregate row counts
-  let pgStatus: 'HEALTHY' | 'DEGRADED' = 'DEGRADED';
+  let pgStatus: 'HEALTHY' | 'DEGRADED';
   let pgVersion = 'unknown';
   let pgLatencyMs: number | null = null;
   let counts = {
@@ -125,7 +90,7 @@ export async function getSystemInfo(_req: Request, res: Response): Promise<void>
   }
 
   // Probe Redis ping & latency
-  let redisStatus: 'HEALTHY' | 'DEGRADED' = isRedisConnected() ? 'HEALTHY' : 'DEGRADED';
+  let redisStatus: 'HEALTHY' | 'DEGRADED';
   let redisLatencyMs: number | null = null;
   try {
     const client = await getRedisClient();
@@ -142,7 +107,7 @@ export async function getSystemInfo(_req: Request, res: Response): Promise<void>
   }
 
   // Probe Web Frontend container health
-  let webStatus: 'HEALTHY' | 'DEGRADED' = 'DEGRADED';
+  let webStatus: 'HEALTHY' | 'DEGRADED';
   let webLatencyMs: number | null = null;
   const webInternalUrl = (process.env.WEB_INTERNAL_URL || 'http://frontend:8082').trim().replace(/\/+$/, '');
   try {
@@ -163,7 +128,7 @@ export async function getSystemInfo(_req: Request, res: Response): Promise<void>
     services: {
       api: {
         status: 'HEALTHY',
-        name: systemSettingsService.get('APP_NAME', config.APP_NAME),
+        name: systemSettingsService.get('APP_NAME'),
         version: '2.0.0',
         nodeVersion: process.version,
         platform: `${process.platform}/${process.arch}`,
@@ -174,15 +139,15 @@ export async function getSystemInfo(_req: Request, res: Response): Promise<void>
           heapUsed: Math.round(mem.heapUsed / (1024 * 1024)),
           heapTotal: Math.round(mem.heapTotal / (1024 * 1024)),
         },
-        baseUrl: systemSettingsService.get('APP_BASE_URL', config.API_URL || ''),
+        baseUrl: systemSettingsService.get('APP_BASE_URL'),
       },
       web: {
         status: webStatus,
         latencyMs: webLatencyMs,
         url: webInternalUrl,
         port: Number(process.env.FRONTEND_PORT || 8082),
-        consoleLogEnabled: systemSettingsService.getBoolean('ENABLE_CONSOLE_LOG', true),
-        logLevel: systemSettingsService.get('LOG_LEVEL', 'INFO'),
+        consoleLogEnabled: systemSettingsService.getBoolean('ENABLE_CONSOLE_LOG'),
+        logLevel: systemSettingsService.get('LOG_LEVEL'),
       },
       database: {
         status: pgStatus,
@@ -197,42 +162,43 @@ export async function getSystemInfo(_req: Request, res: Response): Promise<void>
       security: {
         encryptionAlgorithm: 'AES-256-GCM (Envelope DEK/KEK)',
         kekConfigured: encryptionService.validateConfig(),
+        baselineExceptions: await systemSettingsService.listBaselineExceptions(),
         hmacAuditChain: Boolean(config.AUDIT_HMAC_SECRET || config.ENCRYPTION_MASTER_KEY),
         dedicatedAuditHmacSecret: Boolean(config.AUDIT_HMAC_SECRET),
-        swaggerEnabled: systemSettingsService.getBoolean('ENABLE_SWAGGER', true),
-        allowPasswordLogin: systemSettingsService.getBoolean('ALLOW_PASSWORD_LOGIN', true),
-        allowOtpLogin: systemSettingsService.getBoolean('ALLOW_OTP_LOGIN', true),
-        requireTotp2fa: systemSettingsService.getBoolean('REQUIRE_TOTP_2FA', false),
-        requireStrongPassword: systemSettingsService.getBoolean('REQUIRE_STRONG_PASSWORD', false),
-        allowSelfJitApproval: systemSettingsService.getBoolean('ALLOW_SELF_JIT_APPROVAL', true),
-        maxJitDurationHours: systemSettingsService.getNumber('MAX_JIT_DURATION_HOURS', 168),
-        requirePassportIpAllowlist: systemSettingsService.getBoolean('REQUIRE_PASSPORT_IP_ALLOWLIST', false),
-        maxPassportTokenTtl: systemSettingsService.get('MAX_PASSPORT_TOKEN_TTL', '24h'),
-        vaultReadOnlyMode: systemSettingsService.getBoolean('VAULT_READ_ONLY_MODE', false),
-        auditAutoPruneEnabled: systemSettingsService.getBoolean('AUDIT_AUTO_PRUNE_ENABLED', false),
-        trashRetentionDays: systemSettingsService.getNumber('TRASH_RETENTION_DAYS', 30),
-        enableScheduledSecurityDigest: systemSettingsService.getBoolean('ENABLE_SCHEDULED_SECURITY_DIGEST', true),
-        maxInternalShareDays: systemSettingsService.getNumber('MAX_INTERNAL_SHARE_DAYS', 365),
-        allowExternalShareLinks: systemSettingsService.getBoolean('ALLOW_EXTERNAL_SHARE_LINKS', true),
-        requireExternalSharePin: systemSettingsService.getBoolean('REQUIRE_EXTERNAL_SHARE_PIN', false),
-        maxExternalShareViews: systemSettingsService.getNumber('MAX_EXTERNAL_SHARE_VIEWS', 10),
-        maintenanceBannerActive: systemSettingsService.get('MAINTENANCE_BANNER_TEXT', '').trim().length > 0,
-        defaultRotationDays: systemSettingsService.getNumber('DEFAULT_ROTATION_DAYS', 90),
-        accessTokenTtlMinutes: systemSettingsService.getNumber('ACCESS_TOKEN_TTL_MINUTES', 1440),
-        trustedProxies: systemSettingsService.get('TRUSTED_PROXIES', config.TRUST_PROXY),
-        smtpProvider: systemSettingsService.get('SMTP_PROVIDER', 'CUSTOM'),
+        swaggerEnabled: systemSettingsService.getBoolean('ENABLE_SWAGGER'),
+        allowPasswordLogin: systemSettingsService.getBoolean('ALLOW_PASSWORD_LOGIN'),
+        allowOtpLogin: systemSettingsService.getBoolean('ALLOW_OTP_LOGIN'),
+        requireTotp2fa: systemSettingsService.getBoolean('REQUIRE_TOTP_2FA'),
+        requireStrongPassword: systemSettingsService.getBoolean('REQUIRE_STRONG_PASSWORD'),
+        allowSelfJitApproval: systemSettingsService.getBoolean('ALLOW_SELF_JIT_APPROVAL'),
+        maxJitDurationHours: systemSettingsService.getNumber('MAX_JIT_DURATION_HOURS'),
+        requirePassportIpAllowlist: systemSettingsService.getBoolean('REQUIRE_PASSPORT_IP_ALLOWLIST'),
+        maxPassportTokenTtl: systemSettingsService.get('MAX_PASSPORT_TOKEN_TTL'),
+        vaultReadOnlyMode: systemSettingsService.getBoolean('VAULT_READ_ONLY_MODE'),
+        auditAutoPruneEnabled: systemSettingsService.getBoolean('AUDIT_AUTO_PRUNE_ENABLED'),
+        trashRetentionDays: systemSettingsService.getNumber('TRASH_RETENTION_DAYS'),
+        enableScheduledSecurityDigest: systemSettingsService.getBoolean('ENABLE_SCHEDULED_SECURITY_DIGEST'),
+        maxInternalShareDays: systemSettingsService.getNumber('MAX_INTERNAL_SHARE_DAYS'),
+        allowExternalShareLinks: systemSettingsService.getBoolean('ALLOW_EXTERNAL_SHARE_LINKS'),
+        requireExternalSharePin: systemSettingsService.getBoolean('REQUIRE_EXTERNAL_SHARE_PIN'),
+        maxExternalShareViews: systemSettingsService.getNumber('MAX_EXTERNAL_SHARE_VIEWS'),
+        maintenanceBannerActive: systemSettingsService.get('MAINTENANCE_BANNER_TEXT').trim().length > 0,
+        defaultRotationDays: systemSettingsService.getNumber('DEFAULT_ROTATION_DAYS'),
+        accessTokenTtlMinutes: systemSettingsService.getNumber('ACCESS_TOKEN_TTL_MINUTES'),
+        trustedProxies: systemSettingsService.get('TRUSTED_PROXIES'),
+        smtpProvider: systemSettingsService.get('SMTP_PROVIDER'),
         smtpConfigured: systemSettingsService.buildSmtpTransport().configured,
-        otpConsoleFallback: systemSettingsService.getBoolean('OTP_CONSOLE_FALLBACK', true),
-        enableConsoleLog: systemSettingsService.getBoolean('ENABLE_CONSOLE_LOG', true),
-        logLevel: systemSettingsService.get('LOG_LEVEL', 'INFO'),
-        globalIpRestrictionEnabled: systemSettingsService.getBoolean('ENABLE_GLOBAL_IP_RESTRICTION', false),
-        globalAllowedIpCount: parseAllowlistEntries(systemSettingsService.get('GLOBAL_ALLOWED_IPS', '')).length,
-        minPasswordLength: systemSettingsService.getNumber('MIN_PASSWORD_LENGTH', 8),
-        maxFailedLoginAttempts: systemSettingsService.getNumber('MAX_FAILED_LOGIN_ATTEMPTS', 5),
-        lockoutMinutes: systemSettingsService.getNumber('LOCKOUT_MINUTES', 15),
-        sessionIdleTimeoutMinutes: systemSettingsService.getNumber('SESSION_IDLE_TIMEOUT_MINUTES', 60),
-        invalidateSessionsOnRestart: systemSettingsService.getBoolean('INVALIDATE_SESSIONS_ON_RESTART', true),
-        maxActiveSessionsPerUser: systemSettingsService.getNumber('MAX_ACTIVE_SESSIONS_PER_USER', 0),
+        otpConsoleFallback: systemSettingsService.getBoolean('OTP_CONSOLE_FALLBACK'),
+        enableConsoleLog: systemSettingsService.getBoolean('ENABLE_CONSOLE_LOG'),
+        logLevel: systemSettingsService.get('LOG_LEVEL'),
+        globalIpRestrictionEnabled: systemSettingsService.getBoolean('ENABLE_GLOBAL_IP_RESTRICTION'),
+        globalAllowedIpCount: parseAllowlistEntries(systemSettingsService.get('GLOBAL_ALLOWED_IPS')).length,
+        minPasswordLength: systemSettingsService.getNumber('MIN_PASSWORD_LENGTH'),
+        maxFailedLoginAttempts: systemSettingsService.getNumber('MAX_FAILED_LOGIN_ATTEMPTS'),
+        lockoutMinutes: systemSettingsService.getNumber('LOCKOUT_MINUTES'),
+        sessionIdleTimeoutMinutes: systemSettingsService.getNumber('SESSION_IDLE_TIMEOUT_MINUTES'),
+        invalidateSessionsOnRestart: systemSettingsService.getBoolean('INVALIDATE_SESSIONS_ON_RESTART'),
+        maxActiveSessionsPerUser: systemSettingsService.getNumber('MAX_ACTIVE_SESSIONS_PER_USER'),
       },
     },
   });
@@ -272,7 +238,7 @@ export async function updateSystemSettings(req: Request, res: Response): Promise
     const data = await systemSettingsService.listForAdmin();
     res.json({ success: true, updatedKeys: result.updatedKeys, data });
   } catch (err) {
-    res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to update system settings' });
+    sendFailure(res, err, 'Failed to update system settings');
   }
 }
 
@@ -289,30 +255,26 @@ export async function revealSystemSetting(req: Request, res: Response): Promise<
   res.json({ key, value });
 }
 
-async function assertCallerIsSuperadmin(userId: string): Promise<boolean> {
-  const ownerMembership = await prisma.userTenant.findFirst({
-    where: { userId, role: 'OWNER' },
-    select: { id: true },
-  });
-  return Boolean(ownerMembership);
+/** POST /api/v1/system-settings/:key/approve-exception */
+export async function approveSettingException(req: Request, res: Response): Promise<void> {
+  const authCtx = getAuthContext(req);
+  const approved = await systemSettingsService.approveException(
+    String(req.params.key || ''),
+    authCtx.actorId,
+    authCtx.tenantId,
+  );
+  if (!approved) {
+    res.status(404).json({ error: 'This setting does not differ from the security baseline' });
+    return;
+  }
+  res.json({ success: true, data: await systemSettingsService.listForAdmin() });
 }
 
-/** POST /api/v1/system-settings/demo-data — Load multi-org demo dataset (Superadmin OWNER only) */
+/** POST /api/v1/system-settings/demo-data — Load multi-org demo dataset (platform administrators only) */
 export async function loadDemoDataEndpoint(req: Request, res: Response): Promise<void> {
   req.setTimeout(120_000);
   res.setTimeout(120_000);
   const authCtx = getAuthContext(req);
-  if (authCtx.actorType !== 'USER' || authCtx.role !== 'owner') {
-    res.status(403).json({ error: 'Forbidden: Only a Superadmin (OWNER) can load demo data.' });
-    return;
-  }
-
-  const isSuperadmin = await assertCallerIsSuperadmin(authCtx.actorId);
-  if (!isSuperadmin) {
-    res.status(403).json({ error: 'Forbidden: Live Superadmin (OWNER) membership required.' });
-    return;
-  }
-
   const confirmDemoLoad = req.body?.confirmDemoLoad === true;
   const confirmPhrase = typeof req.body?.confirmPhrase === 'string' ? req.body.confirmPhrase.trim() : '';
   if (!confirmDemoLoad || confirmPhrase !== 'LOAD DEMO DATA') {
@@ -330,26 +292,15 @@ export async function loadDemoDataEndpoint(req: Request, res: Response): Promise
       summary,
     });
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load demo data' });
+    sendFailure(res, err, 'Failed to load demo data');
   }
 }
 
-/** POST /api/v1/system-settings/danger/clean-all-data — Permanently wipe all data (2-step confirmation, Superadmin OWNER only) */
+/** POST /api/v1/system-settings/danger/clean-all-data — Permanently wipe all data (2-step confirmation, platform administrators only) */
 export async function cleanAllDataEndpoint(req: Request, res: Response): Promise<void> {
   req.setTimeout(120_000);
   res.setTimeout(120_000);
   const authCtx = getAuthContext(req);
-  if (authCtx.actorType !== 'USER' || authCtx.role !== 'owner') {
-    res.status(403).json({ error: 'Forbidden: Only a Superadmin (OWNER) can clean all data.' });
-    return;
-  }
-
-  const isSuperadmin = await assertCallerIsSuperadmin(authCtx.actorId);
-  if (!isSuperadmin) {
-    res.status(403).json({ error: 'Forbidden: Live Superadmin (OWNER) membership required.' });
-    return;
-  }
-
   const confirmStepOne = req.body?.confirmStepOne === true;
   const confirmPhrase = typeof req.body?.confirmPhrase === 'string' ? req.body.confirmPhrase.trim() : '';
   const resetToFactory = req.body?.resetToFactory === true;
@@ -362,16 +313,17 @@ export async function cleanAllDataEndpoint(req: Request, res: Response): Promise
   }
 
   try {
-    const result = await demoSeedService.cleanAllData(authCtx.actorId, resetToFactory);
+    const result = await demoSeedService.cleanAllData(authCtx.actorId, authCtx.sessionId as string, resetToFactory);
+    if (resetToFactory) clearSessionCookies(req, res);
     res.json({
       success: true,
       message: resetToFactory
-        ? 'Full factory reset completed. All data and accounts were deleted.'
+        ? 'Full factory reset completed. All data and accounts were deleted. Create a setup token on the server to register the first administrator.'
         : 'All organizations, projects, credentials, shares, and audit data wiped cleanly.',
       ...result,
     });
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to clean data' });
+    sendFailure(res, err, 'Failed to clean data');
   }
 }
 
@@ -379,7 +331,7 @@ export async function cleanAllDataEndpoint(req: Request, res: Response): Promise
 export async function testSystemSmtp(req: Request, res: Response): Promise<void> {
   const authCtx = getAuthContext(req);
   const recipient = typeof req.body?.to === 'string' && req.body.to.trim() ? req.body.to.trim() : undefined;
-  const activeProvider = systemSettingsService.get('SMTP_PROVIDER', 'CUSTOM');
+  const activeProvider = systemSettingsService.get('SMTP_PROVIDER');
   try {
     const result = await systemSettingsService.testSmtp(recipient);
     await safeLogAuditEvent({
@@ -423,36 +375,34 @@ export async function testSystemSmtp(req: Request, res: Response): Promise<void>
   }
 }
 
-/** POST /api/v1/system-settings/backup/export — Export encrypted .ivbackup snapshot (Superadmin OWNER only) */
+/** POST /api/v1/system-settings/backup/export — Export encrypted .ivbackup snapshot (platform administrators only) */
 export async function exportBackupEndpoint(req: Request, res: Response): Promise<void> {
   req.setTimeout(120_000);
   res.setTimeout(120_000);
   const authCtx = getAuthContext(req);
-  if (authCtx.actorType !== 'USER' || authCtx.role !== 'owner' || !(await assertCallerIsSuperadmin(authCtx.actorId))) {
-    res.status(403).json({ error: 'Forbidden: Only a Superadmin (OWNER) can export encrypted backups.' });
-    return;
-  }
-
   const passphrase = typeof req.body?.passphrase === 'string' ? req.body.passphrase : '';
   try {
-    const bundle = await backupService.exportEncryptedSnapshot(authCtx.actorId, authCtx.tenantId || null, passphrase);
+    // Owners get their own organization. Only a platform administrator can export everything.
+    const wholeInstallation = Boolean(authCtx.isPlatformAdmin) && req.body?.scope !== 'organization';
+    if (!wholeInstallation && (authCtx.orgRole !== 'OWNER' || !authCtx.tenantId)) {
+      res.status(403).json({ error: 'Forbidden: Only an organization OWNER or a platform administrator can export backups.' });
+      return;
+    }
+    const bundle = await backupService.exportEncryptedSnapshot(authCtx.actorId, authCtx.tenantId || null, passphrase, {
+      onlyTenantId: wholeInstallation ? undefined : authCtx.tenantId,
+    });
     res.setHeader('Cache-Control', 'no-store, max-age=0');
     res.json(bundle);
   } catch (err) {
-    res.status(400).json({ error: err instanceof Error ? err.message : 'Backup export failed' });
+    sendFailure(res, err, 'Backup export failed');
   }
 }
 
-/** POST /api/v1/system-settings/backup/restore — Restore encrypted .ivbackup snapshot (Superadmin OWNER only) */
+/** POST /api/v1/system-settings/backup/restore — Restore encrypted .ivbackup snapshot (platform administrators only) */
 export async function restoreBackupEndpoint(req: Request, res: Response): Promise<void> {
   req.setTimeout(120_000);
   res.setTimeout(120_000);
   const authCtx = getAuthContext(req);
-  if (authCtx.actorType !== 'USER' || authCtx.role !== 'owner' || !(await assertCallerIsSuperadmin(authCtx.actorId))) {
-    res.status(403).json({ error: 'Forbidden: Only a Superadmin (OWNER) can restore encrypted backups.' });
-    return;
-  }
-
   const passphrase = typeof req.body?.passphrase === 'string' ? req.body.passphrase : '';
   const confirmPhrase = typeof req.body?.confirmPhrase === 'string' ? req.body.confirmPhrase.trim() : '';
   if (confirmPhrase !== 'RESTORE BACKUP') {
@@ -469,37 +419,27 @@ export async function restoreBackupEndpoint(req: Request, res: Response): Promis
     );
     res.json({ success: true, summary });
   } catch (err) {
-    res.status(400).json({ error: err instanceof Error ? err.message : 'Backup restore failed' });
+    sendFailure(res, err, 'Backup restore failed');
   }
 }
 
-/** POST /api/v1/system-settings/kek/rewrap — Migrate older Master KEK ciphertexts onto live KEK (Superadmin OWNER only) */
+/** POST /api/v1/system-settings/kek/rewrap — Migrate older Master KEK ciphertexts onto live KEK (platform administrators only) */
 export async function rewrapMasterKeyEndpoint(req: Request, res: Response): Promise<void> {
   req.setTimeout(120_000);
   res.setTimeout(120_000);
   const authCtx = getAuthContext(req);
-  if (authCtx.actorType !== 'USER' || authCtx.role !== 'owner' || !(await assertCallerIsSuperadmin(authCtx.actorId))) {
-    res.status(403).json({ error: 'Forbidden: Only a Superadmin (OWNER) can re-wrap Master KEK records.' });
-    return;
-  }
-
   const previousMasterKeyHex = typeof req.body?.previousMasterKeyHex === 'string' ? req.body.previousMasterKeyHex : '';
   try {
     const summary = await backupService.rewrapMasterKey(authCtx.actorId, authCtx.tenantId || null, previousMasterKeyHex);
     res.json({ success: true, summary });
   } catch (err) {
-    res.status(400).json({ error: err instanceof Error ? err.message : 'KEK re-wrap failed' });
+    sendFailure(res, err, 'KEK re-wrap failed');
   }
 }
 
-/** POST /api/v1/system-settings/sessions/revoke-all-global — Emergency global session purge (Superadmin OWNER only) */
+/** POST /api/v1/system-settings/sessions/revoke-all-global — Emergency global session purge (platform administrators only) */
 export async function revokeGlobalSessionsEndpoint(req: Request, res: Response): Promise<void> {
   const authCtx = getAuthContext(req);
-  if (authCtx.actorType !== 'USER' || authCtx.role !== 'owner' || !(await assertCallerIsSuperadmin(authCtx.actorId))) {
-    res.status(403).json({ error: 'Forbidden: Only a Superadmin (OWNER) can trigger a global emergency session purge.' });
-    return;
-  }
-
   const confirmPhrase = typeof req.body?.confirmPhrase === 'string' ? req.body.confirmPhrase.trim() : '';
   if (confirmPhrase !== 'REVOKE ALL SESSIONS') {
     res.status(400).json({ error: 'Confirmation phrase "REVOKE ALL SESSIONS" is required.' });
@@ -507,39 +447,13 @@ export async function revokeGlobalSessionsEndpoint(req: Request, res: Response):
   }
 
   const keepCurrentSession = req.body?.keepCurrentSession !== false;
-  const userPayload = (req as any).user;
-  const currentJti = userPayload?.jti ? String(userPayload.jti) : undefined;
   const clientIp = extractRequestClientIp(req);
   const userAgent = typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : undefined;
 
   try {
-    const globalSummary = await sessionManagerService.revokeAllActiveGlobally(
-      authCtx.actorId,
-      jti => authService.revokeJti(jti),
-      { keepCurrentJti: keepCurrentSession ? currentJti : undefined },
-    );
-
-    let rotatedSession: { accessToken?: string; refreshToken?: string; revokedOtherCount?: number } | null = null;
-    if (keepCurrentSession) {
-      rotatedSession = await authService.revokeAllSessions(authCtx.actorId, authCtx.tenantId, {
-        currentJti,
-        ipAddress: clientIp,
-        userAgent,
-      });
-      if (rotatedSession.refreshToken) {
-        const proto = typeof req.headers['x-forwarded-proto'] === 'string' ? req.headers['x-forwarded-proto'] : '';
-        const isHttps = req.secure || proto.split(',')[0].trim().toLowerCase() === 'https' || (config.API_URL || '').startsWith('https://');
-        res.cookie('iv_refresh_token', rotatedSession.refreshToken, {
-          httpOnly: true,
-          sameSite: 'strict',
-          secure: isHttps,
-          path: '/api/v1/auth',
-          maxAge: 7 * 24 * 60 * 60 * 1000,
-        });
-      }
-    } else {
-      res.clearCookie('iv_refresh_token', { httpOnly: true, sameSite: 'strict', path: '/api/v1/auth' });
-    }
+    const globalSummary = await sessionManagerService.revokeAllActiveGlobally(authCtx.actorId, {
+      keepSessionId: keepCurrentSession ? authCtx.sessionId : undefined,
+    });
 
     await safeLogAuditEvent({
       tenantId: authCtx.tenantId || null,
@@ -550,32 +464,37 @@ export async function revokeGlobalSessionsEndpoint(req: Request, res: Response):
       resourceId: 'global-sessions',
       ipAddress: clientIp || null,
       metadata: {
-        revokedSessionsCount: globalSummary.revokedSessionsCount + (rotatedSession?.revokedOtherCount || 0),
+        revokedSessionsCount: globalSummary.revokedSessionsCount,
         affectedUsersCount: globalSummary.affectedUsersCount,
         keepCurrentSession,
       },
     });
 
-    res.json({
+    const summary = {
       success: true,
-      revokedSessionsCount: globalSummary.revokedSessionsCount + (rotatedSession?.revokedOtherCount || 0),
+      revokedSessionsCount: globalSummary.revokedSessionsCount,
       affectedUsersCount: globalSummary.affectedUsersCount,
       keepCurrentSession,
-      ...(rotatedSession?.accessToken ? { accessToken: rotatedSession.accessToken } : {}),
+    };
+    if (!keepCurrentSession) {
+      clearSessionCookies(req, res);
+      res.json(summary);
+      return;
+    }
+    const renewed = await authService.revokeAllSessions(authCtx.actorId, authCtx.tenantId as string, {
+      sessionId: authCtx.sessionId as string,
+      ipAddress: clientIp,
+      userAgent,
     });
+    sendSession(req, res, { ...renewed, ...summary });
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Global session purge failed' });
+    sendFailure(res, err, 'Global session purge failed');
   }
 }
 
-/** POST /api/v1/system-settings/maintenance/run — Execute scheduled trash & audit retention cleanup on demand (Superadmin OWNER only) */
+/** POST /api/v1/system-settings/maintenance/run — Execute scheduled trash & audit retention cleanup on demand (platform administrators only) */
 export async function runMaintenanceNowEndpoint(req: Request, res: Response): Promise<void> {
   const authCtx = getAuthContext(req);
-  if (authCtx.actorType !== 'USER' || authCtx.role !== 'owner' || !(await assertCallerIsSuperadmin(authCtx.actorId))) {
-    res.status(403).json({ error: 'Forbidden: Only a Superadmin (OWNER) can trigger manual retention maintenance.' });
-    return;
-  }
-
   try {
     const [purgedTrashCount, prunedAuditCount] = await Promise.all([
       maintenanceService.runScheduledTrashPurge(),
@@ -593,8 +512,8 @@ export async function runMaintenanceNowEndpoint(req: Request, res: Response): Pr
       metadata: {
         purgedTrashCount,
         prunedAuditCount,
-        trashRetentionDays: systemSettingsService.getNumber('TRASH_RETENTION_DAYS', 30),
-        auditAutoPruneEnabled: systemSettingsService.getBoolean('AUDIT_AUTO_PRUNE_ENABLED', false),
+        trashRetentionDays: systemSettingsService.getNumber('TRASH_RETENTION_DAYS'),
+        auditAutoPruneEnabled: systemSettingsService.getBoolean('AUDIT_AUTO_PRUNE_ENABLED'),
       },
     });
 
@@ -604,6 +523,6 @@ export async function runMaintenanceNowEndpoint(req: Request, res: Response): Pr
       prunedAuditCount,
     });
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Maintenance execution failed' });
+    sendFailure(res, err, 'Maintenance execution failed');
   }
 }

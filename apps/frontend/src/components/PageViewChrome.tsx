@@ -3,6 +3,8 @@
 import { Suspense, useCallback, useEffect, useState, type ReactNode } from 'react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { IconDashboard, IconGrid, IconList } from '@/components/kv-icons';
+import { useAuth } from '@/lib/auth-context';
+import { useStoredValue } from '@/lib/use-stored-value';
 
 export type PageMode = 'dashboard' | 'workspace';
 export type ViewMode = 'card' | 'row';
@@ -48,27 +50,8 @@ export function usePageModeTab(defaultMode: PageMode = 'workspace') {
 }
 
 export function useViewMode(storageKey: string, initial: ViewMode = 'card'): [ViewMode, (m: ViewMode) => void] {
-  const [viewMode, setViewModeState] = useState<ViewMode>(initial);
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const saved = localStorage.getItem(storageKey);
-    if (saved === 'card' || saved === 'row') {
-      setViewModeState(saved);
-    }
-  }, [storageKey]);
-
-  const setViewMode = useCallback(
-    (next: ViewMode) => {
-      setViewModeState(next);
-      if (typeof window !== 'undefined') {
-        localStorage.setItem(storageKey, next);
-      }
-    },
-    [storageKey],
-  );
-
-  return [viewMode, setViewMode];
+  const [saved, save] = useStoredValue(storageKey);
+  return [saved === 'card' || saved === 'row' ? saved : initial, save];
 }
 
 export function ViewModeToggle({
@@ -112,6 +95,17 @@ interface PageModeTabsProps {
   rightSlot?: ReactNode;
 }
 
+/** Without read_audit the server sends no audit figures: say so instead of showing charts full of zeros. */
+export function AuditHiddenNotice() {
+  const { user, hasPermission } = useAuth();
+  if (!user || hasPermission('read_audit')) return null;
+  return (
+    <p style={{ margin: '0 0 var(--space-md)', fontSize: '0.8rem', color: 'var(--outline)' }}>
+      🔒 Activity figures stay at zero: your role does not include the <code>read_audit</code> permission.
+    </p>
+  );
+}
+
 export function PageModeTabs({
   mode,
   onChange,
@@ -149,6 +143,7 @@ export function PageModeTabs({
         </div>
         {rightSlot && <div className="page-mode-right">{rightSlot}</div>}
       </div>
+      {mode === 'dashboard' && <AuditHiddenNotice />}
     </>
   );
 }

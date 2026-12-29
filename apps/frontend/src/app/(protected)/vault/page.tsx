@@ -21,9 +21,13 @@ import SmoothSelect from '@/components/SmoothSelect';
 import { useAuth } from '@/lib/auth-context';
 import { useToast } from '@/lib/toast-context';
 import { CREDENTIAL_TYPE_CATALOG, getCredentialTypeDef } from '@/lib/credential-types';
+import { useLatestRequest } from '@/lib/use-latest-request';
+import { useNow } from '@/lib/use-now';
+import { useResetOnChange } from '@/lib/use-reset-on-change';
 import * as api from '@/lib/api';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 
 function IconEye({ size = 13 }: { size?: number }) {
   return (
@@ -176,17 +180,21 @@ function generateStrongSecret(length = 28): string {
   return Array.from(arr, n => chars[n % chars.length]).join('');
 }
 
-function formatAgeLabel(iso: string): { label: string; stale: boolean } {
-  const days = Math.floor((Date.now() - new Date(iso).getTime()) / (1000 * 60 * 60 * 24));
+function formatAgeLabel(iso: string, now: number): { label: string; stale: boolean } {
+  const days = Math.floor((now - new Date(iso).getTime()) / (1000 * 60 * 60 * 24));
   if (days <= 0) return { label: 'Today', stale: false };
   if (days < 90) return { label: `${days}d ago`, stale: false };
   return { label: `⚠️ ${days}d (rotate)`, stale: true };
 }
 
-function getRotationBadge(updatedAt: string, metadata?: Record<string, unknown> | null): { text: string; overdue: boolean } | null {
+function getRotationBadge(
+  updatedAt: string,
+  metadata: Record<string, unknown> | null | undefined,
+  now: number,
+): { text: string; overdue: boolean } | null {
   const rawDays = Number(metadata?.rotationDays);
   if (!Number.isFinite(rawDays) || rawDays <= 0) return null;
-  const ageDays = Math.floor((Date.now() - new Date(updatedAt).getTime()) / (1000 * 60 * 60 * 24));
+  const ageDays = Math.floor((now - new Date(updatedAt).getTime()) / (1000 * 60 * 60 * 24));
   const remaining = Math.ceil(rawDays - ageDays);
   if (remaining <= 0) {
     return { text: `⚠️ Rotation Overdue (${Math.abs(remaining)}d)`, overdue: true };
@@ -230,6 +238,15 @@ function buildConnectionSnippet(
 }
 
 export default function VaultExplorerPage() {
+  // useSearchParams needs a Suspense boundary
+  return (
+    <Suspense fallback={null}>
+      <VaultExplorer />
+    </Suspense>
+  );
+}
+
+function VaultExplorer() {
   const {
     accessToken,
     user,
@@ -243,6 +260,9 @@ export default function VaultExplorerPage() {
     refreshOrganizations,
   } = useAuth();
   const { addToast } = useToast();
+  const now = useNow();
+  const activeProjectId = activeProject?.id;
+  const hasActiveProject = Boolean(accessToken && activeProjectId);
 
   const isUnrestrictedOwner =
     (user?.role === 'owner' || activeOrganization?.role === 'OWNER') && !user?.customRoleId;
@@ -300,8 +320,10 @@ export default function VaultExplorerPage() {
   const canManageFolders = canManageEnvs || canManageCreds;
   const canDeleteFolders = canDeleteEnvs || canManageCreds;
 
-  const [jitNoticeId, setJitNoticeId] = useState<string | null>(null);
-  const [urlHandled, setUrlHandled] = useState(false);
+  // Deep link from an approved JIT request: /vault?orgId=…&projectId=…&jitRequestId=…
+  const searchParams = useSearchParams();
+  const deepLinkHandled = useRef(false);
+  const [jitNoticeId, setJitNoticeId] = useState<string | null>(() => searchParams.get('jitRequestId') || null);
   const [vaultConfirm, setVaultConfirm] = useState<
     | { kind: 'soft-delete'; item: api.SecretMeta }
     | { kind: 'bulk-delete'; count: number; secretIds: string[] }
@@ -312,14 +334,10 @@ export default function VaultExplorerPage() {
   const [summary, setSummary] = useState<api.VaultSummary | null>(null);
 
   useEffect(() => {
-    if (urlHandled || typeof window === 'undefined' || organizations.length === 0) return;
-    const params = new URLSearchParams(window.location.search);
-    const orgId = params.get('orgId');
-    const projectId = params.get('projectId');
-    const jitRequestId = params.get('jitRequestId');
-    if (jitRequestId) setJitNoticeId(jitRequestId);
-
-    setUrlHandled(true);
+    if (deepLinkHandled.current || organizations.length === 0) return;
+    deepLinkHandled.current = true;
+    const orgId = searchParams.get('orgId');
+    const projectId = searchParams.get('projectId');
 
     if (orgId && orgId !== activeOrganization?.id && organizations.some(o => o.id === orgId)) {
       void switchOrganization(orgId, projectId || null);
@@ -332,7 +350,7 @@ export default function VaultExplorerPage() {
         void refreshOrganizations().then(() => selectProject(projectId));
       }
     }
-  }, [urlHandled, organizations, activeOrganization?.id, projects, activeProject?.id, switchOrganization, selectProject, refreshOrganizations]);
+  }, [searchParams, organizations, activeOrganization?.id, projects, activeProject?.id, switchOrganization, selectProject, refreshOrganizations]);
   const [envDetails, setEnvDetails] = useState<api.VaultEnvironmentItem[]>([]);
   const [folderDetails, setFolderDetails] = useState<api.VaultFolderItem[]>([]);
   const [activeEnv, setActiveEnv] = useState('development');
@@ -341,7 +359,7 @@ export default function VaultExplorerPage() {
   const [typeFilter, setTypeFilter] = useState<string>('__ALL__');
   const [searchQuery, setSearchQuery] = useState('');
   const [credentials, setCredentials] = useState<api.SecretMeta[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(hasActiveProject);
 
   // View Modes: List | Compare Envs Diff | Envs & Folders Manager
   const [viewMode, setViewMode] = useState<'list' | 'diff' | 'manage'>('list');
@@ -482,6 +500,88 @@ export default function VaultExplorerPage() {
   const [bulkMoveCustom, setBulkMoveCustom] = useState(false);
   const [bulkBusy, setBulkBusy] = useState(false);
 
+  // ─── Loading: environments and summary per project, folders and credentials per environment ───
+
+  const startStructureRequest = useLatestRequest();
+  const startFoldersRequest = useLatestRequest();
+  const startCredentialsRequest = useLatestRequest();
+
+  async function refreshStructure(env: string = activeEnv) {
+    const isLatest = startStructureRequest();
+    if (!accessToken || !activeProjectId) return;
+    await Promise.all([
+      api.getVaultSummary(accessToken, activeProjectId),
+      api.listVaultEnvironments(accessToken, activeProjectId),
+    ])
+      .then(([sum, envsRes]) => {
+        if (!isLatest()) return;
+        setSummary(sum);
+        setEnvDetails(envsRes.data || []);
+        const validSlugs = (envsRes.data || []).map(e => e.slug);
+        if (validSlugs.length > 0 && !validSlugs.includes(env)) {
+          setActiveEnv(validSlugs[0]);
+        }
+      })
+      .catch(() => {
+        if (isLatest()) setSummary(null);
+      });
+  }
+
+  const refreshFolders = useCallback(async (env: string = activeEnv) => {
+    const isLatest = startFoldersRequest();
+    if (!accessToken || !activeProjectId) return;
+    await api
+      .listVaultFolders(accessToken, activeProjectId, env)
+      .then(res => {
+        if (isLatest()) setFolderDetails(res.data || []);
+      })
+      .catch(() => {
+        if (isLatest()) setFolderDetails([]);
+      });
+  }, [accessToken, activeProjectId, activeEnv, startFoldersRequest]);
+
+  // An action that also switches the environment names it: `activeEnv` still has the old one until the next render.
+  const fetchCredentials = useCallback(async (env: string = activeEnv) => {
+    const isLatest = startCredentialsRequest();
+    if (!accessToken || !activeProjectId) return;
+    await Promise.all([api.listVaultCredentials(accessToken, activeProjectId, env), refreshFolders(env)])
+      .then(([res]) => {
+        if (isLatest()) setCredentials(res.data || []);
+      })
+      .catch((err: unknown) => {
+        if (!isLatest()) return;
+        setCredentials([]);
+        addToast((err as Error).message, 'error');
+      })
+      .finally(() => {
+        if (isLatest()) setLoading(false);
+      });
+  }, [accessToken, activeProjectId, activeEnv, refreshFolders, addToast, startCredentialsRequest]);
+
+  async function loadCredentials(env: string = activeEnv) {
+    if (!hasActiveProject) return;
+    setLoading(true);
+    await fetchCredentials(env);
+  }
+
+  useResetOnChange(hasActiveProject, () => {
+    setSummary(null);
+    setEnvDetails([]);
+    setFolderDetails([]);
+    setCredentials([]);
+  });
+  useResetOnChange(JSON.stringify([accessToken, activeProjectId, activeEnv]), () => setLoading(hasActiveProject));
+
+  // Reads the active environment, but must not run again when only that changes
+  const onProjectChange = useEffectEvent(() => refreshStructure());
+  useEffect(() => {
+    void onProjectChange();
+  }, [accessToken, activeProjectId]);
+
+  useEffect(() => {
+    void fetchCredentials();
+  }, [fetchCredentials]);
+
   function toggleSelectSecret(id: string) {
     setSelectedSecretIds(prev => (prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]));
   }
@@ -514,41 +614,6 @@ export default function VaultExplorerPage() {
     };
   }, []);
 
-  async function refreshStructure() {
-    if (!accessToken || !activeProject?.id) {
-      setSummary(null);
-      setEnvDetails([]);
-      return;
-    }
-    try {
-      const [sum, envsRes] = await Promise.all([
-        api.getVaultSummary(accessToken, activeProject.id),
-        api.listVaultEnvironments(accessToken, activeProject.id),
-      ]);
-      setSummary(sum);
-      setEnvDetails(envsRes.data || []);
-      const validSlugs = (envsRes.data || []).map(e => e.slug);
-      if (validSlugs.length > 0 && !validSlugs.includes(activeEnv)) {
-        setActiveEnv(validSlugs[0]);
-      }
-    } catch {
-      setSummary(null);
-    }
-  }
-
-  async function refreshFolders() {
-    if (!accessToken || !activeProject?.id || !activeEnv) {
-      setFolderDetails([]);
-      return;
-    }
-    try {
-      const res = await api.listVaultFolders(accessToken, activeProject.id, activeEnv);
-      setFolderDetails(res.data || []);
-    } catch {
-      setFolderDetails([]);
-    }
-  }
-
   useEffect(() => {
     if (!accessToken) return;
     api
@@ -573,39 +638,10 @@ export default function VaultExplorerPage() {
       .catch(() => {});
   }, [accessToken]);
 
-  useEffect(() => {
-    if (!accessToken || !activeProject?.id) {
-      setSummary(null);
-      setEnvDetails([]);
-      setFolderDetails([]);
-      setCredentials([]);
-      return;
-    }
-    void refreshStructure();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [accessToken, activeProject?.id]);
-
-  async function loadCredentials() {
-    if (!accessToken || !activeProject?.id) return;
-    setLoading(true);
-    try {
-      const [res] = await Promise.all([
-        api.listVaultCredentials(accessToken, activeProject.id, activeEnv),
-        refreshFolders(),
-      ]);
-      setCredentials(res.data || []);
-    } catch (err: unknown) {
-      setCredentials([]);
-      addToast((err as Error).message, 'error');
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  useEffect(() => {
-    loadCredentials();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [accessToken, activeProject?.id, activeEnv]);
+  const environments = useMemo(() => {
+    if (envDetails.length > 0) return envDetails.map(e => e.slug);
+    return summary?.environments || ['development', 'quality', 'staging', 'production'];
+  }, [envDetails, summary?.environments]);
 
   async function loadDiffMatrix() {
     if (!accessToken || !activeProject?.id) return;
@@ -619,11 +655,6 @@ export default function VaultExplorerPage() {
       setLoadingDiff(false);
     }
   }
-
-  const environments = useMemo(() => {
-    if (envDetails.length > 0) return envDetails.map(e => e.slug);
-    return summary?.environments || ['development', 'quality', 'staging', 'production'];
-  }, [envDetails, summary?.environments]);
 
   const foldersInEnv = useMemo(() => {
     const set = new Set<string>(folderDetails.map(f => f.path));
@@ -768,13 +799,12 @@ export default function VaultExplorerPage() {
           ownerTeam: envFormOwner.trim() || undefined,
         },
       });
-      if (activeEnv === editEnvModal.slug && res.environment.slug !== editEnvModal.slug) {
-        setActiveEnv(res.environment.slug);
-      }
+      const nextEnv = activeEnv === editEnvModal.slug ? res.environment.slug : activeEnv;
+      setActiveEnv(nextEnv);
       setEditEnvModal(null);
-      await refreshStructure();
+      await refreshStructure(nextEnv);
       await refreshOrganizations();
-      await loadCredentials();
+      await loadCredentials(nextEnv);
       addToast('Environment updated');
     } catch (err: unknown) {
       addToast((err as Error).message, 'error');
@@ -978,17 +1008,19 @@ export default function VaultExplorerPage() {
     return filteredCredentials.slice(start, start + vaultPageSize);
   }, [filteredCredentials, safeVaultPage, vaultPageSize]);
 
-  useEffect(() => {
+  useResetOnChange(JSON.stringify([activeEnv, activeFolder, typeFilter, searchQuery, vaultPageSize]), () => {
     setVaultPage(1);
     setSelectedSecretIds([]);
-  }, [activeEnv, activeFolder, typeFilter, searchQuery, vaultPageSize]);
+  });
 
+  useResetOnChange(JSON.stringify([editorMode, formEnv, accessToken, activeProjectId]), () => {
+    if (editorMode !== 'closed' && hasActiveProject && formEnv) setLoadingModalFolders(true);
+  });
   useEffect(() => {
-    if (editorMode === 'closed' || !accessToken || !activeProject?.id || !formEnv) return;
+    if (editorMode === 'closed' || !accessToken || !activeProjectId || !formEnv) return;
     let cancelled = false;
-    setLoadingModalFolders(true);
     api
-      .listVaultFolders(accessToken, activeProject.id, formEnv)
+      .listVaultFolders(accessToken, activeProjectId, formEnv)
       .then(res => {
         if (!cancelled) setModalFolders(res.data || []);
       })
@@ -1001,37 +1033,7 @@ export default function VaultExplorerPage() {
     return () => {
       cancelled = true;
     };
-  }, [editorMode, formEnv, accessToken, activeProject?.id]);
-
-  const modalTopFolders = useMemo(() => {
-    const tops = new Set<string>();
-    for (const f of modalFolders) {
-      const seg = f.path.split('/')[0];
-      if (seg) tops.add(seg);
-    }
-    if (formEnv === activeEnv) {
-      for (const f of foldersInEnv) {
-        const seg = f.split('/')[0];
-        if (seg) tops.add(seg);
-      }
-    }
-    return Array.from(tops).sort((a, b) => a.localeCompare(b));
-  }, [modalFolders, formEnv, activeEnv, foldersInEnv]);
-
-  const modalSubfolders = useMemo(() => {
-    if (!formTopFolder || formTopFolder === '__CUSTOM__') return [];
-    const prefix = `${formTopFolder}/`;
-    const subs = new Set<string>();
-    for (const f of modalFolders) {
-      if (f.path.startsWith(prefix)) subs.add(f.path.slice(prefix.length));
-    }
-    if (formEnv === activeEnv) {
-      for (const p of foldersInEnv) {
-        if (p.startsWith(prefix)) subs.add(p.slice(prefix.length));
-      }
-    }
-    return Array.from(subs).sort((a, b) => a.localeCompare(b));
-  }, [formTopFolder, modalFolders, formEnv, activeEnv, foldersInEnv]);
+  }, [editorMode, formEnv, accessToken, activeProjectId]);
 
   const resolvedFormFolder = useMemo(() => {
     if (formTopFolder === '__CUSTOM__') {
@@ -1197,8 +1199,8 @@ export default function VaultExplorerPage() {
         setEditorMode('closed');
         setActiveEnv(formEnv);
         setActiveFolder(resolvedFormFolder || '__ALL__');
-        await refreshStructure();
-        await loadCredentials();
+        await refreshStructure(formEnv);
+        await loadCredentials(formEnv);
       } catch (err: unknown) {
         addToast((err as Error).message, 'error');
       } finally {
@@ -1253,8 +1255,8 @@ export default function VaultExplorerPage() {
       setEditorMode('closed');
       setActiveEnv(formEnv);
       setActiveFolder(resolvedFormFolder || '__ALL__');
-      await refreshStructure();
-      await loadCredentials();
+      await refreshStructure(formEnv);
+      await loadCredentials(formEnv);
     } catch (err: unknown) {
       addToast((err as Error).message, 'error');
     } finally {
@@ -2910,8 +2912,8 @@ export default function VaultExplorerPage() {
                 <div className="entity-cards-grid" style={{ padding: '1rem' }}>
                   {paginatedCredentials.map(item => {
                     const typeDef = getCredentialTypeDef(item.credentialType);
-                    const age = formatAgeLabel(item.updatedAt);
-                    const rotBadge = getRotationBadge(item.updatedAt, item.metadata);
+                    const age = formatAgeLabel(item.updatedAt, now);
+                    const rotBadge = getRotationBadge(item.updatedAt, item.metadata, now);
                     const isChecked = selectedSecretIds.includes(item.id);
                     return (
                       <div key={item.id} className="surface-item" style={{ padding: '0.9rem', display: 'flex', flexDirection: 'column', gap: '0.5rem', borderColor: isChecked ? 'var(--primary)' : undefined }}>
@@ -3027,8 +3029,8 @@ export default function VaultExplorerPage() {
                     <tbody>
                       {paginatedCredentials.map(item => {
                         const typeDef = getCredentialTypeDef(item.credentialType);
-                        const age = formatAgeLabel(item.updatedAt);
-                        const rotBadge = getRotationBadge(item.updatedAt, item.metadata);
+                        const age = formatAgeLabel(item.updatedAt, now);
+                        const rotBadge = getRotationBadge(item.updatedAt, item.metadata, now);
                         const isChecked = selectedSecretIds.includes(item.id);
                         return (
                           <tr key={item.id}>
@@ -3959,7 +3961,7 @@ export default function VaultExplorerPage() {
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
                       {existingShares.map(s => {
                         const isRevoked = !!s.revokedAt;
-                        const isExpired = !isRevoked && new Date(s.expiresAt).getTime() <= Date.now();
+                        const isExpired = !isRevoked && new Date(s.expiresAt).getTime() <= now;
                         return (
                           <div key={s.id} style={{ padding: '0.6rem 0.75rem', borderRadius: 'var(--radius-md)', border: '1px solid var(--border-subtle)', background: 'var(--surface-container-lowest)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem' }}>
                             <div>
@@ -4084,7 +4086,7 @@ export default function VaultExplorerPage() {
               <div>
                 <h3 style={{ margin: 0, marginBottom: 4 }}>🔗 Share Entire Folder</h3>
                 <p style={{ fontSize: '0.78rem', fontFamily: 'var(--font-mono)', color: 'var(--primary)', margin: 0 }}>
-                  🏢 {activeOrganization?.name} › 📁 {activeProject.name} › 🌿 {activeEnv} › 📂 {activeFolder}/*
+                  🏢 {activeOrganization?.name} › 📁 {activeProject.name} › 🌿 {activeEnv} › 📂 {`${activeFolder}/*`}
                 </p>
               </div>
               <CloseButton onClick={() => setFolderShareOpen(false)} />

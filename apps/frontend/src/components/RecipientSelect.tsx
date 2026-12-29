@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import SmoothSelect, { type SmoothSelectOption } from '@/components/SmoothSelect';
 import { useAuth } from '@/lib/auth-context';
 import * as api from '@/lib/api';
+import { useResetOnChange } from '@/lib/use-reset-on-change';
 
 interface RecipientSelectProps {
   id?: string;
@@ -33,11 +34,10 @@ export default function RecipientSelect({
   const [searchQuery, setSearchQuery] = useState('');
   const latestQueryRef = useRef('');
 
+  useResetOnChange(Boolean(accessToken && activeOrganization?.id), () => setRecipients([]));
+
   useEffect(() => {
-    if (!accessToken || !activeOrganization?.id) {
-      setRecipients([]);
-      return;
-    }
+    if (!accessToken || !activeOrganization?.id) return;
 
     const q = searchQuery.trim();
     latestQueryRef.current = q;

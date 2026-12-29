@@ -1,12 +1,12 @@
 import bcrypt from 'bcryptjs';
-import { createHash, generateKeyPairSync, randomBytes } from 'crypto';
+import { createHash, generateKeyPairSync, randomBytes, randomUUID } from 'crypto';
 import prisma from '../lib/prisma';
-import { cacheService } from './cache.service';
-import { encryptionService } from './encryption';
+import { encryptionContext, encryptionService } from './encryption';
 import { encodeSecretPayload } from './secret-service';
 import { safeLogAuditEvent } from './audit.service';
 import { BUILTIN_ROLE_PERMISSIONS } from '../config/permissions';
 import { authService } from './user-auth';
+import { systemSettingsService } from './system-settings.service';
 
 export interface DemoLoadSummary {
   organizationsCreated: number;
@@ -28,16 +28,6 @@ export interface CleanAllDataSummary {
   deletedAuditLogs: number;
   deletedUsers: number;
   resetToFactory: boolean;
-}
-
-async function clearAllCaches(tenantIds: string[]): Promise<void> {
-  await Promise.allSettled(
-    tenantIds.flatMap(tid => [
-      cacheService.deleteByPrefix(`secrets:${tid}:`),
-      cacheService.deleteByPrefix(`tenant-secrets:${tid}:`),
-      cacheService.deleteByPrefix(`passports:${tid}:`),
-    ]),
-  );
 }
 
 interface DemoOrgBlueprint {
@@ -469,7 +459,8 @@ function buildProjectCredentialTemplates(ctx: KeyTemplateInput): Array<{
 export class DemoSeedService {
   async loadDemoData(superAdminUserId: string): Promise<DemoLoadSummary> {
     const suffix = randomBytes(2).toString('hex');
-    const demoPassHash = await bcrypt.hash('DemoVault#2026!', 10);
+    // Nobody knows this password. To sign in as a demo user, an administrator resets it first.
+    const demoPassHash = await bcrypt.hash(randomBytes(32).toString('hex'), 10);
 
     // 1. Create or reuse functional demo accounts
     const demoUserSpecs = [
@@ -709,7 +700,9 @@ export class DemoSeedService {
         const createdInProject = await Promise.all(
           keyTemplates.map(async spec => {
             const serializedV1 = encodeSecretPayload(JSON.stringify(spec.payload), spec.payload);
-            const encV1 = encryptionService.encrypt(serializedV1);
+            const secretId = randomUUID();
+            const context = encryptionContext.secret(org.id, secretId);
+            const encV1 = encryptionService.encrypt(serializedV1, context);
 
             let activeEnc = encV1;
             let activeVersion = 1;
@@ -724,6 +717,7 @@ export class DemoSeedService {
               };
               rotatedEnc = encryptionService.encrypt(
                 encodeSecretPayload(JSON.stringify(rotatedPayload), rotatedPayload),
+                context,
               );
               activeEnc = rotatedEnc;
               activeVersion = 2;
@@ -731,6 +725,7 @@ export class DemoSeedService {
 
             const secret = await prisma.secret.create({
               data: {
+                id: secretId,
                 tenantId: org.id,
                 projectId: project.id,
                 environment: spec.env,
@@ -738,13 +733,7 @@ export class DemoSeedService {
                 name: spec.name,
                 credentialType: spec.credentialType,
                 description: spec.description,
-                encryptedData: activeEnc.encryptedData,
-                encryptedDek: activeEnc.encryptedDek,
-                algorithm: 'AES-256-GCM',
-                iv: activeEnc.iv,
-                authTag: activeEnc.authTag,
-                dekIv: activeEnc.dekIv,
-                dekAuthTag: activeEnc.dekAuthTag,
+                ...activeEnc,
                 version: activeVersion,
                 metadata: { owner: pSpec.ownerTeam, classification: 'RESTRICTED' },
                 ownerId: superAdminUserId,
@@ -758,13 +747,7 @@ export class DemoSeedService {
                 version: 1,
                 isActive: activeVersion === 1,
                 credentialType: spec.credentialType,
-                encryptedData: encV1.encryptedData,
-                encryptedDek: encV1.encryptedDek,
-                algorithm: 'AES-256-GCM',
-                iv: encV1.iv,
-                authTag: encV1.authTag,
-                dekIv: encV1.dekIv,
-                dekAuthTag: encV1.dekAuthTag,
+                ...encV1,
                 createdByUserId: superAdminUserId,
                 changeNote: 'Initial encrypted credential snapshot',
               },
@@ -777,13 +760,7 @@ export class DemoSeedService {
                   version: 2,
                   isActive: true,
                   credentialType: spec.credentialType,
-                  encryptedData: rotatedEnc.encryptedData,
-                  encryptedDek: rotatedEnc.encryptedDek,
-                  algorithm: 'AES-256-GCM',
-                  iv: rotatedEnc.iv,
-                  authTag: rotatedEnc.authTag,
-                  dekIv: rotatedEnc.dekIv,
-                  dekAuthTag: rotatedEnc.dekAuthTag,
+                  ...rotatedEnc,
                   createdByUserId: superAdminUserId,
                   changeNote: 'Scheduled demo credential rotation (v2 active)',
                 },
@@ -1031,8 +1008,6 @@ export class DemoSeedService {
       },
     });
 
-    await clearAllCaches(createdOrgIds);
-
     return {
       organizationsCreated: createdOrgIds.length,
       projectsCreated: createdProjects.length,
@@ -1046,11 +1021,11 @@ export class DemoSeedService {
     };
   }
 
-  async cleanAllData(superAdminUserId: string, resetToFactory = false): Promise<{
+  async cleanAllData(superAdminUserId: string, sessionId: string, resetToFactory = false): Promise<{
     summary: CleanAllDataSummary;
     session?: {
       accessToken: string;
-      refreshToken: string;
+      expiresIn?: number;
       user: {
         id: string;
         email: string;
@@ -1072,9 +1047,6 @@ export class DemoSeedService {
       organizations: Awaited<ReturnType<typeof authService.getUserOrganizations>>;
     };
   }> {
-    const existingOrgs = await prisma.tenant.findMany({ select: { id: true } });
-    const allOrgIds = existingOrgs.map(o => o.id);
-
     const [
       deletedOrganizations,
       deletedProjects,
@@ -1099,6 +1071,7 @@ export class DemoSeedService {
 
     const txResult = await prisma.$transaction(async tx => {
       await tx.auditLog.deleteMany({});
+      await tx.auditChain.deleteMany({});
       await tx.externalShareLink.deleteMany({});
       await tx.scopeShare.deleteMany({});
       await tx.folderShare.deleteMany({});
@@ -1121,6 +1094,10 @@ export class DemoSeedService {
         await tx.userSession.deleteMany({});
         await tx.systemSetting.deleteMany({});
         await tx.user.deleteMany({});
+        // The next administrator needs a new setup token from the server console
+        await tx.platformSetup.updateMany({
+          data: { completedAt: null, completedByUserId: null, setupTokenHash: null, setupTokenExpires: null },
+        });
         return null;
       }
 
@@ -1166,9 +1143,9 @@ export class DemoSeedService {
       });
 
       return { freshOrgId: freshOrg.id, freshProjId: freshProj.id };
-    });
+    }, { maxWait: 10_000, timeout: 110_000 });
 
-    await clearAllCaches(allOrgIds);
+    if (resetToFactory) await systemSettingsService.init();
 
     const summary: CleanAllDataSummary = {
       deletedOrganizations,
@@ -1212,16 +1189,16 @@ export class DemoSeedService {
       },
     });
 
-    const switchResult = await authService.switchTenant(superAdminUserId, txResult.freshOrgId);
+    const switchResult = await authService.switchTenant(superAdminUserId, sessionId, txResult.freshOrgId);
     const organizations = await authService.getUserOrganizations(superAdminUserId);
 
     return {
       summary,
       session:
-        dbUser && switchResult.success && switchResult.accessToken && switchResult.refreshToken
+        dbUser && switchResult.success && switchResult.accessToken
           ? {
               accessToken: switchResult.accessToken,
-              refreshToken: switchResult.refreshToken,
+              expiresIn: switchResult.expiresIn,
               user: {
                 id: dbUser.id,
                 email: dbUser.email,

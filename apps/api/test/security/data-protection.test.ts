@@ -1,0 +1,338 @@
+import { randomBytes, randomUUID } from 'crypto';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { config } from '../../src/config/env';
+import { logAuditEvent, pruneAuditChain, verifyAuditChain } from '../../src/services/audit.service';
+import { backupService } from '../../src/services/backup.service';
+import {
+  encryptionContext,
+  EncryptionService,
+  encryptionService,
+  isLegacyCiphertext,
+} from '../../src/services/encryption';
+import { MAX_PIN_ATTEMPTS, shareService } from '../../src/services/share.service';
+import { SYSTEM_SETTING_DEFINITIONS, systemSettingsService } from '../../src/services/system-settings.service';
+import type { ResolvedAddress, WebhookRequest } from '../../src/services/webhook-transport';
+import { WebhookService } from '../../src/services/webhook.service';
+import { resetDatabase } from '../helpers/seed';
+import { app, bearer, clearRateLimits, createSecret, createWorld, newClient, prisma, request, useSettings } from '../helpers/world';
+
+type World = Awaited<ReturnType<typeof createWorld>>;
+let world: World;
+
+beforeAll(async () => {
+  await resetDatabase();
+  await systemSettingsService.init();
+  world = await createWorld();
+});
+beforeEach(clearRateLimits);
+afterEach(() => {
+  vi.restoreAllMocks();
+  config.REQUIRE_BOUND_CIPHERTEXT = false;
+});
+afterAll(async () => {
+  await resetDatabase();
+  await prisma.$disconnect();
+});
+
+describe('IV-014 and IV-015: audit chain', () => {
+  const event = (tenantId: string, n: number) => ({
+    tenantId,
+    actorId: 'tester',
+    actorType: 'USER' as const,
+    action: 'TEST_EVENT',
+    resourceType: 'TEST',
+    resourceId: String(n),
+    ipAddress: '192.0.2.10',
+    metadata: { n, nested: { b: 1, a: [1, 2] } },
+  });
+  const newTenant = async () =>
+    (await prisma.tenant.create({ data: { name: 'Audit', slug: `audit-${randomUUID()}`, settings: {} } })).id;
+
+  it('keeps one continuous sequence under simultaneous writes', async () => {
+    const tenantId = await newTenant();
+    await Promise.all(Array.from({ length: 60 }, (_, n) => logAuditEvent(event(tenantId, n))));
+    const rows = await prisma.auditLog.findMany({ where: { tenantId }, orderBy: { sequence: 'asc' } });
+    expect(rows.map(r => r.sequence)).toEqual(Array.from({ length: 60 }, (_, i) => i + 1));
+    expect(new Set(rows.map(r => r.resourceId)).size).toBe(60);
+    expect(await verifyAuditChain(tenantId)).toMatchObject({ valid: true, totalChecked: 60 });
+  });
+
+  it('notices a change of any field, a removed record and a removed end', async () => {
+    const tenantId = await newTenant();
+    for (let n = 0; n < 4; n++) await logAuditEvent(event(tenantId, n));
+    const [, second, , last] = await prisma.auditLog.findMany({ where: { tenantId }, orderBy: { sequence: 'asc' } });
+    const changes: Array<Record<string, unknown>> = [
+      { actorId: 'x' },
+      { actorType: 'SYSTEM' },
+      { action: 'X' },
+      { resourceType: 'X' },
+      { resourceId: 'x' },
+      { ipAddress: '192.0.2.99' },
+      { createdAt: new Date(second.createdAt.getTime() + 1) },
+      { metadata: { n: 1 } },
+      { projectRef: 'x' },
+    ];
+    for (const change of changes) {
+      await prisma.auditLog.update({ where: { id: second.id }, data: change });
+      expect([change, (await verifyAuditChain(tenantId)).valid]).toEqual([change, false]);
+      const original = Object.fromEntries(Object.keys(change).map(k => [k, second[k as keyof typeof second]]));
+      await prisma.auditLog.update({ where: { id: second.id }, data: original });
+    }
+    expect((await verifyAuditChain(tenantId)).valid).toBe(true);
+    await prisma.auditLog.delete({ where: { id: last.id } });
+    expect((await verifyAuditChain(tenantId)).valid).toBe(false);
+  });
+
+  it('stays verifiable after old records were removed by retention', async () => {
+    const tenantId = await newTenant();
+    for (let n = 0; n < 5; n++) await logAuditEvent(event(tenantId, n));
+    expect(await pruneAuditChain(tenantId, new Date(Date.now() + 1000))).toBe(4);
+    await logAuditEvent(event(tenantId, 5));
+    expect(await verifyAuditChain(tenantId)).toMatchObject({ valid: true, totalChecked: 2, prunedThroughSequence: 4 });
+  });
+
+  it('says which fields older records do not cover', async () => {
+    const report = await verifyAuditChain(await newTenant());
+    expect(report.formats.legacy).toMatchObject({ coverage: 'limited', fieldsNotCovered: ['actorType', 'createdAt', 'ipAddress'] });
+    expect(report.formats.current.coverage).toBe('full');
+  });
+});
+
+describe('IV-016: ciphertext belongs to one record', () => {
+  it('cannot be used in another record, tenant or purpose', () => {
+    const [tenantId, id] = [randomUUID(), randomUUID()];
+    const sealed = encryptionService.encrypt('value', encryptionContext.secret(tenantId, id));
+    expect(encryptionService.decrypt(sealed, encryptionContext.secret(tenantId, id)).decryptedData).toBe('value');
+    for (const context of [
+      encryptionContext.secret(tenantId, randomUUID()),
+      encryptionContext.secret(randomUUID(), id),
+      encryptionContext.webhookSigning(tenantId, id),
+      encryptionContext.totp(id),
+    ]) {
+      expect(encryptionService.decrypt(sealed, context)).toEqual({ decryptedData: '', keyValid: false });
+    }
+    const downgraded = { ...sealed, algorithm: 'AES-256-GCM' };
+    expect(encryptionService.decrypt(downgraded, encryptionContext.secret(tenantId, id)).keyValid).toBe(false);
+  });
+
+  it('is refused by the API after being copied over another secret', async () => {
+    const source = await createSecret(world.tenant.id, world.projectA.id, 'dev', 'COPIED_FROM', 'copied-value');
+    const target = await createSecret(world.tenant.id, world.projectA.id, 'dev', 'COPIED_TO', 'target-value');
+    const { encryptedData, encryptedDek, iv, authTag, dekIv, dekAuthTag } = source;
+    await prisma.secret.update({ where: { id: target.id }, data: { encryptedData, encryptedDek, iv, authTag, dekIv, dekAuthTag } });
+    const res = await request(app)
+      .get(`/api/v1/projects/${world.projectA.id}/environments/dev/secrets/COPIED_TO/value`)
+      .set(bearer(world.owner.token));
+    expect(res.status).toBeGreaterThanOrEqual(400);
+    expect(JSON.stringify(res.body)).not.toContain('copied-value');
+  });
+
+  it('upgrades records in the old format, also from a previous master key', async () => {
+    const crypto = await import('crypto');
+    const seal = (key: Buffer, data: Buffer) => {
+      const iv = randomBytes(12);
+      const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+      const out = Buffer.concat([cipher.update(data), cipher.final()]);
+      return { data: out.toString('hex'), iv: iv.toString('hex'), tag: cipher.getAuthTag().toString('hex') };
+    };
+    const legacy = (masterKey: string, value: string) => {
+      const dek = randomBytes(32);
+      const data = seal(dek, Buffer.from(value));
+      const wrapped = seal(Buffer.from(masterKey, 'hex'), dek);
+      return {
+        encryptedData: data.data, iv: data.iv, authTag: data.tag,
+        encryptedDek: wrapped.data, dekIv: wrapped.iv, dekAuthTag: wrapped.tag,
+        algorithm: 'AES-256-GCM',
+      };
+    };
+    const previousKey = randomBytes(32).toString('hex');
+    const values: Array<[string, string]> = [['OLD_FORMAT', config.ENCRYPTION_MASTER_KEY], ['OLD_KEY', previousKey]];
+    const ids: string[] = [];
+    for (const [name, key] of values) {
+      const row = await createSecret(world.tenant.id, world.projectB.id, 'dev', name, 'unused');
+      const sealed = legacy(key, `${name}-value`);
+      await prisma.secret.update({ where: { id: row.id }, data: sealed });
+      ids.push(row.id);
+      expect(new EncryptionService(key).decrypt(sealed, encryptionContext.secret(world.tenant.id, row.id)).decryptedData).toBe(`${name}-value`);
+    }
+    config.REQUIRE_BOUND_CIPHERTEXT = true;
+    const strict = await prisma.secret.findUniqueOrThrow({ where: { id: ids[0] } });
+    expect(encryptionService.decrypt(strict, encryptionContext.secret(world.tenant.id, ids[0])).keyValid).toBe(false);
+    config.REQUIRE_BOUND_CIPHERTEXT = false;
+
+    const summary = await backupService.rewrapMasterKey('test', null, previousKey);
+    expect(summary.rewrappedSecrets).toBe(2);
+    config.REQUIRE_BOUND_CIPHERTEXT = true;
+    for (const [i, [name]] of values.entries()) {
+      const row = await prisma.secret.findUniqueOrThrow({ where: { id: ids[i] } });
+      expect(isLegacyCiphertext(row)).toBe(false);
+      expect(encryptionService.decrypt(row, encryptionContext.secret(world.tenant.id, row.id)).decryptedData).toBe(`${name}-value`);
+    }
+  });
+
+  it('restores a backup on other data with readable values', async () => {
+    const passphrase = 'a long backup passphrase';
+    const other = await createWorld();
+    await createSecret(other.tenant.id, other.projectA.id, 'prod', 'BACKED_UP', 'backup-value');
+    const bundle = await backupService.exportEncryptedSnapshot(other.owner.id, other.tenant.id, passphrase, { onlyTenantId: other.tenant.id });
+    expect(JSON.stringify(bundle)).not.toMatch(/backup-value|BACKED_UP/);
+    await prisma.secret.deleteMany({ where: { tenantId: other.tenant.id } });
+    const restored = await backupService.restoreEncryptedSnapshot(other.owner.id, other.tenant.id, passphrase, bundle);
+    expect(restored.restoredSecrets).toBe(1);
+    const res = await request(app)
+      .get(`/api/v1/projects/${other.projectA.id}/environments/prod/secrets/BACKED_UP/value`)
+      .set(bearer(other.owner.token));
+    expect(res.body.value).toBe('backup-value');
+  });
+});
+
+describe('IV-011: webhooks cannot reach internal systems', () => {
+  function fakeNetwork(answers: Record<string, string[][]>) {
+    const sent: WebhookRequest[] = [];
+    return {
+      sent,
+      resolve: async (hostname: string): Promise<ResolvedAddress[]> => {
+        const queue = answers[hostname];
+        const addresses = queue.length > 1 ? queue.shift()! : queue[0];
+        return addresses.map(address => ({ address, family: address.includes(':') ? 6 : 4 }));
+      },
+      send: async (req: WebhookRequest) => {
+        sent.push(req);
+        return { status: 200 };
+      },
+    };
+  }
+  const input = (url: string) => ({ name: 'hook', url, events: ['*'] });
+
+  it('refuses private, metadata and mixed answers when saving', async () => {
+    for (const addresses of [
+      ['127.0.0.1'], ['10.0.0.5'], ['169.254.169.254'], ['::1'], ['::ffff:10.0.0.1'], ['fd00:ec2::254'],
+      ['64:ff9b::a00:1'], ['93.184.216.34', '192.168.1.1'],
+    ]) {
+      const network = fakeNetwork({ 'hooks.example.com': [addresses] });
+      await expect(new WebhookService(network).createWebhook(world.tenant.id, input('https://hooks.example.com/x'))).rejects.toThrow(/Disallowed/);
+    }
+    const network = fakeNetwork({ 'hooks.example.com': [['93.184.216.34']] });
+    for (const url of ['http://hooks.example.com/x', 'https://user:pw@hooks.example.com/', 'https://localhost/', 'https://2130706433/', 'https://[::1]/']) {
+      await expect(new WebhookService(network).createWebhook(world.tenant.id, input(url))).rejects.toThrow();
+    }
+  });
+
+  it('checks again for every delivery and connects to the address it checked', async () => {
+    const network = fakeNetwork({ 'rebind.example.com': [['93.184.216.34'], ['93.184.216.34'], ['127.0.0.1']] });
+    const service = new WebhookService(network);
+    const hook = await service.createWebhook(world.tenant.id, input('https://rebind.example.com/secret-path-1234'));
+    expect(hook.url).not.toContain('secret-path');
+
+    expect((await service.sendTestPing(world.tenant.id, hook.id)).ok).toBe(true);
+    expect(network.sent.map(r => r.address.address)).toEqual(['93.184.216.34']);
+
+    expect((await service.sendTestPing(world.tenant.id, hook.id)).ok).toBe(false); // the name now points inside
+    await service.dispatchEvent(world.tenant.id, 'SECRET_READ', {});
+    expect(network.sent).toHaveLength(1);
+    await service.deleteWebhook(world.tenant.id, hook.id);
+  });
+});
+
+describe('IV-010: share links stay out of the logs', () => {
+  let restore: () => Promise<void>;
+  beforeAll(async () => {
+    restore = await useSettings({ ALLOW_EXTERNAL_SHARE_LINKS: 'true', LOG_LEVEL: 'DEBUG', ENABLE_CONSOLE_LOG: 'true' });
+  });
+  afterAll(() => restore());
+
+  const createLink = async (pin: string) => {
+    const secret = await createSecret(world.tenant.id, world.projectA.id, 'dev', `SHARED_${randomUUID().slice(0, 8)}`, 'shared-value');
+    return shareService.createExternalShareLink({
+      tenantId: world.tenant.id,
+      projectId: world.projectA.id,
+      secretId: secret.id,
+      createdByUserId: world.owner.id,
+      expiresAt: new Date(Date.now() + 3600_000),
+      maxViews: 1,
+      pin,
+    });
+  };
+
+  it('logs neither token, PIN nor value, but a request id', async () => {
+    const lines: string[] = [];
+    for (const method of ['log', 'info', 'warn', 'error', 'debug'] as const) {
+      vi.spyOn(console, method).mockImplementation((...args) => void lines.push(args.map(String).join(' ')));
+    }
+    const link = await createLink('pin-marker-77');
+    const url = `/api/v1/public/share/${link.token}`;
+    const meta = await request(app).get(url).set(newClient());
+    await request(app).post(`${url}/reveal?token=${link.token}`).set(newClient()).send({ pin: 'wrong-marker' });
+    await request(app).get(`/api/v1/public/share/%65xt_${link.token.slice(4)}`).set(newClient());
+    await request(app).get(`/no/such/page/${link.token}`).set(newClient());
+    const revealed = await request(app).post(`${url}/reveal`).set(newClient()).send({ pin: 'pin-marker-77' });
+    expect(JSON.stringify(revealed.body)).toContain('shared-value');
+    await new Promise(resolve => setTimeout(resolve, 50));
+    const log = lines.join('\n');
+    expect(log).toContain(meta.headers['x-request-id']);
+    for (const marker of [link.token, link.token.slice(4), 'pin-marker-77', 'wrong-marker', 'shared-value']) {
+      expect(log).not.toContain(marker);
+    }
+    expect(await prisma.auditLog.count({ where: { metadata: { string_contains: link.token } } })).toBe(0);
+  });
+
+  it('says nothing about the secret before the PIN, and locks after wrong ones', async () => {
+    const link = await createLink('2468');
+    const url = `/api/v1/public/share/${link.token}`;
+    const meta = await request(app).get(url).set(newClient());
+    expect(JSON.stringify(meta.body)).not.toMatch(/SHARED_/);
+    for (let i = 0; i < MAX_PIN_ATTEMPTS; i++) {
+      expect((await request(app).post(`${url}/reveal`).set(newClient()).send({ pin: '0000' })).status).toBeGreaterThanOrEqual(400);
+    }
+    const late = await request(app).post(`${url}/reveal`).set(newClient()).send({ pin: '2468' });
+    expect(late.status).toBeGreaterThanOrEqual(400);
+    expect(JSON.stringify(late.body)).not.toContain('shared-value');
+  });
+
+  it('gives a single-view link to one of several simultaneous readers', async () => {
+    const link = await createLink('2468');
+    const results = await Promise.all(
+      Array.from({ length: 6 }, () =>
+        request(app).post(`/api/v1/public/share/${link.token}/reveal`).set(newClient()).send({ pin: '2468' }),
+      ),
+    );
+    expect(results.filter(r => JSON.stringify(r.body).includes('shared-value'))).toHaveLength(1);
+  });
+});
+
+describe('IV-020: security baseline', () => {
+  const baseline = SYSTEM_SETTING_DEFINITIONS.filter(d => d.baseline);
+
+  it('is what a new installation starts with, also after a restart', async () => {
+    await prisma.systemSetting.deleteMany();
+    await systemSettingsService.init();
+    await systemSettingsService.init();
+    expect(baseline.length).toBeGreaterThan(5);
+    for (const def of baseline) expect([def.key, def.baseline!.isMet(systemSettingsService.get(def.key))]).toEqual([def.key, true]);
+    expect(await systemSettingsService.listBaselineExceptions()).toEqual([]);
+  });
+
+  it('lists every exception with owner, approval and review date', async () => {
+    const operator = await prisma.user.update({ where: { id: world.owner.id }, data: { isPlatformAdmin: true } });
+    const save = await request(app)
+      .put('/api/v1/system-settings')
+      .set(bearer(world.owner.token))
+      .send({ settings: { REQUIRE_EXTERNAL_SHARE_PIN: 'false' } });
+    expect(save.status).toBe(200);
+    await systemSettingsService.init(); // restart
+    const [exception, ...others] = await systemSettingsService.listBaselineExceptions();
+    expect(others).toEqual([]);
+    expect(exception).toMatchObject({ key: 'REQUIRE_EXTERNAL_SHARE_PIN', current: 'false', owner: operator.email, needsReview: false });
+    expect(exception.reviewBy!.getTime()).toBeGreaterThan(Date.now() + 80 * 86_400_000);
+
+    await prisma.systemSetting.update({
+      where: { key: exception.key },
+      data: { updatedAt: new Date(Date.now() - 100 * 86_400_000) },
+    });
+    expect((await systemSettingsService.listBaselineExceptions())[0].needsReview).toBe(true);
+    await request(app).post(`/api/v1/system-settings/${exception.key}/approve-exception`).set(bearer(world.owner.token)).send({}).expect(200);
+    expect((await systemSettingsService.listBaselineExceptions())[0].needsReview).toBe(false);
+    await prisma.systemSetting.deleteMany();
+    await systemSettingsService.init();
+  });
+});

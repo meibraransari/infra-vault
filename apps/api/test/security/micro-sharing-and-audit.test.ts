@@ -4,7 +4,6 @@ import prisma from '../../src/lib/prisma';
 import * as auditService from '../../src/services/audit.service';
 import { encryptionService } from '../../src/services/encryption';
 import { systemSettingsService } from '../../src/services/system-settings.service';
-import { cacheService } from '../../src/services/cache.service';
 import {
   assertInternalShareExpiryWithinLimit,
   buildFolderScopeWhere,
@@ -129,7 +128,6 @@ describe('Security: 6-Tier Micro-Sharing Boundaries & Audit Logging', () => {
     };
     vi.spyOn(prisma, '$transaction').mockImplementationOnce(async (cb: any) => cb(txMock));
     vi.spyOn(prisma.folderShare, 'update').mockResolvedValueOnce({} as any);
-    vi.spyOn(cacheService, 'deleteByPrefix').mockResolvedValue(undefined);
     const auditSpy = vi.spyOn(auditService, 'safeLogAuditEvent').mockResolvedValueOnce(undefined as any);
 
     const result = await shareService.updateFolderShareSecretValue('user-2', 'fs-1', 'sec-1', {
@@ -177,11 +175,17 @@ describe('Security: 6-Tier Micro-Sharing Boundaries & Audit Logging', () => {
         isDeleted: false,
       },
     } as any);
+    vi.spyOn(systemSettingsService, 'getBoolean').mockReturnValue(true);
+    const attempts = vi
+      .spyOn(prisma.externalShareLink, 'updateMany')
+      .mockResolvedValueOnce({ count: 1 }) // the attempt is counted
+      .mockResolvedValueOnce({ count: 0 }); // the limit is not reached yet
     const auditSpy = vi.spyOn(auditService, 'safeLogAuditEvent').mockResolvedValueOnce(undefined as any);
 
     await expect(shareService.revealExternalShareLink('ext_token_sample', '9999')).rejects.toThrow(
       'Invalid PIN code',
     );
+    expect(attempts).toHaveBeenCalledTimes(2);
 
     expect(auditSpy).toHaveBeenCalledWith(
       expect.objectContaining({

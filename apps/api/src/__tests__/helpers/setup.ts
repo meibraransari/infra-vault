@@ -5,13 +5,11 @@
  * Updated for UserTenant junction table architecture.
  */
 import { PrismaClient } from '@prisma/client';
-import jwt from 'jsonwebtoken';
 import app from '../../app';
-import { config } from '../../config/env';
-import { getRedisClient, disconnectRedis } from '../../config/redis';
+import { getRedisClient } from '../../config/redis';
+import { signInAs } from './session';
 
 export const prisma = new PrismaClient();
-const JWT_SECRET = config.JWT_SECRET;
 
 /** Dynamic JWT & IDs populated by seedDatabase() */
 export let adminToken: string;
@@ -88,30 +86,9 @@ export async function seedDatabase() {
     ],
   });
 
-  // Generate tokens with roles from UserTenant
-  adminToken = jwt.sign(
-    {
-      sub: adminId,
-      email: `admin-${uniqueId}@infravault.test`,
-      role: 'admin',
-      tenantId: org.id,
-      permissions: ['read_secrets', 'manage_secrets', 'rotate_secrets', 'delete_secrets'],
-    },
-    JWT_SECRET,
-    { expiresIn: '1h' }
-  );
-
-  viewerToken = jwt.sign(
-    {
-      sub: viewerId,
-      email: `viewer-${uniqueId}@infravault.test`,
-      role: 'viewer',
-      tenantId: org.id,
-      permissions: ['read_secrets'],
-    },
-    JWT_SECRET,
-    { expiresIn: '1h' }
-  );
+  // The API takes roles from the database, so the tokens only name the session
+  adminToken = await signInAs(prisma, adminId, org.id);
+  viewerToken = await signInAs(prisma, viewerId, org.id);
 }
 
 /** Clean secrets, audit logs, and rate-limit keys for THIS file's org */

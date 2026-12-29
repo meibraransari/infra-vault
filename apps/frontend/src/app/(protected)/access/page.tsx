@@ -29,15 +29,50 @@ import {
 import { useAuth } from '@/lib/auth-context';
 import { summarizeUserAgent } from '@/lib/format-ua';
 import { useToast } from '@/lib/toast-context';
+import { useLatestRequest } from '@/lib/use-latest-request';
+import { useNow } from '@/lib/use-now';
+import { useResetOnChange } from '@/lib/use-reset-on-change';
+import { useMinPasswordLength } from '@/lib/use-min-password-length';
 import * as api from '@/lib/api';
 import Link from 'next/link';
-import { useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'next/navigation';
+import { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
+
+function PassportProject({ passport }: { passport: api.MachineIdentity }) {
+  if (passport.project) return <span style={{ fontSize: '0.76rem' }}>📁 {passport.project.name}</span>;
+  return (
+    <span className="badge badge-warning" title="This passport is refused until it belongs to a project. Use Edit to choose one.">
+      ⚠️ No project
+    </span>
+  );
+}
+
+const ACCESS_TABS = ['org', 'roles', 'project', 'jit', 'passports', 'sessions'] as const;
+type AccessTab = (typeof ACCESS_TABS)[number];
 
 export default function AccessManagementPage() {
+  // useSearchParams needs a Suspense boundary
+  return (
+    <Suspense fallback={null}>
+      <AccessManagement />
+    </Suspense>
+  );
+}
+
+function AccessManagement() {
+  const minPasswordLength = useMinPasswordLength();
   const { accessToken, activeOrganization, activeProject, projects, user, hasPermission, refreshOrganizations } = useAuth();
   const { addToast } = useToast();
+  const now = useNow();
+  const orgId = activeOrganization?.id;
+  const projectId = activeProject?.id;
 
-  const [tab, setTab] = useState<'org' | 'roles' | 'project' | 'jit' | 'passports' | 'sessions'>('org');
+  // Deep link: /access?tab=…&requestId=… (a request id without a tab opens the JIT tab)
+  const searchParams = useSearchParams();
+  const linkedJitId = searchParams.get('requestId') || null;
+  const linkedTab = ACCESS_TABS.find(t => t === searchParams.get('tab')) ?? (linkedJitId ? 'jit' : null);
+
+  const [tab, setTab] = useState<AccessTab>(linkedTab ?? 'org');
   const [accessConfirm, setAccessConfirm] = useState<
     | { kind: 'reset-role'; role: api.RoleDefinition }
     | { kind: 'delete-role'; role: api.RoleDefinition }
@@ -87,7 +122,7 @@ export default function AccessManagementPage() {
   const [jitReason, setJitReason] = useState('');
   const [submittingJit, setSubmittingJit] = useState(false);
   const [lastCreatedJit, setLastCreatedJit] = useState<api.AccessRequestItem | null>(null);
-  const [highlightedJitId, setHighlightedJitId] = useState<string | null>(null);
+  const [highlightedJitId, setHighlightedJitId] = useState<string | null>(linkedJitId);
 
   // Admin temporary password reset modal
   const [resetTarget, setResetTarget] = useState<api.OrgMember | null>(null);
@@ -102,11 +137,12 @@ export default function AccessManagementPage() {
   const [sessionScope, setSessionScope] = useState<'organization' | 'self'>('self');
   const [canKickAnySession, setCanKickAnySession] = useState(false);
   const [sessionSearch, setSessionSearch] = useState('');
-  const [loadingSessions, setLoadingSessions] = useState(false);
+  const [loadingSessions, setLoadingSessions] = useState(Boolean(accessToken && orgId));
   const [kickingSessionId, setKickingSessionId] = useState<string | null>(null);
   const [kickConfirmTarget, setKickConfirmTarget] = useState<SessionKickTarget | null>(null);
   const [vaultEnvs, setVaultEnvs] = useState<api.VaultEnvironmentItem[]>([]);
   const [passportName, setPassportName] = useState('');
+  const [passportProjectId, setPassportProjectId] = useState('');
   const [passportScopes, setPassportScopes] = useState<string[]>(['development:read', 'production:read']);
   const [passportAllowedIps, setPassportAllowedIps] = useState('');
   const [currentClientIp, setCurrentClientIp] = useState('');
@@ -115,6 +151,7 @@ export default function AccessManagementPage() {
   const [maxPassportTokenTtl, setMaxPassportTokenTtl] = useState('24h');
   const [editingPassportIps, setEditingPassportIps] = useState<api.MachineIdentity | null>(null);
   const [editPassportIpDraft, setEditPassportIpDraft] = useState('');
+  const [editPassportProjectId, setEditPassportProjectId] = useState('');
   const [savingPassportIps, setSavingPassportIps] = useState(false);
   const [createdPassport, setCreatedPassport] = useState<{
     token: string;
@@ -130,47 +167,67 @@ export default function AccessManagementPage() {
   const canManageProjectMembers = isOwner || hasPermission('manage_projects');
   const canManagePassports = isOwner || hasPermission('manage_identities');
 
+  const startRequest = useLatestRequest();
+
+  const fetchAll = useCallback(() => {
+    const isLatest = startRequest();
+    if (!accessToken || !orgId) return;
+    const ifLatest = (apply: () => void) => {
+      if (isLatest()) apply();
+    };
+    api
+      .listOrgMembers(accessToken, orgId)
+      .then(r => ifLatest(() => setOrgMembers(r.data || [])))
+      .catch(() => ifLatest(() => setOrgMembers([])));
+    api
+      .listOrgRoles(accessToken, orgId)
+      .then(r =>
+        ifLatest(() => {
+          setBuiltinRoles(r.builtinRoles || []);
+          setCustomRoles(r.customRoles || []);
+          setPermissionCatalog(r.permissionCatalog || []);
+        }),
+      )
+      .catch(() =>
+        ifLatest(() => {
+          setBuiltinRoles([]);
+          setCustomRoles([]);
+        }),
+      );
+    api
+      .listPassports(accessToken, orgId)
+      .then(r => ifLatest(() => setPassports(r.data || [])))
+      .catch(() => ifLatest(() => setPassports([])));
+    api
+      .listAccessRequests(accessToken, orgId)
+      .then(r => ifLatest(() => setAccessRequests(r.data || [])))
+      .catch(() => ifLatest(() => setAccessRequests([])));
+    api
+      .listOrgSessions(accessToken, orgId)
+      .then(r =>
+        ifLatest(() => {
+          setSessions(r.sessions || []);
+          setSessionScope(r.scope || 'self');
+          setCanKickAnySession(Boolean(r.canKickAny));
+        }),
+      )
+      .catch(() => ifLatest(() => setSessions([])))
+      .finally(() => ifLatest(() => setLoadingSessions(false)));
+    if (!projectId) return;
+    api
+      .listProjectMembers(accessToken, orgId, projectId)
+      .then(r => ifLatest(() => setProjMembers(r.data || [])))
+      .catch(() => ifLatest(() => setProjMembers([])));
+    api
+      .listVaultEnvironments(accessToken, projectId)
+      .then(r => ifLatest(() => setVaultEnvs(r.data || [])))
+      .catch(() => ifLatest(() => setVaultEnvs([])));
+  }, [accessToken, orgId, projectId, startRequest]);
+
   async function loadAll() {
-    if (!accessToken || !activeOrganization?.id) return;
-    api.listOrgMembers(accessToken, activeOrganization.id).then(r => setOrgMembers(r.data || [])).catch(() => setOrgMembers([]));
-    api
-      .listOrgRoles(accessToken, activeOrganization.id)
-      .then(r => {
-        setBuiltinRoles(r.builtinRoles || []);
-        setCustomRoles(r.customRoles || []);
-        setPermissionCatalog(r.permissionCatalog || []);
-      })
-      .catch(() => {
-        setBuiltinRoles([]);
-        setCustomRoles([]);
-      });
-    api.listPassports(accessToken, activeOrganization.id).then(r => setPassports(r.data || [])).catch(() => setPassports([]));
-    api.listAccessRequests(accessToken, activeOrganization.id).then(r => setAccessRequests(r.data || [])).catch(() => setAccessRequests([]));
+    if (!accessToken || !orgId) return;
     setLoadingSessions(true);
-    api
-      .listOrgSessions(accessToken, activeOrganization.id)
-      .then(r => {
-        setSessions(r.sessions || []);
-        setSessionScope(r.scope || 'self');
-        setCanKickAnySession(Boolean(r.canKickAny));
-      })
-      .catch(() => {
-        setSessions([]);
-      })
-      .finally(() => setLoadingSessions(false));
-    if (activeProject?.id) {
-      api
-        .listProjectMembers(accessToken, activeOrganization.id, activeProject.id)
-        .then(r => setProjMembers(r.data || []))
-        .catch(() => setProjMembers([]));
-      api
-        .listVaultEnvironments(accessToken, activeProject.id)
-        .then(r => setVaultEnvs(r.data || []))
-        .catch(() => setVaultEnvs([]));
-    } else {
-      setProjMembers([]);
-      setVaultEnvs([]);
-    }
+    fetchAll();
   }
 
   const passportScopeOptions = useMemo<SmoothMultiSelectOption[]>(() => {
@@ -224,19 +281,16 @@ export default function AccessManagementPage() {
     ];
   }, [passportScopeOptions]);
 
+  // The deep link applies again when the token changes (switching organization)
+  useResetOnChange(accessToken, () => {
+    if (linkedTab) setTab(linkedTab);
+    if (linkedJitId) setHighlightedJitId(linkedJitId);
+    // These belong to the previous organization
+    setJitProjectId(projectId || '');
+    setPassportProjectId(projectId || '');
+  });
+
   useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const params = new URLSearchParams(window.location.search);
-    const reqTab = params.get('tab');
-    const reqId = params.get('requestId');
-    if (reqTab === 'org' || reqTab === 'roles' || reqTab === 'project' || reqTab === 'jit' || reqTab === 'passports' || reqTab === 'sessions') {
-      setTab(reqTab);
-    } else if (reqId) {
-      setTab('jit');
-    }
-    if (reqId) {
-      setHighlightedJitId(reqId);
-    }
     if (!accessToken) return;
     api.getPublicSystemSettings(accessToken).then(pub => {
       if (pub.clientIp) setCurrentClientIp(pub.clientIp);
@@ -252,11 +306,21 @@ export default function AccessManagementPage() {
     }).catch(() => {});
   }, [accessToken]);
 
+  // The JIT form starts with the active project and keeps it when another project becomes active
+  if (projectId && !jitProjectId) setJitProjectId(projectId);
+  if (projectId && !passportProjectId) setPassportProjectId(projectId);
+
+  useResetOnChange(JSON.stringify([accessToken, orgId, projectId]), () => {
+    setLoadingSessions(Boolean(accessToken && orgId));
+    if (!projectId) {
+      setProjMembers([]);
+      setVaultEnvs([]);
+    }
+  });
+
   useEffect(() => {
-    if (activeProject?.id && !jitProjectId) setJitProjectId(activeProject.id);
-    loadAll();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [accessToken, activeOrganization?.id, activeProject?.id]);
+    fetchAll();
+  }, [fetchAll]);
 
   function openCreateRoleModal() {
     setEditingRole(null);
@@ -426,7 +490,7 @@ export default function AccessManagementPage() {
 
   async function handleResetMemberPassword(e: React.FormEvent) {
     e.preventDefault();
-    if (!accessToken || !activeOrganization?.id || !resetTarget || resetTempPass.length < 8) return;
+    if (!accessToken || !activeOrganization?.id || !resetTarget || resetTempPass.length < minPasswordLength) return;
     setResettingPass(true);
     try {
       const res = await api.resetOrgMemberPassword(accessToken, activeOrganization.id, resetTarget.userId, resetTempPass);
@@ -501,6 +565,10 @@ export default function AccessManagementPage() {
       addToast('Please select at least one passport scope from the dropdown', 'error');
       return;
     }
+    if (!passportProjectId) {
+      addToast('Select the project this passport may work in', 'error');
+      return;
+    }
     try {
       const allowedIps = passportAllowedIps
         .split(/[\n,;]+/)
@@ -510,14 +578,12 @@ export default function AccessManagementPage() {
         addToast('System policy requires at least one allowed IP or CIDR subnet for Machine Passports', 'error');
         return;
       }
-      const res = await api.createPassport(
-        accessToken,
-        activeOrganization.id,
-        passportName.trim(),
-        passportScopes,
-        undefined,
-        allowedIps,
-      );
+      const res = await api.createPassport(accessToken, activeOrganization.id, {
+        name: passportName.trim(),
+        projectId: passportProjectId,
+        scopes: passportScopes,
+        ...(allowedIps.length > 0 ? { allowedIps } : {}),
+      });
       setCreatedPassport(res.passport);
       setPassportName('');
       setPassportAllowedIps('');
@@ -526,6 +592,12 @@ export default function AccessManagementPage() {
     } catch (err: unknown) {
       addToast((err as Error).message, 'error');
     }
+  }
+
+  function openPassportEditor(passport: api.MachineIdentity) {
+    setEditingPassportIps(passport);
+    setEditPassportIpDraft((passport.allowedIps || []).join(', '));
+    setEditPassportProjectId(passport.projectId || '');
   }
 
   async function handleSavePassportIps(e: React.FormEvent) {
@@ -537,8 +609,11 @@ export default function AccessManagementPage() {
         .split(/[\n,;]+/)
         .map(s => s.trim())
         .filter(Boolean);
-      await api.updatePassport(accessToken, activeOrganization.id, editingPassportIps.id, { allowedIps });
-      addToast('Machine Passport IP allowlist updated');
+      await api.updatePassport(accessToken, activeOrganization.id, editingPassportIps.id, {
+        allowedIps,
+        ...(editPassportProjectId ? { projectId: editPassportProjectId } : {}),
+      });
+      addToast('Machine Passport updated');
       setEditingPassportIps(null);
       await loadAll();
     } catch (err: unknown) {
@@ -936,7 +1011,7 @@ export default function AccessManagementPage() {
               </div>
               <div>
                 <label className="form-label">Initial Password (if new user)</label>
-                <PasswordInput placeholder="Min 8 chars (optional)" value={invitePassword} onChange={e => setInvitePassword(e.target.value)} />
+                <PasswordInput placeholder={`Min ${minPasswordLength} chars (optional)`} value={invitePassword} onChange={e => setInvitePassword(e.target.value)} />
               </div>
               <button type="submit" className="btn btn-primary" disabled={inviting}>
                 {inviting ? 'Adding…' : '+ Add / Create User'}
@@ -1419,7 +1494,7 @@ export default function AccessManagementPage() {
                   </tr>
                 ) : (
                   accessRequests.map(req => {
-                    const isExpired = req.status === 'APPROVED' && !!req.expiresAt && new Date(req.expiresAt).getTime() <= Date.now();
+                    const isExpired = req.status === 'APPROVED' && !!req.expiresAt && new Date(req.expiresAt).getTime() <= now;
                     const reviewUrl = buildJitReviewUrl(req.id);
                     const vaultPath = buildJitVaultPath(req);
                     const vaultUrl = buildJitVaultUrl(req);
@@ -1546,6 +1621,15 @@ export default function AccessManagementPage() {
                   <label className="form-label">Service Name *</label>
                   <input className="form-input" placeholder="k8s-prod-worker" value={passportName} onChange={e => setPassportName(e.target.value)} required />
                 </div>
+                <div style={{ flex: '1 1 200px' }}>
+                  <label className="form-label">Project *</label>
+                  <SmoothSelect
+                    ariaLabel="Passport Project"
+                    value={passportProjectId}
+                    onChange={setPassportProjectId}
+                    options={projects.map(p => ({ value: p.id, label: p.name }))}
+                  />
+                </div>
                 <div style={{ flex: '1.5 1 260px' }}>
                   <label className="form-label">Scopes *</label>
                   <SmoothMultiSelect
@@ -1593,7 +1677,7 @@ export default function AccessManagementPage() {
                   <input
                     className="form-input"
                     style={{ fontFamily: 'var(--font-mono)', fontSize: '0.78rem' }}
-                    placeholder="192.168.1.0/24, 10.0.0.5 (blank = any allowed IP)"
+                    placeholder={requirePassportIpAllowlist ? '192.168.1.0/24, 10.0.0.5' : '192.168.1.0/24, 10.0.0.5 (blank = any allowed IP)'}
                     value={passportAllowedIps}
                     onChange={e => setPassportAllowedIps(e.target.value)}
                   />
@@ -1623,6 +1707,7 @@ export default function AccessManagementPage() {
                         <span key={scope} className="badge badge-primary" style={{ fontFamily: 'var(--font-mono)', fontSize: '0.68rem' }}>{scope}</span>
                       ))}
                     </div>
+                    <PassportProject passport={p} />
                     <div style={{ fontSize: '0.72rem', color: 'var(--outline)' }}>
                       {p.allowedIps?.length ? `🔒 ${p.allowedIps.join(', ')}` : '🌐 Any allowed IP'}
                     </div>
@@ -1632,13 +1717,10 @@ export default function AccessManagementPage() {
                           type="button"
                           className="vault-scope-btn"
                           style={{ flex: 1 }}
-                          onClick={() => {
-                            setEditingPassportIps(p);
-                            setEditPassportIpDraft((p.allowedIps || []).join(', '));
-                          }}
+                          onClick={() => openPassportEditor(p)}
                         >
                           <IconPencil size={12} />
-                          <span>Edit IPs</span>
+                          <span>Edit</span>
                         </button>
                         <button type="button" className="vault-scope-btn danger" onClick={() => handleRevokePassport(p.id)}>
                           Revoke
@@ -1653,6 +1735,7 @@ export default function AccessManagementPage() {
               <thead>
                 <tr>
                   <th>Identity</th>
+                  <th>Project</th>
                   <th>Scopes</th>
                   <th>Allowed IPs / Subnets</th>
                   <th>Status</th>
@@ -1663,6 +1746,7 @@ export default function AccessManagementPage() {
                 {passports.map(p => (
                   <tr key={p.id}>
                     <td style={{ fontWeight: 600 }}>{p.name}</td>
+                    <td><PassportProject passport={p} /></td>
                     <td>
                       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.32rem' }}>
                         {p.scopes.map(scope => (
@@ -1696,13 +1780,10 @@ export default function AccessManagementPage() {
                           <button
                             type="button"
                             className="vault-scope-btn"
-                            onClick={() => {
-                              setEditingPassportIps(p);
-                              setEditPassportIpDraft((p.allowedIps || []).join(', '));
-                            }}
+                            onClick={() => openPassportEditor(p)}
                           >
                             <IconPencil size={12} />
-                            <span>Edit IPs</span>
+                            <span>Edit</span>
                           </button>
                         )}
                         {p.isActive && canManagePassports && (
@@ -1990,13 +2071,22 @@ export default function AccessManagementPage() {
         <div className="modal-overlay" onClick={() => setEditingPassportIps(null)}>
           <div className="modal" style={{ maxWidth: 480 }} onClick={e => e.stopPropagation()}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', marginBottom: 6 }}>
-              <h3 style={{ margin: 0 }}>🌐 Passport IP / Subnet Binding</h3>
+              <h3 style={{ margin: 0 }}>🌐 Passport Project &amp; IP Binding</h3>
               <CloseButton onClick={() => setEditingPassportIps(null)} />
             </div>
             <p style={{ fontSize: '0.8rem', color: 'var(--outline)', marginBottom: 'var(--space-md)' }}>
               Restrict <strong>{editingPassportIps.name}</strong> to specific IP addresses or CIDR ranges (e.g. <code>192.168.1.0/24, 10.20.30.40</code>). Leave empty to allow any globally permitted network IP.
             </p>
             <form onSubmit={handleSavePassportIps} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-sm)' }}>
+              <div>
+                <label className="form-label">Project</label>
+                <SmoothSelect
+                  ariaLabel="Passport Project"
+                  value={editPassportProjectId}
+                  onChange={setEditPassportProjectId}
+                  options={projects.map(p => ({ value: p.id, label: p.name }))}
+                />
+              </div>
               <div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
                   <label className="form-label" style={{ margin: 0 }}>Allowed IPs / CIDR Subnets</label>
@@ -2027,7 +2117,7 @@ export default function AccessManagementPage() {
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', marginTop: 'var(--space-sm)' }}>
                 <button type="button" className="btn btn-ghost" onClick={() => setEditingPassportIps(null)}>Cancel</button>
                 <button type="submit" className="btn btn-primary" disabled={savingPassportIps}>
-                  {savingPassportIps ? 'Saving…' : 'Save IP Binding'}
+                  {savingPassportIps ? 'Saving…' : 'Save Binding'}
                 </button>
               </div>
             </form>
@@ -2084,9 +2174,9 @@ export default function AccessManagementPage() {
             </p>
             <form onSubmit={handleResetMemberPassword} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-sm)' }}>
               <div>
-                <label className="form-label">New Temporary Password (min 8 chars)</label>
+                <label className="form-label">New Temporary Password (min {minPasswordLength} chars)</label>
                 <PasswordInput
-                  minLength={8}
+                  minLength={minPasswordLength}
                   value={resetTempPass}
                   onChange={e => setResetTempPass(e.target.value)}
                   required

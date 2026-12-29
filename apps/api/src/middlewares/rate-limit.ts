@@ -8,7 +8,7 @@
  * TTL: windowMs (auto-expires old keys)
  */
 import { Request, Response, NextFunction } from 'express';
-import rateLimit from 'express-rate-limit';
+import { rateLimit } from 'express-rate-limit';
 import { getRedisClient } from '../config/redis';
 import { extractRequestClientIp } from '../utils/ip-allowlist';
 import { logger } from '../utils/logger';
@@ -93,13 +93,16 @@ export const rateLimitMiddleware = (max: number, windowStr: string) => {
 };
 
 /**
- * Get a unique identifier for rate limiting.
- * Uses IP address by default + route path for per-endpoint limiting.
+ * One bucket per client address and endpoint. Public share links are counted per route instead of
+ * per token: otherwise every guessed token would get a bucket of its own, and the token itself
+ * would end up as a key in Redis.
  */
 function getIdentifier(req: Request): string {
   const ip = extractRequestClientIp(req) || req.ip || req.socket.remoteAddress || 'unknown';
-  const route = req.baseUrl + req.path;
-  return `${ip}:${route}`;
+  // Routes ignore upper and lower case and a trailing slash, so the bucket has to as well
+  const base = req.baseUrl.toLowerCase();
+  const path = base.endsWith('/public') && req.route ? req.route.path : req.path;
+  return `${ip}:${base}${path.toLowerCase().replace(/\/+$/, '')}`;
 }
 
 export default rateLimitMiddleware;

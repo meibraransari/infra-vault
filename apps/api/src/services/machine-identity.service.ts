@@ -1,23 +1,25 @@
 /**
  * Machine Identity Service — JSON Passport Management
  *
- * Architectural Constraints:
- * - Admin creates a Machine Identity → raw token is shown ONCE
- * - Token is stored as SHA-256 hash in DB (never plaintext)
- * - CLI/services authenticate via X-Passport-Token header
- * - Scope validation enforces environment access (e.g., "dev:read", "prod:write")
- * - Instant revocation: isActive=false kills all access immediately
+ * - An administrator creates a Machine Identity; the raw token is shown ONCE.
+ * - Only the SHA-256 hash of the token is stored.
+ * - CLI and services authenticate with the X-Passport-Token header.
+ * - A passport is bound to one project. Its scopes ("dev:read", "prod:write") say which
+ *   environments of that project it may read or change. Nothing else is open to it.
+ * - Revocation takes effect on the next request.
  */
 
 import crypto from 'crypto';
+import { MachineIdentity } from '@prisma/client';
 import prisma from '../lib/prisma';
 
-// ─── Types ───────────────────────────────────────────────────────────────────
+export type MachineAction = 'read' | 'write';
 
 export interface PassportPayload {
-  /** Raw token — shown to admin exactly once at creation time */
+  /** Raw token — shown to the administrator exactly once at creation time */
   token: string;
   tenantId: string;
+  projectId: string;
   identityId: string;
   name: string;
   scopes: string[];
@@ -26,66 +28,60 @@ export interface PassportPayload {
   expiresAt: string | null;
 }
 
-export interface ValidatedIdentity {
-  identityId: string;
-  tenantId: string;
-  name: string;
-  scopes: string[];
-  allowedIps: string[];
+const PASSPORT_METADATA = {
+  id: true,
+  name: true,
+  scopes: true,
+  allowedIps: true,
+  isActive: true,
+  expiresAt: true,
+  createdAt: true,
+  lastUsedAt: true,
+  revokedAt: true,
+  revokedBy: true,
+  projectId: true,
+  project: { select: { id: true, name: true } },
+} as const;
+
+const DEFAULT_LIFETIME_MS = 30 * 24 * 60 * 60 * 1000;
+
+function hashToken(rawToken: string): string {
+  return crypto.createHash('sha256').update(rawToken).digest('hex');
 }
 
-// ─── Service ─────────────────────────────────────────────────────────────────
-
 export class MachineIdentityService {
-
-  /**
-   * Create a new Machine Identity and return the raw Passport token.
-   *
-   * CRITICAL: The raw token is returned EXACTLY ONCE. After this call,
-   * only the SHA-256 hash exists in the database. If the admin loses it,
-   * they must create a new identity.
-   */
-  async createPassport(
-    tenantId: string,
-    name: string,
-    scopes: string[],
-    expiresAt?: Date,
-    apiUrl?: string,
-    allowedIps: string[] = [],
-  ): Promise<PassportPayload> {
-    // Generate cryptographically secure token
+  async createPassport(input: {
+    tenantId: string;
+    projectId: string;
+    name: string;
+    scopes: string[];
+    allowedIps?: string[];
+    expiresAt?: Date;
+    apiUrl?: string;
+  }): Promise<PassportPayload> {
     const rawToken = `bv_${crypto.randomBytes(32).toString('hex')}`;
-
-    // Store only the SHA-256 hash
-    const tokenHash = crypto
-      .createHash('sha256')
-      .update(rawToken)
-      .digest('hex');
-
-    // Default expiry: 30 days
-    const defaultExpiry = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
-
     const identity = await prisma.machineIdentity.create({
       data: {
-        tenantId,
-        name,
-        scopes,
-        allowedIps,
-        tokenHash,
+        tenantId: input.tenantId,
+        projectId: input.projectId,
+        name: input.name,
+        scopes: input.scopes,
+        allowedIps: input.allowedIps || [],
+        tokenHash: hashToken(rawToken),
         isActive: true,
-        expiresAt: expiresAt || defaultExpiry,
+        expiresAt: input.expiresAt || new Date(Date.now() + DEFAULT_LIFETIME_MS),
       },
     });
 
-    // Return the raw token — this is the ONLY time it's visible
     return {
       token: rawToken,
-      tenantId,
+      tenantId: input.tenantId,
+      projectId: input.projectId,
       identityId: identity.id,
       name: identity.name,
       scopes: identity.scopes,
       allowedIps: identity.allowedIps,
-      apiUrl: apiUrl || process.env.API_URL || 'http://localhost:8081',
+      apiUrl: input.apiUrl || process.env.API_URL || 'http://localhost:8081',
       expiresAt: identity.expiresAt?.toISOString() || null,
     };
   }
@@ -93,7 +89,7 @@ export class MachineIdentityService {
   async updatePassport(
     tenantId: string,
     identityId: string,
-    updates: { name?: string; scopes?: string[]; allowedIps?: string[] },
+    updates: { name?: string; scopes?: string[]; allowedIps?: string[]; projectId?: string },
   ) {
     const existing = await prisma.machineIdentity.findFirst({
       where: { id: identityId, tenantId },
@@ -102,68 +98,37 @@ export class MachineIdentityService {
 
     return prisma.machineIdentity.update({
       where: { id: existing.id },
-      data: {
-        ...(updates.name !== undefined ? { name: updates.name } : {}),
-        ...(updates.scopes !== undefined ? { scopes: updates.scopes } : {}),
-        ...(updates.allowedIps !== undefined ? { allowedIps: updates.allowedIps } : {}),
-      },
-      select: {
-        id: true,
-        name: true,
-        scopes: true,
-        allowedIps: true,
-        isActive: true,
-        expiresAt: true,
-        createdAt: true,
-        lastUsedAt: true,
-        revokedAt: true,
-        revokedBy: true,
-      },
+      data: updates,
+      select: PASSPORT_METADATA,
     });
   }
 
-  /**
-   * Validate a raw Passport token.
-   *
-   * 1. Hash the incoming token
-   * 2. Look up by tokenHash
-   * 3. Check isActive, expiresAt
-   * 4. Update lastUsedAt
-   */
-  async validatePassport(rawToken: string): Promise<ValidatedIdentity | null> {
-    const tokenHash = crypto
-      .createHash('sha256')
-      .update(rawToken)
-      .digest('hex');
+  static isUsable(identity: MachineIdentity | null | undefined): identity is MachineIdentity {
+    return Boolean(
+      identity &&
+        identity.isActive &&
+        !identity.revokedAt &&
+        (!identity.expiresAt || identity.expiresAt > new Date()),
+    );
+  }
 
+  /** Look up a raw passport token. Returns null when it is unknown, revoked or expired. */
+  async validatePassport(rawToken: string): Promise<MachineIdentity | null> {
     const identity = await prisma.machineIdentity.findUnique({
-      where: { tokenHash },
+      where: { tokenHash: hashToken(rawToken) },
     });
-
-    if (!identity) return null;
-    if (!identity.isActive) return null;
-    if (identity.revokedAt) return null;
-    if (identity.expiresAt && identity.expiresAt < new Date()) return null;
+    if (!MachineIdentityService.isUsable(identity)) return null;
 
     // Update lastUsedAt (fire-and-forget — don't block the request)
-    prisma.machineIdentity.update({
+    prisma.machineIdentity.updateMany({
       where: { id: identity.id },
       data: { lastUsedAt: new Date() },
     }).catch(() => { /* non-critical */ });
 
-    return {
-      identityId: identity.id,
-      tenantId: identity.tenantId,
-      name: identity.name,
-      scopes: identity.scopes,
-      allowedIps: identity.allowedIps || [],
-    };
+    return identity;
   }
 
-  /**
-   * Revoke a Machine Identity — instant kill switch.
-   * The next request with this token will be rejected.
-   */
+  /** Instant kill switch: the next request with this token is rejected. */
   async revokePassport(tenantId: string, identityId: string, revokedBy: string): Promise<void> {
     const result = await prisma.machineIdentity.updateMany({
       where: { id: identityId, tenantId },
@@ -179,47 +144,19 @@ export class MachineIdentityService {
     }
   }
 
-  /**
-   * List all Machine Identities for a tenant.
-   * Constraint: Restricts egress of tokenHash or raw secret material.
-   */
+  /** Metadata only; never the token hash. */
   async listPassports(tenantId: string) {
     return prisma.machineIdentity.findMany({
       where: { tenantId },
-      select: {
-        id: true,
-        name: true,
-        scopes: true,
-        allowedIps: true,
-        isActive: true,
-        expiresAt: true,
-        createdAt: true,
-        lastUsedAt: true,
-        revokedAt: true,
-        revokedBy: true,
-      },
+      select: PASSPORT_METADATA,
       orderBy: { createdAt: 'desc' },
     });
   }
 
-  /**
-   * Get a single Machine Identity's metadata.
-   */
   async getPassport(tenantId: string, identityId: string) {
     const identity = await prisma.machineIdentity.findFirst({
       where: { id: identityId, tenantId },
-      select: {
-        id: true,
-        name: true,
-        scopes: true,
-        allowedIps: true,
-        isActive: true,
-        expiresAt: true,
-        createdAt: true,
-        lastUsedAt: true,
-        revokedAt: true,
-        revokedBy: true,
-      },
+      select: PASSPORT_METADATA,
     });
 
     if (!identity) throw new Error('Machine Identity not found');
@@ -231,19 +168,12 @@ export class MachineIdentityService {
    * Scope format: "environment:action" (e.g., "dev:read", "prod:write")
    */
   static canAccess(scopes: string[], requiredScope: string): boolean {
-    // Direct match
-    if (scopes.includes(requiredScope)) return true;
-
-    // Wildcard: "*:read" allows all envs for read
     const [reqEnv, reqAction] = requiredScope.split(':');
-    for (const scope of scopes) {
+    if (!reqEnv || !reqAction || reqEnv === '*' || reqAction === '*') return false;
+    return scopes.some(scope => {
       const [env, action] = scope.split(':');
-      if (env === '*' && action === reqAction) return true;
-      if (env === reqEnv && action === '*') return true;
-      if (env === '*' && action === '*') return true;
-    }
-
-    return false;
+      return (env === '*' || env === reqEnv) && (action === '*' || action === reqAction);
+    });
   }
 }
 

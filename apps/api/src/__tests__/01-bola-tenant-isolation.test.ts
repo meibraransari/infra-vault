@@ -1,8 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
 import request from 'supertest';
 import { app, prisma, adminToken, tenantId, environment, secretsPath, secretActionPath, seedDatabase, cleanSecrets, teardownDatabase } from './helpers/setup';
-import jwt from 'jsonwebtoken';
-import { config } from '../config/env';
+import { signInAs } from './helpers/session';
 
 describe('Vulnerability: Broken Object Level Authorization (BOLA) - Tenant Isolation', () => {
   let victimSecretId: string;
@@ -22,19 +21,6 @@ describe('Vulnerability: Broken Object Level Authorization (BOLA) - Tenant Isola
     });
     attackerTenantId = attackerOrg.id;
 
-    // Attacker token is perfectly valid but belongs to a different tenant!
-    attackerToken = jwt.sign(
-      {
-        sub: 'attacker-admin',
-        email: 'attacker@evil.com',
-        role: 'admin',
-        tenantId: attackerOrg.id,
-        permissions: ['read_secrets', 'manage_secrets', 'rotate_secrets', 'delete_secrets'],
-      },
-      config.JWT_SECRET,
-      { expiresIn: '1h' }
-    );
-    
     // Create attacker user account + membership
     const attackerEmail = `attacker-${Date.now()}@evil.com`;
     await prisma.user.create({
@@ -52,6 +38,9 @@ describe('Vulnerability: Broken Object Level Authorization (BOLA) - Tenant Isola
         role: 'ADMIN',
       }
     });
+
+    // Attacker token is perfectly valid but belongs to a different tenant!
+    attackerToken = await signInAs(prisma, 'attacker-admin', attackerTenantId);
 
   });
 

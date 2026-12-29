@@ -66,25 +66,38 @@ export function generateTotpCode(secretBase32: string, timeMs = Date.now(), peri
   return String(otp).padStart(digits, '0');
 }
 
+const TOTP_PERIOD_MS = 30_000;
+
+/** Returns the time step a code belongs to, or null when it matches none in the window. */
+export function matchTotpStep(
+  secretBase32: string,
+  candidateCode: string,
+  windowSteps = 1,
+  timeMs = Date.now(),
+): number | null {
+  const normalized = candidateCode.trim().replace(/\s+/g, '');
+  if (!/^\d{6}$/.test(normalized)) return null;
+
+  for (let offset = -windowSteps; offset <= windowSteps; offset++) {
+    const stepTime = timeMs + offset * TOTP_PERIOD_MS;
+    const expected = generateTotpCode(secretBase32, stepTime);
+    if (
+      expected.length === normalized.length &&
+      crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(normalized))
+    ) {
+      return Math.floor(stepTime / TOTP_PERIOD_MS);
+    }
+  }
+  return null;
+}
+
 export function verifyTotpCode(
   secretBase32: string,
   candidateCode: string,
   windowSteps = 1,
   timeMs = Date.now(),
 ): boolean {
-  const normalized = candidateCode.trim().replace(/\s+/g, '');
-  if (!/^\d{6}$/.test(normalized)) return false;
-
-  for (let offset = -windowSteps; offset <= windowSteps; offset++) {
-    const expected = generateTotpCode(secretBase32, timeMs + offset * 30_000);
-    if (
-      expected.length === normalized.length &&
-      crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(normalized))
-    ) {
-      return true;
-    }
-  }
-  return false;
+  return matchTotpStep(secretBase32, candidateCode, windowSteps, timeMs) !== null;
 }
 
 export function buildOtpAuthUri(email: string, issuer: string, secretBase32: string): string {

@@ -35,14 +35,18 @@ describe('Security: Searchable Share Recipients Directory', () => {
     const results = await shareService.listShareRecipients({
       tenantId: 'tenant-1',
       actorId: 'actor-owner',
-      query: 'sre',
+      query: 'alpha-ext@vendor.io',
       limit: 100,
     });
 
     expect(findManySpy).toHaveBeenCalledTimes(1);
     const callArg = findManySpy.mock.calls[0]?.[0] as any;
     expect(callArg.where.id).toEqual({ not: 'actor-owner' });
-    expect(callArg.where.OR).toHaveLength(4);
+    // Only members of the organization are searched; anybody else needs the complete address
+    expect(callArg.where.OR).toEqual([
+      expect.objectContaining({ memberships: { some: { tenantId: 'tenant-1' } } }),
+      { email: 'alpha-ext@vendor.io' },
+    ]);
     expect(callArg.take).toBe(100);
 
     // Org member should sort ahead of cross-org user even if email sorts later alphabetically
@@ -54,6 +58,8 @@ describe('Security: Searchable Share Recipients Directory', () => {
     });
     expect(results[1]).toMatchObject({
       email: 'alpha-ext@vendor.io',
+      displayName: null,
+      department: null,
       inOrganization: false,
       orgRole: null,
     });
@@ -64,8 +70,17 @@ describe('Security: Searchable Share Recipients Directory', () => {
         actorId: 'actor-owner',
         action: 'SHARE_RECIPIENTS_QUERY',
         resourceType: 'USER_DIRECTORY',
-        metadata: { query: 'sre', resultCount: 2 },
+        metadata: { query: 'alpha-ext@vendor.io', resultCount: 2 },
       }),
     );
+  });
+
+  it('does not search people outside the organization by keyword', async () => {
+    const findManySpy = vi.spyOn(prisma.user, 'findMany').mockResolvedValueOnce([]);
+    vi.spyOn(auditService, 'safeLogAuditEvent').mockResolvedValueOnce(undefined as any);
+    await shareService.listShareRecipients({ tenantId: 'tenant-1', actorId: 'actor-owner', query: 'sre' });
+    const where = (findManySpy.mock.calls[0]?.[0] as any).where;
+    expect(where.OR).toHaveLength(1);
+    expect(where.OR[0].memberships).toEqual({ some: { tenantId: 'tenant-1' } });
   });
 });

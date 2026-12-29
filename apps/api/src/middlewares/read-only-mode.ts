@@ -1,6 +1,7 @@
 import type { NextFunction, Request, Response } from 'express';
 import { systemSettingsService } from '../services/system-settings.service';
 import { safeLogAuditEvent } from '../services/audit.service';
+import { safeRequestPath } from '../utils/redact';
 import { getAuthContext } from '../utils/request';
 
 /**
@@ -13,7 +14,7 @@ export async function requireWritableControlPlane(
   res: Response,
   next: NextFunction,
 ): Promise<void> {
-  if (!systemSettingsService.getBoolean('VAULT_READ_ONLY_MODE', false)) {
+  if (!systemSettingsService.getBoolean('VAULT_READ_ONLY_MODE')) {
     next();
     return;
   }
@@ -27,7 +28,7 @@ export async function requireWritableControlPlane(
     action: 'VAULT_READ_ONLY_BLOCKED',
     resourceType: 'SYSTEM_SETTING',
     resourceId: 'VAULT_READ_ONLY_MODE',
-    metadata: { method: req.method, path: req.originalUrl },
+    metadata: { method: req.method, path: safeRequestPath(req) },
   });
 
   res.status(423).json({

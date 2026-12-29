@@ -7,26 +7,25 @@ import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import Sidebar from '@/components/Sidebar';
 import AppTopBar from '@/components/AppTopBar';
+import PasswordChangeScreen from '@/components/PasswordChangeScreen';
+import ExistingAccountDialog from '@/components/ExistingAccountDialog';
+import ReauthenticationDialog from '@/components/ReauthenticationDialog';
 import CommandPalette from '@/components/CommandPalette';
+import { useStoredValue } from '@/lib/use-stored-value';
 
 const SIDEBAR_STORAGE_KEY = 'infra_vault_sidebar_collapsed';
 
 export default function DashboardLayout({ children }: { children: React.ReactNode }) {
-  const { isAuthenticated, isLoading, user, accessToken, idleWarningSeconds, staySignedIn, logout } = useAuth();
+  const { isAuthenticated, isLoading, user, accessToken, sessionWarning, staySignedIn, logout } = useAuth();
   const router = useRouter();
   const pathname = usePathname();
-  const [collapsed, setCollapsed] = useState(false);
+  const [storedCollapsed, storeCollapsed] = useStoredValue(SIDEBAR_STORAGE_KEY);
+  const collapsed = storedCollapsed === 'true';
   const [mobileOpen, setMobileOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [maintenanceBanner, setMaintenanceBanner] = useState('');
   const [dismissedBannerText, setDismissedBannerText] = useState('');
   const [vaultReadOnlyMode, setVaultReadOnlyMode] = useState(false);
-
-  useEffect(() => {
-    if (typeof window !== 'undefined') {
-      setCollapsed(localStorage.getItem(SIDEBAR_STORAGE_KEY) === 'true');
-    }
-  }, []);
 
   useEffect(() => {
     if (!isAuthenticated) return;
@@ -65,13 +64,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   }, []);
 
   function toggleCollapse() {
-    setCollapsed(prev => {
-      const next = !prev;
-      if (typeof window !== 'undefined') {
-        localStorage.setItem(SIDEBAR_STORAGE_KEY, String(next));
-      }
-      return next;
-    });
+    storeCollapsed(String(!collapsed));
   }
 
   if (isLoading) {
@@ -85,6 +78,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   }
 
   if (!isAuthenticated) return null;
+  if (user?.mustChangePassword) return <PasswordChangeScreen />;
 
   return (
     <div className={`app-layout ${collapsed ? 'sidebar-collapsed' : ''}`}>
@@ -107,8 +101,6 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
       )}
       <main className="main-content">
         <AppTopBar
-          sidebarCollapsed={collapsed}
-          onToggleSidebar={toggleCollapse}
           onOpenMobileSidebar={() => setMobileOpen(true)}
           onOpenCommandPalette={() => setPaletteOpen(true)}
         />
@@ -159,25 +151,6 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
             </Link>
           </div>
         )}
-        {user?.mustChangePassword && (
-          <div
-            style={{
-              background: 'rgba(245, 158, 11, 0.14)',
-              borderBottom: '1px solid rgba(245, 158, 11, 0.35)',
-              padding: '0.55rem 2rem',
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              gap: '1rem',
-              fontSize: '0.82rem',
-            }}
-          >
-            <span>⚠️ Your account was provisioned with a temporary password. Change it now for security.</span>
-            <Link href="/profile" className="btn btn-primary" style={{ padding: '0.25rem 0.7rem', fontSize: '0.75rem' }}>
-              Change Password →
-            </Link>
-          </div>
-        )}
         {user?.mustSetupTotp && (
           <div
             style={{
@@ -200,7 +173,9 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
         <div className="main-content-inner">{children}</div>
       </main>
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
-      {idleWarningSeconds !== null && (
+      <ReauthenticationDialog />
+      <ExistingAccountDialog />
+      {sessionWarning && (
         <div className="modal-overlay" style={{ zIndex: 9900 }}>
           <div
             className="modal"
@@ -232,7 +207,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
               <div>
                 <h3 style={{ margin: 0, fontSize: '1.02rem', color: '#fcd34d' }}>Session Expiring Soon</h3>
                 <p style={{ margin: '0.2rem 0 0', fontSize: '0.75rem', color: 'var(--outline)' }}>
-                  Automatic inactivity security guard
+                  {sessionWarning.kind === 'idle' ? 'Automatic inactivity security guard' : 'Maximum session length reached'}
                 </p>
               </div>
             </div>
@@ -248,18 +223,20 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                 marginBottom: 'var(--space-md)',
               }}
             >
-              You have been inactive. For zero-trust security, Infra Vault will sign you out automatically in{' '}
+              {sessionWarning.kind === 'idle'
+                ? 'You have been inactive. For zero-trust security, Infra Vault will sign you out automatically in'
+                : 'This session cannot be extended. Save your work; you will have to sign in again in'}{' '}
               <span className="badge badge-warning" style={{ fontFamily: 'var(--font-mono)', fontWeight: 700 }}>
-                {idleWarningSeconds}s
+                {sessionWarning.seconds}s
               </span>
               .
             </div>
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', paddingTop: 'var(--space-sm)', borderTop: '1px solid var(--border-subtle)' }}>
-              <button type="button" className="btn btn-ghost" onClick={logout}>
+              <button type="button" className="btn btn-ghost" onClick={() => void logout()}>
                 Sign Out Now
               </button>
               <button type="button" className="btn btn-primary" onClick={staySignedIn}>
-                ✓ Stay Signed In
+                {sessionWarning.kind === 'idle' ? '✓ Stay Signed In' : 'Continue Working'}
               </button>
             </div>
           </div>

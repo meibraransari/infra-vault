@@ -2,6 +2,7 @@ import type { Request, Response, NextFunction } from 'express';
 import { systemSettingsService } from '../services/system-settings.service';
 import { extractRequestClientIp, isIpAllowed, parseAllowlistEntries } from '../utils/ip-allowlist';
 import { logger } from '../utils/logger';
+import { safeRequestPath } from '../utils/redact';
 import { safeLogAuditEvent } from '../services/audit.service';
 
 const EXEMPT_HEALTH_PATHS = new Set(['/health', '/api/v1/health']);
@@ -18,13 +19,13 @@ export function globalIpRestrictionMiddleware(req: Request, res: Response, next:
     return;
   }
 
-  const enabled = systemSettingsService.getBoolean('ENABLE_GLOBAL_IP_RESTRICTION', false);
+  const enabled = systemSettingsService.getBoolean('ENABLE_GLOBAL_IP_RESTRICTION');
   if (!enabled) {
     next();
     return;
   }
 
-  const allowlist = parseAllowlistEntries(systemSettingsService.get('GLOBAL_ALLOWED_IPS', ''));
+  const allowlist = parseAllowlistEntries(systemSettingsService.get('GLOBAL_ALLOWED_IPS'));
   if (allowlist.length === 0) {
     next();
     return;
@@ -38,7 +39,7 @@ export function globalIpRestrictionMiddleware(req: Request, res: Response, next:
 
   logger.warn('[Security:GlobalIP] Blocked request from unauthorized IP', {
     clientIp: clientIp || 'unknown',
-    path: req.originalUrl,
+    path: safeRequestPath(req),
     method: req.method,
   });
 
@@ -51,7 +52,7 @@ export function globalIpRestrictionMiddleware(req: Request, res: Response, next:
     resourceId: clientIp || 'unknown',
     ipAddress: clientIp || null,
     metadata: {
-      path: req.originalUrl,
+      path: safeRequestPath(req),
       method: req.method,
       clientIp: clientIp || 'unknown',
     },

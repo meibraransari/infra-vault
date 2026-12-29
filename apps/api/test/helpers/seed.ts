@@ -1,6 +1,5 @@
 import { PrismaClient } from '@prisma/client';
-import jwt from 'jsonwebtoken';
-import { config } from '../../src/config/env';
+import { signInAs } from '../../src/__tests__/helpers/session';
 
 export const prisma = new PrismaClient();
 
@@ -12,6 +11,7 @@ export async function resetDatabase() {
   await prisma.accessRequest.deleteMany();
   await prisma.webhookEndpoint.deleteMany();
   await prisma.auditLog.deleteMany();
+  await prisma.auditChain.deleteMany();
   await prisma.secretVersion.deleteMany();
   await prisma.secret.deleteMany();
   await prisma.machineIdentity.deleteMany();
@@ -47,17 +47,8 @@ export async function createTenantWithUsers() {
     ],
   });
 
-  const adminToken = jwt.sign(
-    { sub: admin.id, email: admin.email, role: 'admin', tenantId: tenant.id, permissions: ['read_secrets', 'manage_secrets', 'rotate_secrets', 'delete_secrets'] },
-    config.JWT_SECRET,
-    { expiresIn: '1h' },
-  );
-
-  const viewerToken = jwt.sign(
-    { sub: viewer.id, email: viewer.email, role: 'viewer', tenantId: tenant.id, permissions: ['read_secrets'] },
-    config.JWT_SECRET,
-    { expiresIn: '1h' },
-  );
+  const adminToken = await signInAs(prisma, admin.id, tenant.id);
+  const viewerToken = await signInAs(prisma, viewer.id, tenant.id);
 
   return { tenant, admin, viewer, adminToken, viewerToken };
 }

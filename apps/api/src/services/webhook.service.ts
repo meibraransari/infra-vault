@@ -1,10 +1,9 @@
 import crypto from 'crypto';
-import dns from 'dns/promises';
-import net from 'net';
 import prisma from '../lib/prisma';
 import { logger } from '../utils/logger';
-import { isIpAllowed } from '../utils/ip-allowlist';
+import { encryptionContext, encryptionService } from './encryption';
 import { systemSettingsService } from './system-settings.service';
+import { postWebhook, resolveWebhookTarget, systemNetwork, WebhookNetwork, WebhookTargetError } from './webhook-transport';
 
 export const WEBHOOK_CHANNEL_TYPES = [
   'SLACK',
@@ -20,63 +19,46 @@ export const WEBHOOK_CHANNEL_TYPES = [
 
 export type WebhookChannelType = (typeof WEBHOOK_CHANNEL_TYPES)[number];
 
-const PRIVATE_CIDR_TARGETS = [
-  '127.0.0.0/8',
-  '10.0.0.0/8',
-  '172.16.0.0/12',
-  '192.168.0.0/16',
-  '169.254.0.0/16',
-  '100.64.0.0/10',
-  '::1/128',
-  'fc00::/7',
-  'fe80::/10',
-];
+const ENCRYPTED_PREFIX = 'enc:';
 
-function isAllowedWebhookUrl(rawUrl: string): boolean {
+const allowsInternalTargets = (): boolean => systemSettingsService.getBoolean('ALLOW_INTERNAL_WEBHOOK_URLS');
+
+export async function assertSafeWebhookTarget(rawUrl: string, network?: WebhookNetwork): Promise<boolean> {
   try {
-    const parsed = new URL(rawUrl);
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
-    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
-    // Always block cloud metadata IP and localhost loopback SSRF targets
-    if (
-      host === '169.254.169.254' ||
-      host === 'metadata.google.internal' ||
-      host === 'localhost' ||
-      host === '127.0.0.1' ||
-      host === '0.0.0.0' ||
-      host === '::1' ||
-      host.endsWith('.internal')
-    ) {
-      return false;
-    }
-
-    const allowInternal = systemSettingsService.getBoolean('ALLOW_INTERNAL_WEBHOOK_URLS', false);
-    if (!allowInternal && isIpAllowed(host, PRIVATE_CIDR_TARGETS)) {
-      return false;
-    }
+    await resolveWebhookTarget(rawUrl, allowsInternalTargets(), network);
     return true;
   } catch {
     return false;
   }
 }
 
-export async function assertSafeWebhookTarget(rawUrl: string): Promise<boolean> {
-  if (!isAllowedWebhookUrl(rawUrl)) return false;
-  const allowInternal = systemSettingsService.getBoolean('ALLOW_INTERNAL_WEBHOOK_URLS', false);
-  if (allowInternal) return true;
-
+/** Receiver URLs usually contain the key that allows posting to them, so lists show only their ends. */
+export function maskWebhookUrl(rawUrl: string): string {
   try {
-    const parsed = new URL(rawUrl);
-    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
-    if (net.isIP(host)) {
-      return !isIpAllowed(host, PRIVATE_CIDR_TARGETS);
-    }
-    const records = await dns.lookup(host, { all: true });
-    if (!records || records.length === 0) return false;
-    return records.every(rec => !isIpAllowed(rec.address, PRIVATE_CIDR_TARGETS));
+    const url = new URL(rawUrl);
+    const secretPart = `${url.pathname}${url.search}`;
+    return secretPart.length <= 1 ? rawUrl : `${url.origin}/••••${secretPart.slice(-4)}`;
   } catch {
-    return false;
+    return '••••';
   }
+}
+
+function sealSigningSecret(tenantId: string, webhookId: string, secret: string): string {
+  return (
+    ENCRYPTED_PREFIX +
+    JSON.stringify(encryptionService.encrypt(secret, encryptionContext.webhookSigning(tenantId, webhookId)))
+  );
+}
+
+function openSigningSecret(hook: { id: string; tenantId: string; signingSecret: string }): string {
+  // Webhooks from earlier versions keep a plain value until "crypto:upgrade" has run
+  if (!hook.signingSecret.startsWith(ENCRYPTED_PREFIX)) return hook.signingSecret;
+  const result = encryptionService.decrypt(
+    JSON.parse(hook.signingSecret.slice(ENCRYPTED_PREFIX.length)),
+    encryptionContext.webhookSigning(hook.tenantId, hook.id),
+  );
+  if (!result.keyValid) throw new WebhookTargetError('The signing secret cannot be decrypted');
+  return result.decryptedData;
 }
 
 export function detectChannelType(url: string, explicit?: WebhookChannelType): WebhookChannelType {
@@ -465,6 +447,8 @@ export function buildChannelDispatch(
 }
 
 export class WebhookService {
+  constructor(private readonly network: WebhookNetwork = systemNetwork) {}
+
   async createWebhook(
     tenantId: string,
     input: {
@@ -475,21 +459,22 @@ export class WebhookService {
       isActive?: boolean;
     },
   ) {
-    if (!(await assertSafeWebhookTarget(input.url))) {
-      throw new Error('Invalid or disallowed webhook URL (resolved to private/metadata IP)');
-    }
+    await resolveWebhookTarget(input.url, allowsInternalTargets(), this.network);
 
     const channelType = detectChannelType(input.url, input.channelType);
     const signingSecret = `whsec_${crypto.randomBytes(24).toString('hex')}`;
 
-    return prisma.webhookEndpoint.create({
+    const id = crypto.randomUUID();
+
+    const created = await prisma.webhookEndpoint.create({
       data: {
+        id,
         tenantId,
         name: input.name.trim(),
         channelType,
         url: input.url.trim(),
         events: input.events,
-        signingSecret,
+        signingSecret: sealSigningSecret(tenantId, id, signingSecret),
         isActive: input.isActive ?? true,
       },
       select: {
@@ -498,15 +483,16 @@ export class WebhookService {
         channelType: true,
         url: true,
         events: true,
-        signingSecret: true,
         isActive: true,
         createdAt: true,
       },
     });
+    // The only time the signing secret is shown
+    return { ...created, url: maskWebhookUrl(created.url), signingSecret };
   }
 
   async listWebhooks(tenantId: string) {
-    return prisma.webhookEndpoint.findMany({
+    const hooks = await prisma.webhookEndpoint.findMany({
       where: { tenantId },
       orderBy: { createdAt: 'desc' },
       select: {
@@ -522,6 +508,7 @@ export class WebhookService {
         createdAt: true,
       },
     });
+    return hooks.map(hook => ({ ...hook, url: maskWebhookUrl(hook.url) }));
   }
 
   async updateWebhook(
@@ -540,22 +527,24 @@ export class WebhookService {
     });
     if (!existing) throw new Error('Webhook not found');
 
-    if (updates.url !== undefined && !(await assertSafeWebhookTarget(updates.url))) {
-      throw new Error('Invalid or disallowed webhook URL (resolved to private/metadata IP)');
+    // A form that was not touched sends the masked address back
+    const newUrl = updates.url?.trim() === maskWebhookUrl(existing.url) ? undefined : updates.url?.trim();
+    if (newUrl !== undefined) {
+      await resolveWebhookTarget(newUrl, allowsInternalTargets(), this.network);
     }
 
-    const nextUrl = updates.url !== undefined ? updates.url.trim() : existing.url;
+    const nextUrl = newUrl ?? existing.url;
     const nextChannelType = updates.channelType
       ? updates.channelType
-      : updates.url !== undefined
+      : newUrl !== undefined
         ? detectChannelType(nextUrl)
         : existing.channelType;
 
-    return prisma.webhookEndpoint.update({
+    const updated = await prisma.webhookEndpoint.update({
       where: { id: existing.id },
       data: {
         ...(updates.name !== undefined ? { name: updates.name.trim() } : {}),
-        ...(updates.url !== undefined ? { url: nextUrl } : {}),
+        ...(newUrl !== undefined ? { url: newUrl } : {}),
         channelType: nextChannelType,
         ...(updates.events !== undefined ? { events: updates.events } : {}),
         ...(updates.isActive !== undefined ? { isActive: updates.isActive } : {}),
@@ -573,6 +562,7 @@ export class WebhookService {
         createdAt: true,
       },
     });
+    return { ...updated, url: maskWebhookUrl(updated.url) };
   }
 
   async deleteWebhook(tenantId: string, webhookId: string) {
@@ -622,12 +612,8 @@ export class WebhookService {
 
       await Promise.allSettled(
         matching.map(async hook => {
-          if (!(await assertSafeWebhookTarget(hook.url))) return;
-          const resolvedChannel = hook.channelType || detectChannelType(hook.url);
-          const { targetUrl, body, extraHeaders } = buildChannelDispatch(resolvedChannel, hook.url, {
-            event,
+          await this.deliver(hook, event, {
             timestamp,
-            organizationId: tenantId,
             organizationName: tenant?.name,
             actorLabel,
             resourceType: typeof payload.resourceType === 'string' ? payload.resourceType : null,
@@ -635,48 +621,6 @@ export class WebhookService {
             projectId: typeof payload.projectId === 'string' ? payload.projectId : null,
             payload,
           });
-          const sig = crypto
-            .createHmac('sha256', hook.signingSecret)
-            .update(body)
-            .digest('hex');
-
-          try {
-            const controller = new AbortController();
-            const timer = setTimeout(() => controller.abort(), 5000);
-            const res = await fetch(targetUrl, {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                'X-InfraVault-Event': event,
-                'X-InfraVault-Channel': resolvedChannel,
-                'X-InfraVault-Signature': `sha256=${sig}`,
-                ...extraHeaders,
-              },
-              body,
-              redirect: 'error',
-              signal: controller.signal,
-            });
-            clearTimeout(timer);
-
-            const errText = !res.ok ? `HTTP ${res.status}` : null;
-            await prisma.webhookEndpoint.update({
-              where: { id: hook.id },
-              data: { lastTriggeredAt: new Date(), lastStatus: res.status, lastError: errText },
-            });
-          } catch (err) {
-            const msg = err instanceof Error ? err.message : 'Network error';
-            logger.warn('[Webhook] Delivery failed', {
-              webhookId: hook.id,
-              channelType: hook.channelType,
-              error: msg,
-            });
-            await prisma.webhookEndpoint
-              .update({
-                where: { id: hook.id },
-                data: { lastTriggeredAt: new Date(), lastStatus: 0, lastError: msg },
-              })
-              .catch(() => {});
-          }
         }),
       );
     } catch {
@@ -689,14 +633,11 @@ export class WebhookService {
       where: { id: webhookId, tenantId },
     });
     if (!hook) throw new Error('Webhook not found');
-    if (!(await assertSafeWebhookTarget(hook.url))) throw new Error('Disallowed webhook URL');
 
     const tenant = await prisma.tenant.findUnique({ where: { id: tenantId }, select: { name: true } });
     const channelType = hook.channelType || detectChannelType(hook.url);
-    const { targetUrl, body, extraHeaders } = buildChannelDispatch(channelType, hook.url, {
-      event: 'PING',
+    const result = await this.deliver(hook, 'PING', {
       timestamp: new Date().toISOString(),
-      organizationId: tenantId,
       organizationName: tenant?.name,
       actorLabel: 'Alert Connectivity Check',
       resourceType: 'WEBHOOK',
@@ -706,44 +647,56 @@ export class WebhookService {
         channelType,
       },
     });
-    const sig = crypto
-      .createHmac('sha256', hook.signingSecret)
-      .update(body)
-      .digest('hex');
+    return { ...result, name: hook.name, channelType };
+  }
 
+  /** The one way out for test and real deliveries. Never throws; the outcome is stored on the webhook. */
+  private async deliver(
+    hook: { id: string; tenantId: string; url: string; channelType: string; signingSecret: string },
+    event: string,
+    params: Omit<Parameters<typeof buildChannelDispatch>[2], 'event' | 'organizationId'>,
+  ): Promise<{ status: number; ok: boolean; error: string | null }> {
+    const channelType = hook.channelType || detectChannelType(hook.url);
+    let status = 0;
+    let error: string | null = null;
     try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 5000);
-      const res = await fetch(targetUrl, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-InfraVault-Event': 'PING',
-          'X-InfraVault-Channel': channelType,
-          'X-InfraVault-Signature': `sha256=${sig}`,
-          ...extraHeaders,
+      const { targetUrl, body, extraHeaders } = buildChannelDispatch(channelType, hook.url, {
+        ...params,
+        event,
+        organizationId: hook.tenantId,
+      });
+      const signature = crypto.createHmac('sha256', openSigningSecret(hook)).update(body).digest('hex');
+      const response = await postWebhook(
+        targetUrl,
+        {
+          allowInternal: allowsInternalTargets(),
+          body,
+          headers: {
+            'Content-Type': 'application/json',
+            'User-Agent': 'InfraVault-Webhook',
+            'X-InfraVault-Event': event,
+            'X-InfraVault-Channel': channelType,
+            'X-InfraVault-Signature': `sha256=${signature}`,
+            ...extraHeaders,
+          },
         },
-        body,
-        redirect: 'error',
-        signal: controller.signal,
-      });
-      clearTimeout(timer);
-
-      const errText = !res.ok ? `HTTP ${res.status}` : null;
-      await prisma.webhookEndpoint.update({
-        where: { id: hook.id },
-        data: { lastTriggeredAt: new Date(), lastStatus: res.status, lastError: errText },
-      });
-
-      return { status: res.status, ok: res.ok, error: errText, name: hook.name, channelType };
+        this.network,
+      );
+      status = response.status;
+      if (status < 200 || status > 299) error = `HTTP ${status}`;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Request failed';
-      await prisma.webhookEndpoint.update({
-        where: { id: hook.id },
-        data: { lastTriggeredAt: new Date(), lastStatus: 0, lastError: msg },
-      });
-      return { status: 0, ok: false, error: msg, name: hook.name, channelType };
+      // Network errors can contain addresses, so only their code is kept
+      error =
+        err instanceof WebhookTargetError ? err.message : (err as NodeJS.ErrnoException)?.code || 'Request failed';
+      logger.warn('[Webhook] Delivery failed', { webhookId: hook.id, channelType, error });
     }
+    await prisma.webhookEndpoint
+      .update({
+        where: { id: hook.id },
+        data: { lastTriggeredAt: new Date(), lastStatus: status, lastError: error },
+      })
+      .catch(() => undefined);
+    return { status, ok: error === null, error };
   }
 }
 

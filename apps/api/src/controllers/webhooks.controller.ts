@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import prisma from '../lib/prisma';
-import { getAuthContext } from '../utils/request';
+import { getAuthContext, isActiveTenant } from '../utils/request';
+import { sendFailure } from '../utils/client-error';
 import { buildChannelDispatch, detectChannelType, webhookService } from '../services/webhook.service';
 import { maintenanceService } from '../services/maintenance.service';
 import { safeLogAuditEvent } from '../services/audit.service';
@@ -14,7 +15,7 @@ export async function listWebhooks(req: Request, res: Response): Promise<void> {
     res.status(400).json({ error: 'Invalid organization ID' });
     return;
   }
-  if (authCtx.tenantId && authCtx.tenantId !== orgCheck.data) {
+  if (!isActiveTenant(authCtx, orgCheck.data)) {
     res.status(403).json({ error: 'Cross-organization access blocked' });
     return;
   }
@@ -35,7 +36,7 @@ export async function createWebhook(req: Request, res: Response): Promise<void> 
     res.status(400).json({ error: 'Invalid organization ID' });
     return;
   }
-  if (authCtx.tenantId && authCtx.tenantId !== orgCheck.data) {
+  if (!isActiveTenant(authCtx, orgCheck.data)) {
     res.status(403).json({ error: 'Cross-organization access blocked' });
     return;
   }
@@ -59,7 +60,7 @@ export async function createWebhook(req: Request, res: Response): Promise<void> 
     });
     res.status(201).json({ webhook });
   } catch (err: any) {
-    res.status(400).json({ error: err?.message || 'Failed to create webhook' });
+    sendFailure(res, err, 'Failed to create webhook');
   }
 }
 
@@ -72,7 +73,7 @@ export async function updateWebhook(req: Request, res: Response): Promise<void> 
     res.status(400).json({ error: 'Invalid identifiers' });
     return;
   }
-  if (authCtx.tenantId && authCtx.tenantId !== orgCheck.data) {
+  if (!isActiveTenant(authCtx, orgCheck.data)) {
     res.status(403).json({ error: 'Cross-organization access blocked' });
     return;
   }
@@ -105,7 +106,7 @@ export async function updateWebhook(req: Request, res: Response): Promise<void> 
       res.status(404).json({ error: err.message });
       return;
     }
-    res.status(400).json({ error: err?.message || 'Failed to update webhook' });
+    sendFailure(res, err, 'Failed to update webhook');
   }
 }
 
@@ -118,7 +119,7 @@ export async function deleteWebhook(req: Request, res: Response): Promise<void> 
     res.status(400).json({ error: 'Invalid identifiers' });
     return;
   }
-  if (authCtx.tenantId && authCtx.tenantId !== orgCheck.data) {
+  if (!isActiveTenant(authCtx, orgCheck.data)) {
     res.status(403).json({ error: 'Cross-organization access blocked' });
     return;
   }
@@ -193,7 +194,7 @@ export async function pingWebhook(req: Request, res: Response): Promise<void> {
     res.status(400).json({ error: 'Invalid identifiers' });
     return;
   }
-  if (authCtx.tenantId && authCtx.tenantId !== orgCheck.data) {
+  if (!isActiveTenant(authCtx, orgCheck.data)) {
     res.status(403).json({ error: 'Cross-organization access blocked' });
     return;
   }
@@ -216,7 +217,7 @@ export async function pingWebhook(req: Request, res: Response): Promise<void> {
     });
     res.json(result);
   } catch (err: any) {
-    res.status(400).json({ error: err?.message || 'Ping failed' });
+    sendFailure(res, err, 'Ping failed');
   }
 }
 
@@ -228,7 +229,7 @@ export async function triggerSecurityDigest(req: Request, res: Response): Promis
     res.status(400).json({ error: 'Invalid organization ID' });
     return;
   }
-  if (authCtx.tenantId && authCtx.tenantId !== orgCheck.data) {
+  if (!isActiveTenant(authCtx, orgCheck.data)) {
     res.status(403).json({ error: 'Cross-organization access blocked' });
     return;
   }
@@ -237,7 +238,7 @@ export async function triggerSecurityDigest(req: Request, res: Response): Promis
     const summary = await maintenanceService.sendOrganizationSecurityDigest(orgCheck.data, authCtx.actorId);
     res.json({ success: true, summary });
   } catch (err: any) {
-    res.status(500).json({ error: err?.message || 'Failed to dispatch security digest' });
+    sendFailure(res, err, 'Failed to dispatch security digest');
   }
 }
 
@@ -249,7 +250,7 @@ export async function previewWebhookPayload(req: Request, res: Response): Promis
     res.status(400).json({ error: 'Invalid organization ID' });
     return;
   }
-  if (authCtx.tenantId && authCtx.tenantId !== orgCheck.data) {
+  if (!isActiveTenant(authCtx, orgCheck.data)) {
     res.status(403).json({ error: 'Cross-organization access blocked' });
     return;
   }

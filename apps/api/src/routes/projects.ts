@@ -1,6 +1,6 @@
-import { Router } from 'express';
+import { asyncRouter } from '../utils/async-route';
 import { authenticate } from '../middlewares/auth';
-import { rbacMiddleware } from '../middlewares/rbac';
+import { rbacMiddleware, requireUser } from '../middlewares/rbac';
 import { rateLimitMiddleware } from '../middlewares/rate-limit';
 import { requireWritableControlPlane } from '../middlewares/read-only-mode';
 import { listProjectAudit } from '../controllers/audit.controller';
@@ -21,7 +21,7 @@ import {
   revokePassport,
 } from '../controllers/machine-identity.controller';
 
-const router = Router();
+const router = asyncRouter();
 
 function mapProjectToTenantParam(req: any, _res: any, next: any) {
   req.params.tenantId = req.params.projectId;
@@ -31,12 +31,14 @@ function mapProjectToTenantParam(req: any, _res: any, next: any) {
 router.get(
   '/',
   authenticate,
+  requireUser,
   listProjects as any,
 );
 
 router.post(
   '/',
   authenticate,
+  requireUser,
   rateLimitMiddleware(20, '300s') as any,
   createProject as any,
 );
@@ -45,7 +47,7 @@ router.patch(
   '/:projectId',
   authenticate,
   mapProjectToTenantParam as any,
-  rbacMiddleware('admin') as any,
+  rbacMiddleware('admin', 'manage_tenant') as any,
   updateProject as any,
 );
 
@@ -61,7 +63,7 @@ router.put(
   '/:projectId/settings',
   authenticate,
   mapProjectToTenantParam as any,
-  rbacMiddleware('admin') as any,
+  rbacMiddleware('admin', 'manage_tenant') as any,
   updateTenantSettings as any,
 );
 
@@ -107,7 +109,7 @@ router.put(
   authenticate,
   requireWritableControlPlane as any,
   mapProjectToTenantParam as any,
-  rbacMiddleware('admin') as any,
+  rbacMiddleware('admin', 'rotate_secrets') as any,
   rateLimitMiddleware(30, '60s') as any,
   rotateSecret as any,
 );
@@ -117,7 +119,7 @@ router.delete(
   authenticate,
   requireWritableControlPlane as any,
   mapProjectToTenantParam as any,
-  rbacMiddleware('admin') as any,
+  rbacMiddleware('admin', 'delete_secrets') as any,
   rateLimitMiddleware(30, '60s') as any,
   deleteSecret as any,
 );
@@ -126,7 +128,7 @@ router.get(
   '/:projectId/identities',
   authenticate,
   mapProjectToTenantParam as any,
-  rbacMiddleware('admin') as any,
+  rbacMiddleware('admin', 'manage_identities') as any,
   listPassports as any,
 );
 
@@ -135,7 +137,7 @@ router.post(
   authenticate,
   requireWritableControlPlane as any,
   mapProjectToTenantParam as any,
-  rbacMiddleware('admin') as any,
+  rbacMiddleware('admin', 'manage_identities') as any,
   rateLimitMiddleware(5, '60s') as any,
   createPassport as any,
 );
@@ -144,7 +146,7 @@ router.get(
   '/:projectId/identities/:identityId',
   authenticate,
   mapProjectToTenantParam as any,
-  rbacMiddleware('admin') as any,
+  rbacMiddleware('admin', 'manage_identities') as any,
   getPassport as any,
 );
 
@@ -152,14 +154,15 @@ router.delete(
   '/:projectId/identities/:identityId',
   authenticate,
   mapProjectToTenantParam as any,
-  rbacMiddleware('admin') as any,
+  rbacMiddleware('admin', 'manage_identities') as any,
   revokePassport as any,
 );
 
 router.get(
   '/:projectId/audit',
   authenticate,
-  rbacMiddleware('viewer') as any,
+  mapProjectToTenantParam as any,
+  rbacMiddleware('admin', 'read_audit') as any,
   listProjectAudit as any,
 );
 

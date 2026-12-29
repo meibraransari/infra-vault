@@ -1,8 +1,9 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { IconCheck, IconChevronDown, IconSearch } from '@/components/kv-icons';
+import { useResetOnChange } from '@/lib/use-reset-on-change';
 
 export interface SmoothSelectOption {
   value: string;
@@ -50,6 +51,7 @@ export default function SmoothSelect({
   const [coords, setCoords] = useState<{ top: number; left: number; width: number; maxHeight: number } | null>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const listboxId = useId();
 
   const selected = useMemo(
     () => options.find(o => o.value === value) || null,
@@ -83,7 +85,7 @@ export default function SmoothSelect({
     return groups;
   }, [filteredOptions]);
 
-  function updatePosition() {
+  const updatePosition = useEffectEvent(() => {
     const el = triggerRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
@@ -97,12 +99,15 @@ export default function SmoothSelect({
     const left = Math.min(rect.left, window.innerWidth - width - 12);
     const top = openUpward ? Math.max(12, rect.top - estimatedActualHeight - 6) : rect.bottom + 6;
     setCoords({ top, left: Math.max(12, left), width, maxHeight });
-  }
+  });
+
+  const clearParentSearch = useEffectEvent(() => onSearchChange?.(''));
+
+  useResetOnChange(open, () => setSearch(''));
 
   useEffect(() => {
     if (!open) {
-      setSearch('');
-      onSearchChange?.('');
+      clearParentSearch();
       return;
     }
     updatePosition();
@@ -128,7 +133,6 @@ export default function SmoothSelect({
       document.removeEventListener('mousedown', onMouseDown);
       document.removeEventListener('keydown', onKeyDown);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, options.length]);
 
   return (
@@ -139,6 +143,7 @@ export default function SmoothSelect({
         type="button"
         role="combobox"
         aria-expanded={open}
+        aria-controls={listboxId}
         aria-label={ariaLabel}
         disabled={disabled}
         onClick={() => !disabled && setOpen(prev => !prev)}
@@ -170,6 +175,7 @@ export default function SmoothSelect({
         createPortal(
           <div
             ref={menuRef}
+            id={listboxId}
             className="smooth-select-menu"
             role="listbox"
             style={{

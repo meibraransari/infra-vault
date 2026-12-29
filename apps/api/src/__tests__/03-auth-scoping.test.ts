@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import request from 'supertest';
-import { app, adminToken, secretsPath, seedDatabase, teardownDatabase, tenantId } from './helpers/setup';
+import { app, viewerToken, secretsPath, seedDatabase, teardownDatabase, tenantId } from './helpers/setup';
 import jwt from 'jsonwebtoken';
 import { config } from '../config/env';
 
@@ -42,19 +42,6 @@ describe('Vulnerability: Authentication bypass & Privilege Escalation', () => {
   });
 
   it('AUTH 4: Validate role-based access control (Viewer Cannot Create)', async () => {
-    // Generate viewer token with limited permissions
-    const viewerToken = jwt.sign(
-      {
-        sub: 'viewer-user',
-        email: 'viewer@infravault.test',
-        role: 'viewer',
-        tenantId,
-        permissions: ['read_secrets'],
-      },
-      config.JWT_SECRET,
-      { expiresIn: '1h' }
-    );
-
     const res = await request(app)
       .post(secretsPath())
       .set('Authorization', `Bearer ${viewerToken}`)

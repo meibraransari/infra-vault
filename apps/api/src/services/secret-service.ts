@@ -7,10 +7,15 @@
  * 3. Every DB query enforces Organization (tenantId) + Project isolation
  * 4. Audit logs NEVER contain secret values — only operational metadata
  * 5. Soft-deleted secrets are renamed to free the unique namespace for reuse
+ * 6. A credential and its version history change together or not at all
+ *
+ * Who may do something is decided by the callers through utils/project-access.
  */
 
+import { randomUUID } from 'crypto';
+import { Prisma } from '@prisma/client';
 import prisma from '../lib/prisma';
-import { encryptionService } from './encryption';
+import { encryptionContext, encryptionService, EncryptionResult, StoredCiphertext } from './encryption';
 import { logAuditEvent } from './audit.service';
 
 export interface CreateCredentialInput {
@@ -22,7 +27,7 @@ export interface CreateCredentialInput {
   description?: string;
   metadata?: Record<string, any>;
   ownerId?: string;
-  projectId?: string;
+  projectId: string;
 }
 
 export interface UpdateCredentialInput {
@@ -36,7 +41,54 @@ export interface UpdateCredentialInput {
   metadata?: Record<string, any>;
 }
 
+type Tx = Prisma.TransactionClient;
+
+const CIPHER_COLUMNS = {
+  encryptedData: true,
+  encryptedDek: true,
+  algorithm: true,
+  iv: true,
+  authTag: true,
+  dekIv: true,
+  dekAuthTag: true,
+} as const;
+
+const CREDENTIAL_COLUMNS = {
+  id: true,
+  name: true,
+  credentialType: true,
+  folderPath: true,
+  description: true,
+  projectId: true,
+  version: true,
+  environment: true,
+  createdAt: true,
+  updatedAt: true,
+  metadata: true,
+} as const;
+
+const FULL_COLUMNS = { ...CREDENTIAL_COLUMNS, ...CIPHER_COLUMNS } as const;
+type FullCredential = Prisma.SecretGetPayload<{ select: typeof FULL_COLUMNS }>;
+
+const TRANSACTION_LIMITS = { maxWait: 10_000, timeout: 30_000 };
+
 const STRUCTURED_PREFIX = '__INFRA_VAULT_JSON__:';
+const REFERENCE = /\$\{([A-Za-z0-9._:-]+)\}/g;
+/** Values that reference each other can multiply; nothing legitimate gets near this size. */
+const MAX_RESOLVED_LENGTH = 1_000_000;
+
+export const normalizeFolderPath = (folderPath: string): string =>
+  folderPath.replace(/^\/+|\/+$/g, '').replace(/\/+/g, '/');
+
+const cipherOf = (row: StoredCiphertext | EncryptionResult) => ({
+  encryptedData: row.encryptedData,
+  encryptedDek: row.encryptedDek,
+  algorithm: row.algorithm || undefined,
+  iv: row.iv,
+  authTag: row.authTag,
+  dekIv: row.dekIv,
+  dekAuthTag: row.dekAuthTag,
+});
 
 export function encodeSecretPayload(value?: string, payload?: Record<string, unknown>): string {
   if (payload && Object.keys(payload).length > 0) {
@@ -78,283 +130,185 @@ export function decodeSecretPayload(decrypted: string): {
 }
 
 export class SecretService {
-  /**
-   * Resolve a projectId for an organization. If omitted (legacy tenant-only callers),
-   * finds or creates the organization's default project so unique scoping always holds.
-   */
-  async resolveProjectId(tenantId: string, projectId?: string): Promise<string> {
-    if (projectId) {
-      const found = await prisma.project.findFirst({
-        where: { id: projectId, tenantId, isDeleted: false },
+  /** The organization's oldest project. Callers that name no project work there; it is created on first use. */
+  async resolveDefaultProjectId(tenantId: string): Promise<string> {
+    const findDefault = () =>
+      prisma.project.findFirst({
+        where: { tenantId, isDeleted: false },
+        orderBy: { createdAt: 'asc' },
         select: { id: true },
       });
-      if (found) return found.id;
+
+    const existing = await findDefault();
+    if (existing) return existing.id;
+
+    try {
+      const created = await prisma.project.create({
+        data: {
+          name: 'Project A',
+          slug: 'project-a',
+          description: 'Default project',
+          environmentDefaults: ['development', 'quality', 'staging', 'production'],
+          tenantId,
+        },
+        select: { id: true },
+      });
+      return created.id;
+    } catch (err: any) {
+      // A simultaneous request may have created it a moment earlier.
+      const concurrent = err?.code === 'P2002' ? await findDefault() : null;
+      if (concurrent) return concurrent.id;
+      throw err;
     }
+  }
 
-    const existingDefault = await prisma.project.findFirst({
-      where: { tenantId, isDeleted: false },
-      orderBy: { createdAt: 'asc' },
-      select: { id: true },
+  // ─── Encryption ───────────────────────────────────────────────────────────
+
+  private open(tenantId: string, secretId: string, record: StoredCiphertext): string {
+    const { decryptedData, keyValid } = encryptionService.decrypt(record, encryptionContext.secret(tenantId, secretId));
+    if (!keyValid) throw new Error('Decryption failed: invalid key or tampered data');
+    return decryptedData;
+  }
+
+  private seal(tenantId: string, secretId: string, plaintext: string) {
+    return cipherOf(encryptionService.encrypt(plaintext, encryptionContext.secret(tenantId, secretId)));
+  }
+
+  // ─── Versions ─────────────────────────────────────────────────────────────
+
+  /** Runs a change while no other request can change the same credential. */
+  private changeLocked<T>(
+    tenantId: string,
+    secretId: string,
+    projectId: string,
+    change: (tx: Tx, current: FullCredential) => Promise<T>,
+  ): Promise<T> {
+    return prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT "id" FROM "Secret" WHERE "id" = ${secretId} FOR UPDATE`;
+      const current = await tx.secret.findFirst({
+        where: { id: secretId, tenantId, projectId, isDeleted: false },
+        select: FULL_COLUMNS,
+      });
+      if (!current) throw new Error('Secret not found');
+      return change(tx, current);
+    }, TRANSACTION_LIMITS);
+  }
+
+  /** Credentials from before versioning have no snapshot of their current version yet. */
+  private async ensureSnapshot(db: Tx, secret: FullCredential): Promise<void> {
+    await db.secretVersion.upsert({
+      where: { secretId_version: { secretId: secret.id, version: secret.version } },
+      create: {
+        secretId: secret.id,
+        version: secret.version,
+        isActive: true,
+        credentialType: secret.credentialType,
+        changeNote: secret.version === 1 ? 'Initial creation' : 'Snapshot of an earlier version',
+        ...cipherOf(secret),
+      },
+      update: {},
     });
-    if (existingDefault) return existingDefault.id;
+  }
 
-    const created = await prisma.project.create({
+  /** Saves the change as a new version and makes that version the active one. */
+  private async commitNextVersion(
+    tx: Tx,
+    current: FullCredential,
+    change: Prisma.SecretUpdateInput,
+    note: { changeNote: string; actorId?: string },
+  ): Promise<FullCredential> {
+    await this.ensureSnapshot(tx, current);
+    const highest = await tx.secretVersion.aggregate({ where: { secretId: current.id }, _max: { version: true } });
+    const version = Math.max(current.version, highest._max.version ?? 0) + 1;
+
+    const updated = await tx.secret.update({
+      where: { id: current.id },
+      data: { ...change, version },
+      select: FULL_COLUMNS,
+    });
+    await tx.secretVersion.updateMany({
+      where: { secretId: current.id, isActive: true },
+      data: { isActive: false },
+    });
+    await tx.secretVersion.create({
       data: {
-        name: 'Project A',
-        slug: 'project-a',
-        description: 'Default project',
-        environmentDefaults: ['development', 'quality', 'staging', 'production'],
-        tenantId,
-      },
-      select: { id: true },
-    });
-    return created.id;
-  }
-
-  // ─── Version Snapshot Helper ──────────────────────────────────────────────
-
-  private async getNextVersionNumber(secretId: string, currentSecretVersion: number): Promise<number> {
-    const agg = await prisma.secretVersion.aggregate({
-      where: { secretId },
-      _max: { version: true },
-    });
-    const maxVersion = Math.max(currentSecretVersion || 1, agg._max.version ?? 0);
-    return maxVersion + 1;
-  }
-
-  private async ensureVersionSnapshot(params: {
-    secretId: string;
-    version: number;
-    credentialType: string;
-    encryptedData: string;
-    encryptedDek: string;
-    algorithm: string;
-    iv: string;
-    authTag: string;
-    dekIv: string;
-    dekAuthTag: string;
-    createdByUserId?: string;
-    changeNote?: string;
-    isActive?: boolean;
-  }) {
-    if (params.isActive) {
-      await prisma.secretVersion.updateMany({
-        where: { secretId: params.secretId, NOT: { version: params.version } },
-        data: { isActive: false },
-      });
-    }
-
-    await prisma.secretVersion.upsert({
-      where: { secretId_version: { secretId: params.secretId, version: params.version } },
-      create: {
-        secretId: params.secretId,
-        version: params.version,
-        isActive: params.isActive ?? false,
-        credentialType: params.credentialType,
-        encryptedData: params.encryptedData,
-        encryptedDek: params.encryptedDek,
-        algorithm: params.algorithm,
-        iv: params.iv,
-        authTag: params.authTag,
-        dekIv: params.dekIv,
-        dekAuthTag: params.dekAuthTag,
-        createdByUserId: params.createdByUserId,
-        changeNote: params.changeNote,
-      },
-      update: params.isActive !== undefined ? { isActive: params.isActive } : {},
-    });
-  }
-
-  private async recordVersionSnapshot(params: {
-    secretId: string;
-    version: number;
-    credentialType: string;
-    encryptedData: string;
-    encryptedDek: string;
-    algorithm: string;
-    iv: string;
-    authTag: string;
-    dekIv: string;
-    dekAuthTag: string;
-    createdByUserId?: string;
-    changeNote?: string;
-    isActive?: boolean;
-  }) {
-    if (params.isActive) {
-      await prisma.secretVersion.updateMany({
-        where: { secretId: params.secretId },
-        data: { isActive: false },
-      });
-    }
-
-    await prisma.secretVersion.upsert({
-      where: { secretId_version: { secretId: params.secretId, version: params.version } },
-      create: {
-        secretId: params.secretId,
-        version: params.version,
-        isActive: params.isActive ?? false,
-        credentialType: params.credentialType,
-        encryptedData: params.encryptedData,
-        encryptedDek: params.encryptedDek,
-        algorithm: params.algorithm,
-        iv: params.iv,
-        authTag: params.authTag,
-        dekIv: params.dekIv,
-        dekAuthTag: params.dekAuthTag,
-        createdByUserId: params.createdByUserId,
-        changeNote: params.changeNote,
-      },
-      update: {
-        isActive: params.isActive ?? false,
-        credentialType: params.credentialType,
-        encryptedData: params.encryptedData,
-        encryptedDek: params.encryptedDek,
-        algorithm: params.algorithm,
-        iv: params.iv,
-        authTag: params.authTag,
-        dekIv: params.dekIv,
-        dekAuthTag: params.dekAuthTag,
-        createdByUserId: params.createdByUserId,
-        changeNote: params.changeNote,
+        secretId: updated.id,
+        version,
+        isActive: true,
+        credentialType: updated.credentialType,
+        createdByUserId: note.actorId,
+        changeNote: note.changeNote,
+        ...cipherOf(updated),
       },
     });
+    return updated;
   }
 
   // ─── Create ────────────────────────────────────────────────────────────────
 
-  async createSecret(
-    tenantId: string,
-    environment: string,
-    data: CreateCredentialInput,
-  ) {
-    const resolvedProjectId = await this.resolveProjectId(tenantId, data.projectId);
-    const normalizedFolder = (data.folderPath || '').replace(/^\/+|\/+$/g, '').replace(/\/+/g, '/');
-    const serialized = encodeSecretPayload(data.value, data.payload);
-    const encrypted = encryptionService.encrypt(serialized);
+  async createSecret(tenantId: string, environment: string, data: CreateCredentialInput) {
+    // The ciphertext is bound to the id, so the id has to exist before encrypting.
+    const id = randomUUID();
+    const credentialType = data.credentialType || 'ENV_VAR';
+    const cipher = this.seal(tenantId, id, encodeSecretPayload(data.value, data.payload));
 
-    const created = await prisma.secret.create({
+    return prisma.secret.create({
       data: {
+        id,
         tenantId,
-        projectId: resolvedProjectId,
+        projectId: data.projectId,
         environment,
-        folderPath: normalizedFolder,
-        credentialType: data.credentialType || 'ENV_VAR',
+        folderPath: normalizeFolderPath(data.folderPath || ''),
+        credentialType,
         description: data.description,
         name: data.name,
-        encryptedData: encrypted.encryptedData,
-        encryptedDek: encrypted.encryptedDek,
-        algorithm: encrypted.algorithm,
-        iv: encrypted.iv,
-        authTag: encrypted.authTag,
-        dekIv: encrypted.dekIv,
-        dekAuthTag: encrypted.dekAuthTag,
         metadata: data.metadata || {},
         ownerId: data.ownerId,
+        ...cipher,
+        versions: {
+          create: {
+            version: 1,
+            isActive: true,
+            credentialType,
+            createdByUserId: data.ownerId,
+            changeNote: 'Initial creation',
+            ...cipher,
+          },
+        },
       },
+      select: CREDENTIAL_COLUMNS,
     });
-
-    await this.recordVersionSnapshot({
-      secretId: created.id,
-      version: created.version,
-      credentialType: created.credentialType,
-      encryptedData: created.encryptedData,
-      encryptedDek: created.encryptedDek,
-      algorithm: created.algorithm,
-      iv: created.iv,
-      authTag: created.authTag,
-      dekIv: created.dekIv,
-      dekAuthTag: created.dekAuthTag,
-      createdByUserId: data.ownerId,
-      changeNote: 'Initial creation',
-      isActive: true,
-    });
-
-    return created;
   }
 
   // ─── Read (Metadata Only) ─────────────────────────────────────────────────
 
-  async getSecret(
+  /** Metadata of every credential with this name; the caller decides which of them it may use. */
+  async findByName(
     tenantId: string,
     environment: string,
     name: string,
-    projectId?: string,
-    folderPath?: string,
+    filter: { projectId?: string; folderPath?: string } = {},
   ) {
-    const normalizedFolder = folderPath !== undefined
-      ? folderPath.replace(/^\/+|\/+$/g, '').replace(/\/+/g, '/')
-      : undefined;
-
-    const secret = await prisma.secret.findFirst({
+    return prisma.secret.findMany({
       where: {
         tenantId,
         environment,
         name,
         isDeleted: false,
-        ...(projectId ? { projectId } : {}),
-        ...(normalizedFolder !== undefined ? { folderPath: normalizedFolder } : {}),
+        project: { isDeleted: false },
+        ...(filter.projectId ? { projectId: filter.projectId } : {}),
+        ...(filter.folderPath !== undefined ? { folderPath: normalizeFolderPath(filter.folderPath) } : {}),
       },
       orderBy: { createdAt: 'asc' },
-      select: {
-        id: true,
-        name: true,
-        credentialType: true,
-        folderPath: true,
-        description: true,
-        projectId: true,
-        encryptedData: true,
-        encryptedDek: true,
-        algorithm: true,
-        iv: true,
-        authTag: true,
-        dekIv: true,
-        dekAuthTag: true,
-        version: true,
-        environment: true,
-        createdAt: true,
-        updatedAt: true,
-        metadata: true,
-        isDeleted: true,
-        deletedAt: true,
-      },
+      select: CREDENTIAL_COLUMNS,
     });
-
-    if (!secret) throw new Error('Secret not found');
-    return secret;
   }
 
-  async getSecretById(tenantId: string, secretId: string, projectId?: string) {
+  async getSecretById(tenantId: string, secretId: string, projectId: string) {
     const secret = await prisma.secret.findFirst({
-      where: {
-        id: secretId,
-        tenantId,
-        isDeleted: false,
-        ...(projectId ? { projectId } : {}),
-      },
-      select: {
-        id: true,
-        name: true,
-        credentialType: true,
-        folderPath: true,
-        description: true,
-        projectId: true,
-        encryptedData: true,
-        encryptedDek: true,
-        algorithm: true,
-        iv: true,
-        authTag: true,
-        dekIv: true,
-        dekAuthTag: true,
-        version: true,
-        environment: true,
-        createdAt: true,
-        updatedAt: true,
-        metadata: true,
-        isDeleted: true,
-        deletedAt: true,
-      },
+      where: { id: secretId, tenantId, projectId, isDeleted: false },
+      select: CREDENTIAL_COLUMNS,
     });
-
     if (!secret) throw new Error('Secret not found');
     return secret;
   }
@@ -364,53 +318,23 @@ export class SecretService {
    */
   async getSecrets(
     tenantId: string,
-    environment?: string,
-    selectFields?: string[],
-    projectId?: string,
-    folderPath?: string,
+    filter: { projectIds: string[]; environment?: string; folderPath?: string },
   ) {
     const now = new Date();
-    const normalizedFolder = folderPath !== undefined
-      ? folderPath.replace(/^\/+|\/+$/g, '').replace(/\/+/g, '/')
-      : undefined;
-
-    if (selectFields) {
-      const customSelect = selectFields.reduce((acc, f) => ({ ...acc, [f]: true }), {} as Record<string, boolean>);
-      return prisma.secret.findMany({
-        where: {
-          tenantId,
-          ...(environment ? { environment } : {}),
-          ...(projectId ? { projectId } : {}),
-          ...(normalizedFolder !== undefined ? { folderPath: normalizedFolder } : {}),
-          isDeleted: false,
-        },
-        orderBy: [{ folderPath: 'asc' }, { name: 'asc' }],
-        select: customSelect,
-      });
-    }
+    const { projectIds, environment } = filter;
 
     const [rows, activeFolderShares, activeScopeShares] = await Promise.all([
       prisma.secret.findMany({
         where: {
           tenantId,
-          ...(environment ? { environment } : {}),
-          ...(projectId ? { projectId } : {}),
-          ...(normalizedFolder !== undefined ? { folderPath: normalizedFolder } : {}),
+          projectId: { in: projectIds },
           isDeleted: false,
+          ...(environment ? { environment } : {}),
+          ...(filter.folderPath !== undefined ? { folderPath: normalizeFolderPath(filter.folderPath) } : {}),
         },
         orderBy: [{ folderPath: 'asc' }, { name: 'asc' }],
         select: {
-          id: true,
-          name: true,
-          credentialType: true,
-          folderPath: true,
-          description: true,
-          projectId: true,
-          version: true,
-          environment: true,
-          metadata: true,
-          createdAt: true,
-          updatedAt: true,
+          ...CREDENTIAL_COLUMNS,
           shares: {
             where: {
               revokedAt: null,
@@ -423,7 +347,7 @@ export class SecretService {
       prisma.folderShare.findMany({
         where: {
           tenantId,
-          ...(projectId ? { projectId } : {}),
+          projectId: { in: projectIds },
           ...(environment ? { environment } : {}),
           revokedAt: null,
           expiresAt: { gt: now },
@@ -440,7 +364,7 @@ export class SecretService {
       }),
     ]);
 
-    return rows.map(row => {
+    return rows.map(({ shares, ...row }) => {
       const folderCount = activeFolderShares.filter(
         fs =>
           fs.projectId === row.projectId &&
@@ -457,68 +381,22 @@ export class SecretService {
             ss.projectId === row.projectId &&
             ss.environment === row.environment),
       ).length;
-      const sharedCount = row.shares.length + folderCount + scopeCount;
+      const sharedCount = shares.length + folderCount + scopeCount;
 
-      return {
-        id: row.id,
-        name: row.name,
-        credentialType: row.credentialType,
-        folderPath: row.folderPath,
-        description: row.description,
-        projectId: row.projectId,
-        version: row.version,
-        environment: row.environment,
-        metadata: row.metadata,
-        createdAt: row.createdAt,
-        updatedAt: row.updatedAt,
-        sharedCount,
-        isShared: sharedCount > 0,
-      };
+      return { ...row, sharedCount, isShared: sharedCount > 0 };
     });
   }
 
   // ─── Decrypt (Memory-Only) ────────────────────────────────────────────────
 
-  async getDecryptedSecret(
-    tenantId: string,
-    environment: string,
-    name: string,
-    projectId?: string,
-    folderPath?: string,
-  ): Promise<string> {
-    const secret = await this.getSecret(tenantId, environment, name, projectId, folderPath);
-    const { decryptedData, keyValid } = encryptionService.decrypt(
-      secret.encryptedData,
-      secret.encryptedDek,
-      secret.iv,
-      secret.authTag,
-      secret.dekIv,
-      secret.dekAuthTag,
-    );
+  async getDecryptedSecretDetailById(tenantId: string, secretId: string, projectId: string) {
+    const secret = await prisma.secret.findFirst({
+      where: { id: secretId, tenantId, projectId, isDeleted: false },
+      select: FULL_COLUMNS,
+    });
+    if (!secret) throw new Error('Secret not found');
 
-    if (!keyValid) {
-      throw new Error('Decryption failed: invalid key or tampered data');
-    }
-
-    return decodeSecretPayload(decryptedData).value;
-  }
-
-  async getDecryptedSecretDetailById(tenantId: string, secretId: string, projectId?: string) {
-    const secret = await this.getSecretById(tenantId, secretId, projectId);
-    const { decryptedData, keyValid } = encryptionService.decrypt(
-      secret.encryptedData,
-      secret.encryptedDek,
-      secret.iv,
-      secret.authTag,
-      secret.dekIv,
-      secret.dekAuthTag,
-    );
-
-    if (!keyValid) {
-      throw new Error('Decryption failed: invalid key or tampered data');
-    }
-
-    const decoded = decodeSecretPayload(decryptedData);
+    const decoded = decodeSecretPayload(this.open(tenantId, secret.id, secret));
     return {
       id: secret.id,
       name: secret.name,
@@ -539,92 +417,25 @@ export class SecretService {
     tenantId: string,
     secretId: string,
     input: UpdateCredentialInput,
-    projectId?: string,
+    projectId: string,
     actorId?: string,
   ) {
-    const existing = await this.getSecretById(tenantId, secretId, projectId);
-
-    // Preserve currently active version snapshot if legacy row lacks one
-    await this.ensureVersionSnapshot({
-      secretId: existing.id,
-      version: existing.version,
-      credentialType: existing.credentialType,
-      encryptedData: existing.encryptedData,
-      encryptedDek: existing.encryptedDek,
-      algorithm: existing.algorithm,
-      iv: existing.iv,
-      authTag: existing.authTag,
-      dekIv: existing.dekIv,
-      dekAuthTag: existing.dekAuthTag,
-      changeNote: existing.version === 1 ? 'Initial creation' : 'Snapshot prior to update',
-      isActive: false,
-    });
-
-    const nextVersion = await this.getNextVersionNumber(existing.id, existing.version);
-
-    const updateData: Record<string, any> = {
-      version: nextVersion,
-    };
-
-    if (input.credentialType !== undefined) updateData.credentialType = input.credentialType;
-    if (input.environment !== undefined) {
-      updateData.environment = input.environment.trim().toLowerCase();
-    }
-    if (input.folderPath !== undefined) {
-      updateData.folderPath = input.folderPath.replace(/^\/+|\/+$/g, '').replace(/\/+/g, '/');
-    }
-    if (input.description !== undefined) updateData.description = input.description;
-    if (input.metadata !== undefined) updateData.metadata = input.metadata;
-
+    const change: Prisma.SecretUpdateInput = {};
+    if (input.credentialType !== undefined) change.credentialType = input.credentialType;
+    if (input.environment !== undefined) change.environment = input.environment;
+    if (input.folderPath !== undefined) change.folderPath = normalizeFolderPath(input.folderPath);
+    if (input.description !== undefined) change.description = input.description;
+    if (input.metadata !== undefined) change.metadata = input.metadata;
     if (input.value !== undefined || input.payload !== undefined) {
-      const serialized = encodeSecretPayload(input.value, input.payload);
-      const encrypted = encryptionService.encrypt(serialized);
-      updateData.encryptedData = encrypted.encryptedData;
-      updateData.encryptedDek = encrypted.encryptedDek;
-      updateData.algorithm = encrypted.algorithm;
-      updateData.iv = encrypted.iv;
-      updateData.authTag = encrypted.authTag;
-      updateData.dekIv = encrypted.dekIv;
-      updateData.dekAuthTag = encrypted.dekAuthTag;
+      Object.assign(change, this.seal(tenantId, secretId, encodeSecretPayload(input.value, input.payload)));
     }
 
-    const updated = await prisma.secret.update({
-      where: { id: existing.id },
-      data: updateData,
-      select: {
-        id: true,
-        name: true,
-        credentialType: true,
-        folderPath: true,
-        description: true,
-        environment: true,
-        version: true,
-        encryptedData: true,
-        encryptedDek: true,
-        algorithm: true,
-        iv: true,
-        authTag: true,
-        dekIv: true,
-        dekAuthTag: true,
-        updatedAt: true,
-      },
-    });
-
-    await this.recordVersionSnapshot({
-      secretId: updated.id,
-      version: updated.version,
-      credentialType: updated.credentialType,
-      encryptedData: updated.encryptedData,
-      encryptedDek: updated.encryptedDek,
-      algorithm: updated.algorithm,
-      iv: updated.iv,
-      authTag: updated.authTag,
-      dekIv: updated.dekIv,
-      dekAuthTag: updated.dekAuthTag,
-      createdByUserId: actorId,
-      changeNote: input.changeNote?.trim() || 'Credential updated',
-      isActive: true,
-    });
+    const updated = await this.changeLocked(tenantId, secretId, projectId, (tx, current) =>
+      this.commitNextVersion(tx, current, change, {
+        actorId,
+        changeNote: input.changeNote?.trim() || 'Credential updated',
+      }),
+    );
 
     return {
       id: updated.id,
@@ -638,136 +449,20 @@ export class SecretService {
     };
   }
 
-  async rotateSecret(
+  /** Stores a new value, or without one encrypts the current value again with a fresh key. */
+  async rotateSecretById(
     tenantId: string,
-    environment: string,
-    name: string,
-    projectId?: string,
-    folderPath?: string,
+    secretId: string,
+    projectId: string,
+    input: { newValue?: string; actorId?: string } = {},
   ) {
-    const secret = await this.getSecret(tenantId, environment, name, projectId, folderPath);
-    await this.ensureVersionSnapshot({
-      secretId: secret.id,
-      version: secret.version,
-      credentialType: secret.credentialType,
-      encryptedData: secret.encryptedData,
-      encryptedDek: secret.encryptedDek,
-      algorithm: secret.algorithm,
-      iv: secret.iv,
-      authTag: secret.authTag,
-      dekIv: secret.dekIv,
-      dekAuthTag: secret.dekAuthTag,
-      changeNote: 'Snapshot prior to DEK rotation',
-      isActive: false,
-    });
-
-    const rotated = encryptionService.rotate(
-      secret.encryptedData,
-      secret.encryptedDek,
-      secret.iv,
-      secret.authTag,
-      secret.dekIv,
-      secret.dekAuthTag,
-    );
-
-    if (!rotated) {
-      throw new Error('Rotation failed: could not decrypt existing secret');
-    }
-
-    const nextVersion = await this.getNextVersionNumber(secret.id, secret.version);
-
-    const next = await prisma.secret.update({
-      where: { id: secret.id },
-      data: {
-        encryptedData: rotated.encryptedData,
-        encryptedDek: rotated.encryptedDek,
-        algorithm: rotated.algorithm,
-        iv: rotated.iv,
-        authTag: rotated.authTag,
-        dekIv: rotated.dekIv,
-        dekAuthTag: rotated.dekAuthTag,
-        version: nextVersion,
-      },
-    });
-
-    await this.recordVersionSnapshot({
-      secretId: next.id,
-      version: next.version,
-      credentialType: next.credentialType,
-      encryptedData: next.encryptedData,
-      encryptedDek: next.encryptedDek,
-      algorithm: next.algorithm,
-      iv: next.iv,
-      authTag: next.authTag,
-      dekIv: next.dekIv,
-      dekAuthTag: next.dekAuthTag,
-      changeNote: 'Key rotation (fresh DEK)',
-      isActive: true,
-    });
-
-    return {
-      success: true,
-      rotatedAt: new Date().toISOString(),
-      version: next.version,
-    };
-  }
-
-  async rotateSecretWithValue(
-    tenantId: string,
-    environment: string,
-    name: string,
-    newValue: string,
-    projectId?: string,
-    folderPath?: string,
-    newPayload?: Record<string, unknown>,
-  ) {
-    const secret = await this.getSecret(tenantId, environment, name, projectId, folderPath);
-    await this.ensureVersionSnapshot({
-      secretId: secret.id,
-      version: secret.version,
-      credentialType: secret.credentialType,
-      encryptedData: secret.encryptedData,
-      encryptedDek: secret.encryptedDek,
-      algorithm: secret.algorithm,
-      iv: secret.iv,
-      authTag: secret.authTag,
-      dekIv: secret.dekIv,
-      dekAuthTag: secret.dekAuthTag,
-      changeNote: 'Snapshot prior to value rotation',
-      isActive: false,
-    });
-
-    const serialized = encodeSecretPayload(newValue, newPayload);
-    const encrypted = encryptionService.encrypt(serialized);
-    const nextVersion = await this.getNextVersionNumber(secret.id, secret.version);
-
-    const next = await prisma.secret.update({
-      where: { id: secret.id },
-      data: {
-        encryptedData: encrypted.encryptedData,
-        encryptedDek: encrypted.encryptedDek,
-        algorithm: encrypted.algorithm,
-        iv: encrypted.iv,
-        authTag: encrypted.authTag,
-        dekIv: encrypted.dekIv,
-        dekAuthTag: encrypted.dekAuthTag,
-        version: nextVersion,
-      },
-    });
-
-    await this.recordVersionSnapshot({
-      secretId: next.id,
-      version: next.version,
-      credentialType: next.credentialType,
-      encryptedData: next.encryptedData,
-      encryptedDek: next.encryptedDek,
-      algorithm: next.algorithm,
-      iv: next.iv,
-      authTag: next.authTag,
-      dekIv: next.dekIv,
-      dekAuthTag: next.dekAuthTag,
-      changeNote: 'Value rotated',
-      isActive: true,
+    const next = await this.changeLocked(tenantId, secretId, projectId, (tx, current) => {
+      const plaintext =
+        input.newValue === undefined ? this.open(tenantId, secretId, current) : encodeSecretPayload(input.newValue);
+      return this.commitNextVersion(tx, current, this.seal(tenantId, secretId, plaintext), {
+        actorId: input.actorId,
+        changeNote: input.newValue === undefined ? 'Key rotation (fresh DEK)' : 'Value rotated',
+      });
     });
 
     return {
@@ -779,22 +474,18 @@ export class SecretService {
 
   // ─── Version History, Activation/Rollback, Diff & References ──────────────
 
-  async listSecretVersions(tenantId: string, secretId: string, projectId?: string) {
-    const secret = await this.getSecretById(tenantId, secretId, projectId);
-    await this.ensureVersionSnapshot({
-      secretId: secret.id,
-      version: secret.version,
-      credentialType: secret.credentialType,
-      encryptedData: secret.encryptedData,
-      encryptedDek: secret.encryptedDek,
-      algorithm: secret.algorithm,
-      iv: secret.iv,
-      authTag: secret.authTag,
-      dekIv: secret.dekIv,
-      dekAuthTag: secret.dekAuthTag,
-      changeNote: secret.version === 1 ? 'Initial creation' : 'Current version',
-      isActive: true,
+  private async loadWithSnapshot(tenantId: string, secretId: string, projectId: string): Promise<FullCredential> {
+    const secret = await prisma.secret.findFirst({
+      where: { id: secretId, tenantId, projectId, isDeleted: false },
+      select: FULL_COLUMNS,
     });
+    if (!secret) throw new Error('Secret not found');
+    await this.ensureSnapshot(prisma, secret);
+    return secret;
+  }
+
+  async listSecretVersions(tenantId: string, secretId: string, projectId: string) {
+    const secret = await this.loadWithSnapshot(tenantId, secretId, projectId);
 
     const versions = await prisma.secretVersion.findMany({
       where: { secretId: secret.id },
@@ -825,48 +516,14 @@ export class SecretService {
     }));
   }
 
-  async getDecryptedSecretVersion(
-    tenantId: string,
-    secretId: string,
-    targetVersion: number,
-    projectId?: string,
-  ) {
-    const secret = await this.getSecretById(tenantId, secretId, projectId);
-    await this.ensureVersionSnapshot({
-      secretId: secret.id,
-      version: secret.version,
-      credentialType: secret.credentialType,
-      encryptedData: secret.encryptedData,
-      encryptedDek: secret.encryptedDek,
-      algorithm: secret.algorithm,
-      iv: secret.iv,
-      authTag: secret.authTag,
-      dekIv: secret.dekIv,
-      dekAuthTag: secret.dekAuthTag,
-      changeNote: secret.version === 1 ? 'Initial creation' : 'Current version',
-      isActive: true,
-    });
-
+  async getDecryptedSecretVersion(tenantId: string, secretId: string, targetVersion: number, projectId: string) {
+    const secret = await this.loadWithSnapshot(tenantId, secretId, projectId);
     const target = await prisma.secretVersion.findUnique({
       where: { secretId_version: { secretId: secret.id, version: targetVersion } },
     });
-    if (!target) {
-      throw new Error('Target version not found');
-    }
+    if (!target) throw new Error('Target version not found');
 
-    const { decryptedData, keyValid } = encryptionService.decrypt(
-      target.encryptedData,
-      target.encryptedDek,
-      target.iv,
-      target.authTag,
-      target.dekIv,
-      target.dekAuthTag,
-    );
-    if (!keyValid) {
-      throw new Error('Could not decrypt target version');
-    }
-
-    const decoded = decodeSecretPayload(decryptedData);
+    const decoded = decodeSecretPayload(this.open(tenantId, secret.id, target));
     return {
       id: secret.id,
       name: secret.name,
@@ -886,122 +543,80 @@ export class SecretService {
     tenantId: string,
     secretId: string,
     targetVersion: number,
-    projectId?: string,
+    projectId: string,
     actorId?: string,
   ) {
-    const secret = await this.getSecretById(tenantId, secretId, projectId);
-    await this.ensureVersionSnapshot({
-      secretId: secret.id,
-      version: secret.version,
-      credentialType: secret.credentialType,
-      encryptedData: secret.encryptedData,
-      encryptedDek: secret.encryptedDek,
-      algorithm: secret.algorithm,
-      iv: secret.iv,
-      authTag: secret.authTag,
-      dekIv: secret.dekIv,
-      dekAuthTag: secret.dekAuthTag,
-      changeNote: secret.version === 1 ? 'Initial creation' : 'Snapshot',
-      isActive: true,
+    return this.changeLocked(tenantId, secretId, projectId, async (tx, current) => {
+      await this.ensureSnapshot(tx, current);
+      const target = await tx.secretVersion.findUnique({
+        where: { secretId_version: { secretId: current.id, version: targetVersion } },
+      });
+      if (!target) throw new Error('Target version not found');
+
+      const updated = await tx.secret.update({
+        where: { id: current.id },
+        data: {
+          credentialType: target.credentialType,
+          version: targetVersion,
+          ...this.seal(tenantId, current.id, this.open(tenantId, current.id, target)),
+        },
+        select: {
+          id: true,
+          name: true,
+          credentialType: true,
+          environment: true,
+          folderPath: true,
+          version: true,
+          updatedAt: true,
+        },
+      });
+      await tx.secretVersion.updateMany({
+        where: { secretId: current.id, NOT: { version: targetVersion } },
+        data: { isActive: false },
+      });
+      await tx.secretVersion.update({ where: { id: target.id }, data: { isActive: true } });
+
+      return {
+        ...updated,
+        activatedVersion: targetVersion,
+        previousVersion: current.version,
+        activatedByUserId: actorId,
+      };
     });
-
-    const target = await prisma.secretVersion.findUnique({
-      where: { secretId_version: { secretId: secret.id, version: targetVersion } },
-    });
-    if (!target) {
-      throw new Error('Target version not found');
-    }
-
-    const { decryptedData, keyValid } = encryptionService.decrypt(
-      target.encryptedData,
-      target.encryptedDek,
-      target.iv,
-      target.authTag,
-      target.dekIv,
-      target.dekAuthTag,
-    );
-    if (!keyValid) {
-      throw new Error('Could not decrypt target version');
-    }
-
-    const previousVersion = secret.version;
-    const reEncrypted = encryptionService.encrypt(decryptedData);
-
-    const updated = await prisma.secret.update({
-      where: { id: secret.id },
-      data: {
-        credentialType: target.credentialType,
-        encryptedData: reEncrypted.encryptedData,
-        encryptedDek: reEncrypted.encryptedDek,
-        algorithm: reEncrypted.algorithm,
-        iv: reEncrypted.iv,
-        authTag: reEncrypted.authTag,
-        dekIv: reEncrypted.dekIv,
-        dekAuthTag: reEncrypted.dekAuthTag,
-        version: targetVersion,
-      },
-      select: {
-        id: true,
-        name: true,
-        credentialType: true,
-        environment: true,
-        folderPath: true,
-        version: true,
-        updatedAt: true,
-      },
-    });
-
-    await prisma.secretVersion.updateMany({
-      where: { secretId: secret.id, NOT: { version: targetVersion } },
-      data: { isActive: false },
-    });
-    await prisma.secretVersion.update({
-      where: { secretId_version: { secretId: secret.id, version: targetVersion } },
-      data: { isActive: true },
-    });
-
-    return {
-      ...updated,
-      activatedVersion: targetVersion,
-      previousVersion,
-      activatedByUserId: actorId,
-    };
   }
 
-  async rollbackSecretVersion(
+  async getDiffMatrix(
     tenantId: string,
-    secretId: string,
-    targetVersion: number,
-    projectId?: string,
-    actorId?: string,
+    projectId: string,
+    requestedEnvs: string[] = [],
+    isVisible: (environment: string) => boolean = () => true,
   ) {
-    return this.activateSecretVersion(tenantId, secretId, targetVersion, projectId, actorId);
-  }
-
-  async getDiffMatrix(tenantId: string, projectId: string, requestedEnvs?: string[]) {
-    const project = await prisma.project.findFirst({
-      where: { id: projectId, tenantId },
-      select: { environmentDefaults: true },
-    });
-
-    const secrets = await prisma.secret.findMany({
-      where: { tenantId, projectId, isDeleted: false },
-      select: {
-        id: true,
-        name: true,
-        folderPath: true,
-        credentialType: true,
-        environment: true,
-        version: true,
-        updatedAt: true,
-      },
-      orderBy: [{ folderPath: 'asc' }, { name: 'asc' }],
-    });
+    const [project, allSecrets] = await Promise.all([
+      prisma.project.findFirst({
+        where: { id: projectId, tenantId },
+        select: { environmentDefaults: true },
+      }),
+      prisma.secret.findMany({
+        where: { tenantId, projectId, isDeleted: false },
+        select: {
+          id: true,
+          name: true,
+          folderPath: true,
+          credentialType: true,
+          environment: true,
+          version: true,
+          updatedAt: true,
+        },
+        orderBy: [{ folderPath: 'asc' }, { name: 'asc' }],
+      }),
+    ]);
+    const secrets = allSecrets.filter(s => isVisible(s.environment));
 
     const envSet = new Set<string>(
-      requestedEnvs && requestedEnvs.length > 0
+      (requestedEnvs.length > 0
         ? requestedEnvs
-        : project?.environmentDefaults || ['development', 'quality', 'staging', 'production'],
+        : project?.environmentDefaults || ['development', 'quality', 'staging', 'production']
+      ).filter(isVisible),
     );
     for (const s of secrets) envSet.add(s.environment);
     const environments = Array.from(envSet);
@@ -1042,74 +657,130 @@ export class SecretService {
   }
 
   /**
-   * Resolve `${KEY}` variable references inside the same project & environment
-   * with cycle detection.
+   * Resolve `${KEY}` variable references inside the same project & environment. References to
+   * unknown credentials, cycles and expansions beyond MAX_RESOLVED_LENGTH stay as they are.
    */
   async resolveReferences(
     tenantId: string,
     projectId: string,
     environment: string,
     rawValue: string,
-    visited: Set<string> = new Set(),
   ): Promise<string> {
-    const matches = Array.from(rawValue.matchAll(/\$\{([A-Za-z0-9._:-]+)\}/g));
-    if (matches.length === 0) return rawValue;
+    // null: unknown, or still being resolved further up, which makes the reference a cycle
+    const known = new Map<string, string | null>();
 
-    let resolved = rawValue;
-    for (const m of matches) {
-      const refName = m[1];
-      if (visited.has(refName)) continue;
-      visited.add(refName);
-      try {
-        const val = await this.getDecryptedSecret(tenantId, environment, refName, projectId);
-        const nested = await this.resolveReferences(tenantId, projectId, environment, val, visited);
-        resolved = resolved.split(m[0]).join(nested);
-      } catch {
-        // Leave unresolved placeholder untouched if referenced key doesn't exist
+    const expand = async (text: string): Promise<string> => {
+      for (const [, name] of text.matchAll(REFERENCE)) {
+        if (known.has(name)) continue;
+        known.set(name, null);
+        const value = await this.readReferencedValue(tenantId, projectId, environment, name);
+        if (value !== null) known.set(name, await expand(value));
       }
-    }
-    return resolved;
+      let length = text.length;
+      return text.replace(REFERENCE, (placeholder, name: string) => {
+        const value = known.get(name);
+        if (value === null || value === undefined || length + value.length > MAX_RESOLVED_LENGTH) return placeholder;
+        length += value.length;
+        return value;
+      });
+    };
+
+    return expand(rawValue);
   }
 
-  // ─── Delete ───────────────────────────────────────────────────────────────
-
-  async softDeleteSecret(
+  private async readReferencedValue(
     tenantId: string,
+    projectId: string,
     environment: string,
     name: string,
-    projectId?: string,
-    folderPath?: string,
-    deletedById?: string,
-  ) {
-    const secret = await this.getSecret(tenantId, environment, name, projectId, folderPath);
-    const tombstoneName = `${name}__deleted_${Date.now()}`;
-
-    return prisma.secret.update({
-      where: { id: secret.id },
-      data: {
-        name: tombstoneName,
-        isDeleted: true,
-        deletedAt: new Date(),
-        ...(deletedById ? { deletedById } : {}),
-        version: { increment: 1 },
-      },
+  ): Promise<string | null> {
+    const secret = await prisma.secret.findFirst({
+      where: { tenantId, projectId, environment, name, isDeleted: false },
+      orderBy: { createdAt: 'asc' },
+      select: { id: true, ...CIPHER_COLUMNS },
     });
+    if (!secret) return null;
+    try {
+      return decodeSecretPayload(this.open(tenantId, secret.id, secret)).value;
+    } catch {
+      return null;
+    }
   }
 
-  async softDeleteSecretById(tenantId: string, secretId: string, projectId?: string, deletedById?: string) {
-    const secret = await this.getSecretById(tenantId, secretId, projectId);
-    const tombstoneName = `${secret.name}__deleted_${Date.now()}`;
+  // ─── Move & Delete ────────────────────────────────────────────────────────
 
-    return prisma.secret.update({
-      where: { id: secret.id },
-      data: {
-        name: tombstoneName,
-        isDeleted: true,
-        deletedAt: new Date(),
-        ...(deletedById ? { deletedById } : {}),
-        version: { increment: 1 },
-      },
-    });
+  /**
+   * Moves credentials to another folder. Names that already exist there are skipped and reported;
+   * everything else moves together or not at all.
+   */
+  async moveSecrets(
+    tenantId: string,
+    projectId: string,
+    targets: Array<{ id: string; name: string; environment: string; folderPath: string }>,
+    targetFolder: string,
+  ): Promise<{ movedCount: number; skipped: string[] }> {
+    return prisma.$transaction(async tx => {
+      if (targetFolder) {
+        await tx.vaultFolder.createMany({
+          data: Array.from(new Set(targets.map(t => t.environment))).map(envSlug => ({
+            tenantId,
+            projectId,
+            envSlug,
+            path: targetFolder,
+          })),
+          skipDuplicates: true,
+        });
+      }
+
+      let movedCount = 0;
+      const skipped: string[] = [];
+      for (const target of targets) {
+        if (target.folderPath === targetFolder) continue;
+        const collision = await tx.secret.findFirst({
+          where: {
+            tenantId,
+            projectId,
+            environment: target.environment,
+            folderPath: targetFolder,
+            name: target.name,
+            isDeleted: false,
+            id: { not: target.id },
+          },
+          select: { id: true },
+        });
+        if (collision) {
+          skipped.push(target.name);
+          continue;
+        }
+        await tx.secret.update({ where: { id: target.id }, data: { folderPath: targetFolder } });
+        movedCount += 1;
+      }
+      return { movedCount, skipped };
+    }, TRANSACTION_LIMITS);
+  }
+
+  /** Moves credentials to the recycle bin, all of them or none. */
+  async softDeleteSecrets(
+    tenantId: string,
+    projectId: string,
+    targets: Array<{ id: string; name: string }>,
+    deletedById?: string,
+  ): Promise<number> {
+    const now = new Date();
+    return prisma.$transaction(async tx => {
+      for (const [index, target] of targets.entries()) {
+        await tx.secret.update({
+          where: { id: target.id, tenantId, projectId, isDeleted: false },
+          data: {
+            name: `${target.name}__deleted_${now.getTime()}${index || ''}`,
+            isDeleted: true,
+            deletedAt: now,
+            deletedById,
+          },
+        });
+      }
+      return targets.length;
+    }, TRANSACTION_LIMITS);
   }
 
   async listDeletedSecrets(tenantId: string, projectId: string) {

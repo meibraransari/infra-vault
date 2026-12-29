@@ -1,6 +1,8 @@
 import { AsyncLocalStorage } from 'async_hooks';
 
 export interface RequestMetaContext {
+  /** Random id that links log lines, audit records and the client's X-Request-Id response header. */
+  requestId?: string;
   ipAddress?: string;
   userAgent?: string;
 }

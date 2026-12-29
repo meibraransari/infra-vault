@@ -1,6 +1,6 @@
-import { Router } from 'express';
+import { asyncRouter } from '../utils/async-route';
 import { authenticate } from '../middlewares/auth';
-import { rbacMiddleware } from '../middlewares/rbac';
+import { rbacMiddleware, requireUser } from '../middlewares/rbac';
 import { rateLimitMiddleware } from '../middlewares/rate-limit';
 import { requireWritableControlPlane } from '../middlewares/read-only-mode';
 import {
@@ -57,7 +57,7 @@ import {
   updateWebhook,
 } from '../controllers/webhooks.controller';
 
-const router = Router();
+const router = asyncRouter();
 
 // ─── Organization Endpoints (/api/v1/organizations/...) ───────────────────
 /**
@@ -74,8 +74,8 @@ const router = Router();
  *     responses:
  *       201: { description: Created organization }
  */
-router.get('/organizations', authenticate, listOrganizations as any);
-router.post('/organizations', authenticate, rateLimitMiddleware(20, '300s') as any, createOrganization as any);
+router.get('/organizations', authenticate, requireUser, listOrganizations as any);
+router.post('/organizations', authenticate, requireUser, rateLimitMiddleware(20, '300s') as any, createOrganization as any);
 router.get('/organizations/:tenantId', authenticate, rbacMiddleware('viewer') as any, getOrganizationDetails as any);
 router.get('/organizations/:tenantId/analytics', authenticate, rbacMiddleware('viewer') as any, getOrganizationAnalytics as any);
 router.patch('/organizations/:tenantId', authenticate, requireWritableControlPlane as any, rbacMiddleware('admin', 'manage_tenant') as any, updateOrganization as any);
@@ -203,7 +203,7 @@ router.post('/organizations/:tenantId/webhooks/digest', authenticate, rbacMiddle
 router.post('/organizations/:tenantId/webhooks/preview', authenticate, rbacMiddleware('admin', 'manage_webhooks') as any, previewWebhookPayload as any);
 
 // ─── Legacy Tenant Routes (/api/v1/:tenantId/...) ─────────────────────────
-router.put('/:tenantId/settings', authenticate, rbacMiddleware('admin') as any, updateTenantSettings as any);
+router.put('/:tenantId/settings', authenticate, rbacMiddleware('admin', 'manage_tenant') as any, updateTenantSettings as any);
 router.get('/:tenantId/settings', authenticate, rbacMiddleware('viewer') as any, getTenantSettings as any);
 router.get('/:tenantId/secrets', authenticate, rbacMiddleware('viewer') as any, listTenantSecrets as any);
 

@@ -9,9 +9,13 @@ import PasswordInput from '@/components/PasswordInput';
 import RecoveryCodesModal from '@/components/RecoveryCodesModal';
 import { IconCheck, IconClock, IconKey, IconRefresh, IconShield } from '@/components/kv-icons';
 import { useAuth } from '@/lib/auth-context';
+import { summarizeUserAgent } from '@/lib/format-ua';
 import { useToast } from '@/lib/toast-context';
+import { useResetOnChange } from '@/lib/use-reset-on-change';
+import { useMinPasswordLength } from '@/lib/use-min-password-length';
 import * as api from '@/lib/api';
 import { useEffect, useMemo, useState } from 'react';
+import Image from 'next/image';
 
 const AVATAR_EMOJI_PRESETS = ['👨‍💻', '👩‍💻', '🛡️', '🚀', '⚙️', '🔐', '🦊', '🦅', '⚡', '🌟', '🧠', '🛰️'];
 
@@ -31,35 +35,8 @@ const COMMON_TIMEZONES = [
   'Australia/Sydney',
 ];
 
-function summarizeUserAgent(ua: string): string {
-  const s = (ua || '').toLowerCase();
-  if (!s || s === 'unknown client') return 'Unknown Client';
-  if (s.includes('curl/')) return 'curl CLI';
-  if (s.includes('node') || s.includes('undici')) return 'Node.js / API Client';
-  const browser = s.includes('edg/')
-    ? 'Edge'
-    : s.includes('chrome/') || s.includes('crios/')
-      ? 'Chrome'
-      : s.includes('firefox/')
-        ? 'Firefox'
-        : s.includes('safari/') && !s.includes('chrome')
-          ? 'Safari'
-          : 'Browser';
-  const os = s.includes('windows')
-    ? 'Windows'
-    : s.includes('mac os') || s.includes('macintosh')
-      ? 'macOS'
-      : s.includes('android')
-        ? 'Android'
-        : s.includes('iphone') || s.includes('ipad')
-          ? 'iOS'
-          : s.includes('linux')
-            ? 'Linux'
-            : 'Device';
-  return `${browser} · ${os}`;
-}
-
 export default function ProfilePage() {
+  const minPasswordLength = useMinPasswordLength();
   const {
     accessToken,
     user,
@@ -94,11 +71,12 @@ export default function ProfilePage() {
   const [totpSetupData, setTotpSetupData] = useState<{ secret: string; qrDataUrl: string } | null>(null);
   const [totpVerifyCode, setTotpVerifyCode] = useState('');
   const [totpDisablePass, setTotpDisablePass] = useState('');
+  const [totpDisableCode, setTotpDisableCode] = useState('');
   const [totpBusy, setTotpBusy] = useState(false);
   const [totpEnforcedByPolicy, setTotpEnforcedByPolicy] = useState(false);
   const [revokingSessions, setRevokingSessions] = useState(false);
   const [mySessions, setMySessions] = useState<api.MyRecentSession[]>([]);
-  const [loadingMySessions, setLoadingMySessions] = useState(false);
+  const [loadingMySessions, setLoadingMySessions] = useState(Boolean(accessToken));
 
   const detectedTz = useMemo(() => {
     try {
@@ -116,13 +94,17 @@ export default function ProfilePage() {
     }));
   }, [detectedTz, timezone]);
 
-  function loadMySessions(token: string) {
-    setLoadingMySessions(true);
+  function fetchMySessions(token: string) {
     api
       .getMySessions(token, 5)
       .then(res => setMySessions(res.sessions || []))
       .catch(() => setMySessions([]))
       .finally(() => setLoadingMySessions(false));
+  }
+
+  function loadMySessions(token: string) {
+    setLoadingMySessions(true);
+    fetchMySessions(token);
   }
 
   useEffect(() => {
@@ -131,13 +113,20 @@ export default function ProfilePage() {
       .catch(() => {});
   }, []);
 
-  useEffect(() => {
+  useResetOnChange(accessToken, () => {
     if (!accessToken) return;
     setLoading(true);
-    loadMySessions(accessToken);
+    setLoadingMySessions(true);
+  });
+
+  useEffect(() => {
+    if (!accessToken) return;
+    let cancelled = false;
+    fetchMySessions(accessToken);
     api
       .getUserProfile(accessToken)
       .then(res => {
+        if (cancelled) return;
         const p = res.profile;
         setProfileMeta(p);
         setDisplayName(p.displayName || '');
@@ -149,10 +138,16 @@ export default function ProfilePage() {
         setAvatarIcon(p.avatarIcon || '');
         setAvatarUrl(p.avatarUrl || '');
       })
-      .catch(err => addToast((err as Error).message, 'error'))
-      .finally(() => setLoading(false));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [accessToken]);
+      .catch(err => {
+        if (!cancelled) addToast((err as Error).message, 'error');
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [accessToken, addToast]);
 
   function handleAvatarUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
@@ -211,12 +206,12 @@ export default function ProfilePage() {
 
   async function handleChangePassword(e: React.FormEvent) {
     e.preventDefault();
-    if (!accessToken || !currentPassword || newPassword.length < 8) return;
+    if (!accessToken || !currentPassword || newPassword.length < minPasswordLength) return;
     setChangingPass(true);
     try {
       const res = await api.changePassword(accessToken, currentPassword, newPassword);
       if (res.accessToken) {
-        updateTokens(res.accessToken, res.refreshToken || null);
+        updateTokens(res.accessToken);
         loadMySessions(res.accessToken);
       }
       clearMustChangePassword();
@@ -245,6 +240,15 @@ export default function ProfilePage() {
     }
   }
 
+  async function handleCancelTotp() {
+    if (!accessToken) return;
+    setTotpSetupData(null);
+    setTotpVerifyCode('');
+    await api.cancelTotpSetup(accessToken).catch(() => {
+      // An unfinished setup changes nothing and is replaced by the next one.
+    });
+  }
+
   async function handleEnableTotp(e: React.FormEvent) {
     e.preventDefault();
     if (!accessToken || !totpVerifyCode.trim()) return;
@@ -268,13 +272,17 @@ export default function ProfilePage() {
     if (!accessToken || !totpDisablePass.trim()) return;
     setTotpBusy(true);
     try {
-      const res = await api.disableTotp(accessToken, { password: totpDisablePass });
+      const res = await api.disableTotp(accessToken, {
+        password: totpDisablePass,
+        code: totpDisableCode.trim(),
+      });
       if (res.accessToken) {
-        updateTokens(res.accessToken, res.refreshToken || null);
+        updateTokens(res.accessToken);
       }
       setProfileMeta(prev => (prev ? { ...prev, totpEnabled: false } : prev));
       updateLocalProfile({ totpEnabled: false });
       setTotpDisablePass('');
+      setTotpDisableCode('');
       addToast(res.message);
     } catch (err: unknown) {
       addToast((err as Error).message, 'error');
@@ -289,7 +297,7 @@ export default function ProfilePage() {
     try {
       const res = await api.revokeAllSessions(accessToken);
       if (res.accessToken) {
-        updateTokens(res.accessToken, res.refreshToken || null);
+        updateTokens(res.accessToken);
         loadMySessions(res.accessToken);
       } else {
         loadMySessions(accessToken);
@@ -604,8 +612,8 @@ export default function ProfilePage() {
                   <PasswordInput value={currentPassword} onChange={e => setCurrentPassword(e.target.value)} required />
                 </div>
                 <div>
-                  <label className="form-label">New Password (min 8 chars)</label>
-                  <PasswordInput minLength={8} value={newPassword} onChange={e => setNewPassword(e.target.value)} required />
+                  <label className="form-label">New Password (min {minPasswordLength} chars)</label>
+                  <PasswordInput minLength={minPasswordLength} value={newPassword} onChange={e => setNewPassword(e.target.value)} required />
                 </div>
                 <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', marginTop: 4 }}>
                   <button type="submit" className="btn btn-primary" disabled={changingPass}>
@@ -654,6 +662,22 @@ export default function ProfilePage() {
                         />
                       </div>
                       <div>
+                        <label className="form-label" htmlFor="totp-disable-code">Current 6-Digit Authenticator Code</label>
+                        <input
+                          id="totp-disable-code"
+                          className="form-input"
+                          inputMode="numeric"
+                          autoComplete="one-time-code"
+                          pattern="\d{6}"
+                          maxLength={6}
+                          placeholder="123456"
+                          value={totpDisableCode}
+                          onChange={e => setTotpDisableCode(e.target.value)}
+                          style={{ fontFamily: 'var(--font-mono)', letterSpacing: '0.16em' }}
+                          required
+                        />
+                      </div>
+                      <div>
                         <button type="submit" className="vault-scope-btn danger" disabled={totpBusy}>
                           {totpBusy ? 'Disabling…' : 'Disable Authenticator 2FA'}
                         </button>
@@ -663,11 +687,12 @@ export default function ProfilePage() {
                 ) : totpSetupData ? (
                   <form onSubmit={handleEnableTotp} style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem', marginTop: 10 }}>
                     <div style={{ display: 'flex', gap: '0.85rem', alignItems: 'center', flexWrap: 'wrap', padding: '0.75rem', borderRadius: 'var(--radius-md)', background: 'var(--surface-container-low)', border: '1px solid var(--border-subtle)' }}>
-                      <img
+                      <Image
                         src={totpSetupData.qrDataUrl}
                         alt="TOTP QR Code"
                         width={130}
                         height={130}
+                        unoptimized
                         style={{ borderRadius: 8, background: '#f8fafc', padding: 4 }}
                       />
                       <div style={{ flex: 1, minWidth: 180 }}>
@@ -687,6 +712,9 @@ export default function ProfilePage() {
                       />
                       <button type="submit" className="btn btn-primary" disabled={totpBusy}>
                         {totpBusy ? 'Verifying…' : 'Verify & Enable'}
+                      </button>
+                      <button type="button" className="btn btn-ghost" disabled={totpBusy} onClick={() => void handleCancelTotp()}>
+                        Cancel
                       </button>
                     </div>
                   </form>

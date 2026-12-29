@@ -3,12 +3,8 @@
 
 import { Request, Response } from 'express';
 
-export const healthController = async (_req: Request, res: Response) => {
-  res.status(200).json({
-    status: 'OK',
-    version: '1.0.0',
-    timestamp: new Date().toISOString(),
-  });
+export const healthController = (_req: Request, res: Response): void => {
+  res.status(200).json({ status: 'OK' });
 };
 
 // Re-export domain controllers

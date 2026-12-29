@@ -10,9 +10,9 @@
  *   /:tenantId/envs/:environment/secrets/:name/rotate — Rotation
  */
 
-import { Router } from 'express';
+import { asyncRouter } from '../utils/async-route';
 import { authenticate } from '../middlewares/auth';
-import { rbacMiddleware, scopeMiddleware } from '../middlewares/rbac';
+import { rbacMiddleware } from '../middlewares/rbac';
 import { rateLimitMiddleware } from '../middlewares/rate-limit';
 import { requireWritableControlPlane } from '../middlewares/read-only-mode';
 import {
@@ -23,7 +23,7 @@ import {
   deleteSecret,
 } from '../controllers/secrets.controller';
 
-const router = Router();
+const router = asyncRouter();
 
 /**
  * @openapi
@@ -68,7 +68,7 @@ router.post(
   '/:tenantId/envs/:environment/secrets',
   authenticate,
   requireWritableControlPlane as any,
-  rbacMiddleware('admin') as any,
+  rbacMiddleware('admin', 'manage_secrets') as any,
   rateLimitMiddleware(10, '60s') as any,
   createSecret as any,
 );
@@ -101,7 +101,6 @@ router.post(
 router.get(
   '/:tenantId/envs/:environment/secrets',
   authenticate,
-  rbacMiddleware('viewer') as any,
   rateLimitMiddleware(120, '60s') as any,
   listSecrets as any,
 );
@@ -142,7 +141,6 @@ router.get(
 router.get(
   '/:tenantId/envs/:environment/secrets/:secretName/value',
   authenticate,
-  scopeMiddleware('read') as any,
   rateLimitMiddleware(60, '60s') as any,
   getSecretValue as any,
 );
@@ -193,7 +191,7 @@ router.put(
   '/:tenantId/envs/:environment/secrets/:secretName/rotate',
   authenticate,
   requireWritableControlPlane as any,
-  rbacMiddleware('admin') as any,
+  rbacMiddleware('admin', 'rotate_secrets') as any,
   rateLimitMiddleware(30, '60s') as any,
   rotateSecret as any,
 );
@@ -235,7 +233,7 @@ router.delete(
   '/:tenantId/envs/:environment/secrets/:secretName',
   authenticate,
   requireWritableControlPlane as any,
-  rbacMiddleware('admin') as any,
+  rbacMiddleware('admin', 'delete_secrets') as any,
   rateLimitMiddleware(30, '60s') as any,
   deleteSecret as any,
 );

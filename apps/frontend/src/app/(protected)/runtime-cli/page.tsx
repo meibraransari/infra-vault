@@ -16,6 +16,7 @@ import {
 import { useAuth } from '@/lib/auth-context';
 import { useToast } from '@/lib/toast-context';
 import * as api from '@/lib/api';
+import { useResetOnChange } from '@/lib/use-reset-on-change';
 import Link from 'next/link';
 import { useEffect, useMemo, useState } from 'react';
 
@@ -23,6 +24,9 @@ type CliTabMode = 'cli' | 'api' | 'templates' | 'config';
 type CliSubcommand = 'run' | 'export' | 'get';
 type ExportFormat = 'dotenv' | 'json' | 'shell';
 type ProdTemplate = 'docker' | 'kubernetes' | 'github' | 'sdk';
+
+/** Arguments are visible to every user of a machine, so the passport is never one of them. */
+const TOKEN_HINT = '# Reads the passport from INFRA_VAULT_TOKEN (or use --token-file <path>)';
 
 export default function RuntimeCliPage() {
   const { accessToken, user, activeOrganization, activeProject, projects, selectProject } = useAuth();
@@ -37,7 +41,7 @@ export default function RuntimeCliPage() {
   const [secretNameInput, setSecretNameInput] = useState('DATABASE_URL');
   const [secretFieldInput, setSecretFieldInput] = useState('');
   const [passportInput, setPassportInput] = useState('bv_xxxxxxxx');
-  const [customApiUrl, setCustomApiUrl] = useState('');
+  const [customApiUrl, setCustomApiUrl] = useState(() => api.getApiBase());
 
   // Production CLI options
   const [cliSubcommand, setCliSubcommand] = useState<CliSubcommand>('run');
@@ -66,30 +70,29 @@ export default function RuntimeCliPage() {
     bundleError?: string | null;
   } | null>(null);
 
-  useEffect(() => {
-    setCustomApiUrl(api.getApiBase());
-  }, []);
-
-  useEffect(() => {
-    if (activeProject?.id) {
-      setSelectedProjId(activeProject.id);
-    } else if (projects.length > 0 && !selectedProjId) {
-      setSelectedProjId(projects[0].id);
-    }
-  }, [activeProject?.id, projects, selectedProjId]);
+  // Follow the active project; without one, keep the selection or start with the first project.
+  const nextProjId = activeProject?.id || selectedProjId || projects[0]?.id || '';
+  if (nextProjId !== selectedProjId) setSelectedProjId(nextProjId);
 
   const effectiveProjectId = selectedProjId || activeProject?.id || '<PROJECT_ID>';
   const effectiveProject = projects.find(p => p.id === effectiveProjectId) || activeProject;
 
+  useResetOnChange(Boolean(accessToken && selectedProjId), () => setVaultEnvs([]));
+
   useEffect(() => {
-    if (!accessToken || !selectedProjId) {
-      setVaultEnvs([]);
-      return;
-    }
+    if (!accessToken || !selectedProjId) return;
+    let cancelled = false;
     api
       .listVaultEnvironments(accessToken, selectedProjId)
-      .then(res => setVaultEnvs(res.data || []))
-      .catch(() => setVaultEnvs([]));
+      .then(res => {
+        if (!cancelled) setVaultEnvs(res.data || []);
+      })
+      .catch(() => {
+        if (!cancelled) setVaultEnvs([]);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [accessToken, selectedProjId]);
 
   const availableEnvs = useMemo(() => {
@@ -105,8 +108,7 @@ export default function RuntimeCliPage() {
     return list.map(env => ({ value: env, label: env }));
   }, [vaultEnvs, effectiveProject]);
 
-  const effectiveApiUrl = (customApiUrl.trim() || api.getApiBase() || 'http://localhost:8081').replace(/\/+$/, '');
-  const cleanToken = passportInput.trim() || 'bv_xxxxxxxx';
+  const effectiveApiUrl = (customApiUrl.trim() || api.getApiBase() || 'https://localhost:8443').replace(/\/+$/, '');
   const cleanEnv = selectedEnv || 'production';
   const cleanFolder = folderPath.trim();
   const cleanSecretName = secretNameInput.trim() || 'DATABASE_URL';
@@ -130,13 +132,12 @@ export default function RuntimeCliPage() {
 
   const cliSnippet = useMemo(() => {
     const baseFlags = useRepoConfig
-      ? [`  --token "$INFRA_VAULT_TOKEN" \\`]
+      ? []
       : [
           `  --url ${effectiveApiUrl} \\`,
           `  --project ${effectiveProjectId} \\`,
           `  --env ${cleanEnv} \\`,
           ...(cleanFolder ? [`  --folder ${cleanFolder} \\`] : []),
-          `  --token ${cleanToken} \\`,
         ];
 
     if (useApiLoginFlag) {
@@ -145,6 +146,7 @@ export default function RuntimeCliPage() {
 
     if (cliSubcommand === 'export') {
       return [
+        TOKEN_HINT,
         `bash scripts/iv-run.sh export \\`,
         ...baseFlags,
         `  --format ${exportFormat}`,
@@ -153,6 +155,7 @@ export default function RuntimeCliPage() {
 
     if (cliSubcommand === 'get') {
       return [
+        TOKEN_HINT,
         `bash scripts/iv-run.sh get ${cleanSecretName} \\`,
         ...baseFlags,
         ...(cleanField ? [`  --field ${cleanField} \\`] : []),
@@ -161,6 +164,7 @@ export default function RuntimeCliPage() {
     }
 
     return [
+      TOKEN_HINT,
       `bash scripts/iv-run.sh run \\`,
       ...baseFlags,
       ...(watchMode ? [`  --watch --interval ${cleanInterval} \\`] : []),
@@ -172,7 +176,6 @@ export default function RuntimeCliPage() {
     effectiveProjectId,
     cleanEnv,
     cleanFolder,
-    cleanToken,
     useApiLoginFlag,
     cliSubcommand,
     exportFormat,
@@ -187,19 +190,20 @@ export default function RuntimeCliPage() {
   const valueQuery = cleanFolder ? `?folderPath=${encodeURIComponent(cleanFolder)}&resolve=true` : '?resolve=true';
 
   const apiLoginCurl = `# 1. Machine Passport API Login -> short-lived Bearer JWT (${tokenTtl})
-ACCESS_TOKEN=$(curl -sS -X POST "${effectiveApiUrl}/api/v1/auth/passport-login" \\
+# INFRA_VAULT_TOKEN holds the passport. Sending it through standard input keeps it out of the process list.
+ACCESS_TOKEN=$(printf '{"token":"%s","expiresIn":"${tokenTtl}"}' "$INFRA_VAULT_TOKEN" | curl -sS -X POST "${effectiveApiUrl}/api/v1/auth/passport-login" \\
   -H "Content-Type: application/json" \\
-  -d '{"token":"${cleanToken}","expiresIn":"${tokenTtl}"}' | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); if(!d.accessToken){console.error(d);process.exit(1);} console.log(d.accessToken);")
+  --data-binary @- | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); if(!d.accessToken){console.error(d);process.exit(1);} console.log(d.accessToken);")
 
 # 2. Atomic Runtime Bundle (single request for all secrets, supports If-None-Match 304)
 curl -sS -X POST "${effectiveApiUrl}/api/v1/projects/${effectiveProjectId}/environments/${encodeURIComponent(cleanEnv)}/runtime-bundle" \\
-  -H "Authorization: Bearer $ACCESS_TOKEN" \\
+  -H @<(printf 'Authorization: Bearer %s' "$ACCESS_TOKEN") \\
   -H "Content-Type: application/json" \\
   -d '{${folderBodyPart}"resolve":true}'
 
 # 3. Single Credential Fetch (returns value + structured JSON payload)
 curl -sS "${effectiveApiUrl}/api/v1/projects/${effectiveProjectId}/environments/${encodeURIComponent(cleanEnv)}/secrets/${encodeURIComponent(cleanSecretName)}/value${valueQuery}" \\
-  -H "Authorization: Bearer $ACCESS_TOKEN"`;
+  -H @<(printf 'Authorization: Bearer %s' "$ACCESS_TOKEN")`;
 
   const productionTemplateSnippet = useMemo(() => {
     if (prodTemplate === 'docker') {
@@ -246,7 +250,7 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Load Infra Vault secrets into job environment (masked)
         env:
           INFRA_VAULT_TOKEN: \${{ secrets.INFRA_VAULT_TOKEN }}

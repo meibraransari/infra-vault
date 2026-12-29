@@ -4,7 +4,7 @@
 
 import prisma from '../lib/prisma';
 import { systemSettingsService } from './system-settings.service';
-import { safeLogAuditEvent } from './audit.service';
+import { pruneAuditChain, safeLogAuditEvent } from './audit.service';
 import { webhookService } from './webhook.service';
 import { logger } from '../utils/logger';
 
@@ -27,7 +27,7 @@ export class MaintenanceService {
   ): Promise<SecurityDigestSummary> {
     const now = new Date();
     const in48h = new Date(now.getTime() + 48 * 3600 * 1000);
-    const defaultRotDays = systemSettingsService.getNumber('DEFAULT_ROTATION_DAYS', 90);
+    const defaultRotDays = systemSettingsService.getNumber('DEFAULT_ROTATION_DAYS');
 
     const [secrets, credSharesExpiring, folderSharesExpiring, scopeSharesExpiring, activeWebhooksCount] =
       await Promise.all([
@@ -108,45 +108,31 @@ export class MaintenanceService {
   }
 
   async runScheduledAuditRetentionPrune(): Promise<number> {
-    if (!systemSettingsService.getBoolean('AUDIT_AUTO_PRUNE_ENABLED', false)) {
+    if (!systemSettingsService.getBoolean('AUDIT_AUTO_PRUNE_ENABLED')) {
       return 0;
     }
 
-    const retentionDays = Math.max(7, systemSettingsService.getNumber('AUDIT_RETENTION_DAYS', 365));
+    const retentionDays = Math.max(7, systemSettingsService.getNumber('AUDIT_RETENTION_DAYS'));
     const cutoff = new Date(Date.now() - retentionDays * 24 * 60 * 60 * 1000);
 
     try {
+      // Every organization has its own chain, and platform-wide events have one more.
       const tenants = await prisma.tenant.findMany({ select: { id: true } });
       let totalDeleted = 0;
 
-      for (const t of tenants) {
-        // Keep the latest chain anchor per organization strictly intact
-        const latest = await prisma.auditLog.findFirst({
-          where: { tenantId: t.id },
-          orderBy: { createdAt: 'desc' },
-          select: { id: true },
+      for (const tenantId of [...tenants.map(t => t.id), null]) {
+        const removed = await pruneAuditChain(tenantId, cutoff);
+        if (removed === 0) continue;
+        totalDeleted += removed;
+        await safeLogAuditEvent({
+          tenantId,
+          actorId: 'system',
+          actorType: 'SYSTEM',
+          action: 'AUDIT_RETENTION_PRUNE',
+          resourceType: 'AUDIT_LOG',
+          resourceId: tenantId || 'platform',
+          metadata: { prunedCount: removed, retentionDays, cutoff: cutoff.toISOString() },
         });
-
-        const delRes = await prisma.auditLog.deleteMany({
-          where: {
-            tenantId: t.id,
-            createdAt: { lt: cutoff },
-            ...(latest ? { id: { not: latest.id } } : {}),
-          },
-        });
-
-        if (delRes.count > 0) {
-          totalDeleted += delRes.count;
-          await safeLogAuditEvent({
-            tenantId: t.id,
-            actorId: 'system',
-            actorType: 'SYSTEM',
-            action: 'AUDIT_RETENTION_PRUNE',
-            resourceType: 'AUDIT_LOG',
-            resourceId: t.id,
-            metadata: { prunedCount: delRes.count, retentionDays, cutoff: cutoff.toISOString() },
-          });
-        }
       }
 
       if (totalDeleted > 0) {
@@ -162,7 +148,7 @@ export class MaintenanceService {
   }
 
   async runScheduledTrashPurge(): Promise<number> {
-    const retentionDays = systemSettingsService.getNumber('TRASH_RETENTION_DAYS', 30);
+    const retentionDays = systemSettingsService.getNumber('TRASH_RETENTION_DAYS');
     if (!Number.isFinite(retentionDays) || retentionDays <= 0) {
       return 0;
     }
@@ -233,7 +219,7 @@ export class MaintenanceService {
               prisma.recycleBinEntry.count({ where: { entityType: 'ORG_MEMBER', entityId: uid } }),
             ]);
             if (otherOrgs === 0 && otherBin === 0) {
-              const delU = await prisma.user.deleteMany({ where: { id: uid } });
+              const delU = await prisma.user.deleteMany({ where: { id: uid, isPlatformAdmin: false } });
               orphanUsersPurged += delU.count;
             }
           }
@@ -280,7 +266,7 @@ export class MaintenanceService {
   }
 
   async runScheduledSecurityDigest(): Promise<number> {
-    if (!systemSettingsService.getBoolean('ENABLE_SCHEDULED_SECURITY_DIGEST', true)) {
+    if (!systemSettingsService.getBoolean('ENABLE_SCHEDULED_SECURITY_DIGEST')) {
       return 0;
     }
 

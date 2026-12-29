@@ -1,37 +1,28 @@
 import { Request, Response } from 'express';
-import { getAuthContext } from '../utils/request';
-import { assertProjectAccess } from '../utils/project-access';
+import { coversEnvironment } from '../utils/project-access';
 import { vaultStructureService } from '../services/vault-structure.service';
 import {
   createVaultEnvironmentSchema,
   createVaultFolderSchema,
-  environmentSchema,
   folderPathSchema,
   updateVaultEnvironmentSchema,
   updateVaultFolderSchema,
-  uuidSchema,
 } from '../schemas/common-schema';
+import { openEnvironment, openProject } from './project-scope';
+
+// A passport may look at the environments it covers. Changing the structure is reserved to people
+// with the matching project role, so those functions state no machine requirement.
 
 // ─── Environments ──────────────────────────────────────────────────────────
 
 /** GET /api/v1/vault/:projectId/environments */
 export async function listVaultEnvironments(req: Request, res: Response): Promise<void> {
-  const authCtx = getAuthContext(req);
-  const projCheck = uuidSchema.safeParse(req.params.projectId);
-  if (!projCheck.success) {
-    res.status(400).json({ error: 'Invalid projectId' });
-    return;
-  }
-
-  const access = await assertProjectAccess(authCtx, projCheck.data, 'VIEWER');
-  if (!access.allowed) {
-    res.status(access.status).json({ error: access.error });
-    return;
-  }
+  const access = await openProject(req, res, 'VIEWER', [], { action: 'read', environments: 'covered-only' });
+  if (!access) return;
 
   try {
     const data = await vaultStructureService.listEnvironments(access.tenantId, access.projectId);
-    res.json({ data });
+    res.json({ data: data.filter(environment => coversEnvironment(access.authCtx, environment.slug, 'read')) });
   } catch {
     res.status(500).json({ error: 'Failed to list environments' });
   }
@@ -39,22 +30,11 @@ export async function listVaultEnvironments(req: Request, res: Response): Promis
 
 /** GET /api/v1/vault/:projectId/environments/:environment/details */
 export async function getVaultEnvironmentDetails(req: Request, res: Response): Promise<void> {
-  const authCtx = getAuthContext(req);
-  const projCheck = uuidSchema.safeParse(req.params.projectId);
-  const envCheck = environmentSchema.safeParse(req.params.environment);
-  if (!projCheck.success || !envCheck.success) {
-    res.status(400).json({ error: 'Invalid projectId or environment' });
-    return;
-  }
-
-  const access = await assertProjectAccess(authCtx, projCheck.data, 'VIEWER');
-  if (!access.allowed) {
-    res.status(access.status).json({ error: access.error });
-    return;
-  }
+  const access = await openEnvironment(req, res, 'VIEWER', [], 'read');
+  if (!access) return;
 
   try {
-    const environment = await vaultStructureService.getEnvironmentDetails(access.tenantId, access.projectId, envCheck.data);
+    const environment = await vaultStructureService.getEnvironmentDetails(access.tenantId, access.projectId, access.environment);
     res.json({ environment });
   } catch (err: any) {
     if (err.message === 'Environment not found') {
@@ -67,18 +47,8 @@ export async function getVaultEnvironmentDetails(req: Request, res: Response): P
 
 /** POST /api/v1/vault/:projectId/environments */
 export async function createVaultEnvironment(req: Request, res: Response): Promise<void> {
-  const authCtx = getAuthContext(req);
-  const projCheck = uuidSchema.safeParse(req.params.projectId);
-  if (!projCheck.success) {
-    res.status(400).json({ error: 'Invalid projectId' });
-    return;
-  }
-
-  const access = await assertProjectAccess(authCtx, projCheck.data, 'ADMIN', ['manage_projects', 'manage_secrets']);
-  if (!access.allowed) {
-    res.status(access.status).json({ error: access.error });
-    return;
-  }
+  const access = await openProject(req, res, 'ADMIN', ['manage_projects', 'manage_secrets']);
+  if (!access) return;
 
   const parsed = createVaultEnvironmentSchema.safeParse(req.body);
   if (!parsed.success) {
@@ -90,7 +60,7 @@ export async function createVaultEnvironment(req: Request, res: Response): Promi
     const environment = await vaultStructureService.createEnvironment(
       access.tenantId,
       access.projectId,
-      authCtx.actorId,
+      access.authCtx.actorId,
       parsed.data,
     );
     res.status(201).json({ environment });
@@ -105,19 +75,8 @@ export async function createVaultEnvironment(req: Request, res: Response): Promi
 
 /** PATCH /api/v1/vault/:projectId/environments/:environment */
 export async function updateVaultEnvironment(req: Request, res: Response): Promise<void> {
-  const authCtx = getAuthContext(req);
-  const projCheck = uuidSchema.safeParse(req.params.projectId);
-  const envCheck = environmentSchema.safeParse(req.params.environment);
-  if (!projCheck.success || !envCheck.success) {
-    res.status(400).json({ error: 'Invalid projectId or environment' });
-    return;
-  }
-
-  const access = await assertProjectAccess(authCtx, projCheck.data, 'ADMIN', ['manage_projects', 'manage_secrets']);
-  if (!access.allowed) {
-    res.status(access.status).json({ error: access.error });
-    return;
-  }
+  const access = await openEnvironment(req, res, 'ADMIN', ['manage_projects', 'manage_secrets']);
+  if (!access) return;
 
   const parsed = updateVaultEnvironmentSchema.safeParse(req.body);
   if (!parsed.success || Object.keys(parsed.data).length === 0) {
@@ -129,8 +88,8 @@ export async function updateVaultEnvironment(req: Request, res: Response): Promi
     const environment = await vaultStructureService.updateEnvironment(
       access.tenantId,
       access.projectId,
-      envCheck.data,
-      authCtx.actorId,
+      access.environment,
+      access.authCtx.actorId,
       parsed.data,
     );
     res.json({ environment });
@@ -149,27 +108,16 @@ export async function updateVaultEnvironment(req: Request, res: Response): Promi
 
 /** DELETE /api/v1/vault/:projectId/environments/:environment */
 export async function deleteVaultEnvironment(req: Request, res: Response): Promise<void> {
-  const authCtx = getAuthContext(req);
-  const projCheck = uuidSchema.safeParse(req.params.projectId);
-  const envCheck = environmentSchema.safeParse(req.params.environment);
-  if (!projCheck.success || !envCheck.success) {
-    res.status(400).json({ error: 'Invalid projectId or environment' });
-    return;
-  }
-
-  const access = await assertProjectAccess(authCtx, projCheck.data, 'ADMIN', ['manage_projects', 'delete_secrets']);
-  if (!access.allowed) {
-    res.status(access.status).json({ error: access.error });
-    return;
-  }
+  const access = await openEnvironment(req, res, 'ADMIN', ['manage_projects', 'delete_secrets']);
+  if (!access) return;
 
   try {
     const force = req.query.force === 'true';
     const result = await vaultStructureService.deleteEnvironment(
       access.tenantId,
       access.projectId,
-      envCheck.data,
-      authCtx.actorId,
+      access.environment,
+      access.authCtx.actorId,
       force,
     );
     res.json(result);
@@ -190,22 +138,11 @@ export async function deleteVaultEnvironment(req: Request, res: Response): Promi
 
 /** GET /api/v1/vault/:projectId/environments/:environment/folders */
 export async function listVaultFolders(req: Request, res: Response): Promise<void> {
-  const authCtx = getAuthContext(req);
-  const projCheck = uuidSchema.safeParse(req.params.projectId);
-  const envCheck = environmentSchema.safeParse(req.params.environment);
-  if (!projCheck.success || !envCheck.success) {
-    res.status(400).json({ error: 'Invalid projectId or environment' });
-    return;
-  }
-
-  const access = await assertProjectAccess(authCtx, projCheck.data, 'VIEWER');
-  if (!access.allowed) {
-    res.status(access.status).json({ error: access.error });
-    return;
-  }
+  const access = await openEnvironment(req, res, 'VIEWER', [], 'read');
+  if (!access) return;
 
   try {
-    const data = await vaultStructureService.listFolders(access.tenantId, access.projectId, envCheck.data);
+    const data = await vaultStructureService.listFolders(access.tenantId, access.projectId, access.environment);
     res.json({ data });
   } catch {
     res.status(500).json({ error: 'Failed to list folders' });
@@ -214,26 +151,19 @@ export async function listVaultFolders(req: Request, res: Response): Promise<voi
 
 /** GET /api/v1/vault/:projectId/environments/:environment/folders/details?path=... */
 export async function getVaultFolderDetails(req: Request, res: Response): Promise<void> {
-  const authCtx = getAuthContext(req);
-  const projCheck = uuidSchema.safeParse(req.params.projectId);
-  const envCheck = environmentSchema.safeParse(req.params.environment);
   const pathCheck = folderPathSchema.safeParse(req.query.path || '');
-  if (!projCheck.success || !envCheck.success || !pathCheck.success || !pathCheck.data) {
+  if (!pathCheck.success || !pathCheck.data) {
     res.status(400).json({ error: 'Invalid projectId, environment, or folder path' });
     return;
   }
-
-  const access = await assertProjectAccess(authCtx, projCheck.data, 'VIEWER');
-  if (!access.allowed) {
-    res.status(access.status).json({ error: access.error });
-    return;
-  }
+  const access = await openEnvironment(req, res, 'VIEWER', [], 'read');
+  if (!access) return;
 
   try {
     const folder = await vaultStructureService.getFolderDetails(
       access.tenantId,
       access.projectId,
-      envCheck.data,
+      access.environment,
       pathCheck.data,
     );
     res.json({ folder });
@@ -248,19 +178,8 @@ export async function getVaultFolderDetails(req: Request, res: Response): Promis
 
 /** POST /api/v1/vault/:projectId/environments/:environment/folders */
 export async function createVaultFolder(req: Request, res: Response): Promise<void> {
-  const authCtx = getAuthContext(req);
-  const projCheck = uuidSchema.safeParse(req.params.projectId);
-  const envCheck = environmentSchema.safeParse(req.params.environment);
-  if (!projCheck.success || !envCheck.success) {
-    res.status(400).json({ error: 'Invalid projectId or environment' });
-    return;
-  }
-
-  const access = await assertProjectAccess(authCtx, projCheck.data, 'EDITOR', ['manage_projects', 'manage_secrets']);
-  if (!access.allowed) {
-    res.status(access.status).json({ error: access.error });
-    return;
-  }
+  const access = await openEnvironment(req, res, 'EDITOR', ['manage_projects', 'manage_secrets']);
+  if (!access) return;
 
   const parsed = createVaultFolderSchema.safeParse(req.body);
   if (!parsed.success) {
@@ -272,8 +191,8 @@ export async function createVaultFolder(req: Request, res: Response): Promise<vo
     const folder = await vaultStructureService.createFolder(
       access.tenantId,
       access.projectId,
-      envCheck.data,
-      authCtx.actorId,
+      access.environment,
+      access.authCtx.actorId,
       parsed.data,
     );
     res.status(201).json({ folder });
@@ -288,19 +207,8 @@ export async function createVaultFolder(req: Request, res: Response): Promise<vo
 
 /** PATCH /api/v1/vault/:projectId/environments/:environment/folders */
 export async function updateVaultFolder(req: Request, res: Response): Promise<void> {
-  const authCtx = getAuthContext(req);
-  const projCheck = uuidSchema.safeParse(req.params.projectId);
-  const envCheck = environmentSchema.safeParse(req.params.environment);
-  if (!projCheck.success || !envCheck.success) {
-    res.status(400).json({ error: 'Invalid projectId or environment' });
-    return;
-  }
-
-  const access = await assertProjectAccess(authCtx, projCheck.data, 'EDITOR', ['manage_projects', 'manage_secrets']);
-  if (!access.allowed) {
-    res.status(access.status).json({ error: access.error });
-    return;
-  }
+  const access = await openEnvironment(req, res, 'EDITOR', ['manage_projects', 'manage_secrets']);
+  if (!access) return;
 
   const parsed = updateVaultFolderSchema.safeParse(req.body);
   if (!parsed.success) {
@@ -312,8 +220,8 @@ export async function updateVaultFolder(req: Request, res: Response): Promise<vo
     const folder = await vaultStructureService.updateFolder(
       access.tenantId,
       access.projectId,
-      envCheck.data,
-      authCtx.actorId,
+      access.environment,
+      access.authCtx.actorId,
       parsed.data,
     );
     res.json({ folder });
@@ -336,11 +244,8 @@ export async function updateVaultFolder(req: Request, res: Response): Promise<vo
 
 /** DELETE /api/v1/vault/:projectId/environments/:environment/folders?path=...&mode=unlink|purge */
 export async function deleteVaultFolder(req: Request, res: Response): Promise<void> {
-  const authCtx = getAuthContext(req);
-  const projCheck = uuidSchema.safeParse(req.params.projectId);
-  const envCheck = environmentSchema.safeParse(req.params.environment);
   const pathCheck = folderPathSchema.safeParse(req.query.path || req.body?.path || '');
-  if (!projCheck.success || !envCheck.success || !pathCheck.success || !pathCheck.data) {
+  if (!pathCheck.success || !pathCheck.data) {
     res.status(400).json({ error: 'Invalid projectId, environment, or folder path' });
     return;
   }
@@ -349,19 +254,16 @@ export async function deleteVaultFolder(req: Request, res: Response): Promise<vo
   const requiredLevel = mode === 'purge' ? 'ADMIN' : 'EDITOR';
   const reqPerms = mode === 'purge' ? ['manage_projects', 'delete_secrets'] : ['manage_projects', 'manage_secrets'];
 
-  const access = await assertProjectAccess(authCtx, projCheck.data, requiredLevel, reqPerms);
-  if (!access.allowed) {
-    res.status(access.status).json({ error: access.error });
-    return;
-  }
+  const access = await openEnvironment(req, res, requiredLevel, reqPerms);
+  if (!access) return;
 
   try {
     const result = await vaultStructureService.deleteFolder(
       access.tenantId,
       access.projectId,
-      envCheck.data,
+      access.environment,
       pathCheck.data,
-      authCtx.actorId,
+      access.authCtx.actorId,
       mode,
     );
     res.json(result);

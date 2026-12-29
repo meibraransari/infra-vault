@@ -1,6 +1,10 @@
 import { Request, Response } from 'express';
+import { Prisma } from '@prisma/client';
 import prisma from '../lib/prisma';
-import { getAuthContext } from '../utils/request';
+import { getAuthContext, isActiveTenant } from '../utils/request';
+import { AuthContext } from '../middlewares/auth';
+import { loadMemberAuthority } from '../services/access-policy';
+import { csvDocument } from '../utils/csv';
 import { safeLogAuditEvent, verifyAuditChain } from '../services/audit.service';
 import { tenantIdSchema, uuidSchema } from '../schemas/common-schema';
 import { logger } from '../utils/logger';
@@ -18,41 +22,36 @@ function readDate(raw: unknown): Date | undefined {
   return date;
 }
 
-function csvEscape(val: unknown): string {
-  const str = val === null || val === undefined ? '' : String(val);
-  if (/[",\n\r]/.test(str)) {
-    return `"${str.replace(/"/g, '""')}"`;
-  }
-  return str;
-}
-
+/**
+ * `scope=all` adds the other organizations in which the caller may read the audit log themselves.
+ * Records that belong to no organization concern the whole installation: platform administrators only.
+ */
 async function resolveAuditScopeWhere(
-  actorId: string,
-  actorType: string,
+  authCtx: AuthContext,
   activeTenantId: string,
   requestedScope: string,
-): Promise<{ where: Record<string, unknown>; effectiveScope: 'org' | 'all' }> {
-  if (requestedScope === 'all' && actorType === 'USER') {
-    const memberships = await prisma.userTenant.findMany({
-      where: { userId: actorId },
-      select: { tenantId: true, role: true },
-    });
-    const eligibleIds = Array.from(
-      new Set([
-        activeTenantId,
-        ...memberships
-          .filter(m => m.role === 'OWNER' || m.role === 'ADMIN' || m.role === 'AUDITOR')
-          .map(m => m.tenantId),
-      ]),
-    );
-    return {
-      where: { OR: [{ tenantId: { in: eligibleIds } }, { tenantId: null }] },
-      effectiveScope: 'all',
-    };
+): Promise<{ where: Prisma.AuditLogWhereInput; effectiveScope: 'org' | 'all' }> {
+  if (requestedScope !== 'all' || authCtx.actorType !== 'USER') {
+    return { where: { tenantId: activeTenantId }, effectiveScope: 'org' };
   }
+
+  const memberships = await prisma.userTenant.findMany({
+    where: { userId: authCtx.actorId },
+    select: { tenantId: true },
+  });
+  const readable = await Promise.all(
+    memberships.map(async ({ tenantId }) => {
+      const authority = await loadMemberAuthority(authCtx.actorId, tenantId);
+      const isOwner = authority?.role === 'OWNER' && !authority.customRoleId;
+      return isOwner || authority?.permissions.includes('read_audit') ? tenantId : null;
+    }),
+  );
+  const tenantIds = Array.from(new Set([activeTenantId, ...readable.filter((id): id is string => id !== null)]));
   return {
-    where: { tenantId: activeTenantId },
-    effectiveScope: 'org',
+    where: authCtx.isPlatformAdmin
+      ? { OR: [{ tenantId: { in: tenantIds } }, { tenantId: null }] }
+      : { tenantId: { in: tenantIds } },
+    effectiveScope: 'all',
   };
 }
 
@@ -66,7 +65,7 @@ export async function listProjectAudit(req: Request, res: Response): Promise<voi
   }
 
   const authCtx = getAuthContext(req);
-  if (authCtx.tenantId && authCtx.tenantId !== orgCheck.data) {
+  if (!isActiveTenant(authCtx, orgCheck.data)) {
     res.status(403).json({ error: 'Cross-organization access blocked' });
     return;
   }
@@ -107,8 +106,7 @@ export async function listProjectAudit(req: Request, res: Response): Promise<voi
 
   try {
     const { where: scopeTenantFilter, effectiveScope } = await resolveAuditScopeWhere(
-      authCtx.actorId,
-      authCtx.actorType,
+      authCtx,
       orgCheck.data,
       requestedScope,
     );
@@ -204,7 +202,7 @@ export async function verifyOrgAuditChain(req: Request, res: Response): Promise<
   }
 
   const authCtx = getAuthContext(req);
-  if (authCtx.tenantId && authCtx.tenantId !== orgCheck.data) {
+  if (!isActiveTenant(authCtx, orgCheck.data)) {
     res.status(403).json({ error: 'Cross-organization access blocked' });
     return;
   }
@@ -219,8 +217,8 @@ export async function verifyOrgAuditChain(req: Request, res: Response): Promise<
       resourceType: 'AUDIT_CHAIN',
       resourceId: orgCheck.data,
       metadata: {
-        valid: (result as any)?.valid ?? true,
-        checkedCount: (result as any)?.totalChecked ?? (result as any)?.checkedCount ?? null,
+        valid: result.valid,
+        checkedCount: result.totalChecked,
       },
     });
     res.json(result);
@@ -238,7 +236,7 @@ export async function exportOrgAudit(req: Request, res: Response): Promise<void>
   }
 
   const authCtx = getAuthContext(req);
-  if (authCtx.tenantId && authCtx.tenantId !== orgCheck.data) {
+  if (!isActiveTenant(authCtx, orgCheck.data)) {
     res.status(403).json({ error: 'Cross-organization access blocked' });
     return;
   }
@@ -247,8 +245,7 @@ export async function exportOrgAudit(req: Request, res: Response): Promise<void>
   const requestedScope = req.query.scope === 'all' ? 'all' : 'org';
   try {
     const { where: whereFilter, effectiveScope } = await resolveAuditScopeWhere(
-      authCtx.actorId,
-      authCtx.actorType,
+      authCtx,
       orgCheck.data,
       requestedScope,
     );
@@ -274,26 +271,24 @@ export async function exportOrgAudit(req: Request, res: Response): Promise<void>
     });
 
     if (format === 'csv') {
-      const header = ['id', 'timestamp', 'organization', 'actorId', 'actorType', 'ipAddress', 'action', 'resourceType', 'resourceId', 'project', 'hmacHash', 'metadata'].join(',');
-      const lines = entries.map(e =>
-        [
-          csvEscape(e.id),
-          csvEscape(e.createdAt.toISOString()),
-          csvEscape(e.tenant?.name || 'Global System'),
-          csvEscape(e.actorId),
-          csvEscape(e.actorType),
-          csvEscape(e.ipAddress || ((e.metadata as Record<string, unknown> | null)?.ipAddress as string | undefined) || ''),
-          csvEscape(e.action),
-          csvEscape(e.resourceType),
-          csvEscape(e.resourceId),
-          csvEscape(e.project?.name || ''),
-          csvEscape(e.hmacHash),
-          csvEscape(JSON.stringify(e.metadata || {})),
-        ].join(','),
-      );
+      const header = ['id', 'timestamp', 'organization', 'actorId', 'actorType', 'ipAddress', 'action', 'resourceType', 'resourceId', 'project', 'hmacHash', 'metadata'];
+      const rows = entries.map(e => [
+        e.id,
+        e.createdAt.toISOString(),
+        e.tenant?.name || 'Global System',
+        e.actorId,
+        e.actorType,
+        e.ipAddress || ((e.metadata as Record<string, unknown> | null)?.ipAddress as string | undefined) || '',
+        e.action,
+        e.resourceType,
+        e.resourceId,
+        e.project?.name || '',
+        e.hmacHash,
+        JSON.stringify(e.metadata || {}),
+      ]);
       res.setHeader('Content-Type', 'text/csv; charset=utf-8');
       res.setHeader('Content-Disposition', `attachment; filename="infra-vault-audit-${orgCheck.data.slice(0, 8)}.csv"`);
-      res.send([header, ...lines].join('\n'));
+      res.send(csvDocument(header, rows));
       return;
     }
 

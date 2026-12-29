@@ -1,9 +1,9 @@
 # 📘 Infra Vault — Complete API Reference
 
-**Base URL (Local):** `http://localhost:8081`  
-**Base URL (LAN Example):** `http://192.168.1.11:8081`  
-**Interactive Swagger OpenAPI UI:** `http://<HOST>:8081/api-docs/` (or `/docs`; hot-toggled via `ENABLE_SWAGGER` in `system_setting`)  
-**OpenAPI JSON Spec:** `http://<HOST>:8081/api-docs/swagger.json`
+**Base URL (Local):** `https://localhost:8443`  
+**Base URL (LAN Example):** `https://192.168.1.11:8443`  
+**Interactive Swagger OpenAPI UI:** `https://<HOST>:8443/api-docs/` (or `/docs`; hot-toggled via `ENABLE_SWAGGER` in `system_setting`)  
+**OpenAPI JSON Spec:** `https://<HOST>:8443/api-docs/swagger.json`
 
 ---
 
@@ -14,7 +14,9 @@ Infra Vault supports **two authentication mechanisms** across `/api/v1/*`:
 | Method | Header | Intended Actor | Notes |
 | :--- | :--- | :--- | :--- |
 | **Human Operator JWT** | `Authorization: Bearer <accessToken>` | Web UI / Operators | Live-validated against PostgreSQL `User`, `UserTenant`, `CustomRole`, and `BuiltinRoleOverride` on every request |
-| **Machine Identity Passport** | `X-Passport-Token: bv_<token>` | CI/CD, Docker, `scripts/iv-run.sh` | Hashed with SHA-256; enforces environment:action scopes (e.g. `production:read`) |
+| **Machine Identity Passport** | `X-Passport-Token: bv_<token>` | CI/CD, Docker, `scripts/iv-run.sh` | Bound to **one project** and to `environment:action` scopes (e.g. `production:read`). Works only on the runtime endpoints in section 8; every other route answers `403 MACHINE_NOT_ALLOWED` |
+
+Calls that use the refresh cookie need the header `X-InfraVault-CSRF: 1` (`403 CSRF_HEADER_REQUIRED`). Sensitive actions answer `403 REAUTH_REQUIRED` if the last sign-in or confirmation is older than 10 minutes. Adding, inviting or sharing with an account created outside the organization answers `409 EXISTING_ACCOUNT` until the call is repeated with `confirmExistingAccount: true`. **Platform administrator** below means an account appointed on the server (`npm run admin -- grant-admin`); being `OWNER` of an organization is not enough.
 
 ### 🛡️ Role Hierarchy & Permission Keys
 
@@ -36,14 +38,26 @@ Every API response includes strict zero-trust headers:
 - `X-Frame-Options: DENY`
 - Rate limit headers when active: `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset`
 
+### 🚪 Answers of the HTTPS Gateway
+The gateway can answer before a request reaches the API, also as `{"error": "..."}`:
+
+| Status | Meaning |
+| :---: | :--- |
+| `413` | The request is larger than 2 MB (the API itself allows 1 MB) |
+| `421` | The address is not listed in `SITE_ORIGINS` (HTML answer) |
+| `429` | More than 100 requests per second or 300 at the same time from one client. Wait for `Retry-After` |
+| `503` | The API is starting or not reachable. Try again after `Retry-After` |
+
+Every request gets an `X-Request-Id`, which is the same in the logs of the gateway and the API. `GET /gateway-health` answers `204` while the gateway runs, without checking the API.
+
 ---
 
 ## ❤️ 1. Health & Documentation
 
 | Method | Path | Auth | Description |
 | :--- | :--- | :--- | :--- |
-| `GET` | `/health` | Public | Returns `{ status: "OK", service: "infra-vault-api", version, redis, swaggerEnabled, timestamp }` |
-| `GET` | `/api/v1/health` | Public | Detailed health controller status |
+| `GET` | `/health` | Public | Returns `{ status: "OK" }` |
+| `GET` | `/api/v1/health` | Public | Same answer |
 | `GET` | `/api-docs/` | Bearer / Passport / Docs Cookie *(gated by `ENABLE_SWAGGER`)* | Auth-protected interactive Swagger UI (`401` if unauthenticated) |
 | `GET` | `/docs` | Bearer / Passport / Docs Cookie *(gated by `ENABLE_SWAGGER`)* | Auth-protected alias redirecting to `/api-docs/` (`401` if unauthenticated) |
 | `GET` | `/api-docs/swagger.json` | Bearer / Passport / Docs Cookie *(gated by `ENABLE_SWAGGER`)* | Generated OpenAPI 3.0 JSON specification (`401` if unauthenticated) |
@@ -55,14 +69,13 @@ Every API response includes strict zero-trust headers:
 | Method | Path | Auth | Rate Limit | Description |
 | :--- | :--- | :--- | :--- | :--- |
 | `GET` | `/api/v1/auth/setup-status` | Public | — | Returns `{ initialized: boolean }` (`true` once first Owner account exists) |
-| `POST` | `/api/v1/auth/register` | Public *(locks after 1st user)* | 5 / 300s | Registers initial Owner (`{ email, password, otp? }`), creates default **Organization A** & **Project A** with `development`, `quality`, `staging`, `production`, returns 8 one-time recovery codes |
-| `POST` | `/api/v1/auth/signup/otp` | Public *(locks after 1st user)* | 5 / 300s | Generates 6-digit initial signup verification OTP (printed in API logs during bootstrap/dev; also sent via SMTP if configured) |
+| `POST` | `/api/v1/auth/register` | Public *(locks after 1st user)* | 5 / 300s | Registers the initial Owner and platform administrator (`{ email, password, setupToken }`; create the token with `npm run setup:token` on the server, valid once for 30 minutes), creates default **Organization A** & **Project A** with `development`, `quality`, `staging`, `production`, returns 8 one-time recovery codes |
 | `POST` | `/api/v1/auth/otp/send` | Public | 5 / 300s | Generates 6-digit login OTP (blocked `403` + `OTP_LOGIN_BLOCKED` audit event when `ALLOW_OTP_LOGIN=false`). In `production`, sends **via SMTP mail only** (returns `400` if SMTP is unconfigured and never logs the code); in `development`, prints OTP in API logs (and emails if SMTP is configured) |
 | `POST` | `/api/v1/auth/login` | Public | 10 / 300s | Sign in via `{ email, password, totpCode? }` or `{ email, otp }` (blocked `403` if corresponding `ALLOW_PASSWORD_LOGIN` or `ALLOW_OTP_LOGIN` policy is disabled); returns `{ requiresTotp: true }` when 2FA is active or `{ requiresTotpSetup: true, totpSetup }` when `REQUIRE_TOTP_2FA=true` on an un-enrolled user |
 | `POST` | `/api/v1/auth/totp/enroll-complete` | Public | 15 / 300s | Completes forced offline QR enrollment `{ enrollToken, code }` during login, sets `totpEnabled=true`, logs `TOTP_ENABLED` + `LOGIN` with IP, and returns session JWTs |
 | `POST` | `/api/v1/auth/passport-login` | Public *(via Passport token)* | 20 / 60s | Exchanges Machine Identity Passport (`body.token` or `X-Passport-Token`) for a short-lived `Bearer` JWT (`expiresIn`: `15m`–`24h`) scoped to the machine's org & environments |
-| `POST` | `/api/v1/auth/refresh` | Public *(body or `HttpOnly` cookie)* | 20 / 300s | Rotates `refreshToken` (accepts body `{ refreshToken }` or `iv_refresh_token` `HttpOnly; SameSite=Strict` cookie; enforces `jti` blocklist + `token_epoch`) for fresh tokens |
-| `POST` | `/api/v1/auth/logout` | Bearer | — | Revokes active `accessToken` and `refreshToken` in Redis `jti` blocklist, clears `iv_refresh_token` cookie, and logs `LOGOUT` audit event |
+| `POST` | `/api/v1/auth/refresh` | `iv_refresh_token` cookie + CSRF header | 20 / 300s | Rotates the refresh token once and returns a new `accessToken`. `401 NO_SESSION` / `SESSION_ENDED`; `409 REFRESH_SUPERSEDED` if another tab was faster (try again) |
+| `POST` | `/api/v1/auth/logout` | Bearer or cookie + CSRF header | — | Ends the session in the database, clears the cookie, and logs a `LOGOUT` audit event |
 | `GET` | `/api/v1/auth/me` | Bearer | — | Returns authenticated user profile (`displayName`, `jobTitle`, `department`, `phone`, `timezone`, `bio`, `avatarIcon`, `avatarUrl`, `totpEnabled`), organizations, visible projects, and live effective permissions |
 | `GET` | `/api/v1/auth/profile` | Bearer | — | Fetches full operator profile, `totpEnabled` status, and remaining recovery codes count |
 | `PATCH` | `/api/v1/auth/profile` | Bearer | 20 / 60s | Updates `displayName`, `jobTitle`, `department`, `phone`, `timezone`, `bio`, `avatarIcon` (emoji), or `avatarUrl` (raster PNG/JPEG/WebP base64 only, ~300KB max; SVG & remote URLs blocked); audit logged `USER_PROFILE_UPDATE` |
@@ -70,7 +83,7 @@ Every API response includes strict zero-trust headers:
 | `POST` | `/api/v1/auth/recovery-codes/regenerate` | Bearer | 5 / 300s | Generates 8 new backup recovery codes (invalidates unused previous codes) |
 | `POST` | `/api/v1/auth/totp/setup` | Bearer | 10 / 300s | Generates offline RFC 6238 secret & local PNG DataURL QR code (`TOTP_SETUP_INITIATED`) |
 | `POST` | `/api/v1/auth/totp/enable` | Bearer | 15 / 300s | Verifies 6-digit `{ code }` and activates Authenticator 2FA (`TOTP_ENABLED`) |
-| `POST` | `/api/v1/auth/totp/disable` | Bearer | 10 / 300s | Verifies `{ password }` or `{ code }`, disables TOTP (blocked `400` if `REQUIRE_TOTP_2FA=true`), bumps `token_epoch`, and logs `TOTP_DISABLED` |
+| `POST` | `/api/v1/auth/totp/disable` | Bearer | 10 / 300s | Verifies `{ password, code }` (both), disables TOTP (blocked `400` if `REQUIRE_TOTP_2FA=true`), bumps `token_epoch`, and logs `TOTP_DISABLED` |
 | `GET` | `/api/v1/auth/my-sessions` | Bearer | — | Returns the authenticated user's own latest sessions (`?limit=5`, max 5) with IP, client, auth method, timestamps, and `isCurrent` |
 | `POST` | `/api/v1/auth/sessions/revoke-all` | Bearer | 10 / 300s | Revokes all OTHER active sessions belonging exclusively to the signed-in user, increments `token_epoch`, and rotates current session (`SESSIONS_REVOKED_ALL`) |
 | `POST` | `/api/v1/auth/switch-tenant` | Bearer | 30 / 300s | Switches active organization context `{ tenantId }` and issues freshly scoped JWTs |
@@ -292,10 +305,10 @@ Supports **9 native alert providers** — **Slack** (`SLACK` — Block Kit cards
 
 | Method | Path | Auth / Rate Limit | Description |
 | :--- | :--- | :--- | :--- |
-| `POST` | `/api/v1/identities/:tenantId/passports` | Bearer (`ADMIN` / `manage_identities`, 5/60s) | Provisions `{ name, scopes[], allowedIps[]?, expiresAt? }` (optional IPv4/IPv6/CIDR binding) and returns raw `bv_...` token **ONCE** |
+| `POST` | `/api/v1/identities/:tenantId/passports` | Bearer (`ADMIN` / `manage_identities`, 5/60s) | Provisions `{ name, projectId, scopes[], allowedIps[], expiresAt? }` for one project and returns raw `bv_...` token **ONCE** (`allowedIps` is mandatory while `REQUIRE_PASSPORT_IP_ALLOWLIST=true`) |
 | `GET` | `/api/v1/identities/:tenantId/passports` | Bearer (`ADMIN` / `manage_identities`) | Lists active/revoked Machine Identities, scopes, and bound `allowedIps` |
 | `GET` | `/api/v1/identities/:tenantId/passports/:identityId` | Bearer (`ADMIN` / `manage_identities`) | Fetches single Machine Identity metadata including `allowedIps` |
-| `PATCH` | `/api/v1/identities/:tenantId/passports/:identityId` | Bearer (`ADMIN` / `manage_identities`) | Updates `allowedIps` (CIDR/IP list), `scopes`, or `name` on an existing Machine Identity |
+| `PATCH` | `/api/v1/identities/:tenantId/passports/:identityId` | Bearer (`ADMIN` / `manage_identities`) | Updates `allowedIps`, `scopes` or `name`, or binds an older passport to its `projectId` |
 | `DELETE` | `/api/v1/identities/:tenantId/passports/:identityId` | Bearer (`ADMIN` / `manage_identities`) | Instant kill-switch revoking passport |
 
 ### Runtime Secret & Credential Endpoints (`/api/v1/projects` & `/api/v1/vault`)
@@ -312,7 +325,7 @@ Used by `scripts/iv-run.sh` and external apps via **either** `Authorization: Bea
 | `PUT` | `/api/v1/projects/:projectId/environments/:environment/secrets/:secretName/rotate` | Bearer (`ADMIN`, 30/60s) | Rotates secret DEK or value and increments active version |
 | `DELETE` | `/api/v1/projects/:projectId/environments/:environment/secrets/:secretName` | Bearer (`ADMIN`, 30/60s) | Soft-deletes secret |
 | `GET` | `/api/v1/secrets/:tenantId/envs/:environment/secrets` | Bearer / Passport (`VIEWER`, 120/60s) | Legacy tenant-scoped list |
-| `GET` | `/api/v1/secrets/:tenantId/envs/:environment/secrets/:secretName/value` | Bearer / Passport (`read` scope, 60/60s) | Legacy tenant-scoped plaintext retrieval |
+| `GET` | `/api/v1/secrets/:tenantId/envs/:environment/secrets/:secretName/value` | Bearer / Passport (`read` scope, 60/60s) | Legacy tenant-scoped plaintext retrieval with the same project checks; `409 AMBIGUOUS_SECRET` if the name exists in several projects you can read |
 
 ---
 
@@ -323,26 +336,26 @@ All runtime flags below live in PostgreSQL (`system_setting` table) and **hot-re
 | Method | Path | Auth / Permission | Description |
 | :--- | :--- | :--- | :--- |
 | `GET` | `/api/v1/system-settings/public` | Public *(expanded with DB-verified Bearer)* | Returns minimal pre-auth flags (`ENABLE_SWAGGER`, `APP_NAME`, `ALLOW_PASSWORD_LOGIN`, `ALLOW_OTP_LOGIN`, `REQUIRE_TOTP_2FA`, `REQUIRE_STRONG_PASSWORD`, `MIN_PASSWORD_LENGTH`, `INVALIDATE_SESSIONS_ON_RESTART`, `globalIpRestrictionEnabled`) unauthenticated; full runtime policy flags + `clientIp` require a live DB-verified Bearer JWT |
-| `GET` | `/api/v1/system-settings/info` | Bearer | Returns live API diagnostics (version, Node version, uptime, RSS/heap), **Web Frontend (`infra_vault_web`) container probe status & logging config**, PostgreSQL 18 engine & latency + table counts (including `activeSessions` and `totpEnrolledUsers`), Redis ping latency, and security posture (`allowPasswordLogin`, `allowOtpLogin`, `requireTotp2fa`, `requireStrongPassword`, `vaultReadOnlyMode`, `accessTokenTtlMinutes`, `invalidateSessionsOnRestart`, `maxActiveSessionsPerUser`, `dedicatedAuditHmacSecret`, `trustedProxies`, `enableConsoleLog`, global IP restriction, lockout policies) |
-| `GET` | `/api/v1/system-settings` | Bearer (`ADMIN` / `manage_system_settings`) | Lists all 47 `system_setting` rows grouped by `general`, `swagger`, `smtp`, `security`, `sessions`, `network` (secrets masked) |
-| `PUT` | `/api/v1/system-settings` | Bearer (`ADMIN` / `manage_system_settings`, 30/60s) | Saves `{ settings: { KEY: value } }` to PostgreSQL (validating CIDR/IP & proxy rules, encrypting secrets with AES-256-GCM) and hot-reloads RAM |
-| `POST` | `/api/v1/system-settings/:key/reveal` | Bearer (`ADMIN` / `manage_system_settings`, 20/60s) | Decrypts and reveals an encrypted system setting (audit logged `SYSTEM_SETTING_REVEAL`) |
-| `POST` | `/api/v1/system-settings/test-smtp` | Bearer (`ADMIN` / `manage_system_settings`) | Verifies active `SMTP_PROVIDER` connection (or dispatches a live test email when `{ to }` is provided) with full `SMTP_TEST` audit logging |
-| `POST` | `/api/v1/system-settings/sessions/revoke-all-global` | Bearer (`OWNER` Superadmin only, 5/60s) | Emergency global session kill-switch requiring `{ confirmPhrase: "REVOKE ALL SESSIONS", keepCurrentSession?: boolean }`; revokes all active operator sessions, blacklists JTIs, increments `tokenEpoch`, and logs `SESSIONS_REVOKED_GLOBAL` |
-| `POST` | `/api/v1/system-settings/maintenance/run` | Bearer (`OWNER` Superadmin only, 5/60s) | Executes Vault Trash auto-purge (`TRASH_RETENTION_DAYS`) and Audit Log retention pruning (`AUDIT_AUTO_PRUNE_ENABLED`) on demand (`MAINTENANCE_RUN_MANUAL`) |
-| `POST` | `/api/v1/system-settings/backup/export` | Bearer (`OWNER` Superadmin only, 5/60s) | Exports scrypt + AES-256-GCM encrypted `.ivbackup.json` snapshot `{ passphrase }` (`>= 12` chars) and logs `SYSTEM_BACKUP_EXPORT` |
-| `POST` | `/api/v1/system-settings/backup/restore` | Bearer (`OWNER` Superadmin only, 5/60s) | Decrypts & restores `{ passphrase, confirmPhrase: "RESTORE BACKUP", bundle }` onto live Master KEK (`SYSTEM_BACKUP_RESTORE`) |
-| `POST` | `/api/v1/system-settings/kek/rewrap` | Bearer (`OWNER` Superadmin only, 5/60s) | Re-wraps DB secrets, versions, TOTP keys & settings from `{ previousMasterKeyHex }` onto live `ENCRYPTION_MASTER_KEY` (`KEK_REWRAP`) |
-| `POST` | `/api/v1/system-settings/demo-data` | Bearer (`OWNER` Superadmin only, 5/60s) | Requires `{ confirmDemoLoad: true, confirmPhrase: "LOAD DEMO DATA" }` to prevent accidental seeding in production; creates 5 demo orgs, 15 projects, and 210+ typed credentials |
-| `POST` | `/api/v1/system-settings/danger/clean-all-data` | Bearer (`OWNER` Superadmin only, 5/60s) | Requires 2-step confirmation `{ confirmStepOne: true, confirmPhrase: "DELETE ALL DATA", resetToFactory?: boolean }` to permanently wipe all org/vault/audit data |
+| `GET` | `/api/v1/system-settings/info` | Platform administrator | Live diagnostics of the API, web app, PostgreSQL and Redis with table counts and security posture |
+| `GET` | `/api/v1/system-settings` | Platform administrator | Lists all 48 `system_setting` rows grouped by `general`, `swagger`, `smtp`, `security`, `sessions`, `network` (secrets masked) |
+| `PUT` | `/api/v1/system-settings` | Platform administrator (30/60s) | Saves `{ settings: { KEY: value } }` to PostgreSQL (validating CIDR/IP & proxy rules, encrypting secrets with AES-256-GCM) and hot-reloads RAM |
+| `POST` | `/api/v1/system-settings/:key/reveal` | Platform administrator (20/60s) | Decrypts and reveals an encrypted system setting (audit logged `SYSTEM_SETTING_REVEAL`) |
+| `POST` | `/api/v1/system-settings/test-smtp` | Platform administrator | Verifies active `SMTP_PROVIDER` connection (or dispatches a live test email when `{ to }` is provided) with full `SMTP_TEST` audit logging |
+| `POST` | `/api/v1/system-settings/sessions/revoke-all-global` | Platform administrator (5/60s) | Emergency global session kill-switch requiring `{ confirmPhrase: "REVOKE ALL SESSIONS", keepCurrentSession?: boolean }`; revokes all active operator sessions, blacklists JTIs, increments `tokenEpoch`, and logs `SESSIONS_REVOKED_GLOBAL` |
+| `POST` | `/api/v1/system-settings/maintenance/run` | Platform administrator (5/60s) | Executes Vault Trash auto-purge (`TRASH_RETENTION_DAYS`) and Audit Log retention pruning (`AUDIT_AUTO_PRUNE_ENABLED`) on demand (`MAINTENANCE_RUN_MANUAL`) |
+| `POST` | `/api/v1/system-settings/backup/export` | Platform administrator, or `OWNER` for the own organization only (5/60s) | Exports scrypt + AES-256-GCM encrypted `.ivbackup.json` snapshot `{ passphrase }` (`>= 12` chars) and logs `SYSTEM_BACKUP_EXPORT` |
+| `POST` | `/api/v1/system-settings/backup/restore` | Platform administrator (5/60s) | Decrypts & restores `{ passphrase, confirmPhrase: "RESTORE BACKUP", bundle }` onto live Master KEK (`SYSTEM_BACKUP_RESTORE`) |
+| `POST` | `/api/v1/system-settings/kek/rewrap` | Platform administrator (5/60s) | Re-wraps DB secrets, versions, TOTP keys & settings from `{ previousMasterKeyHex }` onto live `ENCRYPTION_MASTER_KEY` (`KEK_REWRAP`) |
+| `POST` | `/api/v1/system-settings/demo-data` | Platform administrator (5/60s) | Requires `{ confirmDemoLoad: true, confirmPhrase: "LOAD DEMO DATA" }` to prevent accidental seeding in production; creates 5 demo orgs, 15 projects, and 210+ typed credentials |
+| `POST` | `/api/v1/system-settings/danger/clean-all-data` | Platform administrator (5/60s) | Requires 2-step confirmation `{ confirmStepOne: true, confirmPhrase: "DELETE ALL DATA", resetToFactory?: boolean }` to permanently wipe all org/vault/audit data |
 
-### Managed `system_setting` Keys (47 Total)
+### Managed `system_setting` Keys (48 Total)
 
 - **General (`general`):** `APP_NAME`, `APP_BASE_URL`, `CORS_ORIGINS`, `ENABLE_CONSOLE_LOG`, `LOG_LEVEL`, `MAINTENANCE_BANNER_TEXT`
 - **Swagger (`swagger`):** `ENABLE_SWAGGER`
 - **SMTP (`smtp`):** `SMTP_PROVIDER` (`CUSTOM` | `AWS_SES` | `SENDGRID` | `MAILGUN` | `POSTMARK` | `GMAIL` | `MICROSOFT_365`), `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS` *(encrypted)*, `SMTP_FROM`, `OTP_CONSOLE_FALLBACK`
 - **Security (`security`):** `ALLOW_PASSWORD_LOGIN`, `ALLOW_OTP_LOGIN`, `REQUIRE_TOTP_2FA`, `OTP_EXPIRY_MINUTES`, `CLIPBOARD_CLEAR_SECONDS`, `AUDIT_RETENTION_DAYS`, `AUDIT_AUTO_PRUNE_ENABLED`, `TRASH_RETENTION_DAYS`, `DEFAULT_ROTATION_DAYS`, `ALLOW_EXTERNAL_SHARE_LINKS`, `REQUIRE_EXTERNAL_SHARE_PIN`, `MAX_EXTERNAL_SHARE_VIEWS`, `MAX_EXTERNAL_SHARE_HOURS`, `MAX_INTERNAL_SHARE_DAYS`, `MIN_PASSWORD_LENGTH`, `REQUIRE_STRONG_PASSWORD`, `MAX_FAILED_LOGIN_ATTEMPTS`, `LOCKOUT_MINUTES`, `ALLOW_SELF_JIT_APPROVAL`, `MAX_JIT_DURATION_HOURS`, `REQUIRE_PASSPORT_IP_ALLOWLIST`, `MAX_PASSPORT_TOKEN_TTL` (`15m` | `1h` | `4h` | `12h` | `24h`), `VAULT_READ_ONLY_MODE`, `ENABLE_SCHEDULED_SECURITY_DIGEST`
-- **Session Management (`sessions`):** `ACCESS_TOKEN_TTL_MINUTES`, `SESSION_IDLE_TIMEOUT_MINUTES`, `INVALIDATE_SESSIONS_ON_RESTART`, `MAX_ACTIVE_SESSIONS_PER_USER`
+- **Session Management (`sessions`):** `ACCESS_TOKEN_TTL_MINUTES`, `SESSION_IDLE_TIMEOUT_MINUTES`, `SESSION_ABSOLUTE_TIMEOUT_HOURS`, `INVALIDATE_SESSIONS_ON_RESTART`, `MAX_ACTIVE_SESSIONS_PER_USER`
 - **Network & IP Access (`network`):** `ENABLE_GLOBAL_IP_RESTRICTION`, `GLOBAL_ALLOWED_IPS` *(IPv4/IPv6 addresses & CIDR subnets)*, `TRUSTED_PROXIES`, `ALLOW_INTERNAL_WEBHOOK_URLS`
 
 ---

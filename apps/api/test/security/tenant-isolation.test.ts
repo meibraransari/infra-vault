@@ -1,8 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
 import request from 'supertest';
 import app from '../../src/app';
-import jwt from 'jsonwebtoken';
-import { config } from '../../src/config/env';
+import { signInAs } from '../../src/__tests__/helpers/session';
 import { prisma, createTenantWithUsers, resetDatabase } from '../helpers/seed';
 import { requireTestEnv } from '../helpers/test-env';
 
@@ -29,17 +28,7 @@ describe('Security: tenant isolation (BOLA)', () => {
       data: { userId: attackerUser.id, tenantId: attackerTenant.id, role: 'ADMIN' },
     });
 
-    const attackerToken = jwt.sign(
-      {
-        sub: attackerUser.id,
-        email: attackerUser.email,
-        role: 'admin',
-        tenantId: attackerTenant.id,
-        permissions: ['read_secrets', 'manage_secrets', 'rotate_secrets', 'delete_secrets'],
-      },
-      config.JWT_SECRET,
-      { expiresIn: '1h' },
-    );
+    const attackerToken = await signInAs(prisma, attackerUser.id, attackerTenant.id);
 
     // Victim creates a secret in their tenant.
     const created = await request(app)

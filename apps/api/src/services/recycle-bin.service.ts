@@ -5,7 +5,8 @@ import { BUILTIN_ROLE_PERMISSIONS } from '../config/permissions';
 import { builtinRolesService } from './builtin-roles.service';
 import { secretService } from './secret-service';
 import { safeLogAuditEvent } from './audit.service';
-import { cacheService } from './cache.service';
+import { canEditRole, canGrantAccess, canManageMember, loadMemberAuthority, resolveRoleGrant } from './access-policy';
+import { assertCanGrantProjectRole } from '../utils/project-access';
 
 export type RecycleBinItemKind =
   | 'SECRET'
@@ -51,6 +52,7 @@ interface ActorCapabilities {
   isOwner: boolean;
   isOwnerOrAdmin: boolean;
   isAuditor: boolean;
+  hasCustomRole: boolean;
   permissions: Set<string>;
   projectRoles: Map<string, 'VIEWER' | 'EDITOR' | 'ADMIN'>;
 }
@@ -61,6 +63,7 @@ async function resolveActorCapabilities(authCtx: AuthContext, tenantId: string):
       isOwner: false,
       isOwnerOrAdmin: false,
       isAuditor: false,
+      hasCustomRole: false,
       permissions: new Set(),
       projectRoles: new Map(),
     };
@@ -78,6 +81,7 @@ async function resolveActorCapabilities(authCtx: AuthContext, tenantId: string):
       isOwner: false,
       isOwnerOrAdmin: false,
       isAuditor: false,
+      hasCustomRole: false,
       permissions: new Set(),
       projectRoles: new Map(),
     };
@@ -118,7 +122,7 @@ async function resolveActorCapabilities(authCtx: AuthContext, tenantId: string):
     projectRoles.set(pm.projectId, pm.role);
   }
 
-  return { isOwner, isOwnerOrAdmin, isAuditor, permissions, projectRoles };
+  return { isOwner, isOwnerOrAdmin, isAuditor, hasCustomRole: Boolean(membership.customRole), permissions, projectRoles };
 }
 
 function canViewVaultItem(caps: ActorCapabilities, projectId: string | null): boolean {
@@ -135,6 +139,8 @@ function canRestoreVaultItem(caps: ActorCapabilities, projectId: string | null):
     if (caps.permissions.has('access_all_projects') || caps.permissions.has('manage_projects')) return true;
     return Boolean(projectId && caps.projectRoles.has(projectId));
   }
+  // What a custom role leaves out, a project role does not add
+  if (caps.hasCustomRole) return false;
   const role = projectId ? caps.projectRoles.get(projectId) : undefined;
   return role === 'ADMIN' || role === 'EDITOR';
 }
@@ -146,6 +152,8 @@ function canPurgeVaultItem(caps: ActorCapabilities, projectId: string | null): b
     if (caps.permissions.has('access_all_projects') || caps.permissions.has('manage_projects')) return true;
     return Boolean(projectId && caps.projectRoles.has(projectId));
   }
+  // What a custom role leaves out, a project role does not add
+  if (caps.hasCustomRole) return false;
   const role = projectId ? caps.projectRoles.get(projectId) : undefined;
   return role === 'ADMIN';
 }
@@ -556,8 +564,6 @@ export class RecycleBinService {
         'SECRET',
         sec.projectId,
       );
-      await cacheService.deleteByPrefix(`secrets:${tenantId}:`);
-      await cacheService.deleteByPrefix(`tenant-secrets:${tenantId}:`);
       return { itemKind, restored };
     }
 
@@ -597,8 +603,6 @@ export class RecycleBinService {
         resourceId: restored.id,
         metadata: { name: restored.name, slug: restored.slug, renamedDueToConflict: Boolean(slugConflict) },
       });
-      await cacheService.deleteByPrefix(`secrets:${tenantId}:`);
-      await cacheService.deleteByPrefix(`tenant-secrets:${tenantId}:`);
       return { itemKind, restored };
     }
 
@@ -619,6 +623,13 @@ export class RecycleBinService {
         color?: string;
         permissions?: string[];
       };
+      const restoredPermissions = Array.isArray(snap.permissions) ? snap.permissions : ['read_secrets'];
+      const decision = canEditRole(await loadMemberAuthority(authCtx.actorId, tenantId), {
+        baseRole: snap.baseRole || 'USER',
+        permissions: restoredPermissions,
+      });
+      if (!decision.allowed) throw new Error(`Forbidden: ${decision.reason}`);
+
       const baseName = snap.name || entry.title;
       const baseSlug =
         snap.slug ||
@@ -645,7 +656,7 @@ export class RecycleBinService {
             description: snap.description || null,
             baseRole: (snap.baseRole as any) || 'USER',
             color: snap.color || '#2dd4bf',
-            permissions: Array.isArray(snap.permissions) ? snap.permissions : ['read_secrets'],
+            permissions: restoredPermissions,
           },
         });
         await tx.recycleBinEntry.delete({ where: { id: entry.id } });
@@ -681,6 +692,8 @@ export class RecycleBinService {
       const restored = await prisma.$transaction(async tx => {
         const created = await tx.webhookEndpoint.create({
           data: {
+            // The signing secret is encrypted for this id
+            id: entry.entityId,
             tenantId,
             name: snap.name || entry.title,
             channelType: snap.channelType || 'CUSTOM',
@@ -824,8 +837,6 @@ export class RecycleBinService {
         resourceId: restoredEnv.id,
         metadata: { slug: restoredEnv.slug, name: restoredEnv.name, via: 'RECYCLE_BIN' },
       });
-      await cacheService.deleteByPrefix(`secrets:${tenantId}:`);
-      await cacheService.deleteByPrefix(`tenant-secrets:${tenantId}:`);
       return { itemKind, restored: restoredEnv };
     }
 
@@ -978,8 +989,6 @@ export class RecycleBinService {
         resourceId: entry.entityId,
         metadata: { envSlug, path: targetPath, via: 'RECYCLE_BIN' },
       });
-      await cacheService.deleteByPrefix(`secrets:${tenantId}:`);
-      await cacheService.deleteByPrefix(`tenant-secrets:${tenantId}:`);
       return { itemKind, restored: { envSlug, path: targetPath } };
     }
 
@@ -1000,20 +1009,24 @@ export class RecycleBinService {
       }
 
       const targetUserId = snap.userId || entry.entityId;
-      const targetUser =
-        (await prisma.user.findUnique({ where: { id: targetUserId }, select: { id: true, email: true } })) ||
-        (snap.email ? await prisma.user.findUnique({ where: { email: snap.email }, select: { id: true, email: true } }) : null);
+      // Only the same account: a newer one with this address may belong to somebody else
+      const targetUser = await prisma.user.findUnique({ where: { id: targetUserId }, select: { id: true, email: true } });
       if (!targetUser) {
         throw new Error('User account no longer exists in platform');
       }
 
-      let validCustomRoleId: string | null = null;
-      if (snap.customRoleId) {
-        const cr = await prisma.customRole.findFirst({
-          where: { id: snap.customRoleId, tenantId },
-          select: { id: true },
-        });
-        if (cr) validCustomRoleId = cr.id;
+      if (await loadMemberAuthority(targetUser.id, tenantId)) {
+        throw new Error('This person is already a member of the organization again');
+      }
+
+      // A custom role that was deleted meanwhile is replaced by the least privileged one, not by the
+      // built-in role underneath it.
+      const grant =
+        (await resolveRoleGrant(tenantId, { role: targetRole, customRoleId: snap.customRoleId })) ||
+        (await resolveRoleGrant(tenantId, { role: 'USER' }));
+      const decision = grant && canGrantAccess(await loadMemberAuthority(authCtx.actorId, tenantId), grant);
+      if (!grant || !decision?.allowed) {
+        throw new Error(`Forbidden: ${decision && !decision.allowed ? decision.reason : 'Role is not available'}`);
       }
 
       const validProjIds = new Set<string>();
@@ -1028,20 +1041,21 @@ export class RecycleBinService {
         });
         for (const ep of existingProjects) validProjIds.add(ep.id);
       }
+      for (const pm of snap.projectMemberships || []) {
+        if (!validProjIds.has(pm.projectId)) continue;
+        const role = pm.role === 'ADMIN' || pm.role === 'EDITOR' ? pm.role : 'VIEWER';
+        const projectGrant = await assertCanGrantProjectRole(authCtx, pm.projectId, role);
+        if (!projectGrant.allowed) throw new Error(projectGrant.error);
+      }
 
       let restoredProjectsCount = 0;
       await prisma.$transaction(async tx => {
-        await tx.userTenant.upsert({
-          where: { userId_tenantId: { userId: targetUser.id, tenantId } },
-          create: {
+        await tx.userTenant.create({
+          data: {
             userId: targetUser.id,
             tenantId,
-            role: (targetRole as any) || 'USER',
-            customRoleId: validCustomRoleId,
-          },
-          update: {
-            role: (targetRole as any) || 'USER',
-            customRoleId: validCustomRoleId,
+            role: grant.role,
+            customRoleId: grant.customRoleId,
           },
         });
 
@@ -1074,7 +1088,7 @@ export class RecycleBinService {
         resourceId: targetUser.id,
         metadata: {
           email: targetUser.email,
-          restoredRole: targetRole,
+          restoredRole: grant.customRoleName || grant.role,
           restoredProjectsCount,
           sharesKeptRevoked: true,
           via: 'RECYCLE_BIN',
@@ -1230,10 +1244,20 @@ export class RecycleBinService {
       if (!caps.isOwnerOrAdmin && !caps.permissions.has('invite_users')) {
         throw new Error('Forbidden: Missing invite_users permission');
       }
-      const snap = (entry.snapshot || {}) as { userId?: string; email?: string; role?: string };
+      const snap = (entry.snapshot || {}) as {
+        userId?: string;
+        email?: string;
+        role?: string;
+        customRoleId?: string | null;
+      };
       if ((snap.role || 'USER') === 'OWNER' && !caps.isOwner) {
         throw new Error('Forbidden: Only an organization OWNER can permanently delete an OWNER');
       }
+      const former =
+        (await resolveRoleGrant(tenantId, { role: snap.role, customRoleId: snap.customRoleId })) ||
+        (await resolveRoleGrant(tenantId, { role: snap.role }));
+      const manage = former && canManageMember(await loadMemberAuthority(authCtx.actorId, tenantId), former);
+      if (!manage?.allowed) throw new Error(`Forbidden: ${manage ? manage.reason : 'Role is not available'}`);
 
       const targetUserId = snap.userId || entry.entityId;
       let userAccountPurged = false;
@@ -1248,8 +1272,8 @@ export class RecycleBinService {
             }),
           ]);
           if (otherMemberships === 0 && otherPendingEntries === 0) {
-            await tx.user.deleteMany({ where: { id: targetUserId } });
-            userAccountPurged = true;
+            const purged = await tx.user.deleteMany({ where: { id: targetUserId, isPlatformAdmin: false } });
+            userAccountPurged = purged.count > 0;
           }
         }
       });
@@ -1297,7 +1321,13 @@ export class RecycleBinService {
     let purgedEntries = 0;
 
     for (const item of purgeable) {
-      await this.purgeItem(authCtx, tenantId, item.itemKind, item.id);
+      try {
+        await this.purgeItem(authCtx, tenantId, item.itemKind, item.id);
+      } catch (err) {
+        // Former members above the caller's own access stay; the rest is still emptied
+        if (err instanceof Error && err.message.startsWith('Forbidden')) continue;
+        throw err;
+      }
       if (item.itemKind === 'SECRET') purgedSecrets += 1;
       else if (item.itemKind === 'PROJECT') purgedProjects += 1;
       else purgedEntries += 1;
@@ -1318,8 +1348,6 @@ export class RecycleBinService {
       },
     });
 
-    await cacheService.deleteByPrefix(`secrets:${tenantId}:`);
-    await cacheService.deleteByPrefix(`tenant-secrets:${tenantId}:`);
 
     return {
       success: true,

@@ -2,6 +2,7 @@
 
 import { useEffect, useState, type ReactNode } from 'react';
 import CloseButton from '@/components/CloseButton';
+import { useResetOnChange } from '@/lib/use-reset-on-change';
 
 export interface ConfirmDetailItem {
   label: string;
@@ -53,9 +54,7 @@ export default function ConfirmActionModal({
 }: ConfirmActionModalProps) {
   const [checked, setChecked] = useState(false);
 
-  useEffect(() => {
-    setChecked(false);
-  }, [open, title, itemTitle]);
+  useResetOnChange(JSON.stringify([open, title, itemTitle]), () => setChecked(false));
 
   useEffect(() => {
     if (!open) return;

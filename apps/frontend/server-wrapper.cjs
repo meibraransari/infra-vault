@@ -7,6 +7,8 @@
  */
 
 const http = require('http');
+const { randomUUID } = require('crypto');
+const { safePath } = require('./safe-path.cjs');
 
 const LEVEL_WEIGHT = {
   DEBUG: 10,
@@ -101,6 +103,7 @@ function logWebRequest(req, res, ms) {
   const ua = typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : '';
   const ip = normalizeIp(req.headers['x-forwarded-for'] || req.socket?.remoteAddress);
 
+  const path = safePath(url);
   const isStatic = url.startsWith('/_next/') || STATIC_EXT_RE.test(url);
   const isHealthProbe = url === '/' && ua === 'node' && status < 400;
 
@@ -110,8 +113,9 @@ function logWebRequest(req, res, ms) {
   else if (isStatic || isHealthProbe) level = 'DEBUG';
 
   const meta = {
+    requestId: res.getHeader('X-Request-Id'),
     method: req.method || 'GET',
-    path: url,
+    path,
     status,
     ms,
     ip,
@@ -126,6 +130,10 @@ http.createServer = function patchedCreateServer(...args) {
   const server = origCreateServer(...args);
   server.on('request', (req, res) => {
     const started = Date.now();
+    // The gateway sends an id that the API logs as well
+    const forwardedId = req.headers['x-request-id'];
+    const hasValidId = typeof forwardedId === 'string' && /^[A-Za-z0-9-]{8,64}$/.test(forwardedId);
+    res.setHeader('X-Request-Id', hasValidId ? forwardedId : randomUUID());
     res.on('finish', () => {
       logWebRequest(req, res, Date.now() - started);
     });

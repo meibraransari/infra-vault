@@ -1,8 +1,10 @@
-import { Router } from 'express';
+import express from 'express';
+import { asyncRouter } from '../utils/async-route';
 import { authenticate } from '../middlewares/auth';
-import { rbacMiddleware } from '../middlewares/rbac';
+import { requireFreshAuth, requirePlatformAdmin, requireUser } from '../middlewares/rbac';
 import { rateLimitMiddleware } from '../middlewares/rate-limit';
 import {
+  approveSettingException,
   cleanAllDataEndpoint,
   exportBackupEndpoint,
   getPublicSystemSettings,
@@ -18,7 +20,7 @@ import {
   updateSystemSettings,
 } from '../controllers/system-settings.controller';
 
-const router = Router();
+const router = asyncRouter();
 
 /**
  * @openapi
@@ -41,7 +43,7 @@ router.get('/public', getPublicSystemSettings as any);
  *     responses:
  *       200: { description: System health and version telemetry }
  */
-router.get('/info', authenticate, getSystemInfo as any);
+router.get('/info', authenticate, requirePlatformAdmin, getSystemInfo as any);
 
 /**
  * @openapi
@@ -57,11 +59,12 @@ router.get('/info', authenticate, getSystemInfo as any);
  *     responses:
  *       200: { description: Updated settings list }
  */
-router.get('/', authenticate, rbacMiddleware('admin', 'manage_system_settings') as any, listSystemSettings as any);
+router.get('/', authenticate, requirePlatformAdmin, listSystemSettings as any);
 router.put(
   '/',
   authenticate,
-  rbacMiddleware('admin', 'manage_system_settings') as any,
+  requirePlatformAdmin,
+  requireFreshAuth,
   rateLimitMiddleware(30, '60s') as any,
   updateSystemSettings as any,
 );
@@ -83,7 +86,8 @@ router.put(
 router.post(
   '/:key/reveal',
   authenticate,
-  rbacMiddleware('admin', 'manage_system_settings') as any,
+  requirePlatformAdmin,
+  requireFreshAuth,
   rateLimitMiddleware(20, '60s') as any,
   revealSystemSetting as any,
 );
@@ -97,7 +101,7 @@ router.post(
  *     responses:
  *       200: { description: SMTP verification result }
  */
-router.post('/test-smtp', authenticate, rbacMiddleware('admin', 'manage_system_settings') as any, testSystemSmtp as any);
+router.post('/test-smtp', authenticate, requirePlatformAdmin, testSystemSmtp as any);
 
 /**
  * @openapi
@@ -112,7 +116,8 @@ router.post('/test-smtp', authenticate, rbacMiddleware('admin', 'manage_system_s
 router.post(
   '/demo-data',
   authenticate,
-  rbacMiddleware('owner') as any,
+  requirePlatformAdmin,
+  requireFreshAuth,
   rateLimitMiddleware(5, '60s') as any,
   loadDemoDataEndpoint as any,
 );
@@ -131,7 +136,8 @@ router.post(
 router.post(
   '/danger/clean-all-data',
   authenticate,
-  rbacMiddleware('owner') as any,
+  requirePlatformAdmin,
+  requireFreshAuth,
   rateLimitMiddleware(5, '60s') as any,
   cleanAllDataEndpoint as any,
 );
@@ -139,7 +145,8 @@ router.post(
 router.post(
   '/backup/export',
   authenticate,
-  rbacMiddleware('owner') as any,
+  requireUser,
+  requireFreshAuth,
   rateLimitMiddleware(5, '60s') as any,
   exportBackupEndpoint as any,
 );
@@ -147,15 +154,19 @@ router.post(
 router.post(
   '/backup/restore',
   authenticate,
-  rbacMiddleware('owner') as any,
+  requirePlatformAdmin,
+  requireFreshAuth,
   rateLimitMiddleware(5, '60s') as any,
+  // Snapshots are larger than the limit for ordinary requests, and are only read after the checks above
+  express.json({ limit: '64mb' }),
   restoreBackupEndpoint as any,
 );
 
 router.post(
   '/kek/rewrap',
   authenticate,
-  rbacMiddleware('owner') as any,
+  requirePlatformAdmin,
+  requireFreshAuth,
   rateLimitMiddleware(5, '60s') as any,
   rewrapMasterKeyEndpoint as any,
 );
@@ -174,7 +185,8 @@ router.post(
 router.post(
   '/sessions/revoke-all-global',
   authenticate,
-  rbacMiddleware('owner') as any,
+  requirePlatformAdmin,
+  requireFreshAuth,
   rateLimitMiddleware(5, '60s') as any,
   revokeGlobalSessionsEndpoint as any,
 );
@@ -192,9 +204,33 @@ router.post(
 router.post(
   '/maintenance/run',
   authenticate,
-  rbacMiddleware('owner') as any,
+  requirePlatformAdmin,
   rateLimitMiddleware(5, '60s') as any,
   runMaintenanceNowEndpoint as any,
+);
+
+/**
+ * @openapi
+ * /api/v1/system-settings/{key}/approve-exception:
+ *   post:
+ *     tags: [System Settings]
+ *     summary: Confirm that a setting may keep deviating from the security baseline for another 90 days
+ *     parameters:
+ *       - in: path
+ *         name: key
+ *         required: true
+ *         schema: { type: string }
+ *     responses:
+ *       200: { description: Exception approved }
+ *       404: { description: The setting does not deviate from the baseline }
+ */
+router.post(
+  '/:key/approve-exception',
+  authenticate,
+  requirePlatformAdmin,
+  requireFreshAuth,
+  rateLimitMiddleware(30, '60s') as any,
+  approveSettingException as any,
 );
 
 export default router;

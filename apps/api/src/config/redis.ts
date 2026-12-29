@@ -7,6 +7,7 @@
  */
 import { createClient, RedisClientType } from 'redis';
 import { config } from '../config/env';
+import { logger } from '../utils/logger';
 
 let client: RedisClientType | null = null;
 let isConnected = false;
@@ -50,7 +51,7 @@ export async function getRedisClient(): Promise<RedisClientType | null> {
     });
 
     client.on('error', (err) => {
-      console.error('[Redis] Connection error:', err.message);
+      logger.error('[Redis] Connection error', { error: err.message });
       handleFailure();
     });
 
@@ -68,7 +69,7 @@ export async function getRedisClient(): Promise<RedisClientType | null> {
     isConnected = true;
     return client;
   } catch (err: any) {
-    console.error('[Redis] Failed to connect:', err.message);
+    logger.error('[Redis] Failed to connect', { error: err.message });
     handleFailure();
     return null;
   }
@@ -81,7 +82,7 @@ function handleFailure() {
 
   if (failureCount >= MAX_FAILURES) {
     circuitOpen = true;
-    console.warn(`[Redis] Circuit breaker OPEN after ${MAX_FAILURES} failures. Will retry in ${CIRCUIT_RESET_MS / 1000}s.`);
+    logger.warn('[Redis] Circuit breaker open', { failures: MAX_FAILURES, retryInSeconds: CIRCUIT_RESET_MS / 1000 });
   }
 }
 

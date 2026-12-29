@@ -1,22 +1,29 @@
 /**
- * Authentication Middleware — Dual-Path + Live PostgreSQL Session Validation
+ * Authentication Middleware
  *
- * Supports two authentication methods:
- * 1. Bearer JWT (Authorization header) — verified against DB so wiped/revoked sessions & role updates take effect immediately
- * 2. X-Passport-Token — for Machine Identities (CLI, services)
+ * 1. Bearer access token: a typed JWT that names an active session. The session, the account and the
+ *    organization membership are read from PostgreSQL on every request, so sign-outs and role
+ *    changes take effect immediately, also when Redis is down.
+ * 2. Machine Identity: the passport itself (X-Passport-Token) or a short-lived machine token
+ *    obtained with it.
  *
- * Both paths attach a normalized `req.authContext` object for downstream use.
+ * Both attach a normalized `req.authContext` for downstream use.
  */
 
 import { Request, Response, NextFunction } from 'express';
-import jwt from 'jsonwebtoken';
+import { MachineIdentity } from '@prisma/client';
 import prisma from '../lib/prisma';
-import { machineIdentityService } from '../services/machine-identity.service';
-import { authService } from '../services/user-auth';
-import { builtinRolesService } from '../services/builtin-roles.service';
+import { MachineIdentityService, machineIdentityService } from '../services/machine-identity.service';
+import {
+  SESSION_PROBLEM_MESSAGES,
+  findSessionProblem,
+  sessionManagerService,
+} from '../services/session-manager.service';
 import { safeLogAuditEvent } from '../services/audit.service';
+import { resolveRoleGrant } from '../services/access-policy';
 import { extractRequestClientIp, isIpAllowed } from '../utils/ip-allowlist';
-import { config } from '../config/env';
+import { safeRequestPath } from '../utils/redact';
+import { AccessTokenClaims, verifyToken } from '../utils/tokens';
 
 export interface AuthContext {
   actorId: string;
@@ -27,12 +34,20 @@ export interface AuthContext {
   orgRole?: string;
   customRoleId?: string | null;
   customRoleName?: string | null;
-  jti?: string;
-  scopes?: string[];
   permissions?: string[];
+  // Human sessions
+  sessionId?: string;
+  isPlatformAdmin?: boolean;
+  /** When this session last proved its password (and authenticator, if enrolled). */
+  reauthenticatedAt?: Date | null;
+  // Machine identities
+  identityName?: string;
+  scopes?: string[];
+  /** The only project a passport works in. Null for passports that were never bound to one. */
+  projectId?: string | null;
 }
 
-function mapOrgRoleToJwtRole(orgRole: string): string {
+export function mapOrgRoleToJwtRole(orgRole: string): string {
   const upper = orgRole.toUpperCase();
   if (upper === 'OWNER') return 'owner';
   if (upper === 'ADMIN') return 'admin';
@@ -40,265 +55,210 @@ function mapOrgRoleToJwtRole(orgRole: string): string {
   return 'viewer';
 }
 
+// Requests the web app makes on its own. They never count as user activity, whatever the client says.
+const PASSIVE_PATHS = new Set(['/api/v1/auth/me', '/api/v1/system-settings/public']);
+
+function isBackgroundRequest(req: Request, path: string): boolean {
+  return req.headers['x-infravault-background'] === '1' || PASSIVE_PATHS.has(path);
+}
+
+// With a temporary password only the own account can be used until a new password is set.
+function isOwnAccountPath(path: string): boolean {
+  return path.startsWith('/api/v1/auth/') && path !== '/api/v1/auth/invite';
+}
+
+export interface SessionIdentity {
+  context: AuthContext;
+  session: { id: string; lastActiveAt: Date };
+  mustChangePassword: boolean;
+}
+
+export type SessionCheck =
+  | { ok: true; identity: SessionIdentity }
+  | { ok: false; error: string; code: string };
+
+/** Resolve verified token claims to a live session. Shared by the API guard and the API docs. */
+export async function resolveSession(
+  claims: Pick<AccessTokenClaims, 'sub' | 'sid' | 'tenantId' | 'epoch'>,
+): Promise<SessionCheck> {
+  const session = await prisma.userSession.findFirst({
+    where: { id: claims.sid, userId: claims.sub },
+    include: {
+      user: { select: { id: true, email: true, tokenEpoch: true, isPlatformAdmin: true, mustChangePassword: true } },
+    },
+  });
+  const problem = findSessionProblem(session);
+  if (problem || !session) {
+    const reason = problem || 'missing';
+    return { ok: false, error: SESSION_PROBLEM_MESSAGES[reason], code: `SESSION_${reason.toUpperCase()}` };
+  }
+  if (claims.epoch !== session.user.tokenEpoch) {
+    return {
+      ok: false,
+      error: 'Session invalidated after password or security update. Please sign in again.',
+      code: 'SESSION_REVOKED',
+    };
+  }
+
+  const membership = await prisma.userTenant.findUnique({
+    where: { userId_tenantId: { userId: session.user.id, tenantId: claims.tenantId } },
+    select: { role: true, customRoleId: true },
+  });
+  const authority = membership ? await resolveRoleGrant(claims.tenantId, membership) : null;
+  if (!authority) {
+    return {
+      ok: false,
+      error: 'Session invalidated: organization membership removed or deleted',
+      code: 'MEMBERSHIP_REMOVED',
+    };
+  }
+
+  return {
+    ok: true,
+    identity: {
+      session,
+      mustChangePassword: session.user.mustChangePassword,
+      context: {
+        actorId: session.user.id,
+        actorType: 'USER',
+        tenantId: claims.tenantId,
+        email: session.user.email,
+        role: mapOrgRoleToJwtRole(authority.role),
+        orgRole: authority.role,
+        customRoleId: authority.customRoleId,
+        customRoleName: authority.customRoleName,
+        permissions: authority.permissions,
+        sessionId: session.id,
+        isPlatformAdmin: session.user.isPlatformAdmin,
+        reauthenticatedAt: session.reauthenticatedAt,
+      },
+    },
+  };
+}
+
+async function authenticateMachine(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+  identity: MachineIdentity | null,
+): Promise<void> {
+  if (!identity) {
+    res.status(401).json({ error: 'Unauthorized: Invalid, revoked or expired machine identity' });
+    return;
+  }
+
+  if (identity.allowedIps.length > 0) {
+    const clientIp = extractRequestClientIp(req);
+    if (!isIpAllowed(clientIp, identity.allowedIps)) {
+      await safeLogAuditEvent({
+        tenantId: identity.tenantId,
+        projectId: identity.projectId,
+        actorId: identity.id,
+        actorType: 'MACHINE_IDENTITY',
+        action: 'PASSPORT_IP_DENIED',
+        resourceType: 'MACHINE_IDENTITY',
+        resourceId: identity.id,
+        metadata: { clientIp, allowedIps: identity.allowedIps, path: safeRequestPath(req) },
+      });
+      res.status(403).json({
+        error: `Forbidden: Machine Passport "${identity.name}" cannot be used from IP (${clientIp || 'unknown'}).`,
+        code: 'PASSPORT_IP_RESTRICTED',
+        clientIp: clientIp || 'unknown',
+      });
+      return;
+    }
+  }
+
+  const authContext: AuthContext = {
+    actorId: identity.id,
+    actorType: 'MACHINE_IDENTITY',
+    tenantId: identity.tenantId,
+    projectId: identity.projectId,
+    identityName: identity.name,
+    scopes: identity.scopes,
+    permissions: [],
+  };
+  (req as any).authContext = authContext;
+  (req as any).tenantId = identity.tenantId;
+  (req as any).user = {
+    sub: identity.id,
+    role: 'service',
+    scopes: identity.scopes,
+    tenantId: identity.tenantId,
+    actorType: 'MACHINE_IDENTITY',
+    identityName: identity.name,
+  };
+  next();
+}
+
 export const authenticate = async (
   req: Request,
   res: Response,
   next: NextFunction,
-) => {
-  const authHeader = req.headers.authorization;
-  const passportToken = req.headers['x-passport-token'] as string | undefined;
-
-  // ─── Path 1: Machine Identity (X-Passport-Token) ──────────────────────
-  if (passportToken) {
-    try {
-      const identity = await machineIdentityService.validatePassport(passportToken);
-
-      if (!identity) {
-        return res.status(401).json({ error: 'Unauthorized: Invalid or expired passport' });
-      }
-
-      if (identity.allowedIps && identity.allowedIps.length > 0) {
-        const clientIp = extractRequestClientIp(req);
-        if (!isIpAllowed(clientIp, identity.allowedIps)) {
-          await safeLogAuditEvent({
-            tenantId: identity.tenantId,
-            actorId: identity.identityId,
-            actorType: 'MACHINE_IDENTITY',
-            action: 'PASSPORT_IP_DENIED',
-            resourceType: 'MACHINE_IDENTITY',
-            resourceId: identity.identityId,
-            metadata: { clientIp, allowedIps: identity.allowedIps, path: req.originalUrl },
-          });
-          return res.status(403).json({
-            error: `Forbidden: Machine Passport "${identity.name}" cannot be used from IP (${clientIp || 'unknown'}).`,
-            code: 'PASSPORT_IP_RESTRICTED',
-            clientIp: clientIp || 'unknown',
-          });
-        }
-      }
-
-      const authContext: AuthContext = {
-        actorId: identity.identityId,
-        actorType: 'MACHINE_IDENTITY',
-        tenantId: identity.tenantId,
-        scopes: identity.scopes,
-      };
-
-      (req as any).authContext = authContext;
-      (req as any).tenantId = identity.tenantId;
-      (req as any).user = {
-        sub: identity.identityId,
-        role: 'service',
-        scopes: identity.scopes,
-        tenantId: identity.tenantId,
-        actorType: 'MACHINE_IDENTITY',
-      };
-
-      return next();
-    } catch {
-      return res.status(401).json({ error: 'Unauthorized: Passport validation failed' });
-    }
-  }
-
-  // ─── Path 2: Bearer JWT (Authorization header) ────────────────────────
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    return res.status(401).json({ error: 'Unauthorized' });
-  }
-
-  const token = authHeader.split(' ')[1];
-
+): Promise<void> => {
   try {
-    const decoded = jwt.verify(
-      token,
-      config.JWT_SECRET,
-    ) as jwt.JwtPayload;
-
-    if (!decoded || !decoded.sub) {
-      return res.status(401).json({ error: 'Unauthorized' });
+    const passport = req.headers['x-passport-token'];
+    if (typeof passport === 'string' && passport) {
+      await authenticateMachine(req, res, next, await machineIdentityService.validatePassport(passport));
+      return;
     }
 
-    if (decoded.jti && (await authService.isJtiRevoked(String(decoded.jti)))) {
-      return res.status(401).json({ error: 'Session revoked. Please sign in again.' });
+    const [scheme, bearer] = (req.headers.authorization || '').split(' ');
+    if (scheme !== 'Bearer' || !bearer) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
     }
 
-    // Support Bearer JWTs issued via POST /api/v1/auth/passport-login
-    if (decoded.actorType === 'MACHINE_IDENTITY') {
-      const identity = await prisma.machineIdentity.findUnique({
-        where: { id: String(decoded.sub) },
-        select: {
-          id: true,
-          tenantId: true,
-          name: true,
-          scopes: true,
-          allowedIps: true,
-          isActive: true,
-          revokedAt: true,
-          expiresAt: true,
-        },
+    const machineClaims = verifyToken('machine', bearer);
+    if (machineClaims) {
+      const identity = await prisma.machineIdentity.findUnique({ where: { id: machineClaims.sub } });
+      const usable = identity?.tenantId === machineClaims.tenantId && MachineIdentityService.isUsable(identity);
+      await authenticateMachine(req, res, next, usable ? identity : null);
+      return;
+    }
+
+    const claims = verifyToken('access', bearer);
+    if (!claims) {
+      res.status(401).json({ error: 'Invalid token', code: 'TOKEN_INVALID' });
+      return;
+    }
+
+    const check = await resolveSession(claims);
+    if (!check.ok) {
+      res.status(401).json({ error: check.error, code: check.code });
+      return;
+    }
+
+    const { context, session, mustChangePassword } = check.identity;
+    const path = (req.baseUrl || '') + req.path;
+    if (mustChangePassword && !isOwnAccountPath(path)) {
+      res.status(403).json({
+        error: 'Set a new password before you continue. Your current one is temporary.',
+        code: 'PASSWORD_CHANGE_REQUIRED',
       });
-
-      if (
-        !identity ||
-        !identity.isActive ||
-        identity.revokedAt ||
-        (identity.expiresAt && identity.expiresAt < new Date()) ||
-        (decoded.tenantId && identity.tenantId !== String(decoded.tenantId))
-      ) {
-        return res.status(401).json({ error: 'Unauthorized: Machine Identity revoked or expired' });
-      }
-
-      if (identity.allowedIps && identity.allowedIps.length > 0) {
-        const clientIp = extractRequestClientIp(req);
-        if (!isIpAllowed(clientIp, identity.allowedIps)) {
-          await safeLogAuditEvent({
-            tenantId: identity.tenantId,
-            actorId: identity.id,
-            actorType: 'MACHINE_IDENTITY',
-            action: 'PASSPORT_IP_DENIED',
-            resourceType: 'MACHINE_IDENTITY',
-            resourceId: identity.id,
-            metadata: { clientIp, allowedIps: identity.allowedIps, path: req.originalUrl },
-          });
-          return res.status(403).json({
-            error: `Forbidden: Machine Passport "${identity.name}" cannot be used from IP (${clientIp || 'unknown'}).`,
-            code: 'PASSPORT_IP_RESTRICTED',
-            clientIp: clientIp || 'unknown',
-          });
-        }
-      }
-
-      const authContext: AuthContext = {
-        actorId: identity.id,
-        actorType: 'MACHINE_IDENTITY',
-        tenantId: identity.tenantId,
-        scopes: identity.scopes,
-      };
-
-      (req as any).authContext = authContext;
-      (req as any).tenantId = identity.tenantId;
-      (req as any).user = {
-        sub: identity.id,
-        role: 'service',
-        scopes: identity.scopes,
-        tenantId: identity.tenantId,
-        actorType: 'MACHINE_IDENTITY',
-        identityName: identity.name,
-      };
-
-      return next();
+      return;
+    }
+    if (!isBackgroundRequest(req, path)) {
+      await sessionManagerService.recordActivity(session, { ipAddress: extractRequestClientIp(req) });
     }
 
-    const dbUser = await prisma.user.findUnique({
-      where: { id: decoded.sub },
-      select: { id: true, email: true, tokenEpoch: true, tokensValidAfter: true },
-    });
-
-    if (!dbUser) {
-      return res.status(401).json({ error: 'Session invalidated: user account not found' });
-    }
-
-    if (decoded.epoch !== undefined) {
-      if (Number(decoded.epoch) !== dbUser.tokenEpoch) {
-        return res.status(401).json({ error: 'Session invalidated after password or security update. Please sign in again.' });
-      }
-    } else if (dbUser.tokensValidAfter && decoded.iat && decoded.iat * 1000 < dbUser.tokensValidAfter.getTime()) {
-      return res.status(401).json({ error: 'Session invalidated after password or security update. Please sign in again.' });
-    }
-
-    const tokenJti = decoded.jti ? String(decoded.jti) : undefined;
-    if (tokenJti) {
-      const trackedSession = await prisma.userSession.findUnique({
-        where: { jti: tokenJti },
-        select: { id: true, revokedAt: true, expiresAt: true, lastActiveAt: true },
-      });
-      if (!trackedSession) {
-        return res.status(401).json({ error: 'Session not found or invalidated after restart. Please sign in again.' });
-      }
-      if (trackedSession.revokedAt || trackedSession.expiresAt < new Date()) {
-        return res.status(401).json({ error: 'Session was terminated or expired. Please sign in again.' });
-      }
-      if (Date.now() - trackedSession.lastActiveAt.getTime() > 60_000) {
-        const liveIp = extractRequestClientIp(req);
-        void prisma.userSession
-          .update({
-            where: { id: trackedSession.id },
-            data: {
-              lastActiveAt: new Date(),
-              ...(liveIp ? { ipAddress: liveIp.slice(0, 128) } : {}),
-            },
-          })
-          .catch(() => {});
-      }
-    }
-
-    let liveRole = (decoded.role as string) || 'viewer';
-    let liveOrgRole = 'USER';
-    let liveCustomRoleId: string | null = null;
-    let liveCustomRoleName: string | null = null;
-    let livePermissions: string[] = Array.isArray(decoded.permissions) ? decoded.permissions : [];
-
-    if (decoded.tenantId) {
-      const membership = await prisma.userTenant.findUnique({
-        where: { userId_tenantId: { userId: dbUser.id, tenantId: String(decoded.tenantId) } },
-        select: {
-          role: true,
-          customRoleId: true,
-          customRole: {
-            select: {
-              id: true,
-              name: true,
-              baseRole: true,
-              permissions: true,
-            },
-          },
-        },
-      });
-
-      if (!membership) {
-        return res.status(401).json({ error: 'Session invalidated: organization membership removed or deleted' });
-      }
-
-      if (membership.customRole) {
-        liveCustomRoleId = membership.customRole.id;
-        liveCustomRoleName = membership.customRole.name;
-        liveOrgRole = membership.role || membership.customRole.baseRole;
-        liveRole = mapOrgRoleToJwtRole(membership.customRole.baseRole);
-        livePermissions = membership.customRole.permissions;
-      } else {
-        liveOrgRole = membership.role;
-        liveRole = mapOrgRoleToJwtRole(membership.role);
-        livePermissions = await builtinRolesService.getEffectiveRolePermissions(String(decoded.tenantId), membership.role);
-      }
-    }
-
-    const authContext: AuthContext = {
-      actorId: dbUser.id,
-      actorType: 'USER',
-      tenantId: decoded.tenantId,
-      email: dbUser.email,
-      role: liveRole,
-      orgRole: liveOrgRole,
-      customRoleId: liveCustomRoleId,
-      customRoleName: liveCustomRoleName,
-      jti: tokenJti,
-      permissions: livePermissions,
-    };
-
-    (req as any).authContext = authContext;
+    (req as any).authContext = context;
+    (req as any).tenantId = context.tenantId;
     (req as any).user = {
-      ...decoded,
-      email: dbUser.email,
-      role: liveRole,
-      orgRole: liveOrgRole,
-      customRoleId: liveCustomRoleId,
-      customRoleName: liveCustomRoleName,
-      jti: tokenJti,
-      permissions: livePermissions,
+      sub: context.actorId,
+      actorType: 'USER',
+      email: context.email,
+      role: context.role,
+      orgRole: context.orgRole,
+      customRoleId: context.customRoleId,
+      customRoleName: context.customRoleName,
+      permissions: context.permissions,
+      tenantId: context.tenantId,
+      isPlatformAdmin: context.isPlatformAdmin,
     };
-    (req as any).tenantId = decoded.tenantId;
-
     next();
-  } catch {
-    return res.status(401).json({ error: 'Invalid token' });
+  } catch (err) {
+    // A database problem is not a bad credential: answering 401 would sign everybody out.
+    next(err);
   }
 };

@@ -5,6 +5,7 @@ import { usePathname } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { useAuth } from '@/lib/auth-context';
 import * as api from '@/lib/api';
+import { useResetOnChange } from '@/lib/use-reset-on-change';
 import OrgAvatar from '@/components/OrgAvatar';
 import UserAvatar from '@/components/UserAvatar';
 import AppUsageInfoModal from '@/components/AppUsageInfoModal';
@@ -47,6 +48,8 @@ export default function Sidebar({
   const [recycleBinCount, setRecycleBinCount] = useState(0);
   const [infoOpen, setInfoOpen] = useState(false);
 
+  useResetOnChange(Boolean(accessToken && activeOrganization?.id), () => setRecycleBinCount(0));
+
   useEffect(() => {
     if (!accessToken) return;
     Promise.all([
@@ -57,10 +60,7 @@ export default function Sidebar({
   }, [accessToken, pathname]);
 
   useEffect(() => {
-    if (!accessToken || !activeOrganization?.id) {
-      setRecycleBinCount(0);
-      return;
-    }
+    if (!accessToken || !activeOrganization?.id) return;
     const refreshBin = () => {
       api
         .listRecycleBin(accessToken)
@@ -82,7 +82,7 @@ export default function Sidebar({
     { href: '/audit', label: 'Audit Logs', Icon: IconScroll },
     { href: '/alerts', label: 'Alerts', Icon: IconBell },
     { href: '/runtime-cli', label: 'Runtime CLI', Icon: IconTerminal },
-    { href: '/system-info', label: 'System Info', Icon: IconCpu },
+    ...(user?.isPlatformAdmin ? [{ href: '/system-info', label: 'System Info', Icon: IconCpu }] : []),
     { href: '/recycle-bin', label: 'Recycle Bin', Icon: IconTrash, badge: recycleBinCount },
     { href: '/settings', label: 'Settings', Icon: IconSettings },
   ];
@@ -98,13 +98,10 @@ export default function Sidebar({
             gap: '0.5rem',
           }}
         >
+          {/* A plain anchor, not <Link>: the full page load is what refreshes the in-memory state. */}
           <a
             href="/dashboard"
-            onClick={e => {
-              e.preventDefault();
-              onCloseMobile();
-              window.location.assign('/dashboard');
-            }}
+            onClick={onCloseMobile}
             title="Refresh & Go to Dashboard"
             style={{
               display: 'flex',

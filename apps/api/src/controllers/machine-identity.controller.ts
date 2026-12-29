@@ -1,113 +1,153 @@
 /**
  * Machine Identity Controller — Passport Management
  *
- * Admin-only operations for creating, listing, and revoking Machine Identity Passports.
+ * The raw passport token leaves the server exactly once, in the response that creates it. After
+ * that only metadata is available.
  *
- * Operations constraint: The unhashed Passport token string operates write-once on creation.
- * After that, only metadata is accessible.
+ * A passport acts with its own scopes, so whoever creates or changes one can only put into it what
+ * they may do themselves in that project.
  */
 
 import { Request, Response } from 'express';
+import { z } from 'zod';
+import { AuthContext } from '../middlewares/auth';
 import { machineIdentityService } from '../services/machine-identity.service';
-import { cacheService } from '../services/cache.service';
-import { SecretService } from '../services/secret-service';
-import { getAuthContext } from '../utils/request';
-import { parseAllowlistEntries, validateAllowlist } from '../utils/ip-allowlist';
 import { safeLogAuditEvent } from '../services/audit.service';
 import { systemSettingsService } from '../services/system-settings.service';
+import { createPassportSchema, identityIdSchema, tenantIdSchema, updatePassportSchema } from '../schemas/common-schema';
+import { parseAllowlistEntries, validateAllowlist } from '../utils/ip-allowlist';
+import { assertProjectAccess, ProjectAccessResult } from '../utils/project-access';
+import { getAuthContext } from '../utils/request';
 import { logger } from '../utils/logger';
-import { identityIdSchema, tenantIdSchema } from '../schemas/common-schema';
 
-const secretService = new SecretService();
+function sendInvalid(res: Response, error: z.ZodError): void {
+  const issue = error.issues[0];
+  const field = issue?.path.join('.');
+  res.status(400).json({
+    error: field ? `${field}: ${issue.message}` : 'Invalid passport payload',
+    details: error.flatten(),
+  });
+}
+
+function parseAllowedIps(input: string | string[] | null | undefined): { ips: string[] } | { error: string } {
+  const entries = parseAllowlistEntries(input);
+  if (entries.length === 0) return { ips: [] };
+  const check = validateAllowlist(entries);
+  if (!check.valid) return { error: `Invalid allowedIps entry: ${check.invalid.join('; ')}` };
+  return { ips: check.normalized };
+}
+
+/** A machine with "write" can create, change and delete, so its creator needs all of that. */
+async function mayDelegate(authCtx: AuthContext, projectId: string, scopes: string[]): Promise<ProjectAccessResult> {
+  const actions = new Set(scopes.map(scope => scope.split(':')[1]));
+  let result = await assertProjectAccess(authCtx, projectId, 'VIEWER');
+  if (result.allowed && (actions.has('read') || actions.has('*'))) {
+    result = await assertProjectAccess(authCtx, projectId, 'VIEWER', ['read_secrets']);
+  }
+  if (result.allowed && (actions.has('write') || actions.has('*'))) {
+    result = await assertProjectAccess(authCtx, projectId, 'EDITOR', ['manage_secrets']);
+    if (result.allowed) result = await assertProjectAccess(authCtx, projectId, 'ADMIN', ['delete_secrets']);
+  }
+  return result;
+}
+
+async function refuseDelegation(
+  res: Response,
+  authCtx: AuthContext,
+  tenantId: string,
+  resourceId: string,
+  denial: Extract<ProjectAccessResult, { allowed: false }>,
+  metadata: Record<string, unknown>,
+): Promise<void> {
+  if (denial.status !== 404) {
+    await safeLogAuditEvent({
+      tenantId,
+      actorId: authCtx.actorId,
+      actorType: authCtx.actorType,
+      action: 'PASSPORT_GRANT_DENIED',
+      resourceType: 'MACHINE_IDENTITY',
+      resourceId,
+      metadata: { ...metadata, reason: denial.error },
+    });
+  }
+  res.status(denial.status).json({
+    error: denial.status === 404 ? denial.error : `You cannot give a passport access you do not have. ${denial.error}`,
+  });
+}
+
+async function refuseMissingAllowlist(
+  res: Response,
+  authCtx: AuthContext,
+  tenantId: string,
+  resourceId: string,
+): Promise<void> {
+  await safeLogAuditEvent({
+    tenantId,
+    actorId: authCtx.actorId,
+    actorType: authCtx.actorType,
+    action: 'PASSPORT_IP_ALLOWLIST_REQUIRED',
+    resourceType: 'MACHINE_IDENTITY',
+    resourceId,
+    metadata: { reason: 'REQUIRE_PASSPORT_IP_ALLOWLIST=true' },
+  });
+  res.status(400).json({
+    error: 'System policy requires at least one allowed IP or CIDR subnet for every Machine Passport (REQUIRE_PASSPORT_IP_ALLOWLIST=true).',
+  });
+}
 
 /** POST /:tenantId/passports */
 export async function createPassport(req: Request, res: Response): Promise<void> {
+  const authCtx = getAuthContext(req);
+  const tenantCheck = tenantIdSchema.safeParse(req.params.tenantId);
+  if (!tenantCheck.success) {
+    res.status(400).json({ error: 'Invalid tenantId' });
+    return;
+  }
+  const parsed = createPassportSchema.safeParse(req.body);
+  if (!parsed.success) {
+    sendInvalid(res, parsed.error);
+    return;
+  }
+  const allowlist = parseAllowedIps(parsed.data.allowedIps);
+  if ('error' in allowlist) {
+    res.status(400).json({ error: allowlist.error });
+    return;
+  }
+
   try {
-    const { tenantId } = req.params;
-    const { name, scopes, expiresAt, allowedIps } = req.body;
-    const authCtx = getAuthContext(req);
-
-    const tenantCheck = tenantIdSchema.safeParse(tenantId);
-    if (!tenantCheck.success) {
-      res.status(400).json({ error: 'Invalid tenantId' });
+    const { name, scopes, projectId } = parsed.data;
+    if (allowlist.ips.length === 0 && systemSettingsService.getBoolean('REQUIRE_PASSPORT_IP_ALLOWLIST')) {
+      await refuseMissingAllowlist(res, authCtx, tenantCheck.data, name);
+      return;
+    }
+    const delegation = await mayDelegate(authCtx, projectId, scopes);
+    if (!delegation.allowed) {
+      await refuseDelegation(res, authCtx, tenantCheck.data, name, delegation, { name, scopes, projectId });
       return;
     }
 
-    if (!name || !scopes || !Array.isArray(scopes) || scopes.length === 0) {
-      res.status(400).json({
-        error: 'name (string) and scopes (string[]) are required',
-      });
-      return;
-    }
-
-    // Validate scope format: "env:action" — env can be any word (supports custom envs)
-    const validScopePattern = /^(\*|[\w-]+):(read|write|\*)$/;
-    for (const scope of scopes) {
-      if (!validScopePattern.test(scope)) {
-        res.status(400).json({
-          error: `Invalid scope format: "${scope}". Expected "env:action" (e.g., "dev:read", "prod:write", "preview-1:read", "*:read")`,
-        });
-        return;
-      }
-    }
-
-    const parsedIps = parseAllowlistEntries(allowedIps);
-    let normalizedIps: string[] = [];
-    if (parsedIps.length > 0) {
-      const ipCheck = validateAllowlist(parsedIps);
-      if (!ipCheck.valid) {
-        res.status(400).json({
-          error: `Invalid allowedIps entry: ${ipCheck.invalid.join('; ')}`,
-        });
-        return;
-      }
-      normalizedIps = ipCheck.normalized;
-    }
-
-    if (systemSettingsService.getBoolean('REQUIRE_PASSPORT_IP_ALLOWLIST', false) && normalizedIps.length === 0) {
-      await safeLogAuditEvent({
-        tenantId: tenantCheck.data,
-        actorId: authCtx.actorId,
-        actorType: authCtx.actorType,
-        action: 'PASSPORT_IP_ALLOWLIST_REQUIRED',
-        resourceType: 'MACHINE_IDENTITY',
-        resourceId: name,
-        metadata: { name, reason: 'REQUIRE_PASSPORT_IP_ALLOWLIST=true' },
-      });
-      res.status(400).json({
-        error: 'System policy requires at least one allowed IP or CIDR subnet for every Machine Passport (REQUIRE_PASSPORT_IP_ALLOWLIST=true).',
-      });
-      return;
-    }
-
-    const passport = await machineIdentityService.createPassport(
-      tenantCheck.data,
+    const passport = await machineIdentityService.createPassport({
+      tenantId: tenantCheck.data,
+      projectId,
       name,
       scopes,
-      expiresAt ? new Date(expiresAt) : undefined,
-      undefined,
-      normalizedIps,
-    );
-
-    await cacheService.deleteByPrefix(`passports:${tenantCheck.data}:`);
-
-    // Audit log — never log the token
-    await secretService.logAudit(
-      tenantId, authCtx.actorId, 'CREATE', passport.identityId,
-      { name, scopes, allowedIps: normalizedIps, expiresAt: passport.expiresAt },
-      authCtx.actorType,
-      'MACHINE_IDENTITY',
-    );
-
-    logger.audit('Machine Identity created', {
-      tenantId,
-      identityId: passport.identityId,
-      name,
-      scopes,
-      allowedIps: normalizedIps,
+      allowedIps: allowlist.ips,
+      expiresAt: parsed.data.expiresAt ? new Date(parsed.data.expiresAt) : undefined,
     });
 
-    // GLASS VAULT: Raw token returned ONCE. Admin must save it now.
+    // Never log the token. A problem with the log must not swallow the only copy of it either.
+    await safeLogAuditEvent({
+      tenantId: tenantCheck.data,
+      projectId,
+      actorId: authCtx.actorId,
+      actorType: authCtx.actorType,
+      action: 'CREATE',
+      resourceType: 'MACHINE_IDENTITY',
+      resourceId: passport.identityId,
+      metadata: { name, scopes, projectId, allowedIps: allowlist.ips, expiresAt: passport.expiresAt },
+    });
+    logger.audit('Machine Identity created', { tenantId: tenantCheck.data, identityId: passport.identityId, projectId });
+
     res.status(201).json({
       message: 'Machine Identity created. Save this passport — the token will NOT be shown again.',
       passport,
@@ -120,26 +160,13 @@ export async function createPassport(req: Request, res: Response): Promise<void>
 
 /** GET /:tenantId/passports */
 export async function listPassports(req: Request, res: Response): Promise<void> {
+  const tenantCheck = tenantIdSchema.safeParse(req.params.tenantId);
+  if (!tenantCheck.success) {
+    res.status(400).json({ error: 'Invalid tenantId' });
+    return;
+  }
   try {
-    const { tenantId } = req.params;
-    const tenantCheck = tenantIdSchema.safeParse(tenantId);
-    if (!tenantCheck.success) {
-      res.status(400).json({ error: 'Invalid tenantId' });
-      return;
-    }
-
-    const cacheKey = `passports:${tenantCheck.data}:list`;
-    const cached = await cacheService.getJSON<{ data: Awaited<ReturnType<typeof machineIdentityService.listPassports>> }>(cacheKey);
-    if (cached) {
-      res.json(cached);
-      return;
-    }
-
-    const identities = await machineIdentityService.listPassports(tenantCheck.data);
-    const payload = { data: identities };
-    await cacheService.setJSON(cacheKey, payload, 30);
-
-    res.json(payload);
+    res.json({ data: await machineIdentityService.listPassports(tenantCheck.data) });
   } catch (err: any) {
     logger.error('[MachineIdentity:List] Error', { code: err.code || 'unknown' });
     res.status(500).json({ error: 'Internal Server Error' });
@@ -183,88 +210,84 @@ export async function getPassport(req: Request, res: Response): Promise<void> {
 
 /** PATCH /:tenantId/passports/:identityId */
 export async function updatePassport(req: Request, res: Response): Promise<void> {
+  const { tenantId, identityId } = req.params;
+  const authCtx = getAuthContext(req);
+  const tenantCheck = tenantIdSchema.safeParse(tenantId);
+  const identityCheck = identityIdSchema.safeParse(identityId);
+  if (!tenantCheck.success || !identityCheck.success) {
+    res.status(400).json({ error: 'Invalid path parameters' });
+    return;
+  }
+  const parsed = updatePassportSchema.safeParse(req.body);
+  if (!parsed.success) {
+    sendInvalid(res, parsed.error);
+    return;
+  }
+
+  const updates: { name?: string; scopes?: string[]; projectId?: string; allowedIps?: string[] } = {};
+  if (parsed.data.name !== undefined) updates.name = parsed.data.name;
+  if (parsed.data.scopes !== undefined) updates.scopes = parsed.data.scopes;
+  if (parsed.data.projectId !== undefined) updates.projectId = parsed.data.projectId;
+  if (parsed.data.allowedIps !== undefined) {
+    const allowlist = parseAllowedIps(parsed.data.allowedIps);
+    if ('error' in allowlist) {
+      res.status(400).json({ error: allowlist.error });
+      return;
+    }
+    updates.allowedIps = allowlist.ips;
+  }
+  if (Object.keys(updates).length === 0) {
+    res.status(400).json({ error: 'Nothing to change' });
+    return;
+  }
+
   try {
-    const { tenantId, identityId } = req.params;
-    const authCtx = getAuthContext(req);
-    const tenantCheck = tenantIdSchema.safeParse(tenantId);
-    const identityCheck = identityIdSchema.safeParse(identityId);
-    if (!tenantCheck.success || !identityCheck.success) {
-      res.status(400).json({ error: 'Invalid path parameters' });
+    const current = await machineIdentityService.getPassport(tenantCheck.data, identityCheck.data);
+    const next = { ...current, ...updates };
+
+    if (next.allowedIps.length === 0 && systemSettingsService.getBoolean('REQUIRE_PASSPORT_IP_ALLOWLIST')) {
+      await refuseMissingAllowlist(res, authCtx, tenantCheck.data, current.id);
       return;
     }
 
-    const updates: { name?: string; scopes?: string[]; allowedIps?: string[] } = {};
-
-    if (req.body.name !== undefined) {
-      const cleanName = String(req.body.name || '').trim();
-      if (!cleanName) {
-        res.status(400).json({ error: 'name cannot be empty' });
+    // Both what the passport opens now and what it will open afterwards. A project that was deleted
+    // in the meantime does not stop anybody from moving the passport to another one.
+    if (current.projectId && current.projectId !== next.projectId) {
+      const before = await mayDelegate(authCtx, current.projectId, current.scopes);
+      if (!before.allowed && before.status !== 404) {
+        await refuseDelegation(res, authCtx, tenantCheck.data, current.id, before, { projectId: current.projectId });
         return;
       }
-      updates.name = cleanName;
     }
-
-    if (req.body.scopes !== undefined) {
-      if (!Array.isArray(req.body.scopes) || req.body.scopes.length === 0) {
-        res.status(400).json({ error: 'scopes must be a non-empty string[]' });
+    if (next.projectId) {
+      const after = await mayDelegate(authCtx, next.projectId, next.scopes);
+      if (!after.allowed) {
+        await refuseDelegation(res, authCtx, tenantCheck.data, current.id, after, {
+          scopes: next.scopes,
+          projectId: next.projectId,
+        });
         return;
       }
-      const validScopePattern = /^(\*|[\w-]+):(read|write|\*)$/;
-      for (const scope of req.body.scopes) {
-        if (!validScopePattern.test(scope)) {
-          res.status(400).json({ error: `Invalid scope format: "${scope}"` });
-          return;
-        }
-      }
-      updates.scopes = req.body.scopes;
     }
 
-    if (req.body.allowedIps !== undefined) {
-      const parsedIps = parseAllowlistEntries(req.body.allowedIps);
-      if (parsedIps.length > 0) {
-        const ipCheck = validateAllowlist(parsedIps);
-        if (!ipCheck.valid) {
-          res.status(400).json({ error: `Invalid allowedIps entry: ${ipCheck.invalid.join('; ')}` });
-          return;
-        }
-        updates.allowedIps = ipCheck.normalized;
-      } else {
-        if (systemSettingsService.getBoolean('REQUIRE_PASSPORT_IP_ALLOWLIST', false)) {
-          await safeLogAuditEvent({
-            tenantId: tenantCheck.data,
-            actorId: authCtx.actorId,
-            actorType: authCtx.actorType,
-            action: 'PASSPORT_IP_ALLOWLIST_REQUIRED',
-            resourceType: 'MACHINE_IDENTITY',
-            resourceId: identityCheck.data,
-            metadata: { reason: 'Cannot clear allowedIps when REQUIRE_PASSPORT_IP_ALLOWLIST=true' },
-          });
-          res.status(400).json({
-            error: 'System policy prevents clearing allowedIps while REQUIRE_PASSPORT_IP_ALLOWLIST is enabled.',
-          });
-          return;
-        }
-        updates.allowedIps = [];
-      }
-    }
+    const updated = await machineIdentityService.updatePassport(tenantCheck.data, identityCheck.data, updates);
 
-    const updated = await machineIdentityService.updatePassport(
-      tenantCheck.data,
-      identityCheck.data,
-      updates,
-    );
-
-    await cacheService.deleteByPrefix(`passports:${tenantCheck.data}:`);
-
-    await secretService.logAudit(
-      tenantCheck.data,
-      authCtx.actorId,
-      'UPDATE',
-      updated.id,
-      { name: updated.name, scopes: updated.scopes, allowedIps: updated.allowedIps },
-      authCtx.actorType,
-      'MACHINE_IDENTITY',
-    );
+    await safeLogAuditEvent({
+      tenantId: tenantCheck.data,
+      projectId: updated.projectId,
+      actorId: authCtx.actorId,
+      actorType: authCtx.actorType,
+      action: 'UPDATE',
+      resourceType: 'MACHINE_IDENTITY',
+      resourceId: updated.id,
+      metadata: {
+        name: updated.name,
+        scopes: updated.scopes,
+        projectId: updated.projectId,
+        allowedIps: updated.allowedIps,
+        previous: { scopes: current.scopes, projectId: current.projectId, allowedIps: current.allowedIps },
+      },
+    });
 
     res.json({ data: updated });
   } catch (err: any) {
@@ -290,16 +313,21 @@ export async function revokePassport(req: Request, res: Response): Promise<void>
     }
 
     await machineIdentityService.revokePassport(tenantCheck.data, identityCheck.data, authCtx.actorId);
-    await cacheService.deleteByPrefix(`passports:${tenantCheck.data}:`);
 
-    await secretService.logAudit(
-      tenantCheck.data, authCtx.actorId, 'REVOKE', identityCheck.data,
-      { reason: 'Admin revoked Machine Identity' },
-      authCtx.actorType,
-      'MACHINE_IDENTITY',
-    );
-
-    logger.audit('Machine Identity revoked', { tenantId, identityId, revokedBy: authCtx.actorId });
+    await safeLogAuditEvent({
+      tenantId: tenantCheck.data,
+      actorId: authCtx.actorId,
+      actorType: authCtx.actorType,
+      action: 'REVOKE',
+      resourceType: 'MACHINE_IDENTITY',
+      resourceId: identityCheck.data,
+      metadata: { reason: 'Admin revoked Machine Identity' },
+    });
+    logger.audit('Machine Identity revoked', {
+      tenantId: tenantCheck.data,
+      identityId: identityCheck.data,
+      revokedBy: authCtx.actorId,
+    });
 
     res.json({ success: true, message: 'Machine Identity revoked. All associated tokens are now invalid.' });
   } catch (err: any) {

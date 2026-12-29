@@ -8,7 +8,7 @@
 _Encrypt everything in RAM. Share at micro-level with expiry. Own every bit of your infrastructure._
 
 [![GitHub Repository](https://img.shields.io/badge/GitHub-infra--vault-14B8A6?style=for-the-badge&logo=github)](https://github.com/meibraransari/infra-vault)
-[![TypeScript](https://img.shields.io/badge/TypeScript-5.3-3178C6?style=for-the-badge&logo=typescript&logoColor=white)](./apps/api)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5.9-3178C6?style=for-the-badge&logo=typescript&logoColor=white)](./apps/api)
 [![PostgreSQL 18](https://img.shields.io/badge/PostgreSQL-18-336791?style=for-the-badge&logo=postgresql&logoColor=white)](./docker-compose.yml)
 [![Redis 8.12](https://img.shields.io/badge/Redis-8.12-DC382D?style=for-the-badge&logo=redis&logoColor=white)](./docker-compose.yml)
 [![AES-256-GCM](https://img.shields.io/badge/AES--256--GCM-Envelope%20KMS-10B981?style=for-the-badge)](#)
@@ -21,7 +21,7 @@ _Encrypt everything in RAM. Share at micro-level with expiry. Own every bit of y
 
 <br /><br />
 
-[**✨ Complete Features**](./FEATURES.md) · [**📖 Usage Guide**](./USAGE_GUIDE.md) · [**🔌 API Reference**](./API_REFERENCE.md) · [**⚡ Quick Start**](#-quick-start) · [**🆚 Comparison**](#-comparison-infra-vault-vs-popular-alternatives)
+[**✨ Complete Features**](./FEATURES.md) · [**📖 Usage Guide**](./USAGE_GUIDE.md) · [**🔌 API Reference**](./API_REFERENCE.md) · [**🏭 Production Setup**](./PRODUCTION.md) · [**⚡ Quick Start**](#-quick-start) · [**🆚 Comparison**](#-comparison-infra-vault-vs-popular-alternatives)
 
 </div>
 
@@ -44,7 +44,7 @@ _Encrypt everything in RAM. Share at micro-level with expiry. Own every bit of y
 | **🔗 6-Tier Time-Bound Micro-Sharing** | Share **Tenant**, **Project**, **Environment**, **Folder**, **Sub-Folder**, or **Single Credential** (`READ` / `WRITE` + expiry) across teams **without** granting permanent org/project membership, plus PIN-protected Burn-After-Reading external drops. |
 | **🛡️ Zero-Trust Auth, 2FA, RBAC & Sessions** | Built-in + Custom 15-permission RBAC roles, **Offline RFC 6238 Authenticator App 2FA (`TOTP`)** with one-click global enforcement (`REQUIRE_TOTP_2FA`), **Active Session Manager** with RBAC-hierarchy kickout, per-user **Recent Signed-In History**, and auto-expiring **JIT elevation**. |
 | **🤖 Machine Passports & Runtime CLI** | Short-lived `bv_...` service identities with **IP/CIDR binding**, `passport-login` JWT exchange, **Infisical-style `iv-run.sh` (`run`, `export`, `get`, `--watch` ETag hot reload)**, `.infravault.json` repo config, and single-call atomic `/runtime-bundle`. |
-| **📜 Audit Trail, Alerts & Live Control Plane** | Tamper-evident **HMAC-SHA256 audit logs** with Source IP attribution, **9 native Alert Providers** (**Slack, Google Chat, Discord, Microsoft Teams, PagerDuty, Datadog, Mattermost, Telegram & SIEM**) + **Security Digest**, **47 hot-reloaded PostgreSQL `system_setting` controls**, Encrypted `.ivbackup` Disaster Recovery & Master KEK Re-Wrap, Executive/per-page Analytics Dashboards, and live **`System Info`**. |
+| **📜 Audit Trail, Alerts & Live Control Plane** | Tamper-evident **HMAC-SHA256 audit logs** with Source IP attribution, **9 native Alert Providers** (**Slack, Google Chat, Discord, Microsoft Teams, PagerDuty, Datadog, Mattermost, Telegram & SIEM**) + **Security Digest**, **48 hot-reloaded PostgreSQL `system_setting` controls**, Encrypted `.ivbackup` Disaster Recovery & Master KEK Re-Wrap, Executive/per-page Analytics Dashboards, and live **`System Info`**. |
 
 ---
 
@@ -71,7 +71,7 @@ _Encrypt everything in RAM. Share at micro-level with expiry. Own every bit of y
 | **Offline TOTP 2FA & Org Enforcement** | **Yes (RFC 6238 QR + `REQUIRE_TOTP_2FA` + Recovery Codes)** | Enterprise SSO / 2FA | Built-in TOTP | External OIDC / MFA | Built-in MFA |
 | **Live Session Manager & RBAC Kickout** | **Yes (`user_session` IP/UA + User Self-Signout + Admin Kick + Owner Global Kill Switch)** | Session tokens | Web vault deauth | Lease/Token revoke | Paid audit/sessions |
 | **Custom + Customizable Built-In Roles** | **Yes (`15` permissions across `custom_role` + `builtin_role_override`, enforced across API & UI components)** | Paid tier for Custom Roles | Fixed built-in roles | HCL Policies | Paid tier |
-| **Zero-Restart DB Settings Control Plane** | **Yes (`47` hot-reloaded settings + 7 SMTP Providers + `.ivbackup` & KEK Re-Wrap)** | Restart/env changes required | Admin panel | HCL reload/restart | SaaS UI |
+| **Zero-Restart DB Settings Control Plane** | **Yes (`48` hot-reloaded settings + 7 SMTP Providers + `.ivbackup` & KEK Re-Wrap)** | Restart/env changes required | Admin panel | HCL reload/restart | SaaS UI |
 | **Zero-Trust Auth & Swagger Security** | **Auth-Protected `/api-docs` & `/docs` (`401`), Restart Session Invalidation, Global + Passport IP/CIDR, Incident Freeze (`423`)** | Token revocation + Enterprise IP | 2FA / Password policy | Auth methods + CIDR tokens | Service tokens + Enterprise IP |
 | **HMAC Audit Chain + SSRF-Safe Alerts** | **100% Action Coverage + Source IPs + 9 Alert Providers (Slack, GChat, Discord, Teams, PagerDuty, Datadog, Mattermost, Telegram, SIEM) + Security Digest** | Paid audit retention | Basic org events | File/Syslog audit | Paid audit logs |
 | **Executive & Per-Page Dashboards** | **Executive Control-Plane Dashboard + 10 In-Page Analytics Dashboards + Metadata Inventory CSV** | Basic overview | Vault list only | Metrics endpoint | Config list only |
@@ -82,44 +82,55 @@ _Encrypt everything in RAM. Share at micro-level with expiry. Own every bit of y
 ## 🏗️ Architecture & Repository Structure
 
 ```text
-Browser (Next.js :8082) / Runtime CLI (scripts/iv-run.sh)
+Browser / Runtime CLI (scripts/iv-run.sh)
         │
-        ▼ HTTP/JSON + CORS + Helmet + Global IP Allowlist + Rate Limiters
-Express API (:8081)
+        ▼ HTTPS :8443 (the only published port)
+Gateway (nginx) ──► Next.js web app
+        │
+        ▼ private network: CORS + Helmet + Global IP Allowlist + Rate Limiters
+Express API
   ├── Authenticate Middleware (Live DB User + BuiltinRoleOverride + CustomRole + Redis jti + Passport IP)
   ├── RBAC & Project Access Guard (+ JIT Auto-Expiry Cleanup)
   ├── Redis 8 Rate Limiter, Lockout Tracker, JWT Blocklist & Metadata Cache
   ├── AES-256-GCM Envelope Encryption (Unique DEK per credential wrapped by Master KEK)
   ├── SystemSettingsService (Hot-reloaded from PostgreSQL `system_setting`)
-  └── PostgreSQL 18 (11 Tracked Prisma Migrations in apps/api/prisma/migrations/)
+  └── PostgreSQL 18 (12 tracked Prisma migrations, applied by a separate container and database role)
 ```
 
 ```text
-├── docker-compose.yml            # Full 4-service stack (frontend, api, postgres 18, redis 8.12)
-├── .env.example                  # Bootstrap environment template (ports 8081 / 8082)
+├── docker-compose.yml            # Full stack (HTTPS gateway, frontend, api, postgres 18, redis 8.12)
+├── docker-compose.dev.yml        # Opens PostgreSQL and Redis to this computer for development
+├── .env.example                  # Bootstrap environment template
 ├── README.md                     # Core overview, hero architecture, comparison & quick start
 ├── FEATURES.md                   # Complete module-by-module feature catalog
+├── PRODUCTION.md                 # Production setup, backups, monitoring, updates & key rotation
+├── UPGRADING.md                  # What to do and what changes when you update an installation
 ├── USAGE_GUIDE.md                # Complete A-to-Z user, admin, security & CLI manual
 ├── API_REFERENCE.md              # Full REST API, schema & Runtime CLI specification
 ├── CONTRIBUTING.md               # Contributor guidelines & security PR checklist
 ├── CODE_OF_CONDUCT.md            # Community standards & moderation guidelines
 ├── LICENSE                       # Infra Vault Source-Available Non-Resale License (No Selling / No Paid SaaS)
+├── deploy/
+│   ├── gateway/                  # nginx configuration, start script & certificate creation
+│   ├── certs/                    # Put your own certificate here (never committed)
+│   └── db-roles.sh               # Creates the two database roles
 ├── apps/
 │   ├── api/
-│   │   ├── Dockerfile            # API multi-stage production container (port 8081)
-│   │   ├── entrypoint.sh         # Applies tracked Prisma migrations cleanly on boot
+│   │   ├── Dockerfile            # API multi-stage production container (Node.js 24)
 │   │   ├── prisma/
 │   │   │   ├── schema.prisma     # PostgreSQL 18 Prisma schema
-│   │   │   └── migrations/       # 11 tracked SQL migrations for zero-issue clean installs
+│   │   │   └── migrations/       # 12 tracked SQL migrations for zero-issue clean installs
 │   │   └── src/                  # Express routes, controllers, services, middlewares, schemas
 │   └── frontend/
-│       ├── Dockerfile            # Next.js 16 standalone container (port 8082, lockfile-safe)
+│       ├── Dockerfile            # Next.js 16 standalone container (Node.js 24)
 │       ├── public/               # Local logo SVG, hero artwork & offline static assets
 │       └── src/                  # App Router pages, bundled @fontsource fonts, Vault, Shares, RBAC, Settings
 └── scripts/
-    ├── start-lan.sh              # Auto-detects LAN IP, generates secrets, configures CORS & starts stack
+    ├── start-lan.sh              # Detects LAN IP, generates secrets, sets HTTPS addresses & starts stack
+    ├── backup.sh                 # Writes a database dump and removes old ones
     ├── setup-dev.sh              # Local dev setup helper
     ├── generate-secrets.sh       # Generates cryptographically strong DB/Redis/JWT/KEK values
+    ├── check-images.mjs          # Checks that every container image is pinned by digest
     └── iv-run.sh                 # Zero-disk memory-only secret injector CLI
 ```
 
@@ -129,10 +140,10 @@ Express API (:8081)
 
 ### 📋 Prerequisites
 - Docker & Docker Compose
-- Node.js 18+ *(only if running API/frontend directly outside Docker)*
+- Node.js 24 LTS *(only if running API/frontend directly outside Docker)*
 
 ### 🌐 Option 1: Automated LAN + Local Launch (Recommended)
-Auto-detects your host LAN IPv4 address, generates cryptographic secrets if missing, configures `CORS_ORIGINS` and `API_URL`, builds the containers, runs all 11 Prisma migrations, and waits for health checks:
+Auto-detects your host LAN IPv4 address, generates cryptographic secrets if missing, sets the HTTPS addresses, builds the containers, runs all 12 Prisma migrations, waits for health checks and saves the root certificate that other devices need to import:
 
 ```bash
 git clone https://github.com/meibraransari/infra-vault.git
@@ -154,39 +165,49 @@ docker compose up -d --build
 
 | Service | Local URL | LAN URL (example `192.168.1.11`) |
 | :--- | :--- | :--- |
-| **🖥️ Web Console (Next.js)** | `http://localhost:8082` | `http://<LAN_IP>:8082` |
-| **⚡ Control Plane API** | `http://localhost:8081` | `http://<LAN_IP>:8081` |
-| **📘 Swagger OpenAPI UI** | `http://localhost:8081/api-docs/` *(auth-protected; launch via Settings)* | `http://<LAN_IP>:8081/api-docs/` |
-| **❤️ Health Endpoint** | `http://localhost:8081/health` | `http://<LAN_IP>:8081/health` |
+| **🖥️ Web Console (Next.js)** | `https://localhost:8443` | `https://<LAN_IP>:8443` |
+| **⚡ Control Plane API** | `https://localhost:8443/api/v1` | `https://<LAN_IP>:8443/api/v1` |
+| **📘 Swagger OpenAPI UI** | `https://localhost:8443/api-docs/` *(auth-protected; launch via Settings)* | `https://<LAN_IP>:8443/api-docs/` |
+| **❤️ Health Endpoint** | `https://localhost:8443/health` | `https://<LAN_IP>:8443/health` |
 
-> 🔐 **First-Run Setup:** Open `http://<LAN_IP>:8082` to register the initial **Owner** account (`Organization A` & `Project A` with `Development`, `Quality`, `Staging`, `Production` environments are created automatically, recovery codes can be saved via **💾 Save Code**, and public registration locks after setup). See [**`USAGE_GUIDE.md`**](./USAGE_GUIDE.md) for the full A-to-Z walkthrough.
+The gateway (nginx) is the only open port. It uses its own certificate authority unless you provide a certificate (`TLS_CONFIG`).
+
+### 🏭 Production
+Follow [**`PRODUCTION.md`**](./PRODUCTION.md): server and firewall, certificate, first administrator, settings, backups and restore, monitoring, updates, key rotation and a go-live checklist. Run production on a Linux host, because Docker Desktop hides the address of clients.
+
+The gateway accepts TLS 1.2 and 1.3, up to 2 MB per request, and 100 requests per second (bursts of 500) and 300 at the same time per client. The API adds much stricter limits, for example for sign-in. Its log never contains addresses of pages, which can include share tokens.
+
+> ⬆️ **Updating an existing installation?** Read [**`UPGRADING.md`**](./UPGRADING.md) first.
+
+> 🔐 **First-Run Setup:** Run `docker compose exec api npm run setup:token`, open `https://<LAN_IP>:8443` and register the initial **Owner** with that token (`Organization A` & `Project A` with `Development`, `Quality`, `Staging`, `Production` environments are created automatically, recovery codes can be saved via **💾 Save Code**, and public registration locks after setup). See [**`USAGE_GUIDE.md`**](./USAGE_GUIDE.md) for the full A-to-Z walkthrough.
 
 ---
 
 ## 🔧 Environment Variables (`.env.example`)
 
-Only bootstrap infrastructure and cryptographic keys live in `.env`. All 47 runtime application controls (Swagger UI toggle, synchronized container logging, `REQUIRE_TOTP_2FA`, `VAULT_READ_ONLY_MODE`, `TRUSTED_PROXIES`, external burn-link/JIT/passport guardrails, trash retention, maintenance banner, password complexity & JWT TTL, single-active SMTP provider relay, Global IP/CIDR allowlist, and webhook SSRF policy) live in PostgreSQL (`system_setting`) under **⚙️ Settings**.
+Only bootstrap infrastructure and cryptographic keys live in `.env`. All 48 runtime application controls (Swagger UI toggle, synchronized container logging, `REQUIRE_TOTP_2FA`, `VAULT_READ_ONLY_MODE`, `TRUSTED_PROXIES`, external burn-link/JIT/passport guardrails, trash retention, maintenance banner, password complexity & JWT TTL, single-active SMTP provider relay, Global IP/CIDR allowlist, and webhook SSRF policy) live in PostgreSQL (`system_setting`) under **⚙️ Settings**.
 
 | Variable | Required | Description |
 | :--- | :---: | :--- |
 | `NODE_ENV` | Yes | Runtime mode (`production` / `development`) |
-| `HOST` | No | Bind interface for the API server (`0.0.0.0` for LAN & Docker access) |
-| `API_PORT` | No | Exposed host API port (default `8081`) |
-| `FRONTEND_PORT` | No | Exposed host Frontend port (default `8082`) |
-| `API_URL` | Yes | Public API URL (`http://localhost:8081` or `http://<LAN_IP>:8081`) |
-| `NEXT_PUBLIC_API_URL` | No | Set to `auto` to resolve API hostname dynamically in browser |
-| `NEXT_PUBLIC_API_PORT` | No | API port paired with `NEXT_PUBLIC_API_URL=auto` (default `8081`) |
-| `CORS_ORIGINS` | Yes | Comma-separated allowed browser origins (localhost + loopback + LAN IP origins) |
-| `PRINT_OTP_IN_LOG` | No | Default `true` in `.env.example`; prints OTP codes in API logs **only** when `NODE_ENV=development` or during initial **Signup** (`production` sends login OTPs via SMTP email only) |
+| `HTTPS_PORT` | No | Port of the HTTPS gateway (default `8443`) |
+| `PUBLIC_URL` | Yes | Address people use, for links in emails and CLI help |
+| `SITE_ORIGINS` | Yes | Every address the gateway answers on, separated by commas |
+| `TLS_CONFIG` | No | `internal` (own certificate authority) or your certificate files, for example `/certs/cert.pem /certs/key.pem` |
+| `TLS_CERT_DIR` | No | Folder with your certificate files (default `./deploy/certs`), visible in the container as `/certs` |
+| `GATEWAY_BIND` | No | Address of this computer that the gateway listens on (default `0.0.0.0`, all) |
+| `EDGE_SUBNET`, `EDGE_DYNAMIC_RANGE`, `GATEWAY_IP` | No | Private network of the stack. Change all three if it overlaps with yours |
+| `PRINT_OTP_IN_LOG` | No | Default `false`. Prints sign-in codes in API logs, only with `NODE_ENV=development` |
 | `POSTGRES_DB` | Yes | PostgreSQL database name (`infravault`) |
-| `POSTGRES_USER` | Yes | PostgreSQL username (`postgres`) |
+| `POSTGRES_USER` | Yes | PostgreSQL administrator, used only to create the two roles below |
 | `POSTGRES_PASSWORD` | Yes | Strong PostgreSQL password (URL-safe hex recommended) |
-| `DATABASE_URL` | Yes | PostgreSQL URI (used by local CLI/Prisma tools) |
+| `DB_MIGRATOR_PASSWORD` | Yes | Role that owns the tables and applies migrations |
 | `REDIS_PASSWORD` | Yes | Strong Redis auth password |
-| `REDIS_URL` | Yes | Redis URI (used by local dev tools) |
+| `DB_APP_PASSWORD` | Yes | Role of the running API: reads and writes rows, nothing else |
 | `JWT_SECRET` | Yes | 48+ byte random secret for signing JWT access tokens |
 | `JWT_REFRESH_SECRET` | Yes | 48+ byte random secret for signing refresh tokens |
-| `ENCRYPTION_MASTER_KEY` | Yes | 64 hex character (256-bit) Master KEK for AES-256-GCM key wrapping |
+| `ENCRYPTION_MASTER_KEY` | Yes | 64 hex character (256-bit) Master KEK for AES-256-GCM key wrapping. **Back it up** |
+| `REQUIRE_BOUND_CIPHERTEXT` | No | Set to `true` after `npm run crypto:upgrade` reports no unreadable records |
 | `AUDIT_HMAC_SECRET` | No | Optional dedicated HMAC key for audit chain signing (defaults to `ENCRYPTION_MASTER_KEY` if empty) |
 
 ---
@@ -194,28 +215,33 @@ Only bootstrap infrastructure and cryptographic keys live in `.env`. All 47 runt
 ## 🛠️ Maintenance & Useful Commands
 
 ```bash
-# 🧹 Clean reset (deletes DB/Redis volumes, runs all 11 Prisma migrations fresh, and rebuilds)
+# 🧹 Clean reset (deletes ALL data and the gateway's certificate authority, runs all 12 Prisma migrations fresh, and rebuilds)
 docker compose down -v && docker compose up -d --build
 
 # 🩺 Inspect container health & API/Web/DB logs
 docker compose ps
-docker compose logs -f api frontend postgres
+docker compose logs -f gateway gateway-certs api frontend postgres
 
 # 🔑 Generate fresh cryptographic secrets
 bash scripts/generate-secrets.sh
 
-# 🚀 Memory-only secret injection (supports `run`, `export`, `get`, `--watch` hot-reload, and `.infravault.json`)
+# 🧑‍💼 Administration on the server (setup token, platform administrators, lost authenticator, key rotation)
+docker compose exec api npm run admin
+
+# 💾 Database backup to backups/ (restoring: see PRODUCTION.md)
+bash scripts/backup.sh
+
+# 🚀 Memory-only secret injection. The passport comes from INFRA_VAULT_TOKEN, --token-file or --token-stdin
 bash scripts/iv-run.sh run \
   --url https://vault.company.com \
   --project <PROJECT_ID> \
   --env production \
-  --token bv_xxxxxxxx \
   --api-login \
   --watch --interval 60 \
   -- node server.js
 
 # 🔑 Machine Passport API Login (exchanges bv_... for short-lived Bearer JWT to query credentials or bundles)
-curl -X POST http://192.168.1.11:8081/api/v1/auth/passport-login \
+curl --cacert deploy/certs/infra-vault-ca.crt -X POST https://192.168.1.11:8443/api/v1/auth/passport-login \
   -H "Content-Type: application/json" \
   -d '{"token":"bv_xxxxxxxx","expiresIn":"1h"}'
 ```

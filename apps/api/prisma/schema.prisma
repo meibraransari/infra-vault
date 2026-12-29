@@ -58,6 +58,7 @@ model Tenant {
   settings    Json
 
   // Relations
+  managedUsers      User[]      @relation("HomeTenant")
   memberships          UserTenant[]
   customRoles          CustomRole[]
   builtinRoleOverrides BuiltinRoleOverride[]
@@ -183,6 +184,18 @@ model User {
   tokenEpoch          Int       @default(1) @map("token_epoch")
   totpEnabled         Boolean   @default(false) @map("totp_enabled")
   totpSecretEncrypted String?   @map("totp_secret_encrypted")
+  // Replacement authenticator waiting to be verified. The active one above stays in force until then.
+  totpPendingSecretEncrypted String?   @map("totp_pending_secret_encrypted")
+  totpPendingExpiresAt       DateTime? @map("totp_pending_expires_at")
+  // Id of the only enrollment token that is still valid; cleared when it is used.
+  totpEnrollJti              String?   @map("totp_enroll_jti")
+  // Last accepted TOTP time step, so a code cannot be used twice.
+  totpLastUsedStep           Int?      @map("totp_last_used_step")
+  // Platform-wide administration. Never derived from an organization role.
+  isPlatformAdmin            Boolean   @default(false) @map("is_platform_admin")
+  // The organization that created this account. Only it may reset the password on its own.
+  homeTenantId               String?   @map("home_tenant_id")
+  homeTenant                 Tenant?   @relation("HomeTenant", fields: [homeTenantId], references: [id], onDelete: SetNull)
   createdAt           DateTime  @default(now())
   updatedAt          DateTime @updatedAt
 
@@ -210,6 +223,9 @@ model UserSession {
   tenantId     String?   @map("tenant_id")
   jti          String    @unique
   refreshJti   String?   @unique @map("refresh_jti")
+  previousRefreshJti String?   @map("previous_refresh_jti")
+  refreshedAt        DateTime? @map("refreshed_at")
+  reauthenticatedAt  DateTime? @map("reauthenticated_at")
   ipAddress    String?   @map("ip_address")
   userAgent    String?   @map("user_agent")
   authMethod   String    @default("PASSWORD") @map("auth_method")
@@ -512,6 +528,7 @@ model ExternalShareLink {
   pinHash         String?   @map("pin_hash")
   maxViews        Int       @default(1) @map("max_views")
   viewCount       Int       @default(0) @map("view_count")
+  failedPinAttempts Int     @default(0) @map("failed_pin_attempts")
   expiresAt       DateTime
   revokedAt       DateTime?
   note            String?
@@ -581,15 +598,53 @@ model AuditLog {
   hmacHash     String?
   createdAt    DateTime @default(now())
 
+  // Version 1 rows are the original format: their hash does not cover actorType, createdAt or ipAddress.
+  // Version 2 rows cover every field below and are numbered per chain without gaps.
+  hashVersion  Int      @default(1) @map("hash_version")
+  chainKey     String?  @map("chain_key")
+  sequence     Int?
+  prevHash     String?  @map("prev_hash")
+  // Copy of the project id that survives deletion of the project, so the hash stays verifiable.
+  projectRef   String?  @map("project_ref")
+
   tenantId     String?  @map("tenant_id")
   tenant       Tenant?  @relation(fields: [tenantId], references: [id], onDelete: SetNull)
 
   projectId    String?  @map("project_id")
   project      Project? @relation(fields: [projectId], references: [id], onDelete: SetNull)
 
+  @@unique([chainKey, sequence])
   @@index([tenantId, createdAt])
   @@index([projectId, createdAt])
   @@index([ipAddress])
+}
+
+// Head of each audit chain. Appends lock this row, which serializes writers per organization.
+model AuditChain {
+  chainKey       String   @id @map("chain_key")
+  lastSequence   Int      @default(0) @map("last_sequence")
+  lastHash       String   @map("last_hash")
+  // Checkpoint left behind by retention, so the remaining rows can still be verified.
+  prunedSequence Int      @default(0) @map("pruned_sequence")
+  prunedHash     String?  @map("pruned_hash")
+  legacyStartHash String? @map("legacy_start_hash")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  @@map("audit_chain")
+}
+
+// ==========================================
+// FIRST-RUN SETUP (single row)
+// ==========================================
+model PlatformSetup {
+  id                Int       @id @default(1)
+  setupTokenHash    String?   @map("setup_token_hash")
+  setupTokenExpires DateTime? @map("setup_token_expires_at")
+  completedAt       DateTime? @map("completed_at")
+  completedByUserId String?   @map("completed_by_user_id")
+  updatedAt         DateTime  @updatedAt @map("updated_at")
+
+  @@map("platform_setup")
 }
 
 // ==========================================

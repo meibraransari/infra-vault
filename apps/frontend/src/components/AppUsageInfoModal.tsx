@@ -1,10 +1,11 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import Link from 'next/link';
 import CloseButton from '@/components/CloseButton';
 import { IconInfo } from '@/components/kv-icons';
+import { useHydrated } from '@/lib/use-hydrated';
 
 interface AppUsageInfoModalProps {
   open: boolean;
@@ -93,11 +94,7 @@ const GUIDE_STEPS = [
 ];
 
 export default function AppUsageInfoModal({ open, onClose }: AppUsageInfoModalProps) {
-  const [mounted, setMounted] = useState(false);
-
-  useEffect(() => {
-    setMounted(true);
-  }, []);
+  const hydrated = useHydrated();
 
   useEffect(() => {
     if (!open) return;
@@ -108,7 +105,7 @@ export default function AppUsageInfoModal({ open, onClose }: AppUsageInfoModalPr
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, onClose]);
 
-  if (!open || !mounted) return null;
+  if (!open || !hydrated) return null;
 
   return createPortal(
     <div

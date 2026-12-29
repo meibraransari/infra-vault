@@ -1,17 +1,19 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useParams } from 'next/navigation';
 import * as api from '@/lib/api';
 import { getCredentialTypeDef } from '@/lib/credential-types';
+import { useResetOnChange } from '@/lib/use-reset-on-change';
 import CloseButton from '@/components/CloseButton';
 import PasswordInput from '@/components/PasswordInput';
 import { IconCheck, IconCopy, IconGitHub, IconShield } from '@/components/kv-icons';
 
 interface ShareMeta {
-  credentialName: string;
-  credentialType: string;
-  environment: string;
+  // Null while the link still needs its PIN
+  credentialName: string | null;
+  credentialType: string | null;
+  environment: string | null;
   requiresPin: boolean;
   usedViews?: number;
   remainingViews: number;
@@ -62,39 +64,48 @@ export default function PublicExternalSharePage() {
   const [copiedMsg, setCopiedMsg] = useState('');
   const [windowCloseHint, setWindowCloseHint] = useState('');
 
-  async function loadMeta() {
+  // Leaves an error already on screen in place (a wrong PIN, for example).
+  const refreshMetaQuiet = useCallback(async () => {
     if (!token) return;
-    setLoading(true);
-    try {
-      const res = await api.getPublicShareMeta(token);
-      setMeta(res);
-      setError('');
-    } catch (err) {
-      setMeta(null);
-      setError((err as Error).message);
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  async function refreshMetaQuiet() {
-    if (!token) return;
-    try {
-      const res = await api.getPublicShareMeta(token);
-      setMeta(res);
-    } catch (err) {
-      setMeta(null);
-      setError((err as Error).message);
-    }
-  }
-
-  useEffect(() => {
-    void loadMeta();
+    await api
+      .getPublicShareMeta(token)
+      .then(setMeta)
+      .catch((err: unknown) => {
+        setMeta(null);
+        setError((err as Error).message);
+      });
   }, [token]);
 
-  // Real-time view counter & burn-status sync while waiting on pre-reveal card
+  const fetchMeta = useCallback(() => {
+    if (!token) return;
+    api
+      .getPublicShareMeta(token)
+      .then(res => {
+        setMeta(res);
+        setError('');
+      })
+      .catch((err: unknown) => {
+        setMeta(null);
+        setError((err as Error).message);
+      })
+      .finally(() => setLoading(false));
+  }, [token]);
+
+  useResetOnChange(token, () => setLoading(true));
+
   useEffect(() => {
-    if (!token || revealed || closedReceipt || !meta) return;
+    fetchMeta();
+  }, [fetchMeta]);
+
+  function loadMeta() {
+    setLoading(true);
+    fetchMeta();
+  }
+
+  // Real-time view counter & burn-status sync while waiting on pre-reveal card
+  const awaitingReveal = Boolean(meta) && !revealed && !closedReceipt;
+  useEffect(() => {
+    if (!awaitingReveal) return;
 
     const onFocusOrVisible = () => {
       if (document.visibilityState === 'visible') {
@@ -112,7 +123,7 @@ export default function PublicExternalSharePage() {
       document.removeEventListener('visibilitychange', onFocusOrVisible);
       clearInterval(interval);
     };
-  }, [token, revealed, closedReceipt, Boolean(meta)]);
+  }, [awaitingReveal, refreshMetaQuiet]);
 
   async function handleReveal(e: React.FormEvent) {
     e.preventDefault();
@@ -380,7 +391,7 @@ export default function PublicExternalSharePage() {
                   onClick={() => {
                     setClosedReceipt(null);
                     setWindowCloseHint('');
-                    void loadMeta();
+                    loadMeta();
                   }}
                 >
                   🔄 View Again ({closedReceipt.remainingViews} pending)
@@ -666,7 +677,9 @@ export default function PublicExternalSharePage() {
             >
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', flexWrap: 'wrap' }}>
                 <div style={{ fontWeight: 600, fontFamily: 'var(--font-mono)', fontSize: '0.95rem' }}>
-                  {getCredentialTypeDef(meta.credentialType).emoji} {meta.credentialName}
+                  {meta.credentialName && meta.credentialType
+                    ? `${getCredentialTypeDef(meta.credentialType).emoji} ${meta.credentialName}`
+                    : '🔒 PIN-protected credential'}
                 </div>
                 <span className="badge" style={{ fontSize: '0.68rem' }}>
                   {meta.environment}

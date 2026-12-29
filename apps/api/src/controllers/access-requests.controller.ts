@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import prisma from '../lib/prisma';
-import { getAuthContext } from '../utils/request';
+import { assertCanGrantProjectRole } from '../utils/project-access';
+import { getAuthContext, isActiveTenant } from '../utils/request';
 import { safeLogAuditEvent } from '../services/audit.service';
 import { systemSettingsService } from '../services/system-settings.service';
 import {
@@ -9,6 +10,8 @@ import {
   tenantIdSchema,
   uuidSchema,
 } from '../schemas/common-schema';
+
+class NotAMemberError extends Error {}
 
 /** POST /api/v1/organizations/:tenantId/projects/:projectId/access-requests */
 export async function createAccessRequest(req: Request, res: Response): Promise<void> {
@@ -19,7 +22,7 @@ export async function createAccessRequest(req: Request, res: Response): Promise<
     res.status(400).json({ error: 'Invalid organization or project ID' });
     return;
   }
-  if (authCtx.tenantId && authCtx.tenantId !== orgCheck.data) {
+  if (!isActiveTenant(authCtx, orgCheck.data)) {
     res.status(403).json({ error: 'Cross-organization access blocked' });
     return;
   }
@@ -30,7 +33,7 @@ export async function createAccessRequest(req: Request, res: Response): Promise<
     return;
   }
 
-  const maxJitHours = Math.max(1, systemSettingsService.getNumber('MAX_JIT_DURATION_HOURS', 168));
+  const maxJitHours = Math.max(1, systemSettingsService.getNumber('MAX_JIT_DURATION_HOURS'));
   if (parsed.data.durationHours > maxJitHours) {
     await safeLogAuditEvent({
       tenantId: orgCheck.data,
@@ -107,12 +110,12 @@ export async function listAccessRequests(req: Request, res: Response): Promise<v
     res.status(400).json({ error: 'Invalid organization ID' });
     return;
   }
-  if (authCtx.tenantId && authCtx.tenantId !== orgCheck.data) {
+  if (!isActiveTenant(authCtx, orgCheck.data)) {
     res.status(403).json({ error: 'Cross-organization access blocked' });
     return;
   }
 
-  const isAdmin = authCtx.role === 'owner' || authCtx.role === 'admin';
+  const isAdmin = authCtx.orgRole === 'OWNER' || (authCtx.permissions || []).includes('invite_users');
 
   try {
     const requests = await prisma.accessRequest.findMany({
@@ -143,7 +146,7 @@ export async function reviewAccessRequest(req: Request, res: Response): Promise<
     res.status(400).json({ error: 'Invalid organization or request ID' });
     return;
   }
-  if (authCtx.tenantId && authCtx.tenantId !== orgCheck.data) {
+  if (!isActiveTenant(authCtx, orgCheck.data)) {
     res.status(403).json({ error: 'Cross-organization access blocked' });
     return;
   }
@@ -171,7 +174,7 @@ export async function reviewAccessRequest(req: Request, res: Response): Promise<
     if (
       parsed.data.decision === 'APPROVED' &&
       existing.requesterUserId === authCtx.actorId &&
-      !systemSettingsService.getBoolean('ALLOW_SELF_JIT_APPROVAL', true)
+      !systemSettingsService.getBoolean('ALLOW_SELF_JIT_APPROVAL')
     ) {
       await safeLogAuditEvent({
         tenantId: orgCheck.data,
@@ -189,54 +192,60 @@ export async function reviewAccessRequest(req: Request, res: Response): Promise<
       return;
     }
 
+    if (parsed.data.decision === 'APPROVED') {
+      const grant = await assertCanGrantProjectRole(authCtx, existing.projectId, existing.requestedRole);
+      if (!grant.allowed) {
+        res.status(grant.status).json({ error: grant.error });
+        return;
+      }
+    }
+
     const expiresAt =
       parsed.data.decision === 'APPROVED'
         ? new Date(Date.now() + existing.durationHours * 3600 * 1000)
         : null;
 
-    const updated = await prisma.accessRequest.update({
-      where: { id: existing.id },
-      data: {
-        status: parsed.data.decision,
-        reviewedById: authCtx.actorId,
-        reviewedAt: new Date(),
-        expiresAt,
-      },
-    });
-
-    if (parsed.data.decision === 'APPROVED') {
-      await prisma.userTenant.upsert({
-        where: { userId_tenantId: { userId: existing.requesterUserId, tenantId: orgCheck.data } },
-        create: { userId: existing.requesterUserId, tenantId: orgCheck.data, role: 'USER' },
-        update: {},
+    // Taking the request out of PENDING decides who reviews it: of two reviewers only one gets through.
+    const outcome = await prisma.$transaction(async tx => {
+      const claimed = await tx.accessRequest.updateMany({
+        where: { id: existing.id, status: 'PENDING' },
+        data: { status: parsed.data.decision, reviewedById: authCtx.actorId, reviewedAt: new Date(), expiresAt },
       });
-      const existingPm = await prisma.projectMember.findUnique({
-        where: { userId_projectId: { userId: existing.requesterUserId, projectId: existing.projectId } },
-        select: { role: true, jitExpiresAt: true },
-      });
-      const isPermanentHigher =
-        existingPm &&
-        !existingPm.jitExpiresAt &&
-        (existingPm.role === 'ADMIN' ||
-          existingPm.role === existing.requestedRole ||
-          (existingPm.role === 'EDITOR' && existing.requestedRole === 'VIEWER'));
+      if (claimed.count !== 1) return 'already-reviewed' as const;
 
-      if (!isPermanentHigher) {
-        await prisma.projectMember.upsert({
-          where: { userId_projectId: { userId: existing.requesterUserId, projectId: existing.projectId } },
-          create: {
-            userId: existing.requesterUserId,
-            projectId: existing.projectId,
-            role: existing.requestedRole,
-            jitExpiresAt: expiresAt,
-          },
-          update: {
-            role: existing.requestedRole,
-            jitExpiresAt: expiresAt,
-          },
+      if (parsed.data.decision === 'APPROVED') {
+        // Someone who left the organization after asking does not come back through the approval.
+        const member = await tx.userTenant.findUnique({
+          where: { userId_tenantId: { userId: existing.requesterUserId, tenantId: orgCheck.data } },
+          select: { id: true },
         });
+        if (!member) throw new NotAMemberError();
+
+        const key = { userId_projectId: { userId: existing.requesterUserId, projectId: existing.projectId } };
+        const current = await tx.projectMember.findUnique({ where: key, select: { role: true, jitExpiresAt: true } });
+        const rank = { VIEWER: 1, EDITOR: 2, ADMIN: 3 };
+        const hasPermanentAccess =
+          current && !current.jitExpiresAt && rank[current.role] >= rank[existing.requestedRole];
+        if (!hasPermanentAccess) {
+          await tx.projectMember.upsert({
+            where: key,
+            create: {
+              userId: existing.requesterUserId,
+              projectId: existing.projectId,
+              role: existing.requestedRole,
+              jitExpiresAt: expiresAt,
+            },
+            update: { role: existing.requestedRole, jitExpiresAt: expiresAt },
+          });
+        }
       }
+      return tx.accessRequest.findUniqueOrThrow({ where: { id: existing.id } });
+    });
+    if (outcome === 'already-reviewed') {
+      res.status(400).json({ error: 'Access request has already been reviewed' });
+      return;
     }
+    const updated = outcome;
 
     await safeLogAuditEvent({
       tenantId: orgCheck.data,
@@ -255,7 +264,11 @@ export async function reviewAccessRequest(req: Request, res: Response): Promise<
     });
 
     res.json({ request: updated });
-  } catch {
+  } catch (err) {
+    if (err instanceof NotAMemberError) {
+      res.status(409).json({ error: 'The requester is no longer a member of this organization' });
+      return;
+    }
     res.status(500).json({ error: 'Failed to review access request' });
   }
 }

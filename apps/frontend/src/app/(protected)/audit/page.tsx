@@ -16,6 +16,7 @@ import {
 import { useAuth } from '@/lib/auth-context';
 import { getAuditActionBadgeClass } from '@/lib/badge-styles';
 import { useToast } from '@/lib/toast-context';
+import { useResetOnChange } from '@/lib/use-reset-on-change';
 import * as api from '@/lib/api';
 import { Fragment, useEffect, useRef, useState } from 'react';
 
@@ -152,6 +153,17 @@ type AuditColKey = 'timestamp' | 'actor' | 'ip' | 'action' | 'resource' | 'proje
 
 const AUDIT_COL_STORAGE_KEY = 'infravault_audit_col_widths_v2';
 
+function readSavedColWidths(): Record<AuditColKey, number> | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const parsed = JSON.parse(localStorage.getItem(AUDIT_COL_STORAGE_KEY) || 'null');
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    // ignore malformed storage
+    return null;
+  }
+}
+
 const AUDIT_COLS: Array<{ key: AuditColKey; label: string }> = [
   { key: 'timestamp', label: 'Timestamp' },
   { key: 'actor', label: 'Actor' },
@@ -182,24 +194,9 @@ export default function AuditPage() {
   const [auditViewMode, setAuditViewMode] = useViewMode('infravault_view_audit_list', 'row');
   const [auditPage, setAuditPage] = useState(1);
   const [auditPageSize, setAuditPageSize] = useState(25);
-  const [colWidths, setColWidths] = useState<Record<AuditColKey, number> | null>(null);
+  const [colWidths, setColWidths] = useState(readSavedColWidths);
   const [resizingCol, setResizingCol] = useState<AuditColKey | null>(null);
   const thRefs = useRef<Partial<Record<AuditColKey, HTMLTableCellElement | null>>>({});
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    try {
-      const saved = localStorage.getItem(AUDIT_COL_STORAGE_KEY);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (parsed && typeof parsed === 'object') {
-          setColWidths(parsed);
-        }
-      }
-    } catch {
-      // ignore malformed storage
-    }
-  }, []);
 
   function resetToAutoFit() {
     setColWidths(null);
@@ -293,13 +290,17 @@ export default function AuditPage() {
     addToast(`${label} copied`);
   }
 
-  useEffect(() => {
-    setAuditPage(1);
-  }, [activeOrganization?.id, auditScope, projectFilter, action, actorType, fromDate, toDate, auditPageSize]);
+  const filterKey = JSON.stringify([
+    activeOrganization?.id, auditScope, projectFilter, action, actorType, fromDate, toDate, auditPageSize,
+  ]);
+  useResetOnChange(filterKey, () => setAuditPage(1));
+  useResetOnChange(JSON.stringify([filterKey, accessToken, auditPage]), () => {
+    if (accessToken && activeOrganization?.id) setLoading(true);
+  });
 
   useEffect(() => {
     if (!accessToken || !activeOrganization?.id) return;
-    setLoading(true);
+    let cancelled = false;
     api
       .listOrgAudit(accessToken, activeOrganization.id, auditPageSize, {
         page: auditPage,
@@ -311,18 +312,25 @@ export default function AuditPage() {
         to: toDate ? `${toDate}T23:59:59.999Z` : undefined,
       })
       .then(res => {
+        if (cancelled) return;
         setLogs(res.data || []);
         setAuditTotal(res.pagination?.total ?? (res.data || []).length);
         setAuditTotalPages(res.pagination?.totalPages ?? 1);
         setChainStatus(res.chainStatus || 'empty');
       })
       .catch(() => {
+        if (cancelled) return;
         setLogs([]);
         setAuditTotal(0);
         setAuditTotalPages(1);
         setChainStatus('empty');
       })
-      .finally(() => setLoading(false));
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [accessToken, activeOrganization?.id, auditScope, projectFilter, action, actorType, fromDate, toDate, auditPage, auditPageSize]);
 
   async function handleVerifyChain() {

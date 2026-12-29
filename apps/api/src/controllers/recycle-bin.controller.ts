@@ -1,5 +1,6 @@
 import { Request, Response } from 'express';
 import { getAuthContext } from '../utils/request';
+import { sendFailure } from '../utils/client-error';
 import { recycleBinService, type RecycleBinItemKind } from '../services/recycle-bin.service';
 import { uuidSchema } from '../schemas/common-schema';
 
@@ -85,7 +86,7 @@ export async function restoreRecycleBinItem(req: Request, res: Response): Promis
       res.status(404).json({ error: err.message });
       return;
     }
-    res.status(400).json({ error: err?.message || 'Failed to restore item from Recycle Bin' });
+    sendFailure(res, err, 'Failed to restore item from Recycle Bin');
   }
 }
 
@@ -121,7 +122,7 @@ export async function purgeRecycleBinItem(req: Request, res: Response): Promise<
       res.status(404).json({ error: err.message });
       return;
     }
-    res.status(400).json({ error: err?.message || 'Failed to permanently delete item' });
+    sendFailure(res, err, 'Failed to permanently delete item');
   }
 }
 
@@ -199,7 +200,7 @@ export async function bulkRestoreRecycleBinEndpoint(req: Request, res: Response)
     const result = await recycleBinService.bulkRestoreItems(authCtx, authCtx.tenantId, targets);
     res.json(result);
   } catch (err: any) {
-    res.status(500).json({ error: err?.message || 'Batch restore failed' });
+    sendFailure(res, err, 'Batch restore failed');
   }
 }
 
@@ -221,6 +222,6 @@ export async function bulkPurgeRecycleBinEndpoint(req: Request, res: Response): 
     const result = await recycleBinService.bulkPurgeItems(authCtx, authCtx.tenantId, targets);
     res.json(result);
   } catch (err: any) {
-    res.status(500).json({ error: err?.message || 'Batch permanent purge failed' });
+    sendFailure(res, err, 'Batch permanent purge failed');
   }
 }

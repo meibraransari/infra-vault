@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   IconCheck,
@@ -10,6 +10,8 @@ import {
   IconFolderOpen,
   IconSearch,
 } from '@/components/kv-icons';
+import { useHydrated } from '@/lib/use-hydrated';
+import { useResetOnChange } from '@/lib/use-reset-on-change';
 
 interface PickerTreeNode {
   name: string;
@@ -57,6 +59,13 @@ function buildPickerTree(paths: string[]): PickerTreeNode[] {
   return roots;
 }
 
+/** Every parent folder of `path`, marked as expanded. */
+function expandedAncestors(path: string): Record<string, boolean> {
+  if (path === '__CUSTOM__') return {};
+  const parts = path.split('/');
+  return Object.fromEntries(parts.slice(1).map((_, i) => [parts.slice(0, i + 1).join('/'), true]));
+}
+
 export interface FolderTreePickerProps {
   id?: string;
   paths: string[];
@@ -88,18 +97,15 @@ export default function FolderTreePicker({
   counts,
   emptyMessage = 'No folders created yet',
 }: FolderTreePickerProps) {
+  const hydrated = useHydrated();
   const [open, setOpen] = useState(false);
-  const [mounted, setMounted] = useState(false);
   const [search, setSearch] = useState('');
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [coords, setCoords] = useState({ top: 0, left: 0, width: 260, maxHeight: 320 });
 
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    setMounted(true);
-  }, []);
+  const listboxId = useId();
 
   const allNormalizedPaths = useMemo(() => {
     const set = new Set<string>();
@@ -145,26 +151,14 @@ export default function FolderTreePicker({
     setCoords({ top, left: Math.max(12, left), width, maxHeight });
   }
 
+  // Opening the menu reveals the selected folder; closing it clears the filter.
+  useResetOnChange(open ? `open:${value}` : 'closed', () => {
+    if (open) setExpanded(prev => ({ ...prev, ...expandedAncestors(value) }));
+    else setSearch('');
+  });
+
   useEffect(() => {
-    if (!open) {
-      setSearch('');
-      return;
-    }
-
-    // Expand selected path ancestors automatically on open
-    if (value && value !== '__CUSTOM__') {
-      const parts = value.split('/');
-      if (parts.length > 1) {
-        setExpanded(prev => {
-          const next = { ...prev };
-          for (let i = 1; i < parts.length; i += 1) {
-            next[parts.slice(0, i).join('/')] = true;
-          }
-          return next;
-        });
-      }
-    }
-
+    if (!open) return;
     updatePosition();
     const onResizeOrScroll = () => updatePosition();
     const onMouseDown = (e: MouseEvent) => {
@@ -293,6 +287,7 @@ export default function FolderTreePicker({
         type="button"
         role="combobox"
         aria-expanded={open}
+        aria-controls={listboxId}
         disabled={disabled}
         onClick={() => !disabled && setOpen(prev => !prev)}
         className={`smooth-select-trigger${open ? ' is-open' : ''}`}
@@ -339,11 +334,12 @@ export default function FolderTreePicker({
         </span>
       </button>
 
-      {mounted &&
+      {hydrated &&
         open &&
         createPortal(
           <div
             ref={menuRef}
+            id={listboxId}
             className="smooth-select-menu"
             role="listbox"
             style={{

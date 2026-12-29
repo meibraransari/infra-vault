@@ -1,6 +1,6 @@
 'use client';
 
-import React from 'react';
+import Image from 'next/image';
 
 interface OrgAvatarProps {
   name?: string;
@@ -12,9 +12,13 @@ interface OrgAvatarProps {
 export default function OrgAvatar({ name = 'Org', icon, imageUrl, size = 32 }: OrgAvatarProps) {
   if (imageUrl) {
     return (
-      <img
+      <Image
         src={imageUrl}
         alt={`${name} icon`}
+        width={size}
+        height={size}
+        unoptimized
+        loading="eager"
         style={{
           width: size,
           height: size,

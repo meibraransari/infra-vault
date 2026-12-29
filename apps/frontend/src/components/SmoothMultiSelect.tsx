@@ -1,8 +1,9 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { IconCheck, IconChevronDown, IconPlus, IconSearch, IconX } from '@/components/kv-icons';
+import { useResetOnChange } from '@/lib/use-reset-on-change';
 
 export interface SmoothMultiSelectOption {
   value: string;
@@ -51,6 +52,7 @@ export default function SmoothMultiSelect({
   const [coords, setCoords] = useState<{ top: number; left: number; width: number; maxHeight: number } | null>(null);
   const triggerRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const listboxId = useId();
 
   const optionMap = useMemo(() => {
     const map = new Map<string, SmoothMultiSelectOption>();
@@ -109,11 +111,10 @@ export default function SmoothMultiSelect({
     setCoords({ top, left: Math.max(12, left), width, maxHeight });
   }
 
+  useResetOnChange(open, () => setSearch(''));
+
   useEffect(() => {
-    if (!open) {
-      setSearch('');
-      return;
-    }
+    if (!open) return;
     updatePosition();
     const onResizeOrScroll = () => updatePosition();
     const onMouseDown = (e: MouseEvent) => {
@@ -137,7 +138,6 @@ export default function SmoothMultiSelect({
       document.removeEventListener('mousedown', onMouseDown);
       document.removeEventListener('keydown', onKeyDown);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, options.length, values.length]);
 
   function toggleValue(val: string) {
@@ -156,6 +156,7 @@ export default function SmoothMultiSelect({
         role="combobox"
         tabIndex={disabled ? -1 : 0}
         aria-expanded={open}
+        aria-controls={listboxId}
         aria-disabled={disabled}
         aria-label={ariaLabel}
         onClick={() => !disabled && setOpen(prev => !prev)}
@@ -207,6 +208,7 @@ export default function SmoothMultiSelect({
         createPortal(
           <div
             ref={menuRef}
+            id={listboxId}
             className="smooth-select-menu"
             role="listbox"
             aria-multiselectable="true"

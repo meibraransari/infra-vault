@@ -22,7 +22,7 @@ If you discover a cryptographic flaw, authentication bypass, RBAC escalation, SS
 
 ### Prerequisites
 - **Docker** & **Docker Compose** (PostgreSQL 18 & Redis 8.12 run automatically in containers)
-- **Node.js 18+** / **20+** & **npm** (for local linting or TypeScript checks)
+- **Node.js 24 LTS** (see `.nvmrc`) & **npm** (for local linting or TypeScript checks)
 - **Git** & **Bash**
 
 ### Quick Local Clone & Clean Stack Verification
@@ -41,7 +41,7 @@ docker compose down -v && docker compose up -d --build --wait
 
 Always check API startup logs after database or backend changes to verify every migration applies cleanly from scratch:
 ```bash
-docker logs infra_vault_api
+docker compose logs migrate api
 ```
 
 ---
@@ -54,15 +54,21 @@ Before opening a Pull Request, verify that your changes respect all core Infra V
 - Every protected API route uses `authenticate` (`jti` revocation check + live DB user/role check) and `rbacMiddleware(...)` / `assertProjectAccess(...)`.
 - Never return decrypted secret plaintext or KEKs/DEKs in list endpoints, error logs, or browser-cacheable responses (`Cache-Control: no-store`).
 - Cross-tenant and non-member boundaries must remain airtight; micro-level shares (`TENANT`, `PROJECT`, `ENVIRONMENT`, `FOLDER`, `SUBFOLDER`, `CREDENTIAL`) must never escalate into Organization or Project memberships.
-- Outbound HTTP requests (such as alert webhooks) must preserve DNS-resolution SSRF checks and `redirect: 'error'`.
+- Outbound HTTP requests (such as alert webhooks) must preserve the checks in `webhook-transport.ts` (address checked at every delivery, connection pinned to it, no redirects).
 
 ### ✅ Complete Audit Trail Coverage
 - **Every state-changing, read/reveal, export, verification, sharing, JIT, role, passport, and settings action must record an HMAC-chained audit entry** via `safeLogAuditEvent(...)` or `secretService.logAudit(...)`.
 - Add new audit action names to the filter & webhook subscription lists in [audit/page.tsx](./apps/frontend/src/app/(protected)/audit/page.tsx) and [alerts/page.tsx](./apps/frontend/src/app/(protected)/alerts/page.tsx).
 
+### ✅ HTTPS Gateway (`deploy/gateway/`)
+- Never add request addresses or headers to the nginx logs, including `error_log` below `emerg`: they contain share and session tokens.
+- Forwarded headers are set by the gateway and never taken from the client (`X-Forwarded-For $remote_addr`).
+- New API paths outside `/api/`, `/docs`, `/api-docs` and `/health` need a rule in `nginx.conf.template`.
+- Pin new images by digest (`npm run check:images`).
+
 ### ✅ Prisma Schema & From-Scratch Migrations
 - If you modify `apps/api/prisma/schema.prisma`, you **must** generate/add a tracked SQL migration folder inside `apps/api/prisma/migrations/<timestamp>_<name>/migration.sql`.
-- Test from a completely empty database (`docker compose down -v && docker compose up -d --build --wait`) and confirm `All migrations have been successfully applied.` appears in `docker logs infra_vault_api`.
+- Test from a completely empty database, **which deletes all local data** (`docker compose down -v && docker compose up -d --build --wait`) and confirm `All migrations have been successfully applied.` appears in `docker compose logs migrate`.
 
 ### ✅ 100% Offline / Air-Gapped Packaging
 - **Do NOT add external CDN links** (`https://fonts.googleapis.com`, `cdn.jsdelivr.net`, `unpkg.com`, etc.) in CSS, HTML, or Next.js components.
@@ -89,12 +95,16 @@ Before opening a Pull Request, verify that your changes respect all core Infra V
 3. **Update Documentation:**
    - Update [`README.md`](./README.md) for major features or architecture changes.
    - Update [`USAGE_GUIDE.md`](./USAGE_GUIDE.md) for any new UI workflows or settings.
+   - Update [`PRODUCTION.md`](./PRODUCTION.md) for anything that changes how the stack is set up or operated.
    - Update [`API_REFERENCE.md`](./API_REFERENCE.md) for any new/modified REST endpoints or parameters.
 4. **Verify Before Submitting:**
    ```bash
+   # Lint, types and tests (the API tests need a disposable PostgreSQL and Redis)
+   npm run lint && npm test && npm run check:images
+
    # TypeScript builds inside containers cleanly + zero migration errors
    docker compose down -v && docker compose up -d --build --wait
-   docker logs infra_vault_api
+   docker compose logs migrate api
    ```
 5. **Open a Pull Request** describing what changed, why, migration notes (if any), and screenshots for UI changes.
 

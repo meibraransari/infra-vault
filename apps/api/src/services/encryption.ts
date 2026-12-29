@@ -1,27 +1,46 @@
 /**
  * Encryption Service — AES-256-GCM Envelope Encryption
  *
- * Architectural Constraints:
- * 1. Each secret gets a unique DEK (Data Encryption Key)
- * 2. The DEK encrypts the secret plaintext → encryptedData + iv + authTag
- * 3. The DEK itself is encrypted by the KEK (Master Key) → encryptedDek + dekIv + dekAuthTag
- * 4. Only encrypted forms are ever stored in DB
- * 5. Decrypted values exist only in RAM and are wiped after use
+ * 1. Each record gets a unique DEK (Data Encryption Key), which encrypts the plaintext.
+ * 2. The DEK is encrypted by the KEK (Master Key).
+ * 3. Both layers authenticate the record's context (purpose, organization, record id and format
+ *    version) as additional data. Ciphertext copied to another record, organization or column
+ *    therefore fails to decrypt.
  *
- * Constraint: Persistence or external logging of decrypted buffers is strictly prohibited.
+ * Records written before the context was added carry the algorithm label "AES-256-GCM". They stay
+ * readable until `npm run crypto:upgrade` has rewritten them.
+ *
+ * Decrypted values must never be persisted or logged.
  */
 
 import { randomBytes, createCipheriv, createDecipheriv } from 'crypto';
+import { config } from '../config/env';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
-export interface EncryptionResult {
-  encryptedData: string;  // hex — secret encrypted with DEK
-  encryptedDek: string;   // hex — DEK encrypted with KEK
-  iv: string;             // hex — IV for data encryption
-  authTag: string;        // hex — GCM auth tag for data encryption
-  dekIv: string;          // hex — IV for DEK encryption
-  dekAuthTag: string;     // hex — GCM auth tag for DEK encryption
+export type EncryptionPurpose = 'secret' | 'system-setting' | 'totp' | 'webhook-signing';
+
+/** Everything here must be immutable for the lifetime of the record. */
+export interface EncryptionContext {
+  purpose: EncryptionPurpose;
+  /** Organization id, or PLATFORM_SCOPE for records that belong to the installation. */
+  tenantId: string;
+  recordId: string;
+}
+
+export const PLATFORM_SCOPE = 'platform';
+
+export interface StoredCiphertext {
+  encryptedData: string; // hex — plaintext encrypted with the DEK
+  encryptedDek: string;  // hex — DEK encrypted with the KEK
+  iv: string;            // hex — IV for data encryption
+  authTag: string;       // hex — GCM auth tag for data encryption
+  dekIv: string;         // hex — IV for DEK encryption
+  dekAuthTag: string;    // hex — GCM auth tag for DEK encryption
+  algorithm?: string | null;
+}
+
+export interface EncryptionResult extends StoredCiphertext {
   algorithm: string;
 }
 
@@ -32,10 +51,45 @@ export interface DecryptionResult {
 
 // ─── Constants ───────────────────────────────────────────────────────────────
 
-const ALGORITHM = 'aes-256-gcm' as const;
-const KEY_LENGTH = 32;  // 256 bits
-const IV_LENGTH = 12;   // 96 bits (GCM recommended)
+const CIPHER = 'aes-256-gcm' as const;
+const KEY_LENGTH = 32;      // 256 bits
+const IV_LENGTH = 12;       // 96 bits (GCM recommended)
 const AUTH_TAG_LENGTH = 16; // 128 bits
+const FORMAT_VERSION = 2;
+
+export const LEGACY_ALGORITHM = 'AES-256-GCM';
+export const BOUND_ALGORITHM = 'AES-256-GCM:v2';
+
+export function isLegacyCiphertext(record: Pick<StoredCiphertext, 'algorithm'>): boolean {
+  return !record.algorithm || record.algorithm === LEGACY_ALGORITHM;
+}
+
+function additionalData(context: EncryptionContext, layer: 'data' | 'dek'): Buffer {
+  if (!context.purpose || !context.tenantId || !context.recordId) {
+    throw new Error('[EncryptionService] Incomplete encryption context');
+  }
+  // A JSON array keeps the field boundaries unambiguous.
+  return Buffer.from(
+    JSON.stringify(['infra-vault', FORMAT_VERSION, layer, context.purpose, context.tenantId, context.recordId]),
+    'utf8',
+  );
+}
+
+function seal(key: Buffer, plaintext: Buffer, aad: Buffer) {
+  const iv = randomBytes(IV_LENGTH);
+  const cipher = createCipheriv(CIPHER, key, iv, { authTagLength: AUTH_TAG_LENGTH });
+  cipher.setAAD(aad);
+  const data = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+  return { data: data.toString('hex'), iv: iv.toString('hex'), tag: cipher.getAuthTag().toString('hex') };
+}
+
+function open(key: Buffer, data: string, iv: string, tag: string, aad: Buffer | null): Buffer {
+  // authTagLength makes Node reject shortened tags, which would weaken authentication.
+  const decipher = createDecipheriv(CIPHER, key, Buffer.from(iv, 'hex'), { authTagLength: AUTH_TAG_LENGTH });
+  if (aad) decipher.setAAD(aad);
+  decipher.setAuthTag(Buffer.from(tag, 'hex'));
+  return Buffer.concat([decipher.update(Buffer.from(data, 'hex')), decipher.final()]);
+}
 
 // ─── Service ─────────────────────────────────────────────────────────────────
 
@@ -43,144 +97,69 @@ export class EncryptionService {
   private kek: Buffer; // Key Encryption Key (Master Key)
 
   constructor(customKekHex?: string) {
-    const kekHex = customKekHex || process.env.KEK_KEY || process.env.ENCRYPTION_MASTER_KEY;
+    const kekHex = customKekHex || config.ENCRYPTION_MASTER_KEY;
+    if (!/^[a-fA-F0-9]{64}$/.test(kekHex)) {
+      throw new Error(
+        '[EncryptionService] FATAL: ENCRYPTION_MASTER_KEY must be set to exactly 64 hexadecimal characters (256-bit).',
+      );
+    }
+    this.kek = Buffer.from(kekHex, 'hex');
+  }
 
-    if (!kekHex) {
-      if (customKekHex || process.env.NODE_ENV === 'production') {
-        throw new Error(
-          '[EncryptionService] FATAL: KEK_KEY or ENCRYPTION_MASTER_KEY must be set (64 hex chars).',
-        );
-      }
-      // Development fallback — deterministic key for local testing only
-      this.kek = Buffer.from('0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef', 'hex');
-    } else if (!/^[a-fA-F0-9]{64}$/.test(kekHex)) {
-      if (customKekHex || process.env.NODE_ENV === 'production') {
-        throw new Error(
-          '[EncryptionService] FATAL: KEK_KEY / ENCRYPTION_MASTER_KEY must be exactly 64 hexadecimal characters (256-bit).',
-        );
-      }
-      this.kek = Buffer.from(kekHex.padEnd(64, '0').slice(0, 64), 'hex');
-    } else {
-      this.kek = Buffer.from(kekHex, 'hex');
+  /** Encrypt plaintext with a fresh DEK, bound to the given record. */
+  encrypt(plaintext: string, context: EncryptionContext): EncryptionResult {
+    const dek = randomBytes(KEY_LENGTH);
+    try {
+      const data = seal(dek, Buffer.from(plaintext, 'utf8'), additionalData(context, 'data'));
+      const wrapped = seal(this.kek, dek, additionalData(context, 'dek'));
+      return {
+        encryptedData: data.data,
+        encryptedDek: wrapped.data,
+        iv: data.iv,
+        authTag: data.tag,
+        dekIv: wrapped.iv,
+        dekAuthTag: wrapped.tag,
+        algorithm: BOUND_ALGORITHM,
+      };
+    } finally {
+      dek.fill(0);
     }
   }
 
-  // ─── Public API ──────────────────────────────────────────────────────────
-
   /**
-   * Encrypt plaintext using envelope encryption.
-   *
-   * 1. Generate random DEK
-   * 2. Encrypt plaintext with DEK → encryptedData + iv + authTag
-   * 3. Encrypt DEK with KEK → encryptedDek + dekIv + dekAuthTag
-   * 4. Wipe plaintext DEK from memory
+   * Decrypt a stored record. `keyValid` is false when the key, the ciphertext or the context does
+   * not match; the reason is deliberately not distinguished.
    */
-  encrypt(plaintext: string): EncryptionResult {
-    // Step 1: Generate unique DEK for this secret
-    const dek = randomBytes(KEY_LENGTH);
-
-    // Step 2: Encrypt data with DEK
-    const dataIv = randomBytes(IV_LENGTH);
-    const dataCipher = createCipheriv(ALGORITHM, dek, dataIv, { authTagLength: AUTH_TAG_LENGTH });
-    let encryptedData = dataCipher.update(plaintext, 'utf8', 'hex');
-    encryptedData += dataCipher.final('hex');
-    const dataAuthTag = dataCipher.getAuthTag();
-
-    // Step 3: Encrypt DEK with KEK
-    const dekIv = randomBytes(IV_LENGTH);
-    const dekCipher = createCipheriv(ALGORITHM, this.kek, dekIv, { authTagLength: AUTH_TAG_LENGTH });
-    let encryptedDek = dekCipher.update(dek).toString('hex');
-    encryptedDek += dekCipher.final('hex');
-    const dekAuthTag = dekCipher.getAuthTag();
-
-    // Step 4: Wipe plaintext DEK from memory
-    dek.fill(0);
-
-    return {
-      encryptedData,
-      encryptedDek,
-      iv: dataIv.toString('hex'),
-      authTag: dataAuthTag.toString('hex'),
-      dekIv: dekIv.toString('hex'),
-      dekAuthTag: dekAuthTag.toString('hex'),
-      algorithm: 'AES-256-GCM',
-    };
-  }
-
-  /**
-   * Decrypt data using envelope encryption.
-   *
-   * 1. Decrypt DEK using KEK + dekIv + dekAuthTag
-   * 2. Decrypt data using DEK + iv + authTag
-   * 3. Wipe DEK from memory
-   */
-  decrypt(
-    encryptedData: string,
-    encryptedDek: string,
-    iv: string,
-    authTag: string,
-    dekIv: string,
-    dekAuthTag: string,
-  ): DecryptionResult {
+  decrypt(record: StoredCiphertext, context: EncryptionContext): DecryptionResult {
     let dek: Buffer | null = null;
-
     try {
-      // Step 1: Decrypt DEK with KEK
-      const dekDecipher = createDecipheriv(
-        ALGORITHM,
+      const legacy = isLegacyCiphertext(record);
+      if (!legacy && record.algorithm !== BOUND_ALGORITHM) return { decryptedData: '', keyValid: false };
+      if (legacy && config.REQUIRE_BOUND_CIPHERTEXT) return { decryptedData: '', keyValid: false };
+
+      dek = open(
         this.kek,
-        Buffer.from(dekIv, 'hex'),
+        record.encryptedDek,
+        record.dekIv,
+        record.dekAuthTag,
+        legacy ? null : additionalData(context, 'dek'),
       );
-      dekDecipher.setAuthTag(Buffer.from(dekAuthTag, 'hex'));
-      dek = Buffer.concat([
-        dekDecipher.update(Buffer.from(encryptedDek, 'hex')),
-        dekDecipher.final(),
-      ]);
-
-      // Step 2: Decrypt data with DEK
-      const dataDecipher = createDecipheriv(
-        ALGORITHM,
+      const plaintext = open(
         dek,
-        Buffer.from(iv, 'hex'),
+        record.encryptedData,
+        record.iv,
+        record.authTag,
+        legacy ? null : additionalData(context, 'data'),
       );
-      dataDecipher.setAuthTag(Buffer.from(authTag, 'hex'));
-      let decrypted = dataDecipher.update(encryptedData, 'hex', 'utf8');
-      decrypted += dataDecipher.final('utf8');
-
-      return { decryptedData: decrypted, keyValid: true };
+      return { decryptedData: plaintext.toString('utf8'), keyValid: true };
     } catch {
       return { decryptedData: '', keyValid: false };
     } finally {
-      // Step 3: Wipe DEK from memory
       if (dek) dek.fill(0);
     }
   }
 
-  /**
-   * Re-encrypt: decrypt with current keys, then encrypt with a fresh DEK.
-   * Used for secret rotation.
-   */
-  rotate(
-    encryptedData: string,
-    encryptedDek: string,
-    iv: string,
-    authTag: string,
-    dekIv: string,
-    dekAuthTag: string,
-  ): EncryptionResult | null {
-    const { decryptedData, keyValid } = this.decrypt(
-      encryptedData, encryptedDek, iv, authTag, dekIv, dekAuthTag,
-    );
-
-    if (!keyValid) return null;
-
-    const result = this.encrypt(decryptedData);
-    return result;
-  }
-
-  /**
-   * Validate that encryption subsystem is properly configured.
-   */
+  /** Validate that encryption subsystem is properly configured. */
   validateConfig(): boolean {
     return this.kek.length === KEY_LENGTH;
   }
@@ -188,3 +167,21 @@ export class EncryptionService {
 
 // Singleton
 export const encryptionService = new EncryptionService();
+
+// ─── Contexts ────────────────────────────────────────────────────────────────
+
+export const encryptionContext = {
+  /** Shared by a credential and its version snapshots, which store copies of the same ciphertext. */
+  secret: (tenantId: string, secretId: string): EncryptionContext => ({ purpose: 'secret', tenantId, recordId: secretId }),
+  systemSetting: (key: string): EncryptionContext => ({
+    purpose: 'system-setting',
+    tenantId: PLATFORM_SCOPE,
+    recordId: key,
+  }),
+  totp: (userId: string): EncryptionContext => ({ purpose: 'totp', tenantId: PLATFORM_SCOPE, recordId: userId }),
+  webhookSigning: (tenantId: string, webhookId: string): EncryptionContext => ({
+    purpose: 'webhook-signing',
+    tenantId,
+    recordId: webhookId,
+  }),
+};

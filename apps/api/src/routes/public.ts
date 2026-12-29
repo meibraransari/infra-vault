@@ -1,8 +1,8 @@
-import { Router } from 'express';
+import { asyncRouter } from '../utils/async-route';
 import { rateLimitMiddleware } from '../middlewares/rate-limit';
 import { acknowledgePublicShareClose, getPublicShareMeta, revealPublicShare } from '../controllers/shares.controller';
 
-const router = Router();
+const router = asyncRouter();
 
 /**
  * @openapi

@@ -51,10 +51,13 @@ docker-compose.override.yml
 .kvx/
 kvx-passport.json
 
-package-lock.json
-
 # Prisma
 apps/api/prisma/*.db
 
 # Generated Prisma client (regenerated on npm install)
 # node_modules/.prisma/ is already covered by node_modules/
+
+# Database dumps and other backups
+backups/
+*.dump
+*.ivbackup.json

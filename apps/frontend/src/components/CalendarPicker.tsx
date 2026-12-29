@@ -1,8 +1,9 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { IconCalendar, IconChevronLeft, IconChevronRight, IconX } from '@/components/kv-icons';
+import { useResetOnChange } from '@/lib/use-reset-on-change';
 
 interface CalendarPickerProps {
   id?: string;
@@ -46,6 +47,10 @@ function formatOut(year: number, monthZero: number, day: number, hour: number, m
   return mode === 'datetime' ? `${base}T${pad2(hour)}:${pad2(minute)}` : base;
 }
 
+function hoursFromNow(hours: number): Date {
+  return new Date(Date.now() + hours * 3600 * 1000);
+}
+
 export default function CalendarPicker({
   id,
   mode = 'date',
@@ -65,14 +70,14 @@ export default function CalendarPicker({
   const triggerRef = useRef<HTMLDivElement>(null);
   const popRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    if (parsed) {
-      setViewYear(parsed.year);
-      setViewMonth(parsed.month);
-    }
-  }, [parsed?.year, parsed?.month]);
+  // Show the month of the picked date whenever that month changes.
+  useResetOnChange(parsed && `${parsed.year}-${parsed.month}`, () => {
+    if (!parsed) return;
+    setViewYear(parsed.year);
+    setViewMonth(parsed.month);
+  });
 
-  function updatePosition() {
+  const updatePosition = useEffectEvent(() => {
     const el = triggerRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
@@ -83,7 +88,7 @@ export default function CalendarPicker({
     const top = openUp ? Math.max(12, rect.top - popHeight - 6) : rect.bottom + 6;
     const left = Math.max(12, Math.min(rect.left, window.innerWidth - popWidth - 12));
     setCoords({ top, left });
-  }
+  });
 
   useEffect(() => {
     if (!open) return;
@@ -107,7 +112,6 @@ export default function CalendarPicker({
       document.removeEventListener('mousedown', onMouseDown);
       document.removeEventListener('keydown', onKeyDown);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, mode]);
 
   const calendarCells = useMemo(() => {
@@ -156,7 +160,7 @@ export default function CalendarPicker({
   }
 
   function applyPresetHours(hours: number) {
-    const dt = new Date(Date.now() + hours * 3600 * 1000);
+    const dt = hoursFromNow(hours);
     onChange(formatOut(dt.getFullYear(), dt.getMonth(), dt.getDate(), dt.getHours(), dt.getMinutes(), mode));
     setViewYear(dt.getFullYear());
     setViewMonth(dt.getMonth());

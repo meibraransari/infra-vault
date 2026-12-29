@@ -10,12 +10,12 @@
 
 import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
+import { Prisma } from '@prisma/client';
 import prisma from '../lib/prisma';
-import { encryptionService } from './encryption';
+import { encryptionContext, encryptionService } from './encryption';
 import { decodeSecretPayload, encodeSecretPayload } from './secret-service';
 import { safeLogAuditEvent } from './audit.service';
 import { systemSettingsService } from './system-settings.service';
-import { cacheService } from './cache.service';
 
 export function buildFolderScopeWhere(folderPath: string) {
   const normalized = folderPath.replace(/^\/+|\/+$/g, '').replace(/\/+/g, '/');
@@ -37,7 +37,7 @@ export function assertInternalShareExpiryWithinLimit(expiresAt: Date): void {
   if (expiresAt.getTime() <= Date.now()) {
     throw new Error('Share expiry must be in the future');
   }
-  const maxDays = systemSettingsService.getNumber('MAX_INTERNAL_SHARE_DAYS', 365);
+  const maxDays = systemSettingsService.getNumber('MAX_INTERNAL_SHARE_DAYS');
   if (maxDays > 0) {
     const maxMs = maxDays * 24 * 60 * 60 * 1000;
     if (expiresAt.getTime() - Date.now() > maxMs + 60_000) {
@@ -45,6 +45,17 @@ export function assertInternalShareExpiryWithinLimit(expiresAt: Date): void {
     }
   }
 }
+
+/**
+ * The projects whose shares the caller may see and change. Undefined means the whole organization,
+ * including shares that are not tied to one project.
+ */
+export type ShareReach = string[] | undefined;
+
+const withinReach = (reach: ShareReach) => (reach ? { projectId: { in: reach } } : {});
+
+/** Wrong PINs after which an external link stops working for good. */
+export const MAX_PIN_ATTEMPTS = 5;
 
 export function hasValidScopeShareBounds(ss: {
   scopeLevel: string;
@@ -298,11 +309,11 @@ export class ShareService {
     });
   }
 
-  async listGrantedShares(tenantId: string, projectId?: string) {
+  async listGrantedShares(tenantId: string, projectId?: string, reach?: ShareReach) {
     return prisma.credentialShare.findMany({
       where: {
         tenantId,
-        ...(projectId ? { projectId } : {}),
+        AND: [projectId ? { projectId } : {}, withinReach(reach)],
         secret: { isDeleted: false },
         OR: [{ projectId: null }, { project: { isDeleted: false } }],
       },
@@ -336,9 +347,10 @@ export class ShareService {
     shareId: string,
     actorId: string,
     updates: { permission?: 'READ' | 'WRITE'; expiresAt?: Date; note?: string | null },
+    reach?: ShareReach,
   ) {
     const existing = await prisma.credentialShare.findFirst({
-      where: { id: shareId, tenantId },
+      where: { id: shareId, tenantId, ...withinReach(reach) },
       include: {
         secret: { select: { id: true, name: true, environment: true, folderPath: true, isDeleted: true } },
         sharedWithUser: { select: { id: true, email: true } },
@@ -403,9 +415,9 @@ export class ShareService {
     return updated;
   }
 
-  async revokeShare(tenantId: string, shareId: string, actorId: string) {
+  async revokeShare(tenantId: string, shareId: string, actorId: string, reach?: ShareReach) {
     const existing = await prisma.credentialShare.findFirst({
-      where: { id: shareId, tenantId },
+      where: { id: shareId, tenantId, ...withinReach(reach) },
       include: {
         secret: { select: { id: true, name: true, environment: true, folderPath: true } },
         sharedWithUser: { select: { email: true } },
@@ -527,12 +539,8 @@ export class ShareService {
     }
 
     const { decryptedData, keyValid } = encryptionService.decrypt(
-      share.secret.encryptedData,
-      share.secret.encryptedDek,
-      share.secret.iv,
-      share.secret.authTag,
-      share.secret.dekIv,
-      share.secret.dekAuthTag,
+      share.secret,
+      encryptionContext.secret(share.secret.tenantId, share.secret.id),
     );
 
     if (!keyValid) {
@@ -608,15 +616,14 @@ export class ShareService {
       throw new Error('Share is read-only');
     }
 
-    const serialized = encodeSecretPayload(input.value, input.payload);
-    const encrypted = encryptionService.encrypt(serialized);
+    const encrypted = encryptionService.encrypt(
+      encodeSecretPayload(input.value, input.payload),
+      encryptionContext.secret(share.secret.tenantId, share.secret.id),
+    );
 
     const updated = await prisma.$transaction(tx =>
       persistSharedSecretUpdate(tx, share.secret, userId, encrypted, 'Updated via micro-share'),
     );
-
-    await cacheService.deleteByPrefix(`secrets:${share.tenantId}:`);
-    await cacheService.deleteByPrefix(`tenant-secrets:${share.tenantId}:`);
 
     await logShareAuditWithMirror({
       primaryTenantId: share.tenantId,
@@ -728,11 +735,11 @@ export class ShareService {
     return share;
   }
 
-  async listFolderSharesForOrg(tenantId: string, projectId?: string) {
+  async listFolderSharesForOrg(tenantId: string, projectId?: string, reach?: ShareReach) {
     return prisma.folderShare.findMany({
       where: {
         tenantId,
-        ...(projectId ? { projectId } : {}),
+        AND: [projectId ? { projectId } : {}, withinReach(reach)],
         project: { isDeleted: false },
       },
       orderBy: { createdAt: 'desc' },
@@ -752,9 +759,9 @@ export class ShareService {
     });
   }
 
-  async revokeFolderShare(tenantId: string, folderShareId: string, actorId: string) {
+  async revokeFolderShare(tenantId: string, folderShareId: string, actorId: string, reach?: ShareReach) {
     const existing = await prisma.folderShare.findFirst({
-      where: { id: folderShareId, tenantId },
+      where: { id: folderShareId, tenantId, ...withinReach(reach) },
       include: { sharedWithUser: { select: { email: true } } },
     });
     if (!existing) throw new Error('Folder share not found');
@@ -859,9 +866,10 @@ export class ShareService {
     folderShareId: string,
     actorId: string,
     updates: { permission?: 'READ' | 'WRITE'; expiresAt?: Date; note?: string | null },
+    reach?: ShareReach,
   ) {
     const existing = await prisma.folderShare.findFirst({
-      where: { id: folderShareId, tenantId },
+      where: { id: folderShareId, tenantId, ...withinReach(reach) },
       include: { sharedWithUser: { select: { email: true } } },
     });
     if (!existing) throw new Error('Folder share not found');
@@ -946,12 +954,8 @@ export class ShareService {
     if (!secret) throw new Error('Credential not found in shared folder');
 
     const { decryptedData, keyValid } = encryptionService.decrypt(
-      secret.encryptedData,
-      secret.encryptedDek,
-      secret.iv,
-      secret.authTag,
-      secret.dekIv,
-      secret.dekAuthTag,
+      secret,
+      encryptionContext.secret(secret.tenantId, secret.id),
     );
     if (!keyValid) throw new Error('Decryption failed');
 
@@ -1022,15 +1026,14 @@ export class ShareService {
     });
     if (!secret) throw new Error('Credential not found in shared folder');
 
-    const serialized = encodeSecretPayload(input.value, input.payload);
-    const encrypted = encryptionService.encrypt(serialized);
+    const encrypted = encryptionService.encrypt(
+      encodeSecretPayload(input.value, input.payload),
+      encryptionContext.secret(secret.tenantId, secret.id),
+    );
 
     const updated = await prisma.$transaction(tx =>
       persistSharedSecretUpdate(tx, secret, userId, encrypted, 'Updated via folder micro-share'),
     );
-
-    await cacheService.deleteByPrefix(`secrets:${fs.tenantId}:`);
-    await cacheService.deleteByPrefix(`tenant-secrets:${fs.tenantId}:`);
 
     await logShareAuditWithMirror({
       primaryTenantId: fs.tenantId,
@@ -1136,9 +1139,6 @@ export class ShareService {
           },
         });
 
-    await cacheService.deleteByPrefix(`secrets:${params.tenantId}:`);
-    await cacheService.deleteByPrefix(`tenant-secrets:${params.tenantId}:`);
-
     await safeLogAuditEvent({
       tenantId: params.tenantId,
       projectId: resolvedProjectId || undefined,
@@ -1160,11 +1160,11 @@ export class ShareService {
     return share;
   }
 
-  async listScopeSharesForOrg(tenantId: string, projectId?: string) {
+  async listScopeSharesForOrg(tenantId: string, projectId?: string, reach?: ShareReach) {
     return prisma.scopeShare.findMany({
       where: {
         tenantId,
-        ...(projectId ? { projectId } : {}),
+        AND: [projectId ? { projectId } : {}, withinReach(reach)],
         OR: [{ projectId: null }, { project: { isDeleted: false } }],
       },
       orderBy: { createdAt: 'desc' },
@@ -1190,9 +1190,10 @@ export class ShareService {
     scopeShareId: string,
     actorId: string,
     updates: { permission?: 'READ' | 'WRITE'; expiresAt?: Date; note?: string | null },
+    reach?: ShareReach,
   ) {
     const existing = await prisma.scopeShare.findFirst({
-      where: { id: scopeShareId, tenantId },
+      where: { id: scopeShareId, tenantId, ...withinReach(reach) },
       include: { sharedWithUser: { select: { email: true } } },
     });
     if (!existing) throw new Error('Scope share not found');
@@ -1243,9 +1244,9 @@ export class ShareService {
     return updated;
   }
 
-  async revokeScopeShare(tenantId: string, scopeShareId: string, actorId: string) {
+  async revokeScopeShare(tenantId: string, scopeShareId: string, actorId: string, reach?: ShareReach) {
     const existing = await prisma.scopeShare.findFirst({
-      where: { id: scopeShareId, tenantId },
+      where: { id: scopeShareId, tenantId, ...withinReach(reach) },
       include: { sharedWithUser: { select: { email: true } } },
     });
     if (!existing) throw new Error('Scope share not found');
@@ -1254,9 +1255,6 @@ export class ShareService {
       where: { id: existing.id },
       data: { revokedAt: new Date(), revokedBy: actorId },
     });
-
-    await cacheService.deleteByPrefix(`secrets:${existing.tenantId}:`);
-    await cacheService.deleteByPrefix(`tenant-secrets:${existing.tenantId}:`);
 
     await safeLogAuditEvent({
       tenantId: existing.tenantId,
@@ -1378,12 +1376,8 @@ export class ShareService {
     if (!secret) throw new Error('Credential not found within shared scope');
 
     const { decryptedData, keyValid } = encryptionService.decrypt(
-      secret.encryptedData,
-      secret.encryptedDek,
-      secret.iv,
-      secret.authTag,
-      secret.dekIv,
-      secret.dekAuthTag,
+      secret,
+      encryptionContext.secret(secret.tenantId, secret.id),
     );
     if (!keyValid) throw new Error('Decryption failed');
 
@@ -1436,9 +1430,9 @@ export class ShareService {
     const now = new Date();
     const ss = await prisma.scopeShare.findFirst({
       where: { id: scopeShareId, sharedWithUserId: userId },
-      include: { tenant: { select: { name: true } } },
+      include: { tenant: { select: { name: true } }, project: { select: { isDeleted: true } } },
     });
-    if (!ss) throw new Error('Scope share not found');
+    if (!ss || ss.project?.isDeleted) throw new Error('Scope share not found');
     if (ss.revokedAt) throw new Error('This scope share has been revoked');
     if (ss.expiresAt <= now) throw new Error('This scope share has expired');
     if (ss.permission !== 'WRITE') throw new Error('Scope share is read-only');
@@ -1451,12 +1445,15 @@ export class ShareService {
         ...(ss.projectId ? { projectId: ss.projectId } : {}),
         ...(ss.environment ? { environment: ss.environment } : {}),
         isDeleted: false,
+        OR: [{ projectId: null }, { project: { isDeleted: false } }],
       },
     });
     if (!secret) throw new Error('Credential not found within shared scope');
 
-    const serialized = encodeSecretPayload(input.value, input.payload);
-    const encrypted = encryptionService.encrypt(serialized);
+    const encrypted = encryptionService.encrypt(
+      encodeSecretPayload(input.value, input.payload),
+      encryptionContext.secret(secret.tenantId, secret.id),
+    );
 
     const updated = await prisma.$transaction(tx =>
       persistSharedSecretUpdate(
@@ -1472,9 +1469,6 @@ export class ShareService {
       where: { id: ss.id },
       data: { lastAccessedAt: now },
     });
-
-    await cacheService.deleteByPrefix(`secrets:${ss.tenantId}:`);
-    await cacheService.deleteByPrefix(`tenant-secrets:${ss.tenantId}:`);
 
     await logShareAuditWithMirror({
       primaryTenantId: ss.tenantId,
@@ -1508,7 +1502,7 @@ export class ShareService {
     pin?: string;
     note?: string;
   }) {
-    if (!systemSettingsService.getBoolean('ALLOW_EXTERNAL_SHARE_LINKS', true)) {
+    if (!systemSettingsService.getBoolean('ALLOW_EXTERNAL_SHARE_LINKS')) {
       await safeLogAuditEvent({
         tenantId: params.tenantId,
         projectId: params.projectId || null,
@@ -1534,16 +1528,16 @@ export class ShareService {
     });
     if (!secret) throw new Error('Credential not found');
 
-    if (systemSettingsService.getBoolean('REQUIRE_EXTERNAL_SHARE_PIN', false) && (!params.pin || params.pin.trim().length < 4)) {
+    if (systemSettingsService.getBoolean('REQUIRE_EXTERNAL_SHARE_PIN') && (!params.pin || params.pin.trim().length < 4)) {
       throw new Error('System security policy requires a PIN code (minimum 4 characters) on all external share links.');
     }
 
-    const maxViewsLimit = systemSettingsService.getNumber('MAX_EXTERNAL_SHARE_VIEWS', 10);
+    const maxViewsLimit = systemSettingsService.getNumber('MAX_EXTERNAL_SHARE_VIEWS');
     if (maxViewsLimit > 0 && params.maxViews > maxViewsLimit) {
       throw new Error(`Requested maxViews (${params.maxViews}) exceeds system limit of ${maxViewsLimit} view(s).`);
     }
 
-    const maxHours = systemSettingsService.getNumber('MAX_EXTERNAL_SHARE_HOURS', 168);
+    const maxHours = systemSettingsService.getNumber('MAX_EXTERNAL_SHARE_HOURS');
     if (!(params.expiresAt instanceof Date) || Number.isNaN(params.expiresAt.getTime())) {
       throw new Error('Invalid expiration date');
     }
@@ -1629,11 +1623,11 @@ export class ShareService {
     );
   }
 
-  async listGrantedExternalLinks(tenantId: string, projectId?: string) {
+  async listGrantedExternalLinks(tenantId: string, projectId?: string, reach?: ShareReach) {
     const rows = await prisma.externalShareLink.findMany({
       where: {
         tenantId,
-        ...(projectId ? { projectId } : {}),
+        AND: [projectId ? { projectId } : {}, withinReach(reach)],
         secret: { isDeleted: false },
         OR: [{ projectId: null }, { project: { isDeleted: false } }],
       },
@@ -1676,9 +1670,9 @@ export class ShareService {
     }));
   }
 
-  async revokeExternalShareLink(tenantId: string, linkId: string, actorId: string) {
+  async revokeExternalShareLink(tenantId: string, linkId: string, actorId: string, reach?: ShareReach) {
     const existing = await prisma.externalShareLink.findFirst({
-      where: { id: linkId, tenantId },
+      where: { id: linkId, tenantId, ...withinReach(reach) },
     });
     if (!existing) throw new Error('External share link not found');
 
@@ -1708,7 +1702,7 @@ export class ShareService {
         secret: { select: { name: true, credentialType: true, environment: true, isDeleted: true } },
       },
     });
-    if (!systemSettingsService.getBoolean('ALLOW_EXTERNAL_SHARE_LINKS', true)) {
+    if (!systemSettingsService.getBoolean('ALLOW_EXTERNAL_SHARE_LINKS')) {
       if (link) {
         await safeLogAuditEvent({
           tenantId: link.tenantId,
@@ -1728,16 +1722,18 @@ export class ShareService {
     if (link.expiresAt <= new Date()) throw new Error('This share link has expired');
     if (link.viewCount >= link.maxViews) throw new Error('This one-time share link has already been burned');
 
+    // Behind a PIN, nothing about the credential is shown before the PIN was entered
+    const isLocked = Boolean(link.pinHash);
     return {
-      credentialName: link.secret.name,
-      credentialType: link.secret.credentialType,
-      environment: link.secret.environment,
-      requiresPin: !!link.pinHash,
+      credentialName: isLocked ? null : link.secret.name,
+      credentialType: isLocked ? null : link.secret.credentialType,
+      environment: isLocked ? null : link.secret.environment,
+      requiresPin: isLocked,
       usedViews: link.viewCount,
       remainingViews: Math.max(0, link.maxViews - link.viewCount),
       maxViews: link.maxViews,
       expiresAt: link.expiresAt,
-      note: link.note,
+      note: isLocked ? null : link.note,
     };
   }
 
@@ -1748,7 +1744,7 @@ export class ShareService {
       where: { tokenHash },
       include: { secret: true, project: { select: { isDeleted: true } } },
     });
-    if (!systemSettingsService.getBoolean('ALLOW_EXTERNAL_SHARE_LINKS', true)) {
+    if (!systemSettingsService.getBoolean('ALLOW_EXTERNAL_SHARE_LINKS')) {
       if (link) {
         await safeLogAuditEvent({
           tenantId: link.tenantId,
@@ -1805,24 +1801,7 @@ export class ShareService {
     }
 
     if (link.pinHash) {
-      if (!pin || !(await bcrypt.compare(pin, link.pinHash))) {
-        await safeLogAuditEvent({
-          tenantId: link.tenantId,
-          projectId: link.projectId,
-          actorId: 'external-link',
-          actorType: 'EXTERNAL_LINK',
-          action: 'EXTERNAL_LINK_PIN_FAILED',
-          resourceType: 'EXTERNAL_SHARE_LINK',
-          resourceId: link.id,
-          metadata: {
-            secretName: link.secret.name,
-            pinProvided: Boolean(pin),
-            viewCount: link.viewCount,
-            maxViews: link.maxViews,
-          },
-        });
-        throw new Error('Invalid PIN code');
-      }
+      await this.checkExternalLinkPin(link, link.secret.name, pin);
     }
 
     // Atomic compare-and-increment to prevent concurrent double-reveals exceeding maxViews
@@ -1841,12 +1820,8 @@ export class ShareService {
     }
 
     const { decryptedData, keyValid } = encryptionService.decrypt(
-      link.secret.encryptedData,
-      link.secret.encryptedDek,
-      link.secret.iv,
-      link.secret.authTag,
-      link.secret.dekIv,
-      link.secret.dekAuthTag,
+      link.secret,
+      encryptionContext.secret(link.secret.tenantId, link.secret.id),
     );
     if (!keyValid) throw new Error('Decryption failed');
 
@@ -1878,6 +1853,42 @@ export class ShareService {
       value: decoded.value,
       payload: decoded.payload,
     };
+  }
+
+  /** Each attempt is counted before the PIN is compared, so parallel guesses share the same limit. */
+  private async checkExternalLinkPin(
+    link: { id: string; tenantId: string; projectId: string | null; pinHash: string | null; viewCount: number; maxViews: number },
+    secretName: string,
+    pin: string | undefined,
+  ): Promise<void> {
+    if (!pin) throw new Error('Invalid PIN code');
+
+    const counted = await prisma.externalShareLink.updateMany({
+      where: { id: link.id, revokedAt: null, failedPinAttempts: { lt: MAX_PIN_ATTEMPTS } },
+      data: { failedPinAttempts: { increment: 1 } },
+    });
+    if (counted.count === 0) throw new Error('This share link has been revoked');
+
+    if (await bcrypt.compare(pin, link.pinHash as string)) {
+      await prisma.externalShareLink.update({ where: { id: link.id }, data: { failedPinAttempts: 0 } });
+      return;
+    }
+
+    const locked = await prisma.externalShareLink.updateMany({
+      where: { id: link.id, revokedAt: null, failedPinAttempts: { gte: MAX_PIN_ATTEMPTS } },
+      data: { revokedAt: new Date() },
+    });
+    await safeLogAuditEvent({
+      tenantId: link.tenantId,
+      projectId: link.projectId,
+      actorId: 'external-link',
+      actorType: 'EXTERNAL_LINK',
+      action: locked.count > 0 ? 'EXTERNAL_LINK_PIN_LOCKED' : 'EXTERNAL_LINK_PIN_FAILED',
+      resourceType: 'EXTERNAL_SHARE_LINK',
+      resourceId: link.id,
+      metadata: { secretName, viewCount: link.viewCount, maxViews: link.maxViews },
+    });
+    throw new Error(locked.count > 0 ? 'This share link has been revoked' : 'Invalid PIN code');
   }
 
   async acknowledgeExternalShareClose(rawToken: string, copiedConfirmed: boolean) {
@@ -1925,19 +1936,20 @@ export class ShareService {
     targetUserId: string,
     actorId: string,
     reason = 'Admin revoked all user shares',
+    reach?: ShareReach,
   ) {
     const now = new Date();
     const [credRes, folderRes, scopeRes] = await prisma.$transaction([
       prisma.credentialShare.updateMany({
-        where: { tenantId, sharedWithUserId: targetUserId, revokedAt: null },
+        where: { tenantId, sharedWithUserId: targetUserId, revokedAt: null, ...withinReach(reach) },
         data: { revokedAt: now, revokedBy: actorId },
       }),
       prisma.folderShare.updateMany({
-        where: { tenantId, sharedWithUserId: targetUserId, revokedAt: null },
+        where: { tenantId, sharedWithUserId: targetUserId, revokedAt: null, ...withinReach(reach) },
         data: { revokedAt: now, revokedBy: actorId },
       }),
       prisma.scopeShare.updateMany({
-        where: { tenantId, sharedWithUserId: targetUserId, revokedAt: null },
+        where: { tenantId, sharedWithUserId: targetUserId, revokedAt: null, ...withinReach(reach) },
         data: { revokedAt: now, revokedBy: actorId },
       }),
     ]);
@@ -1945,8 +1957,6 @@ export class ShareService {
     const totalRevoked = credRes.count + folderRes.count + scopeRes.count;
 
     if (totalRevoked > 0) {
-      await cacheService.deleteByPrefix(`secrets:${tenantId}:`);
-      await cacheService.deleteByPrefix(`tenant-secrets:${tenantId}:`);
 
       await safeLogAuditEvent({
         tenantId,
@@ -1982,18 +1992,21 @@ export class ShareService {
     const cleanQuery = String(params.query || '').trim();
     const limit = Math.min(250, Math.max(10, Number(params.limit) || 150));
 
-    const whereClause: any = {
+    // The directory is the own organization. Somebody outside of it is only found by their complete
+    // address, which is what sharing with them needs anyway.
+    const contains = { contains: cleanQuery, mode: 'insensitive' as const };
+    const whereClause: Prisma.UserWhereInput = {
       id: { not: params.actorId },
+      OR: [
+        {
+          memberships: { some: { tenantId: params.tenantId } },
+          ...(cleanQuery
+            ? { OR: [{ email: contains }, { displayName: contains }, { jobTitle: contains }, { department: contains }] }
+            : {}),
+        },
+        ...(cleanQuery.includes('@') ? [{ email: cleanQuery.toLowerCase() }] : []),
+      ],
     };
-
-    if (cleanQuery) {
-      whereClause.OR = [
-        { email: { contains: cleanQuery, mode: 'insensitive' } },
-        { displayName: { contains: cleanQuery, mode: 'insensitive' } },
-        { jobTitle: { contains: cleanQuery, mode: 'insensitive' } },
-        { department: { contains: cleanQuery, mode: 'insensitive' } },
-      ];
-    }
 
     const users = await prisma.user.findMany({
       where: whereClause,
@@ -2022,10 +2035,10 @@ export class ShareService {
       return {
         id: u.id,
         email: u.email,
-        displayName: u.displayName,
-        jobTitle: u.jobTitle,
-        department: u.department,
-        avatarIcon: u.avatarIcon,
+        displayName: m ? u.displayName : null,
+        jobTitle: m ? u.jobTitle : null,
+        department: m ? u.department : null,
+        avatarIcon: m ? u.avatarIcon : null,
         inOrganization: Boolean(m),
         orgRole: m ? m.customRole?.name || m.role : null,
       };

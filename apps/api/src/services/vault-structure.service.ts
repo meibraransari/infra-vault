@@ -5,7 +5,6 @@
  */
 
 import prisma from '../lib/prisma';
-import { cacheService } from './cache.service';
 import { safeLogAuditEvent } from './audit.service';
 
 const DEFAULT_ENV_SLUGS = ['development', 'quality', 'staging', 'production'];
@@ -373,8 +372,6 @@ export class VaultStructureService {
     });
 
     await this.syncProjectEnvironmentDefaults(projectId);
-    await cacheService.deleteByPrefix(`secrets:${tenantId}:`);
-    await cacheService.deleteByPrefix(`tenant-secrets:${tenantId}:`);
 
     await safeLogAuditEvent({
       tenantId,
@@ -496,8 +493,6 @@ export class VaultStructureService {
     });
 
     await this.syncProjectEnvironmentDefaults(projectId);
-    await cacheService.deleteByPrefix(`secrets:${tenantId}:`);
-    await cacheService.deleteByPrefix(`tenant-secrets:${tenantId}:`);
 
     await safeLogAuditEvent({
       tenantId,
@@ -826,8 +821,6 @@ export class VaultStructureService {
       return row;
     });
 
-    await cacheService.deleteByPrefix(`secrets:${tenantId}:`);
-    await cacheService.deleteByPrefix(`tenant-secrets:${tenantId}:`);
 
     await safeLogAuditEvent({
       tenantId,
@@ -975,8 +968,6 @@ export class VaultStructureService {
       };
     });
 
-    await cacheService.deleteByPrefix(`secrets:${tenantId}:`);
-    await cacheService.deleteByPrefix(`tenant-secrets:${tenantId}:`);
 
     await safeLogAuditEvent({
       tenantId,

@@ -1,11 +1,11 @@
 /**
  * Machine Identity Routes — Passport Management
  *
- * Admin-only endpoints for managing Machine Identity Passports.
- * Raw token is created and shown ONCE — never stored or shown again.
+ * Endpoints for people with the manage_identities permission. A passport cannot manage passports.
+ * The raw token is created and shown ONCE — never stored or shown again.
  */
 
-import { Router } from 'express';
+import { asyncRouter } from '../utils/async-route';
 import { authenticate } from '../middlewares/auth';
 import { rbacMiddleware } from '../middlewares/rbac';
 import { rateLimitMiddleware } from '../middlewares/rate-limit';
@@ -18,7 +18,7 @@ import {
   revokePassport,
 } from '../controllers/machine-identity.controller';
 
-const router = Router();
+const router = asyncRouter();
 
 /**
  * @openapi
@@ -41,11 +41,15 @@ const router = Router();
  *         application/json:
  *           schema:
  *             type: object
- *             required: [name, scopes]
+ *             required: [name, projectId, scopes]
  *             properties:
  *               name:
  *                 type: string
  *                 example: "Acme Prod Payment Service"
+ *               projectId:
+ *                 type: string
+ *                 format: uuid
+ *                 description: The only project this passport can work in.
  *               scopes:
  *                 type: array
  *                 items:
@@ -54,7 +58,13 @@ const router = Router();
  *               expiresAt:
  *                 type: string
  *                 format: date-time
- *                 description: Optional expiry. Defaults to 30 days.
+ *                 description: Optional expiry, at most one year ahead. Defaults to 30 days.
+ *               allowedIps:
+ *                 type: array
+ *                 items:
+ *                   type: string
+ *                 example: ["10.20.0.0/16"]
+ *                 description: IP addresses or CIDR ranges the passport may be used from. Required while REQUIRE_PASSPORT_IP_ALLOWLIST is on.
  *     responses:
  *       201:
  *         description: Passport created. Token shown once.
@@ -63,15 +73,15 @@ const router = Router();
  *       401:
  *         description: Unauthorized
  *       403:
- *         description: Forbidden — admin role required
+ *         description: Forbidden — manage_identities is required, and nobody can grant more access than they have in the project
  */
 router.post(
   '/:tenantId/passports',
   authenticate,
-  requireWritableControlPlane as any,
-  rbacMiddleware('admin', 'manage_identities') as any,
-  rateLimitMiddleware(5, '60s') as any,
-  createPassport as any,
+  requireWritableControlPlane,
+  rbacMiddleware('admin', 'manage_identities'),
+  rateLimitMiddleware(5, '60s'),
+  createPassport,
 );
 
 /**
@@ -94,8 +104,8 @@ router.post(
 router.get(
   '/:tenantId/passports',
   authenticate,
-  rbacMiddleware('admin', 'manage_identities') as any,
-  listPassports as any,
+  rbacMiddleware('admin', 'manage_identities'),
+  listPassports,
 );
 
 /**
@@ -124,15 +134,61 @@ router.get(
 router.get(
   '/:tenantId/passports/:identityId',
   authenticate,
-  rbacMiddleware('admin', 'manage_identities') as any,
-  getPassport as any,
+  rbacMiddleware('admin', 'manage_identities'),
+  getPassport,
 );
 
+/**
+ * @openapi
+ * /api/v1/identities/{tenantId}/passports/{identityId}:
+ *   patch:
+ *     tags: [Machine Identities]
+ *     summary: Change the name, project, scopes or IP allowlist of a Machine Identity
+ *     parameters:
+ *       - in: path
+ *         name: tenantId
+ *         required: true
+ *         schema:
+ *           type: string
+ *       - in: path
+ *         name: identityId
+ *         required: true
+ *         schema:
+ *           type: string
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               name:
+ *                 type: string
+ *               projectId:
+ *                 type: string
+ *                 format: uuid
+ *               scopes:
+ *                 type: array
+ *                 items:
+ *                   type: string
+ *               allowedIps:
+ *                 type: array
+ *                 items:
+ *                   type: string
+ *     responses:
+ *       200:
+ *         description: Updated identity metadata
+ *       403:
+ *         description: Forbidden — nobody can grant more access than they have in the project
+ *       404:
+ *         description: Not found
+ */
 router.patch(
   '/:tenantId/passports/:identityId',
   authenticate,
-  rbacMiddleware('admin', 'manage_identities') as any,
-  updatePassport as any,
+  requireWritableControlPlane,
+  rbacMiddleware('admin', 'manage_identities'),
+  updatePassport,
 );
 
 /**
@@ -164,8 +220,8 @@ router.patch(
 router.delete(
   '/:tenantId/passports/:identityId',
   authenticate,
-  rbacMiddleware('admin', 'manage_identities') as any,
-  revokePassport as any,
+  rbacMiddleware('admin', 'manage_identities'),
+  revokePassport,
 );
 
 export default router;

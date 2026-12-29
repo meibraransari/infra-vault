@@ -6,7 +6,7 @@
 import nodemailer from 'nodemailer';
 import prisma from '../lib/prisma';
 import { config } from '../config/env';
-import { encryptionService } from './encryption';
+import { encryptionContext, encryptionService } from './encryption';
 import { parseAllowlistEntries, validateAllowlist, validateTrustedProxyList } from '../utils/ip-allowlist';
 import { logger, setDynamicLogLevel } from '../utils/logger';
 import { safeLogAuditEvent } from './audit.service';
@@ -24,7 +24,22 @@ export interface SystemSettingDefinition {
   options?: string[];
   sortOrder: number;
   defaultValue: () => string;
+  /** Accepted range for numbers. */
+  min?: number;
+  max?: number;
+  /** The approved security baseline. Any other value is an exception with an owner and a review date. */
+  baseline?: { expected: string; isMet: (value: string) => boolean };
 }
+
+const BASELINE_ON = { expected: 'on', isMet: (value: string) => value === 'true' };
+const BASELINE_OFF = { expected: 'off', isMet: (value: string) => value === 'false' };
+const baselineRange = (expected: string, min: number, max = Infinity) => ({
+  expected,
+  isMet: (value: string) => value !== '' && Number(value) >= min && Number(value) <= max,
+});
+
+/** An approved exception has to be looked at again after this time. */
+const EXCEPTION_REVIEW_DAYS = 90;
 
 export const MASKED_SECRET_VALUE = '__MASKED__';
 const ENC_PREFIX = 'enc:';
@@ -168,10 +183,11 @@ export const SYSTEM_SETTING_DEFINITIONS: SystemSettingDefinition[] = [
     key: 'OTP_CONSOLE_FALLBACK',
     category: 'smtp',
     label: 'OTP Console Log Fallback (Dev & Signup)',
-    description: 'In development mode (or during initial signup), print generated OTP codes in API logs. Ignored for login OTPs in production (mail only).',
+    description: 'Print generated OTP codes in the API log when no mail server is configured. Works in development only and is ignored in production.',
     valueType: 'boolean',
     sortOrder: 260,
-    defaultValue: () => 'true',
+    defaultValue: () => 'false',
+    baseline: BASELINE_OFF,
   },
 
   // ─── Security, Auth & Retention ─────────────────────────────────────────
@@ -200,7 +216,8 @@ export const SYSTEM_SETTING_DEFINITIONS: SystemSettingDefinition[] = [
     description: 'Force every user to verify logins with an offline RFC 6238 Authenticator App TOTP code (un-enrolled users must scan and verify QR at login).',
     valueType: 'boolean',
     sortOrder: 302,
-    defaultValue: () => 'false',
+    defaultValue: () => 'true',
+    baseline: BASELINE_ON,
   },
   {
     key: 'OTP_EXPIRY_MINUTES',
@@ -246,6 +263,7 @@ export const SYSTEM_SETTING_DEFINITIONS: SystemSettingDefinition[] = [
     valueType: 'number',
     sortOrder: 333,
     defaultValue: () => '30',
+    max: 3650,
   },
   {
     key: 'DEFAULT_ROTATION_DAYS',
@@ -263,7 +281,8 @@ export const SYSTEM_SETTING_DEFINITIONS: SystemSettingDefinition[] = [
     description: 'Master switch to permit or block creating and revealing unauthenticated /share/:token links while keeping authenticated micro-shares active.',
     valueType: 'boolean',
     sortOrder: 336,
-    defaultValue: () => 'true',
+    defaultValue: () => 'false',
+    baseline: BASELINE_OFF,
   },
   {
     key: 'REQUIRE_EXTERNAL_SHARE_PIN',
@@ -272,7 +291,8 @@ export const SYSTEM_SETTING_DEFINITIONS: SystemSettingDefinition[] = [
     description: 'Require every newly created external burn-after-reading share link to be protected by a PIN code (minimum 4 characters).',
     valueType: 'boolean',
     sortOrder: 337,
-    defaultValue: () => 'false',
+    defaultValue: () => 'true',
+    baseline: BASELINE_ON,
   },
   {
     key: 'MAX_EXTERNAL_SHARE_VIEWS',
@@ -282,6 +302,8 @@ export const SYSTEM_SETTING_DEFINITIONS: SystemSettingDefinition[] = [
     valueType: 'number',
     sortOrder: 338,
     defaultValue: () => '10',
+    min: 1,
+    max: 100,
   },
   {
     key: 'MAX_EXTERNAL_SHARE_HOURS',
@@ -291,6 +313,8 @@ export const SYSTEM_SETTING_DEFINITIONS: SystemSettingDefinition[] = [
     valueType: 'number',
     sortOrder: 340,
     defaultValue: () => '168',
+    min: 1,
+    baseline: baselineRange('168 or less', 1, 168),
   },
   {
     key: 'MAX_INTERNAL_SHARE_DAYS',
@@ -308,7 +332,10 @@ export const SYSTEM_SETTING_DEFINITIONS: SystemSettingDefinition[] = [
     description: 'Minimum character length enforced on account registration, member provisioning, and password changes.',
     valueType: 'number',
     sortOrder: 342,
-    defaultValue: () => '8',
+    defaultValue: () => '12',
+    min: 8,
+    max: 72,
+    baseline: baselineRange('12 or more', 12),
   },
   {
     key: 'REQUIRE_STRONG_PASSWORD',
@@ -317,7 +344,8 @@ export const SYSTEM_SETTING_DEFINITIONS: SystemSettingDefinition[] = [
     description: 'Require uppercase, lowercase, numeric digit, and special character on new or updated operator passwords.',
     valueType: 'boolean',
     sortOrder: 343,
-    defaultValue: () => 'false',
+    defaultValue: () => 'true',
+    baseline: BASELINE_ON,
   },
   {
     key: 'MAX_FAILED_LOGIN_ATTEMPTS',
@@ -327,6 +355,7 @@ export const SYSTEM_SETTING_DEFINITIONS: SystemSettingDefinition[] = [
     valueType: 'number',
     sortOrder: 344,
     defaultValue: () => '5',
+    baseline: baselineRange('1 to 10', 1, 10),
   },
   {
     key: 'LOCKOUT_MINUTES',
@@ -336,25 +365,42 @@ export const SYSTEM_SETTING_DEFINITIONS: SystemSettingDefinition[] = [
     valueType: 'number',
     sortOrder: 346,
     defaultValue: () => '15',
+    baseline: baselineRange('5 or more', 5),
   },
   // ─── Session Management & Timeouts ───────────────────────────────────────
   {
     key: 'ACCESS_TOKEN_TTL_MINUTES',
     category: 'sessions',
     label: 'JWT Access Token Lifetime (Minutes)',
-    description: 'Access token expiry in minutes for new logins & refreshes (min 5, default 1440 = 24h).',
+    description: 'Lifetime of an access token in minutes (5 to 1440). The browser renews it in the background while the session is valid.',
     valueType: 'number',
     sortOrder: 347,
-    defaultValue: () => '1440',
+    defaultValue: () => '15',
+    min: 5,
+    max: 1440,
+    baseline: baselineRange('15 or less', 5, 15),
   },
   {
     key: 'SESSION_IDLE_TIMEOUT_MINUTES',
     category: 'sessions',
     label: 'Idle Session Auto-Logout (Minutes)',
-    description: 'Automatically sign out inactive web operators after N minutes of no interaction (0 disables).',
+    description: 'Sign out after this many minutes without user activity. Enforced on the server (0 disables).',
     valueType: 'number',
     sortOrder: 348,
     defaultValue: () => '60',
+    baseline: baselineRange('1 to 60', 1, 60),
+  },
+  {
+    key: 'SESSION_ABSOLUTE_TIMEOUT_HOURS',
+    category: 'sessions',
+    label: 'Maximum Session Length (Hours)',
+    description: 'A session ends this many hours after sign-in, even when it is in use (1 to 168). Applies to new sign-ins.',
+    valueType: 'number',
+    sortOrder: 348,
+    defaultValue: () => '12',
+    min: 1,
+    max: 168,
+    baseline: baselineRange('24 or less', 1, 24),
   },
   {
     key: 'INVALIDATE_SESSIONS_ON_RESTART',
@@ -373,6 +419,7 @@ export const SYSTEM_SETTING_DEFINITIONS: SystemSettingDefinition[] = [
     valueType: 'number',
     sortOrder: 350,
     defaultValue: () => '0',
+    max: 100,
   },
   {
     key: 'ALLOW_SELF_JIT_APPROVAL',
@@ -381,7 +428,8 @@ export const SYSTEM_SETTING_DEFINITIONS: SystemSettingDefinition[] = [
     description: 'Disable to enforce dual-control (four-eyes): admins/owners cannot approve their own JIT elevation requests.',
     valueType: 'boolean',
     sortOrder: 349,
-    defaultValue: () => 'true',
+    defaultValue: () => 'false',
+    baseline: BASELINE_OFF,
   },
   {
     key: 'MAX_JIT_DURATION_HOURS',
@@ -391,6 +439,8 @@ export const SYSTEM_SETTING_DEFINITIONS: SystemSettingDefinition[] = [
     valueType: 'number',
     sortOrder: 351,
     defaultValue: () => '168',
+    min: 1,
+    max: 720,
   },
   {
     key: 'REQUIRE_PASSPORT_IP_ALLOWLIST',
@@ -399,7 +449,8 @@ export const SYSTEM_SETTING_DEFINITIONS: SystemSettingDefinition[] = [
     description: 'Force newly created or updated Machine Identity Passports to declare at least one allowed IP address or CIDR subnet.',
     valueType: 'boolean',
     sortOrder: 352,
-    defaultValue: () => 'false',
+    defaultValue: () => 'true',
+    baseline: BASELINE_ON,
   },
   {
     key: 'MAX_PASSPORT_TOKEN_TTL',
@@ -457,6 +508,7 @@ export const SYSTEM_SETTING_DEFINITIONS: SystemSettingDefinition[] = [
     valueType: 'string',
     sortOrder: 375,
     defaultValue: () => process.env.TRUST_PROXY || 'loopback',
+    baseline: { expected: 'named proxies, not all', isMet: value => !/(^|[\s,;])(all|\*|0\.0\.0\.0\/0|::\/0)($|[\s,;])/i.test(value) },
   },
   {
     key: 'ALLOW_INTERNAL_WEBHOOK_URLS',
@@ -466,34 +518,75 @@ export const SYSTEM_SETTING_DEFINITIONS: SystemSettingDefinition[] = [
     valueType: 'boolean',
     sortOrder: 380,
     defaultValue: () => 'false',
+    baseline: BASELINE_OFF,
   },
 ];
 
 const DEFINITION_MAP = new Map(SYSTEM_SETTING_DEFINITIONS.map(d => [d.key, d]));
 
-function encryptStoredSecret(plain: string): string {
+export function encryptStoredSecret(key: string, plain: string): string {
   if (!plain) return '';
-  const enc = encryptionService.encrypt(plain);
-  return ENC_PREFIX + JSON.stringify(enc);
+  return ENC_PREFIX + JSON.stringify(encryptionService.encrypt(plain, encryptionContext.systemSetting(key)));
 }
 
-function decryptStoredValue(raw: string, isSecret: boolean): string {
-  if (!raw) return '';
-  if (!isSecret || !raw.startsWith(ENC_PREFIX)) return raw;
+export function decryptStoredValue(key: string, raw: string, isSecret: boolean): string {
+  if (!raw || !isSecret || !raw.startsWith(ENC_PREFIX)) return raw || '';
   try {
-    const parsed = JSON.parse(raw.slice(ENC_PREFIX.length));
-    const res = encryptionService.decrypt(
-      parsed.encryptedData,
-      parsed.encryptedDek,
-      parsed.iv,
-      parsed.authTag,
-      parsed.dekIv,
-      parsed.dekAuthTag,
+    const result = encryptionService.decrypt(
+      JSON.parse(raw.slice(ENC_PREFIX.length)),
+      encryptionContext.systemSetting(key),
     );
-    return res.keyValid ? res.decryptedData : '';
+    if (result.keyValid) return result.decryptedData;
   } catch {
-    return '';
+    // reported below
   }
+  logger.error('[SystemSettings] A stored secret could not be decrypted', { key });
+  return '';
+}
+
+function normalizeValue(def: SystemSettingDefinition, raw: unknown): string {
+  const text = String(raw ?? '').trim();
+  if (def.valueType === 'boolean') return text.toLowerCase() === 'true' || text === '1' ? 'true' : 'false';
+  if (def.valueType === 'number') {
+    const value = Math.floor(Number(text));
+    if (text === '' || !Number.isFinite(value) || value < 0) throw new Error(`Invalid numeric value for ${def.key}`);
+    const min = def.min ?? 0;
+    const max = def.max ?? 2_147_483_647;
+    if (value < min || value > max) throw new Error(`${def.key} must be between ${min} and ${max}`);
+    return String(value);
+  }
+  if (def.valueType === 'select' && def.options?.length && !def.options.includes(text)) {
+    throw new Error(`Invalid option for ${def.key}: expected one of ${def.options.join(', ')}`);
+  }
+  return text;
+}
+
+/** A setting from a backup, checked like one entered by hand. Null for settings that no longer exist. */
+export function prepareRestoredSetting(key: unknown, plainValue: unknown) {
+  const def = DEFINITION_MAP.get(String(key));
+  if (!def) return null;
+  const value = normalizeValue(def, plainValue);
+  return {
+    key: def.key,
+    category: def.category,
+    label: def.label,
+    description: def.description,
+    value: def.isSecret ? encryptStoredSecret(def.key, value) : value,
+    valueType: def.valueType,
+    isSecret: Boolean(def.isSecret),
+    options: def.options || [],
+    sortOrder: def.sortOrder,
+  };
+}
+
+export interface BaselineException {
+  key: string;
+  expected: string;
+  current: string;
+  owner: string | null;
+  approvedAt: Date | null;
+  reviewBy: Date | null;
+  needsReview: boolean;
 }
 
 class SystemSettingsService {
@@ -519,6 +612,7 @@ class SystemSettingsService {
           isSecret: true,
           options: true,
           sortOrder: true,
+          updatedAt: true,
         },
       });
       const existingMap = new Map(existingRows.map(r => [r.key, r]));
@@ -533,7 +627,7 @@ class SystemSettingsService {
               category: def.category,
               label: def.label,
               description: def.description,
-              value: def.isSecret ? encryptStoredSecret(defaultPlain) : defaultPlain,
+              value: def.isSecret ? encryptStoredSecret(def.key, defaultPlain) : defaultPlain,
               valueType: def.valueType,
               isSecret: Boolean(def.isSecret),
               options: def.options || [],
@@ -570,6 +664,8 @@ class SystemSettingsService {
               isSecret: Boolean(def.isSecret),
               options: nextOpts,
               sortOrder: def.sortOrder,
+              // The date of the last change by a person: it is the approval date of an exception
+              updatedAt: cur.updatedAt,
             },
           });
         }
@@ -579,12 +675,13 @@ class SystemSettingsService {
       this.initialized = true;
       logger.info('[SystemSettings] Loaded settings from system_setting table', {
         count: this.cache.size,
-        swaggerEnabled: this.getBoolean('ENABLE_SWAGGER', true),
+        swaggerEnabled: this.getBoolean('ENABLE_SWAGGER'),
       });
     } catch (err) {
-      logger.warn('[SystemSettings] Using env defaults (database unavailable during boot)', {
+      logger.error('[SystemSettings] Settings could not be loaded', {
         error: err instanceof Error ? err.message : 'unknown',
       });
+      throw err;
     }
   }
 
@@ -593,30 +690,78 @@ class SystemSettingsService {
     for (const row of rows) {
       const def = DEFINITION_MAP.get(row.key);
       const isSecret = row.isSecret || Boolean(def?.isSecret);
-      const plain = decryptStoredValue(row.value, isSecret);
+      const plain = decryptStoredValue(row.key, row.value, isSecret);
       this.cache.set(row.key, plain);
     }
-    setDynamicLogLevel(this.get('LOG_LEVEL', 'INFO'));
+    setDynamicLogLevel(this.get('LOG_LEVEL'));
   }
 
-  get(key: string, fallback = ''): string {
-    const val = this.cache.get(key);
-    return val !== undefined ? val : fallback;
+  get(key: string): string {
+    return this.cache.get(key) ?? DEFINITION_MAP.get(key)?.defaultValue() ?? '';
   }
 
-  getBoolean(key: string, fallback = false): boolean {
-    const val = this.cache.get(key);
-    if (val === undefined || val === '') return fallback;
-    return val.toLowerCase() === 'true' || val === '1';
+  /** An empty or unusable stored value counts as the default, never as "off" or "no limit". */
+  getBoolean(key: string): boolean {
+    const value = this.get(key) || DEFINITION_MAP.get(key)?.defaultValue() || '';
+    return value.toLowerCase() === 'true' || value === '1';
   }
 
-  getNumber(key: string, fallback = 0): number {
-    const val = Number(this.cache.get(key));
-    return Number.isFinite(val) ? val : fallback;
+  getNumber(key: string): number {
+    const stored = this.get(key).trim();
+    const value = stored === '' ? NaN : Number(stored);
+    return Number.isFinite(value) ? value : Number(DEFINITION_MAP.get(key)?.defaultValue() ?? 0);
   }
 
   isInitialized(): boolean {
     return this.initialized;
+  }
+
+  async listBaselineExceptions(): Promise<BaselineException[]> {
+    const rows = await prisma.systemSetting.findMany({
+      where: { key: { in: SYSTEM_SETTING_DEFINITIONS.filter(d => d.baseline).map(d => d.key) } },
+      select: { key: true, value: true, updatedBy: true, updatedAt: true },
+    });
+    const deviating = rows.filter(row => !DEFINITION_MAP.get(row.key)?.baseline?.isMet(row.value));
+    const ownerIds = deviating.map(row => row.updatedBy).filter((id): id is string => Boolean(id));
+    const owners = ownerIds.length
+      ? await prisma.user.findMany({ where: { id: { in: ownerIds } }, select: { id: true, email: true } })
+      : [];
+    return deviating.map(row => {
+      const owner = owners.find(user => user.id === row.updatedBy)?.email ?? null;
+      const reviewBy = owner ? new Date(row.updatedAt.getTime() + EXCEPTION_REVIEW_DAYS * 86_400_000) : null;
+      return {
+        key: row.key,
+        expected: DEFINITION_MAP.get(row.key)!.baseline!.expected,
+        current: row.value,
+        owner,
+        approvedAt: owner ? row.updatedAt : null,
+        reviewBy,
+        needsReview: !reviewBy || reviewBy.getTime() <= Date.now(),
+      };
+    });
+  }
+
+  async reportBaselineExceptions(): Promise<void> {
+    for (const exception of await this.listBaselineExceptions()) {
+      logger.warn('[Security] Setting differs from the security baseline', { ...exception });
+    }
+  }
+
+  /** Confirm an exception for another review period. Returns false when the setting is not one. */
+  async approveException(key: string, actorId: string, tenantId?: string): Promise<boolean> {
+    const exception = (await this.listBaselineExceptions()).find(e => e.key === key);
+    if (!exception) return false;
+    await prisma.systemSetting.update({ where: { key }, data: { updatedBy: actorId, updatedAt: new Date() } });
+    await safeLogAuditEvent({
+      tenantId: tenantId || null,
+      actorId,
+      actorType: 'USER',
+      action: 'BASELINE_EXCEPTION_APPROVED',
+      resourceType: 'SYSTEM_SETTING',
+      resourceId: key,
+      metadata: { expected: exception.expected, current: exception.current },
+    });
+    return true;
   }
 
   async listForAdmin() {
@@ -627,8 +772,9 @@ class SystemSettingsService {
       orderBy: [{ sortOrder: 'asc' }, { key: 'asc' }],
     });
 
+    const exceptions = new Map((await this.listBaselineExceptions()).map(e => [e.key, e]));
     return rows.map(row => {
-      const plain = decryptStoredValue(row.value, row.isSecret);
+      const plain = decryptStoredValue(row.key, row.value, row.isSecret);
       return {
         key: row.key,
         category: row.category,
@@ -642,6 +788,8 @@ class SystemSettingsService {
         value: row.isSecret ? (plain.length > 0 ? MASKED_SECRET_VALUE : '') : plain,
         updatedBy: row.updatedBy,
         updatedAt: row.updatedAt,
+        baseline: DEFINITION_MAP.get(row.key)?.baseline?.expected ?? null,
+        exception: exceptions.get(row.key) ?? null,
       };
     });
   }
@@ -654,7 +802,7 @@ class SystemSettingsService {
       await this.init();
     }
     const row = await prisma.systemSetting.findUnique({ where: { key } });
-    const plain = row ? decryptStoredValue(row.value, true) : this.get(key, '');
+    const plain = row ? decryptStoredValue(key, row.value, true) : this.get(key);
 
     await safeLogAuditEvent({
       tenantId: tenantId || null,
@@ -678,13 +826,11 @@ class SystemSettingsService {
       await this.init();
     }
 
-    const updatedKeys: string[] = [];
-
     // Pre-validate global IP restriction settings before persisting any change
     const nextAllowlistRaw =
       updates.GLOBAL_ALLOWED_IPS !== undefined
         ? String(updates.GLOBAL_ALLOWED_IPS ?? '')
-        : this.get('GLOBAL_ALLOWED_IPS', '');
+        : this.get('GLOBAL_ALLOWED_IPS');
     const parsedAllowlist = parseAllowlistEntries(nextAllowlistRaw);
     if (updates.GLOBAL_ALLOWED_IPS !== undefined && parsedAllowlist.length > 0) {
       const check = validateAllowlist(parsedAllowlist);
@@ -710,7 +856,7 @@ class SystemSettingsService {
         ? updates.ENABLE_GLOBAL_IP_RESTRICTION === true ||
           String(updates.ENABLE_GLOBAL_IP_RESTRICTION).toLowerCase() === 'true' ||
           String(updates.ENABLE_GLOBAL_IP_RESTRICTION) === '1'
-        : this.getBoolean('ENABLE_GLOBAL_IP_RESTRICTION', false);
+        : this.getBoolean('ENABLE_GLOBAL_IP_RESTRICTION');
 
     if (nextIpEnabled && parsedAllowlist.length === 0) {
       throw new Error(
@@ -723,14 +869,14 @@ class SystemSettingsService {
         ? updates.ALLOW_PASSWORD_LOGIN === true ||
           String(updates.ALLOW_PASSWORD_LOGIN).toLowerCase() === 'true' ||
           String(updates.ALLOW_PASSWORD_LOGIN) === '1'
-        : this.getBoolean('ALLOW_PASSWORD_LOGIN', true);
+        : this.getBoolean('ALLOW_PASSWORD_LOGIN');
 
     const nextOtpLogin =
       updates.ALLOW_OTP_LOGIN !== undefined
         ? updates.ALLOW_OTP_LOGIN === true ||
           String(updates.ALLOW_OTP_LOGIN).toLowerCase() === 'true' ||
           String(updates.ALLOW_OTP_LOGIN) === '1'
-        : this.getBoolean('ALLOW_OTP_LOGIN', true);
+        : this.getBoolean('ALLOW_OTP_LOGIN');
 
     if (!nextPasswordLogin && !nextOtpLogin) {
       throw new Error(
@@ -738,73 +884,63 @@ class SystemSettingsService {
       );
     }
 
-    for (const [key, rawVal] of Object.entries(updates)) {
+    // Check everything first, so an invalid value leaves all settings as they were. Unchanged
+    // values are skipped: saving the page must not renew the approval of an exception.
+    const changes: Array<{ def: SystemSettingDefinition; value: string }> = [];
+    for (const [key, raw] of Object.entries(updates)) {
       const def = DEFINITION_MAP.get(key);
       if (!def) continue;
-
-      let strVal = typeof rawVal === 'boolean' ? String(rawVal) : String(rawVal ?? '').trim();
-
-      if (def.valueType === 'boolean') {
-        strVal = rawVal === true || strVal.toLowerCase() === 'true' || strVal === '1' ? 'true' : 'false';
-      } else if (def.valueType === 'number') {
-        const parsed = Number(strVal);
-        if (!Number.isFinite(parsed) || parsed < 0) {
-          throw new Error(`Invalid numeric value for ${key}`);
-        }
-        const intVal = Math.floor(parsed);
-        if (key === 'ACCESS_TOKEN_TTL_MINUTES' && (intVal < 5 || intVal > 10080)) {
-          throw new Error('ACCESS_TOKEN_TTL_MINUTES must be between 5 and 10080 minutes');
-        }
-        if (key === 'MAX_ACTIVE_SESSIONS_PER_USER' && intVal > 100) {
-          throw new Error('MAX_ACTIVE_SESSIONS_PER_USER must be between 0 (unlimited) and 100');
-        }
-        if (key === 'MAX_EXTERNAL_SHARE_VIEWS' && (intVal < 1 || intVal > 100)) {
-          throw new Error('MAX_EXTERNAL_SHARE_VIEWS must be between 1 and 100');
-        }
-        if (key === 'MAX_JIT_DURATION_HOURS' && (intVal < 1 || intVal > 720)) {
-          throw new Error('MAX_JIT_DURATION_HOURS must be between 1 and 720 hours');
-        }
-        if (key === 'TRASH_RETENTION_DAYS' && intVal > 3650) {
-          throw new Error('TRASH_RETENTION_DAYS must be between 0 (keep forever) and 3650 days');
-        }
-        strVal = String(intVal);
-      } else if (def.valueType === 'select' && def.options && def.options.length > 0) {
-        if (!def.options.includes(strVal)) {
-          throw new Error(`Invalid option for ${key}: expected one of ${def.options.join(', ')}`);
-        }
-      }
-
-      if (def.isSecret && strVal === MASKED_SECRET_VALUE) {
-        continue;
-      }
-
-      const dbValue = def.isSecret ? encryptStoredSecret(strVal) : strVal;
-
-      await prisma.systemSetting.upsert({
-        where: { key },
-        update: {
-          value: dbValue,
-          updatedBy: actorId,
-        },
-        create: {
-          key: def.key,
-          category: def.category,
-          label: def.label,
-          description: def.description,
-          value: dbValue,
-          valueType: def.valueType,
-          isSecret: Boolean(def.isSecret),
-          options: def.options || [],
-          sortOrder: def.sortOrder,
-          updatedBy: actorId,
-        },
-      });
-
-      this.cache.set(key, strVal);
-      updatedKeys.push(key);
+      const value = normalizeValue(def, raw);
+      if ((def.isSecret && value === MASKED_SECRET_VALUE) || value === this.get(key)) continue;
+      changes.push({ def, value });
     }
 
-    setDynamicLogLevel(this.get('LOG_LEVEL', 'INFO'));
+    const enforcesTotp = changes.some(c => c.def.key === 'REQUIRE_TOTP_2FA' && c.value === 'true');
+    if (enforcesTotp) {
+      const actor = await prisma.user.findUnique({ where: { id: actorId }, select: { totpEnabled: true } });
+      if (!actor?.totpEnabled) {
+        throw new Error('Set up an authenticator app for your own account before you make it mandatory for everyone.');
+      }
+    }
+
+    await prisma.$transaction(async tx => {
+      for (const { def, value } of changes) {
+        const stored = def.isSecret ? encryptStoredSecret(def.key, value) : value;
+        await tx.systemSetting.upsert({
+          where: { key: def.key },
+          update: { value: stored, updatedBy: actorId },
+          create: {
+            key: def.key,
+            category: def.category,
+            label: def.label,
+            description: def.description,
+            value: stored,
+            valueType: def.valueType,
+            isSecret: Boolean(def.isSecret),
+            options: def.options || [],
+            sortOrder: def.sortOrder,
+            updatedBy: actorId,
+          },
+        });
+      }
+      if (enforcesTotp) {
+        await tx.userSession.updateMany({
+          where: { revokedAt: null, user: { totpEnabled: false } },
+          data: { revokedAt: new Date(), revokedBy: actorId, revokeReason: 'Authenticator app became mandatory' },
+        });
+      }
+    });
+
+    const previous = new Map(changes.map(c => [c.def.key, this.get(c.def.key)]));
+    for (const { def, value } of changes) this.cache.set(def.key, value);
+    const updatedKeys = changes.map(c => c.def.key);
+    const policyChanges = Object.fromEntries(
+      changes
+        .filter(c => ['boolean', 'number', 'select'].includes(c.def.valueType))
+        .map(c => [c.def.key, { from: previous.get(c.def.key), to: c.value }]),
+    );
+
+    setDynamicLogLevel(this.get('LOG_LEVEL'));
 
     if (updatedKeys.length > 0) {
       await safeLogAuditEvent({
@@ -814,7 +950,7 @@ class SystemSettingsService {
         action: 'SYSTEM_SETTINGS_UPDATE',
         resourceType: 'SYSTEM_SETTING',
         resourceId: 'global',
-        metadata: { updatedKeys },
+        metadata: { updatedKeys, changes: policyChanges },
       });
     }
 
@@ -826,18 +962,16 @@ class SystemSettingsService {
     const includeLogger = includeAuth || Boolean(options?.includeWebLogger);
 
     const basePublic = {
-      appName: this.get('APP_NAME', 'Infra Vault'),
-      appBaseUrl: this.get('APP_BASE_URL', ''),
-      maintenanceBannerText: this.get('MAINTENANCE_BANNER_TEXT', '').trim(),
-      enableSwagger: this.getBoolean('ENABLE_SWAGGER', true),
-      allowPasswordLogin: this.getBoolean('ALLOW_PASSWORD_LOGIN', true),
-      allowOtpLogin: this.getBoolean('ALLOW_OTP_LOGIN', true),
-      requireTotp2fa: this.getBoolean('REQUIRE_TOTP_2FA', false),
-      requireStrongPassword: this.getBoolean('REQUIRE_STRONG_PASSWORD', false),
-      minPasswordLength: this.getNumber('MIN_PASSWORD_LENGTH', 8),
-      globalIpRestrictionEnabled: this.getBoolean('ENABLE_GLOBAL_IP_RESTRICTION', false),
-      invalidateSessionsOnRestart: this.getBoolean('INVALIDATE_SESSIONS_ON_RESTART', true),
-      allowExternalShareLinks: this.getBoolean('ALLOW_EXTERNAL_SHARE_LINKS', true),
+      appName: this.get('APP_NAME'),
+      appBaseUrl: this.get('APP_BASE_URL'),
+      maintenanceBannerText: this.get('MAINTENANCE_BANNER_TEXT').trim(),
+      enableSwagger: this.getBoolean('ENABLE_SWAGGER'),
+      allowPasswordLogin: this.getBoolean('ALLOW_PASSWORD_LOGIN'),
+      allowOtpLogin: this.getBoolean('ALLOW_OTP_LOGIN'),
+      requireTotp2fa: this.getBoolean('REQUIRE_TOTP_2FA'),
+      requireStrongPassword: this.getBoolean('REQUIRE_STRONG_PASSWORD'),
+      minPasswordLength: this.getNumber('MIN_PASSWORD_LENGTH'),
+      allowExternalShareLinks: this.getBoolean('ALLOW_EXTERNAL_SHARE_LINKS'),
       isProduction: config.IS_PRODUCTION,
       smtpConfigured: this.buildSmtpTransport().configured,
     };
@@ -849,32 +983,35 @@ class SystemSettingsService {
     if (!includeAuth && includeLogger) {
       return {
         ...basePublic,
-        enableConsoleLog: this.getBoolean('ENABLE_CONSOLE_LOG', true),
-        logLevel: this.get('LOG_LEVEL', 'INFO'),
+        enableConsoleLog: this.getBoolean('ENABLE_CONSOLE_LOG'),
+        logLevel: this.get('LOG_LEVEL'),
       };
     }
 
     return {
       ...basePublic,
-      enableConsoleLog: this.getBoolean('ENABLE_CONSOLE_LOG', true),
-      logLevel: this.get('LOG_LEVEL', 'INFO'),
-      allowSelfJitApproval: this.getBoolean('ALLOW_SELF_JIT_APPROVAL', true),
-      maxJitDurationHours: this.getNumber('MAX_JIT_DURATION_HOURS', 168),
-      requirePassportIpAllowlist: this.getBoolean('REQUIRE_PASSPORT_IP_ALLOWLIST', false),
-      maxPassportTokenTtl: this.get('MAX_PASSPORT_TOKEN_TTL', '24h'),
-      vaultReadOnlyMode: this.getBoolean('VAULT_READ_ONLY_MODE', false),
-      auditAutoPruneEnabled: this.getBoolean('AUDIT_AUTO_PRUNE_ENABLED', false),
-      trashRetentionDays: this.getNumber('TRASH_RETENTION_DAYS', 30),
-      enableScheduledSecurityDigest: this.getBoolean('ENABLE_SCHEDULED_SECURITY_DIGEST', true),
-      clipboardClearSeconds: this.getNumber('CLIPBOARD_CLEAR_SECONDS', 30),
-      maxExternalShareHours: this.getNumber('MAX_EXTERNAL_SHARE_HOURS', 168),
-      requireExternalSharePin: this.getBoolean('REQUIRE_EXTERNAL_SHARE_PIN', false),
-      maxExternalShareViews: this.getNumber('MAX_EXTERNAL_SHARE_VIEWS', 10),
-      maxInternalShareDays: this.getNumber('MAX_INTERNAL_SHARE_DAYS', 365),
-      defaultRotationDays: this.getNumber('DEFAULT_ROTATION_DAYS', 90),
-      accessTokenTtlMinutes: this.getNumber('ACCESS_TOKEN_TTL_MINUTES', 1440),
-      sessionIdleTimeoutMinutes: this.getNumber('SESSION_IDLE_TIMEOUT_MINUTES', 60),
-      maxActiveSessionsPerUser: this.getNumber('MAX_ACTIVE_SESSIONS_PER_USER', 0),
+      enableConsoleLog: this.getBoolean('ENABLE_CONSOLE_LOG'),
+      logLevel: this.get('LOG_LEVEL'),
+      allowSelfJitApproval: this.getBoolean('ALLOW_SELF_JIT_APPROVAL'),
+      maxJitDurationHours: this.getNumber('MAX_JIT_DURATION_HOURS'),
+      requirePassportIpAllowlist: this.getBoolean('REQUIRE_PASSPORT_IP_ALLOWLIST'),
+      maxPassportTokenTtl: this.get('MAX_PASSPORT_TOKEN_TTL'),
+      globalIpRestrictionEnabled: this.getBoolean('ENABLE_GLOBAL_IP_RESTRICTION'),
+      invalidateSessionsOnRestart: this.getBoolean('INVALIDATE_SESSIONS_ON_RESTART'),
+      vaultReadOnlyMode: this.getBoolean('VAULT_READ_ONLY_MODE'),
+      auditAutoPruneEnabled: this.getBoolean('AUDIT_AUTO_PRUNE_ENABLED'),
+      trashRetentionDays: this.getNumber('TRASH_RETENTION_DAYS'),
+      enableScheduledSecurityDigest: this.getBoolean('ENABLE_SCHEDULED_SECURITY_DIGEST'),
+      clipboardClearSeconds: this.getNumber('CLIPBOARD_CLEAR_SECONDS'),
+      maxExternalShareHours: this.getNumber('MAX_EXTERNAL_SHARE_HOURS'),
+      requireExternalSharePin: this.getBoolean('REQUIRE_EXTERNAL_SHARE_PIN'),
+      maxExternalShareViews: this.getNumber('MAX_EXTERNAL_SHARE_VIEWS'),
+      maxInternalShareDays: this.getNumber('MAX_INTERNAL_SHARE_DAYS'),
+      defaultRotationDays: this.getNumber('DEFAULT_ROTATION_DAYS'),
+      sessionAbsoluteTimeoutHours: this.getNumber('SESSION_ABSOLUTE_TIMEOUT_HOURS'),
+      accessTokenTtlMinutes: this.getNumber('ACCESS_TOKEN_TTL_MINUTES'),
+      sessionIdleTimeoutMinutes: this.getNumber('SESSION_IDLE_TIMEOUT_MINUTES'),
+      maxActiveSessionsPerUser: this.getNumber('MAX_ACTIVE_SESSIONS_PER_USER'),
       environment: config.NODE_ENV,
     };
   }
@@ -889,13 +1026,13 @@ class SystemSettingsService {
     from: string;
     transporter: ReturnType<typeof nodemailer.createTransport> | null;
   } {
-    const provider = (this.get('SMTP_PROVIDER', 'CUSTOM').trim().toUpperCase() || 'CUSTOM');
-    const rawHost = this.get('SMTP_HOST', '').trim();
-    const rawPort = this.getNumber('SMTP_PORT', 587);
-    const rawSecure = this.getBoolean('SMTP_SECURE', rawPort === 465);
-    const rawUser = this.get('SMTP_USER', '').trim();
-    const pass = this.get('SMTP_PASS', '');
-    const from = this.get('SMTP_FROM', 'noreply@infravault.local').trim() || 'noreply@infravault.local';
+    const provider = (this.get('SMTP_PROVIDER').trim().toUpperCase() || 'CUSTOM');
+    const rawHost = this.get('SMTP_HOST').trim();
+    const rawPort = this.getNumber('SMTP_PORT');
+    const rawSecure = this.getBoolean('SMTP_SECURE') || rawPort === 465;
+    const rawUser = this.get('SMTP_USER').trim();
+    const pass = this.get('SMTP_PASS');
+    const from = this.get('SMTP_FROM').trim() || 'noreply@infravault.local';
 
     const providerDefaults: Record<string, { host: string; port: number; secure: boolean; defaultUser?: string }> = {
       CUSTOM: { host: '', port: 587, secure: false },
@@ -950,7 +1087,7 @@ class SystemSettingsService {
     await smtp.transporter.verify();
 
     if (recipientEmail) {
-      const appName = this.get('APP_NAME', 'Infra Vault');
+      const appName = this.get('APP_NAME');
       const info = await smtp.transporter.sendMail({
         from: smtp.from,
         to: recipientEmail,

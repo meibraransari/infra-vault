@@ -1,7 +1,8 @@
 /**
  * Structured Application Logger
  *
- * Automatically redacts sensitive fields from log output.
+ * Automatically redacts sensitive fields and known token formats from log output, and adds the
+ * id of the current request so operators can follow one request without seeing its credentials.
  * NEVER logs: secret values, tokens, passwords, encryption keys.
  *
  * Usage:
@@ -10,53 +11,19 @@
  *   logger.error('Decryption failed', { code: err.code });
  */
 
-const REDACTED_FIELDS = new Set([
-  'value',
-  'secret',
-  'password',
-  'token',
-  'accessToken',
-  'refreshToken',
-  'passportToken',
-  'encryptedData',
-  'encryptedDek',
-  'dekIv',
-  'dekAuthTag',
-  'authTag',
-  'iv',
-  'kek',
-  'dek',
-  'masterKey',
-  'otp',
-]);
+import { sanitizeForLog, scrubText } from './redact';
+import { getRequestContext } from './request-context';
 
-function sanitize(obj: any): any {
-  if (obj === null || obj === undefined) return obj;
-  if (typeof obj === 'string') return obj;
-  if (typeof obj !== 'object') return obj;
-
-  if (Array.isArray(obj)) {
-    return obj.map(sanitize);
-  }
-
-  const sanitized: Record<string, any> = {};
-  for (const [key, val] of Object.entries(obj)) {
-    if (REDACTED_FIELDS.has(key)) {
-      sanitized[key] = '[REDACTED]';
-    } else if (typeof val === 'object' && val !== null) {
-      sanitized[key] = sanitize(val);
-    } else {
-      sanitized[key] = val;
-    }
-  }
-  return sanitized;
-}
-
-function formatMessage(level: string, message: string, meta?: any): string {
+function formatMessage(level: string, message: string, meta?: unknown): string {
   const timestamp = new Date().toISOString();
-  const sanitizedMeta = meta ? sanitize(meta) : undefined;
-  const metaStr = sanitizedMeta ? ` ${JSON.stringify(sanitizedMeta)}` : '';
-  return `[${timestamp}] [${level}] ${message}${metaStr}`;
+  const requestId = getRequestContext()?.requestId;
+  const fields = {
+    ...(requestId ? { requestId } : {}),
+    ...(meta && typeof meta === 'object' && !Array.isArray(meta) ? (sanitizeForLog(meta) as object) : {}),
+  };
+  const suffix = Object.keys(fields).length > 0 ? ` ${JSON.stringify(fields)}` : '';
+  // Line breaks in user-supplied text must not be able to forge extra log lines.
+  return `[${timestamp}] [${level}] ${scrubText(message).replace(/[\r\n]+/g, ' ')}${suffix}`;
 }
 
 type LogLevel = 'DEBUG' | 'INFO' | 'WARN' | 'ERROR';

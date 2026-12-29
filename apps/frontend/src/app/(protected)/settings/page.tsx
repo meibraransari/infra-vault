@@ -11,8 +11,11 @@ import { IconCheck, IconRefresh, IconSearch, IconSettings, IconSliders } from '@
 import { useAuth } from '@/lib/auth-context';
 import { summarizeUserAgent } from '@/lib/format-ua';
 import { useToast } from '@/lib/toast-context';
+import { useLatestRequest } from '@/lib/use-latest-request';
+import { useResetOnChange } from '@/lib/use-reset-on-change';
+import { useMinPasswordLength } from '@/lib/use-min-password-length';
 import * as api from '@/lib/api';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useEffectEvent, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 
@@ -34,18 +37,17 @@ interface CategoryMeta {
   icon: string;
   title: string;
   subtitle: string;
-  systemSection?: boolean;
   superadminOnly?: boolean;
 }
 
 const SETTING_CARDS: CategoryMeta[] = [
   { id: 'all', icon: '⚡', title: 'All Settings', subtitle: 'Full Control Plane' },
-  { id: 'general', icon: '🧩', title: 'General & Hub', subtitle: 'Base URL, CORS & Logs', systemSection: true },
-  { id: 'swagger', icon: '📘', title: 'Swagger OpenAPI', subtitle: 'Toggle API Docs Live', systemSection: true },
-  { id: 'smtp', icon: '✉️', title: 'Email Delivery (SMTP)', subtitle: 'Relay, TLS & OTP Fallback', systemSection: true },
-  { id: 'security', icon: '🛡️', title: 'Security & Auth', subtitle: 'Login, OTP TTL & Retention', systemSection: true },
+  { id: 'general', icon: '🧩', title: 'General & Hub', subtitle: 'Base URL, CORS & Logs', superadminOnly: true },
+  { id: 'swagger', icon: '📘', title: 'Swagger OpenAPI', subtitle: 'Toggle API Docs Live', superadminOnly: true },
+  { id: 'smtp', icon: '✉️', title: 'Email Delivery (SMTP)', subtitle: 'Relay, TLS & OTP Fallback', superadminOnly: true },
+  { id: 'security', icon: '🛡️', title: 'Security & Auth', subtitle: 'Login, OTP TTL & Retention', superadminOnly: true },
   { id: 'sessions', icon: '💻', title: 'Session Management', subtitle: 'TTLs, Restart Policy & Active Users' },
-  { id: 'network', icon: '🌐', title: 'Network & IP Access', subtitle: 'Global IP & Subnet Allowlist', systemSection: true },
+  { id: 'network', icon: '🌐', title: 'Network & IP Access', subtitle: 'Global IP & Subnet Allowlist', superadminOnly: true },
   { id: 'guardrails', icon: '🔏', title: 'Vault Guardrails', subtitle: 'Org Metadata & Prod Rules' },
   { id: 'account', icon: '🔐', title: 'Password & Recovery', subtitle: 'Operator Auth & Codes' },
   { id: 'backup', icon: '💾', title: 'Backup & KEK Recovery', subtitle: 'Encrypted .ivbackup & Re-Wrap', superadminOnly: true },
@@ -161,6 +163,7 @@ const AWS_SES_REGIONS = ['us-east-1', 'us-west-2', 'eu-west-1', 'eu-central-1', 
 const MASKED_SENTINEL = '__MASKED__';
 
 export default function SettingsPage() {
+  const minPasswordLength = useMinPasswordLength();
   const router = useRouter();
   const {
     accessToken,
@@ -173,7 +176,7 @@ export default function SettingsPage() {
     clearMustChangePassword,
   } = useAuth();
   const { addToast } = useToast();
-  const isSuperadmin = user?.role === 'owner';
+  const isSuperadmin = Boolean(user?.isPlatformAdmin);
 
   // Active card selection & search filter
   const [selectedCard, setSelectedCard] = useState<CardCategoryId>('all');
@@ -183,8 +186,9 @@ export default function SettingsPage() {
   const [systemSettings, setSystemSettings] = useState<api.SystemSettingItem[]>([]);
   const [draftValues, setDraftValues] = useState<Record<string, string>>({});
   const [revealedSecrets, setRevealedSecrets] = useState<Record<string, string>>({});
-  const [loadingSystem, setLoadingSystem] = useState(false);
-  const [systemRestricted, setSystemRestricted] = useState(false);
+  const [loadingSystem, setLoadingSystem] = useState(Boolean(accessToken) && isSuperadmin);
+  const [systemRestricted, setSystemRestricted] = useState(!isSuperadmin);
+  const [approvingKey, setApprovingKey] = useState<string | null>(null);
   const [savingSystem, setSavingSystem] = useState(false);
   const [currentClientIp, setCurrentClientIp] = useState('');
   const [smtpTestEmail, setSmtpTestEmail] = useState('');
@@ -242,7 +246,8 @@ export default function SettingsPage() {
   const [sessions, setSessions] = useState<api.OrgActiveSession[]>([]);
   const [sessionScope, setSessionScope] = useState<'organization' | 'self'>('self');
   const [canKickAnySession, setCanKickAnySession] = useState(false);
-  const [loadingSessions, setLoadingSessions] = useState(false);
+  const [loadingSessions, setLoadingSessions] = useState(Boolean(accessToken));
+  const startSessionsRequest = useLatestRequest();
   const [sessionSearch, setSessionSearch] = useState('');
   const [kickingSessionId, setKickingSessionId] = useState<string | null>(null);
   const [kickConfirmTarget, setKickConfirmTarget] = useState<SessionKickTarget | null>(null);
@@ -387,19 +392,12 @@ export default function SettingsPage() {
       addToast(res.message);
 
       if (res.summary.resetToFactory || !res.session) {
-        logout();
+        await logout();
         router.push('/');
         return;
       }
 
-      applySession({
-        accessToken: res.session.accessToken,
-        refreshToken: res.session.refreshToken,
-        user: res.session.user,
-        organizations: res.session.organizations,
-        activeProjectId: null,
-      });
-      await loadSystemSettings(res.session.accessToken);
+      await applySession(res.session.accessToken);
     } catch (err: unknown) {
       addToast((err as Error).message, 'error');
     } finally {
@@ -407,25 +405,33 @@ export default function SettingsPage() {
     }
   }
 
-  async function loadSystemSettings(token: string) {
+  function fetchSystemSettings(token: string) {
+    return api
+      .listSystemSettings(token)
+      .then(res => {
+        setSystemSettings(res.data || []);
+        const initialDraft: Record<string, string> = {};
+        for (const item of res.data || []) {
+          initialDraft[item.key] = item.value;
+        }
+        setDraftValues(initialDraft);
+        setRevealedSecrets({});
+      })
+      .catch(() => {
+        setSystemRestricted(true);
+        setSystemSettings([]);
+      })
+      .finally(() => setLoadingSystem(false));
+  }
+
+  function beginLoadingSystem() {
     setLoadingSystem(true);
     setSystemRestricted(false);
-    try {
-      const res = await api.listSystemSettings(token);
-      setSystemSettings(res.data || []);
-      const initialDraft: Record<string, string> = {};
-      for (const item of res.data || []) {
-        initialDraft[item.key] = item.value;
-      }
-      setDraftValues(initialDraft);
-      setRevealedSecrets({});
-    } catch {
-      setSystemRestricted(true);
-      setSystemSettings([]);
-    } finally {
-      setLoadingSystem(false);
-    }
   }
+
+  useResetOnChange(accessToken, () => {
+    if (accessToken && isSuperadmin) beginLoadingSystem();
+  });
 
   useEffect(() => {
     if (!accessToken) return;
@@ -435,56 +441,71 @@ export default function SettingsPage() {
   }, [accessToken]);
 
   useEffect(() => {
-    if (!accessToken) return;
-    void loadSystemSettings(accessToken);
-  }, [accessToken]);
+    if (!accessToken || !isSuperadmin) return;
+    void fetchSystemSettings(accessToken);
+  }, [accessToken, isSuperadmin]);
+
+  function fetchActiveSessions(token: string, orgId?: string) {
+    const isLatest = startSessionsRequest();
+    const request = orgId
+      ? api.listOrgSessions(token, orgId).then(res => {
+          if (!isLatest()) return;
+          setSessions(res.sessions || []);
+          setSessionScope(res.scope || 'self');
+          setCanKickAnySession(Boolean(res.canKickAny));
+        })
+      : api.getMySessions(token).then(myRes => {
+          if (!isLatest()) return;
+          setSessionScope('self');
+          setCanKickAnySession(false);
+          setSessions(
+            (myRes.sessions || [])
+              .filter(s => s.status === 'ACTIVE')
+              .map(s => ({
+                id: s.id,
+                userId: user?.id || '',
+                email: user?.email || '',
+                displayName: user?.displayName || null,
+                avatarIcon: user?.avatarIcon || null,
+                avatarUrl: user?.avatarUrl || null,
+                orgRole: (user?.role || 'USER').toUpperCase(),
+                activeTenantName: s.activeTenantName,
+                ipAddress: s.ipAddress,
+                userAgent: s.userAgent,
+                authMethod: s.authMethod,
+                createdAt: s.createdAt,
+                lastActiveAt: s.lastActiveAt,
+                expiresAt: s.expiresAt,
+                isCurrent: s.isCurrent,
+                canKick: false,
+                kickBlockedReason: null,
+              })),
+          );
+        });
+    return request
+      .catch(() => {
+        if (isLatest()) setSessions([]);
+      })
+      .finally(() => {
+        if (isLatest()) setLoadingSessions(false);
+      });
+  }
 
   async function loadActiveSessions(token: string, orgId?: string) {
     setLoadingSessions(true);
-    try {
-      if (orgId) {
-        const res = await api.listOrgSessions(token, orgId);
-        setSessions(res.sessions || []);
-        setSessionScope(res.scope || 'self');
-        setCanKickAnySession(Boolean(res.canKickAny));
-        return;
-      }
-      const myRes = await api.getMySessions(token);
-      setSessionScope('self');
-      setCanKickAnySession(false);
-      setSessions(
-        (myRes.sessions || [])
-          .filter(s => s.status === 'ACTIVE')
-          .map(s => ({
-            id: s.id,
-            userId: user?.id || '',
-            email: user?.email || '',
-            displayName: user?.displayName || null,
-            avatarIcon: user?.avatarIcon || null,
-            avatarUrl: user?.avatarUrl || null,
-            orgRole: (user?.role || 'USER').toUpperCase(),
-            activeTenantName: s.activeTenantName,
-            ipAddress: s.ipAddress,
-            userAgent: s.userAgent,
-            authMethod: s.authMethod,
-            createdAt: s.createdAt,
-            lastActiveAt: s.lastActiveAt,
-            expiresAt: s.expiresAt,
-            isCurrent: s.isCurrent,
-            canKick: false,
-            kickBlockedReason: null,
-          })),
-      );
-    } catch {
-      setSessions([]);
-    } finally {
-      setLoadingSessions(false);
-    }
+    await fetchActiveSessions(token, orgId);
   }
+
+  useResetOnChange(JSON.stringify([accessToken, activeOrganization?.id]), () => {
+    if (accessToken) setLoadingSessions(true);
+  });
+
+  // An effect event: it reads the current user, but a new user object must not reload the list.
+  const onSessionScopeChange = useEffectEvent(fetchActiveSessions);
 
   useEffect(() => {
     if (!accessToken) return;
-    void loadActiveSessions(accessToken, activeOrganization?.id);
+    void onSessionScopeChange(accessToken, activeOrganization?.id);
   }, [accessToken, activeOrganization?.id]);
 
   async function handleExecuteKickConfirm() {
@@ -525,7 +546,7 @@ export default function SettingsPage() {
       const res = await api.revokeAllSessions(accessToken);
       const nextToken = res.accessToken || accessToken;
       if (res.accessToken) {
-        updateTokens(res.accessToken, res.refreshToken || null);
+        updateTokens(res.accessToken);
       }
       addToast(res.message || 'Signed out all other sessions for your account');
       await loadActiveSessions(nextToken, activeOrganization?.id);
@@ -548,7 +569,7 @@ export default function SettingsPage() {
       setGlobalKillModalOpen(false);
       setGlobalKillConfirmText('');
       if (res.keepCurrentSession && res.accessToken) {
-        updateTokens(res.accessToken, null);
+        updateTokens(res.accessToken);
         addToast(
           `Emergency purge complete: terminated ${res.revokedSessionsCount} session(s) across ${res.affectedUsersCount} operator(s).`,
         );
@@ -637,6 +658,20 @@ export default function SettingsPage() {
     }
   }
 
+  async function handleApproveException(key: string) {
+    if (!accessToken) return;
+    setApprovingKey(key);
+    try {
+      const res = await api.approveSettingException(accessToken, key);
+      setSystemSettings(res.data || []);
+      addToast(`Approved ${key} for another 90 days`);
+    } catch (err: unknown) {
+      addToast((err as Error).message, 'error');
+    } finally {
+      setApprovingKey(null);
+    }
+  }
+
   async function handleToggleRevealSecret(item: api.SystemSettingItem) {
     if (!accessToken) return;
     if (revealedSecrets[item.key] !== undefined) {
@@ -704,12 +739,12 @@ export default function SettingsPage() {
 
   async function handleChangePassword(e: React.FormEvent) {
     e.preventDefault();
-    if (!accessToken || !currentPassword || newPassword.length < 8) return;
+    if (!accessToken || !currentPassword || newPassword.length < minPasswordLength) return;
     setChangingPass(true);
     try {
       const res = await api.changePassword(accessToken, currentPassword, newPassword);
       if (res.accessToken) {
-        updateTokens(res.accessToken, res.refreshToken || null);
+        updateTokens(res.accessToken);
       }
       clearMustChangePassword();
       setCurrentPassword('');
@@ -1391,6 +1426,37 @@ export default function SettingsPage() {
                             {item.description}
                           </div>
                         )}
+                        {item.exception && (
+                          <div
+                            style={{
+                              marginTop: '0.45rem',
+                              padding: '0.5rem 0.65rem',
+                              borderRadius: 'var(--radius-sm)',
+                              border: '1px solid rgba(245, 158, 11, 0.35)',
+                              background: 'rgba(245, 158, 11, 0.08)',
+                              fontSize: '0.74rem',
+                              color: '#fde68a',
+                            }}
+                          >
+                            <div>
+                              ⚠️ Differs from the security baseline ({item.exception.expected}).{' '}
+                              {item.exception.owner && item.exception.approvedAt && item.exception.reviewBy
+                                ? `Approved by ${item.exception.owner} on ${new Date(item.exception.approvedAt).toLocaleDateString()}, review by ${new Date(item.exception.reviewBy).toLocaleDateString()}.`
+                                : 'Nobody has approved this yet.'}
+                            </div>
+                            {item.exception.needsReview && (
+                              <button
+                                type="button"
+                                className="vault-scope-btn"
+                                style={{ marginTop: '0.4rem' }}
+                                disabled={approvingKey === item.key}
+                                onClick={() => void handleApproveException(item.key)}
+                              >
+                                {approvingKey === item.key ? 'Approving…' : 'Approve for 90 days'}
+                              </button>
+                            )}
+                          </div>
+                        )}
                       </div>
 
                       {/* Right Control */}
@@ -1790,8 +1856,8 @@ export default function SettingsPage() {
                 <PasswordInput value={currentPassword} onChange={e => setCurrentPassword(e.target.value)} required />
               </div>
               <div>
-                <label className="form-label">New Password (min 8 chars)</label>
-                <PasswordInput minLength={8} value={newPassword} onChange={e => setNewPassword(e.target.value)} required />
+                <label className="form-label">New Password (min {minPasswordLength} chars)</label>
+                <PasswordInput minLength={minPasswordLength} value={newPassword} onChange={e => setNewPassword(e.target.value)} required />
               </div>
               <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', marginTop: 4 }}>
                 <button type="submit" className="btn btn-primary" disabled={changingPass}>
@@ -1945,7 +2011,7 @@ export default function SettingsPage() {
               <div>
                 <div style={{ fontWeight: 700, fontSize: '0.92rem', color: '#fbbf24' }}>🔑 Master KEK Rotation Re-Wrap</div>
                 <p style={{ fontSize: '0.77rem', color: 'var(--on-surface-variant)', margin: '0.35rem 0 0.6rem', lineHeight: 1.45 }}>
-                  After updating <code>ENCRYPTION_MASTER_KEY</code> in <code>.env</code>, paste the previous 64-hex KEK here to seamlessly migrate DEKs, secret versions, TOTP keys, and encrypted settings onto the live key.
+                  To change <code>ENCRYPTION_MASTER_KEY</code>, use <code>rotate-key</code> on the server (see <code>PRODUCTION.md</code>): until records are converted, authenticator sign-in fails. To convert remaining records, paste the previous 64-hex KEK here to migrate DEKs, secret versions, TOTP keys, and encrypted settings onto the live key.
                 </p>
                 <label className="form-label">Previous 64-Hex Master KEK *</label>
                 <PasswordInput
@@ -1990,7 +2056,7 @@ export default function SettingsPage() {
                   Demo Data &amp; Danger Zone
                 </h3>
                 <div style={{ fontSize: '0.75rem', color: 'var(--on-surface-variant)', marginTop: 2 }}>
-                  Restricted strictly to <strong>Superadmin (OWNER)</strong>. Populate full showcase data for demos or permanently wipe all vault data.
+                  Restricted strictly to <strong>Superadmin (platform administrator)</strong>. Populate full showcase data for demos or permanently wipe all vault data.
                 </div>
               </div>
             </div>

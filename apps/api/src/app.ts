@@ -1,32 +1,49 @@
 import express from 'express';
+import { randomUUID } from 'crypto';
 import cors from 'cors';
 import helmet from 'helmet';
 import compression from 'compression';
-import dotenv from 'dotenv';
 import swaggerUi from 'swagger-ui-express';
 import { swaggerSpec } from './config/swagger';
 import { config } from './config/env';
-import { isRedisConnected } from './config/redis';
 import { systemSettingsService } from './services/system-settings.service';
 import { globalIpRestrictionMiddleware } from './middlewares/ip-restriction';
-import { authenticate } from './middlewares/auth';
+import { authenticate, resolveSession } from './middlewares/auth';
+import { requireHttps } from './middlewares/transport';
+import { requireUser } from './middlewares/rbac';
+import { asyncRoute } from './utils/async-route';
+import { DOCS_COOKIE, readCookie } from './utils/cookies';
 import { extractRequestClientIp, isTrustedProxyIp } from './utils/ip-allowlist';
-import { runWithRequestContext } from './utils/request-context';
+import { safeRequestPath } from './utils/redact';
+import { getRequestContext, runWithRequestContext } from './utils/request-context';
+import { verifyToken } from './utils/tokens';
 import { getDynamicLogLevel, logger } from './utils/logger';
 import routes from './routes';
 import { errorHandler } from './middlewares/error-handler';
 
-// Load environment variables
-dotenv.config();
-
 const app = express();
-app.set('trust proxy', (ip: string) =>
-  isTrustedProxyIp(ip, systemSettingsService.get('TRUSTED_PROXIES', config.TRUST_PROXY)),
-);
 
-app.use((req, _res, next) => {
+// Proxies named by the deployment (TRUST_PROXY) plus those added in System Settings
+const isTrustedProxy = (ip: string | undefined) =>
+  isTrustedProxyIp(ip, `${config.TRUST_PROXY},${systemSettingsService.get('TRUSTED_PROXIES')}`);
+app.set('trust proxy', (ip: string) => isTrustedProxy(ip));
+
+// Every request gets an id that appears in the response, the log and the audit trail. An id sent
+// by our own gateway is kept, so its log can be matched as well.
+function requestIdFor(req: express.Request): string {
+  const forwarded = req.headers['x-request-id'];
+  if (typeof forwarded === 'string' && /^[A-Za-z0-9-]{8,64}$/.test(forwarded) && isTrustedProxy(req.socket.remoteAddress)) {
+    return forwarded;
+  }
+  return randomUUID();
+}
+
+app.use((req, res, next) => {
+  const requestId = requestIdFor(req);
+  res.setHeader('X-Request-Id', requestId);
   runWithRequestContext(
     {
+      requestId,
       ipAddress: extractRequestClientIp(req),
       userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : undefined,
     },
@@ -41,7 +58,7 @@ app.use((req, res, next) => {
   next();
 });
 
-const isHttps = (process.env.API_URL || '').startsWith('https://');
+const isHttps = config.REQUIRE_HTTPS || config.API_URL.startsWith('https://');
 
 // ─── SECURITY HEADERS (helmet — strict on API routes, relaxed only on Swagger UI) ─
 const strictApiHelmet = helmet({
@@ -65,7 +82,7 @@ const strictApiHelmet = helmet({
   crossOriginResourcePolicy: { policy: 'same-origin' },
   dnsPrefetchControl: { allow: false },
   frameguard: { action: 'deny' },
-  hsts: isHttps ? { maxAge: 31536000, includeSubDomains: true, preload: true } : false,
+  hsts: false, // sent below, on HTTPS responses only
   ieNoOpen: true,
   noSniff: true,
   referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
@@ -93,7 +110,7 @@ const swaggerHelmet = helmet({
   crossOriginResourcePolicy: { policy: 'same-origin' },
   dnsPrefetchControl: { allow: false },
   frameguard: { action: 'deny' },
-  hsts: isHttps ? { maxAge: 31536000, includeSubDomains: true, preload: true } : false,
+  hsts: false, // sent below, on HTTPS responses only
   ieNoOpen: true,
   noSniff: true,
   referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
@@ -101,6 +118,10 @@ const swaggerHelmet = helmet({
 });
 
 app.use((req, res, next) => {
+  // Browsers apply this to every port of a host, which on localhost would break other local sites.
+  if (req.secure && req.hostname !== 'localhost') {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
   if (req.path.startsWith('/api-docs') || req.path.startsWith('/docs')) {
     return swaggerHelmet(req, res, next);
   }
@@ -114,20 +135,25 @@ app.use(compression({
 }));
 
 // ─── CORS CONFIGURATION ──────────────────────────────────────────────────
-const INITIAL_ALLOWED_ORIGINS = (process.env.CORS_ORIGINS || 'http://localhost:8081,http://localhost:8082')
+const DEVELOPMENT_ORIGINS = 'http://localhost:8081,http://localhost:8082';
+const INITIAL_ALLOWED_ORIGINS = (process.env.CORS_ORIGINS || (config.IS_PRODUCTION ? '' : DEVELOPMENT_ORIGINS))
   .split(',')
   .map(origin => origin.trim().replace(/\/+$/, ''))
   .filter(Boolean);
 
+// A page that was itself loaded over plain HTTP could have been altered on the way.
+const isAcceptableScheme = (origin: string) =>
+  !config.REQUIRE_HTTPS || origin.startsWith('https://') || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
+
 app.use(cors({
   origin: (origin, callback) => {
     if (!origin) return callback(null, true);
-    const dynamicOrigins = (systemSettingsService.get('CORS_ORIGINS', '') || '')
+    const dynamicOrigins = (systemSettingsService.get('CORS_ORIGINS') || '')
       .split(',')
       .map(o => o.trim().replace(/\/+$/, ''))
       .filter(Boolean);
     const combined = new Set([...INITIAL_ALLOWED_ORIGINS, ...dynamicOrigins]);
-    if (combined.has(origin)) {
+    if (combined.has(origin) && isAcceptableScheme(origin)) {
       return callback(null, true);
     }
     return callback(new Error('CORS: Origin not allowed'), false);
@@ -140,8 +166,10 @@ app.use(cors({
     'X-Tenant-Id',
     'X-Passport-Token', // Machine Identity authentication vector
     'If-None-Match',
+    'X-InfraVault-CSRF', // required on cookie-authenticated routes
+    'X-InfraVault-Background', // marks requests that are not user activity
   ],
-  exposedHeaders: ['ETag', 'X-RateLimit-Limit', 'X-RateLimit-Remaining', 'X-RateLimit-Reset'],
+  exposedHeaders: ['ETag', 'X-Request-Id', 'X-RateLimit-Limit', 'X-RateLimit-Remaining', 'X-RateLimit-Reset'],
   maxAge: 600,
 }));
 
@@ -158,25 +186,31 @@ app.use((_req, res, next) => {
 });
 
 // ─── BODY PARSER WITH SIZE LIMIT ─────────────────────────────────────────
-app.use(express.json({ limit: '1mb' }));
+// A backup can be much larger. Its route reads the body itself, after checking who is asking.
+const jsonParser = express.json({ limit: '1mb' });
+app.use((req, res, next) =>
+  req.path === '/api/v1/system-settings/backup/restore' ? next() : jsonParser(req, res, next),
+);
 app.use(express.urlencoded({ extended: false, limit: '1mb' }));
 
 // ─── HOT-RELOAD CONSOLE REQUEST LOGGING ───────────────────────────────────
 app.use((req, res, next) => {
-  if (!systemSettingsService.getBoolean('ENABLE_CONSOLE_LOG', true)) {
+  if (!systemSettingsService.getBoolean('ENABLE_CONSOLE_LOG')) {
     next();
     return;
   }
   const started = Date.now();
+  const { path } = req; // routers change req.path while they handle the request
+  const context = getRequestContext() || {};
   res.on('finish', () => {
     const status = res.statusCode;
     const ua = typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : '';
     const isInternalProbe =
       status < 400 &&
-      (req.path === '/health' || (req.path === '/api/v1/system-settings/public' && ua === 'node'));
+      (path === '/health' || (path === '/api/v1/system-settings/public' && ua === 'node'));
     const meta = {
       method: req.method,
-      path: req.originalUrl,
+      path: safeRequestPath(req),
       status,
       ms: Date.now() - started,
       ...(getDynamicLogLevel() === 'DEBUG'
@@ -186,66 +220,48 @@ app.use((req, res, next) => {
           }
         : {}),
     };
-    if (status >= 500) {
-      logger.error('[HTTP]', meta);
-    } else if (status >= 400) {
-      logger.warn('[HTTP]', meta);
-    } else if (isInternalProbe) {
-      logger.debug('[HTTP]', meta);
-    } else {
-      logger.info('[HTTP]', meta);
-    }
+    const level =
+      status >= 500 ? 'error' : status >= 400 ? 'warn' : isInternalProbe ? 'debug' : 'info';
+    // 'finish' can fire outside the request's async context, which carries the request id
+    runWithRequestContext(context, () => logger[level]('[HTTP]', meta));
   });
   next();
 });
 
-// ─── GLOBAL IP / SUBNET ACCESS CONTROL (hot-reloaded from system_setting) ─
+// ─── TRANSPORT & GLOBAL IP / SUBNET ACCESS CONTROL ────────────────────────
+app.use(requireHttps);
 app.use(globalIpRestrictionMiddleware);
 
 // Swagger API Documentation (gated live by ENABLE_SWAGGER + mandatory authentication)
-const DOCS_COOKIE_NAME = 'infra_vault_docs_token';
-
-function extractCookieToken(req: express.Request, name: string): string | undefined {
-  const raw = req.headers.cookie;
-  if (!raw) return undefined;
-  for (const part of raw.split(';')) {
-    const idx = part.indexOf('=');
-    if (idx <= 0) continue;
-    if (part.slice(0, idx).trim() === name) {
-      return decodeURIComponent(part.slice(idx + 1).trim());
-    }
-  }
-  return undefined;
-}
-
 const swaggerGate = (_req: express.Request, res: express.Response, next: express.NextFunction) => {
-  if (!systemSettingsService.getBoolean('ENABLE_SWAGGER', true)) {
+  if (!systemSettingsService.getBoolean('ENABLE_SWAGGER')) {
     res.status(404).json({ error: 'Swagger OpenAPI documentation is disabled in System Settings' });
     return;
   }
   next();
 };
 
-const requireSwaggerAuth: express.RequestHandler = (req, res, next) => {
-  if (!req.headers.authorization && !req.headers['x-passport-token']) {
-    const cookieToken = extractCookieToken(req, DOCS_COOKIE_NAME);
-    if (cookieToken) {
-      req.headers.authorization = `Bearer ${cookieToken}`;
-    }
+/**
+ * The documentation page is opened as a normal browser navigation, which cannot send a Bearer
+ * header. It uses a cookie holding a token that is valid for these pages only.
+ */
+const requireSwaggerAuth = asyncRoute(async (req, res, next) => {
+  if (req.headers.authorization || req.headers['x-passport-token']) {
+    await authenticate(req, res, err => (err ? next(err) : void requireUser(req, res, next)));
+    return;
   }
-  return authenticate(req, res, () => {
-    if (!(req as any).authContext) {
-      res.status(401).json({
-        error: 'Unauthorized: Sign in to Infra Vault or provide a Bearer token to access Swagger API docs.',
-      });
-      return;
-    }
-    next();
-  });
-};
+  const claims = verifyToken('docs', readCookie(req, DOCS_COOKIE));
+  if (!claims || !(await resolveSession(claims)).ok) {
+    res.status(401).json({
+      error: 'Unauthorized: Sign in to Infra Vault or provide a Bearer token to access Swagger API docs.',
+    });
+    return;
+  }
+  next();
+});
 
 app.get('/api-docs/swagger.json', swaggerGate, requireSwaggerAuth, (_req, res) => {
-  const baseUrl = systemSettingsService.get('APP_BASE_URL', '').trim();
+  const baseUrl = systemSettingsService.get('APP_BASE_URL').trim();
   const dynamicSpec = baseUrl
     ? {
         ...swaggerSpec,
@@ -265,7 +281,7 @@ app.use('/api-docs', swaggerGate, requireSwaggerAuth, swaggerUi.serve, swaggerUi
     validatorUrl: null,
   },
 }));
-app.get('/docs', swaggerGate, requireSwaggerAuth, (_req, res) => {
+app.get('/docs', swaggerGate, (_req, res) => {
   res.redirect('/api-docs/');
 });
 
@@ -287,22 +303,11 @@ app.get('/docs', swaggerGate, requireSwaggerAuth, (_req, res) => {
  *                 status:
  *                   type: string
  *                   example: OK
- *                 version:
- *                   type: string
- *                   example: 1.0.0
- *                 uptime:
- *                   type: number
  */
 app.get('/health', (_req, res) => {
-  res.status(200).json({
-    status: 'OK',
-    version: '1.0.0',
-    uptime: process.uptime(),
-    service: systemSettingsService.get('APP_NAME', config.APP_NAME),
-    redis: isRedisConnected() ? 'connected' : 'degraded',
-    environment: config.NODE_ENV,
-    swaggerEnabled: systemSettingsService.getBoolean('ENABLE_SWAGGER', true),
-  });
+  // Anybody can call this, so it says no more than that the service is up. Platform administrators
+  // find versions and component states under GET /api/v1/system-settings/info.
+  res.status(200).json({ status: 'OK' });
 });
 
 // Routes

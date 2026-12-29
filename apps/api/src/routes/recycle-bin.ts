@@ -1,5 +1,6 @@
-import { Router } from 'express';
+import { asyncRouter } from '../utils/async-route';
 import { authenticate } from '../middlewares/auth';
+import { requireUser } from '../middlewares/rbac';
 import { rateLimitMiddleware } from '../middlewares/rate-limit';
 import { requireWritableControlPlane } from '../middlewares/read-only-mode';
 import {
@@ -11,7 +12,7 @@ import {
   restoreRecycleBinItem,
 } from '../controllers/recycle-bin.controller';
 
-const router = Router();
+const router = asyncRouter();
 
 /**
  * @openapi
@@ -22,11 +23,12 @@ const router = Router();
  *     responses:
  *       200: { description: Unified Recycle Bin list with category counts }
  */
-router.get('/', authenticate, rateLimitMiddleware(60, '60s') as any, listRecycleBin as any);
+router.get('/', authenticate, requireUser, rateLimitMiddleware(60, '60s') as any, listRecycleBin as any);
 
 router.post(
   '/bulk-restore',
   authenticate,
+  requireUser,
   requireWritableControlPlane as any,
   rateLimitMiddleware(20, '60s') as any,
   bulkRestoreRecycleBinEndpoint as any,
@@ -35,6 +37,7 @@ router.post(
 router.post(
   '/bulk-purge',
   authenticate,
+  requireUser,
   requireWritableControlPlane as any,
   rateLimitMiddleware(20, '60s') as any,
   bulkPurgeRecycleBinEndpoint as any,
@@ -43,6 +46,7 @@ router.post(
 router.post(
   '/:itemKind/:id/restore',
   authenticate,
+  requireUser,
   requireWritableControlPlane as any,
   rateLimitMiddleware(30, '60s') as any,
   restoreRecycleBinItem as any,
@@ -51,6 +55,7 @@ router.post(
 router.delete(
   '/:itemKind/:id/purge',
   authenticate,
+  requireUser,
   requireWritableControlPlane as any,
   rateLimitMiddleware(30, '60s') as any,
   purgeRecycleBinItem as any,
@@ -59,6 +64,7 @@ router.delete(
 router.post(
   '/empty',
   authenticate,
+  requireUser,
   requireWritableControlPlane as any,
   rateLimitMiddleware(5, '60s') as any,
   emptyRecycleBinEndpoint as any,

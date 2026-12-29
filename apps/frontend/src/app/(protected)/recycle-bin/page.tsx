@@ -13,6 +13,8 @@ import { IconEye, IconRefresh, IconTrash } from '@/components/kv-icons';
 import { useAuth } from '@/lib/auth-context';
 import { useToast } from '@/lib/toast-context';
 import { getCredentialTypeDef } from '@/lib/credential-types';
+import { useLatestRequest } from '@/lib/use-latest-request';
+import { useResetOnChange } from '@/lib/use-reset-on-change';
 import * as api from '@/lib/api';
 
 type KindFilter = 'ALL' | api.RecycleBinItemKind;
@@ -53,6 +55,9 @@ export default function RecycleBinPage() {
   const { mode: pageMode, setMode: setPageMode, observer: pageTabObserver } = usePageModeTab('workspace');
   const [viewMode, setViewMode] = useViewMode('infravault_view_recycle_bin', 'row');
 
+  const orgId = activeOrganization?.id;
+  const canLoad = Boolean(accessToken && orgId);
+  const startRequest = useLatestRequest();
   const [items, setItems] = useState<api.UnifiedRecycleBinItem[]>([]);
   const [counts, setCounts] = useState<api.RecycleBinCounts>({
     total: 0,
@@ -65,7 +70,7 @@ export default function RecycleBinPage() {
     ORG_MEMBER: 0,
   });
   const [analytics, setAnalytics] = useState<api.OrganizationAnalyticsResponse | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(canLoad);
   const [restrictedError, setRestrictedError] = useState('');
 
   const [kindFilter, setKindFilter] = useState<KindFilter>('ALL');
@@ -98,44 +103,56 @@ export default function RecycleBinPage() {
       hasPermission('invite_users')) &&
     items.some(i => i.canPurge);
 
-  const loadData = useCallback(async () => {
-    if (!accessToken || !activeOrganization?.id) {
-      setLoading(false);
-      return;
-    }
-    setLoading(true);
-    setRestrictedError('');
-    try {
-      const [binRes, analyticsRes] = await Promise.all([
-        api.listRecycleBin(accessToken),
-        api.getOrganizationAnalytics(accessToken, activeOrganization.id).catch(() => null),
-      ]);
-      setItems(binRes.items || []);
-      setCounts(
-        binRes.counts || {
-          total: 0,
-          SECRET: 0,
-          PROJECT: 0,
-          VAULT_ENVIRONMENT: 0,
-          VAULT_FOLDER: 0,
-          CUSTOM_ROLE: 0,
-          WEBHOOK: 0,
-          ORG_MEMBER: 0,
-        },
-      );
-      if (analyticsRes) setAnalytics(analyticsRes);
-    } catch (err: unknown) {
-      const msg = (err as Error).message || 'Failed to load Recycle Bin';
-      setRestrictedError(msg);
-      setItems([]);
-    } finally {
-      setLoading(false);
-    }
-  }, [accessToken, activeOrganization?.id]);
+  const fetchData = useCallback(async () => {
+    const isLatest = startRequest();
+    if (!accessToken || !orgId) return;
+    await Promise.all([
+      api.listRecycleBin(accessToken),
+      api.getOrganizationAnalytics(accessToken, orgId).catch(() => null),
+    ])
+      .then(([binRes, analyticsRes]) => {
+        if (!isLatest()) return;
+        setItems(binRes.items || []);
+        setCounts(
+          binRes.counts || {
+            total: 0,
+            SECRET: 0,
+            PROJECT: 0,
+            VAULT_ENVIRONMENT: 0,
+            VAULT_FOLDER: 0,
+            CUSTOM_ROLE: 0,
+            WEBHOOK: 0,
+            ORG_MEMBER: 0,
+          },
+        );
+        if (analyticsRes) setAnalytics(analyticsRes);
+      })
+      .catch((err: unknown) => {
+        if (!isLatest()) return;
+        const msg = (err as Error).message || 'Failed to load Recycle Bin';
+        setRestrictedError(msg);
+        setItems([]);
+      })
+      .finally(() => {
+        if (isLatest()) setLoading(false);
+      });
+  }, [accessToken, orgId, startRequest]);
+
+  function beginLoading() {
+    setLoading(canLoad);
+    if (canLoad) setRestrictedError('');
+  }
+
+  useResetOnChange(JSON.stringify([accessToken, orgId]), beginLoading);
 
   useEffect(() => {
-    void loadData();
-  }, [loadData]);
+    void fetchData();
+  }, [fetchData]);
+
+  async function loadData() {
+    beginLoading();
+    await fetchData();
+  }
 
   const filteredItems = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -160,10 +177,10 @@ export default function RecycleBinPage() {
     });
   }, [items, kindFilter, projectFilter, search]);
 
-  useEffect(() => {
+  useResetOnChange(JSON.stringify([kindFilter, projectFilter, search, pageSize]), () => {
     setPage(1);
     setSelectedKeys([]);
-  }, [kindFilter, projectFilter, search, pageSize]);
+  });
 
   const itemKey = (i: { itemKind: api.RecycleBinItemKind; id: string }) => `${i.itemKind}:${i.id}`;
 

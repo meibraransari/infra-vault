@@ -24,7 +24,7 @@ Examples of unacceptable behavior include:
 - Trolling, insulting or derogatory comments, and personal or political attacks
 - Public or private harassment
 - Publishing others' private information (such as physical or email addresses, credentials, or tokens) without explicit permission
-- Deliberately introducing backdoors, unreviewed telemetry, external trackers, or violating the repository's non-resale `LICENSE`
+- Deliberately introducing backdoors, unreviewed telemetry, external trackers, or violating the repository's noncommercial [`LICENSE`](./LICENSE)
 - Other conduct which could reasonably be considered inappropriate in a professional setting
 
 ---

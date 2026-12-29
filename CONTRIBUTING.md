@@ -3,7 +3,7 @@
 Thank you for your interest in contributing to **Infra Vault** ([github.com/meibraransari/infra-vault](https://github.com/meibraransari/infra-vault))!  
 We welcome bug fixes, security hardening, UI/UX refinements, credential templates, runtime CLI improvements, and documentation updates.
 
-> 📜 **Important Licensing Note:** All contributions submitted to this repository are licensed under the project's [**Source-Available Non-Resale License (`LICENSE`)**](./LICENSE). Everyone is free to use, self-host, modify, and contribute to Infra Vault, **but nobody may sell Infra Vault, modified versions, or paid hosted/SaaS services based on it**.
+> 📜 **Important Licensing Note:** All contributions submitted to this repository are licensed under the project's license, [**PolyForm Noncommercial 1.0.0 (`LICENSE`)**](./LICENSE). Infra Vault is free for noncommercial use. Commercial use, including selling it or using it inside a company, needs written permission from the author.
 
 ---
 

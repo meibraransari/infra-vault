@@ -6,6 +6,8 @@ Everything needed to run Infra Vault for real users: from an empty Linux server 
 
 > ⚠️ **Never run `docker compose down -v` in production.** `-v` deletes the database with all accounts and secrets. `docker compose down` without `-v` is safe.
 
+> 📜 **License:** Infra Vault is free for noncommercial use only. Companies need [written permission from the author](./README.md#-contributing-community---license) before they use it, also internally.
+
 The examples use `vault.company.com`. Run all commands in the project folder.
 
 ---

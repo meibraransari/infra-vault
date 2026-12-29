@@ -13,7 +13,7 @@ _Encrypt everything in RAM. Share at micro-level with expiry. Own every bit of y
 [![Redis 8.12](https://img.shields.io/badge/Redis-8.12-DC382D?style=for-the-badge&logo=redis&logoColor=white)](./docker-compose.yml)
 [![AES-256-GCM](https://img.shields.io/badge/AES--256--GCM-Envelope%20KMS-10B981?style=for-the-badge)](#)
 [![Air-Gapped Ready](https://img.shields.io/badge/100%25%20Offline-Air--Gapped%20Ready-0EA5E9?style=for-the-badge)](#)
-[![License](https://img.shields.io/badge/License-IV--SANR%201.0-F59E0B?style=for-the-badge)](./LICENSE)
+[![License](https://img.shields.io/badge/License-PolyForm%20Noncommercial%201.0.0-F59E0B?style=for-the-badge)](./LICENSE)
 
 <br />
 
@@ -60,7 +60,7 @@ _Encrypt everything in RAM. Share at micro-level with expiry. Own every bit of y
 
 | Capability | 🛡️ Infra Vault | Infisical | Vaultwarden (Bitwarden) | HashiCorp Vault | Doppler |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| **Deployment & License Model** | **100% Open Self-Hosted Docker** *(PG 18 + Redis 8)* | Freemium Docker / SaaS | Free Self-Hosted Binary/Docker | Binary / Cluster / HCP | Cloud SaaS Only |
+| **Deployment & License Model** | **Self-Hosted Docker, source available, free for noncommercial use** *(PG 18 + Redis 8)* | Freemium Docker / SaaS | Free Self-Hosted Binary/Docker | Binary / Cluster / HCP | Cloud SaaS Only |
 | **Paid Tier / Feature Paywalls** | **None (All RBAC, Audit & Sharing unlocked)** | Paid tiers for Custom Roles & Audit | None (fixed org roles) | Enterprise HSM / Namespaces gated | Per-seat SaaS tiers |
 | **Air-Gapped / Offline Runtime Ready** | **Yes (Local WOFF2 fonts, Swagger & static bundles)** | Partial (telemetry/CDN checks) | Yes | Yes (UI bundled) | No (Cloud SaaS) |
 | **Vault Hierarchy** | `Org → Project → Env → Nested Folders/Subfolders → Secret` | `Org → Project → Env → Folder → Secret` | `Org → Collection → Item` | Mounts + KV Paths | `Workplace → Project → Config` |
@@ -109,7 +109,7 @@ Express API
 ├── API_REFERENCE.md              # Full REST API, schema & Runtime CLI specification
 ├── CONTRIBUTING.md               # Contributor guidelines & security PR checklist
 ├── CODE_OF_CONDUCT.md            # Community standards & moderation guidelines
-├── LICENSE                       # Infra Vault Source-Available Non-Resale License (No Selling / No Paid SaaS)
+├── LICENSE                       # PolyForm Noncommercial 1.0.0 (free for noncommercial use)
 ├── deploy/
 │   ├── gateway/                  # nginx configuration, start script & certificate creation
 │   ├── certs/                    # Put your own certificate here (never committed)
@@ -261,4 +261,13 @@ curl --cacert deploy/certs/infra-vault-ca.crt -X POST https://192.168.1.11:8443/
 
 - **🛠️ Contributions:** Bug reports, security hardening, and pull requests are welcome — please read [`CONTRIBUTING.md`](./CONTRIBUTING.md) first for local setup steps and our security/audit/migration checklist.
 - **🤝 Code of Conduct:** Participation in this project is governed by our [`CODE_OF_CONDUCT.md`](./CODE_OF_CONDUCT.md).
-- **📜 License ([`LICENSE`](./LICENSE)):** Released under the **Infra Vault Source-Available Non-Resale License (IV-SANR 1.0)** — Copyright © 2026 **Ibrar Ansari**. Everyone is **free to use, self-host, run internally, inspect, and modify** Infra Vault, **but nobody may sell Infra Vault, modified versions/forks, or offer it as a paid SaaS or commercial hosted service** without separate written authorization.
+- **📜 License ([`LICENSE`](./LICENSE)):** [PolyForm Noncommercial 1.0.0](https://polyformproject.org/licenses/noncommercial/1.0.0) — Copyright © 2026 **Ibrar Ansari**. This summary does not replace the license text:
+
+  | Who | What is allowed |
+  | :--- | :--- |
+  | Individuals, for personal and hobby use, study and research | ✅ Use, change and share it for free |
+  | Schools, charities, public research, health and safety organizations, and government | ✅ Use, change and share it for free |
+  | Companies and any other commercial use, including internal use | ❌ Only with written permission from the author |
+  | Selling it, modified versions of it, or a hosted service based on it | ❌ Only with written permission from the author |
+
+  Everybody who passes on a copy must include the license and its `Required Notice` line. The source code is public, but because commercial use is restricted, this is a *source-available* license and not "open source" as defined by the Open Source Initiative. For commercial permission, contact the author through [GitHub](https://github.com/meibraransari).

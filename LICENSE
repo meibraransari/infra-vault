@@ -1,81 +1,75 @@
-Infra Vault Source-Available Non-Resale License (IV-SANR 1.0)
-Copyright (c) 2026 Ibrar Ansari (https://github.com/meibraransari/infra-vault)
+Required Notice: Copyright (c) 2026 Ibrar Ansari (https://github.com/meibraransari/infra-vault)
 
-================================================================================
-1. PURPOSE
-================================================================================
-This Software is published openly so anyone may study, self-host, run, and
-improve it freely for personal, educational, or internal organizational
-operations, while strictly preventing third parties from selling, reselling, or
-monetizing the Software or modified derivatives as a commercial product or paid
-hosted service.
+# PolyForm Noncommercial License 1.0.0
 
-================================================================================
-2. PERMITTED USES (FREE TO USE, SELF-HOST & MODIFY)
-================================================================================
-Subject to the conditions and restrictions in Sections 3, 4, and 5, You are
-hereby granted a worldwide, royalty-free, non-exclusive license to:
+<https://polyformproject.org/licenses/noncommercial/1.0.0>
 
-  a) Use, download, install, and self-host the Software freely for personal,
-     educational, research, or internal infrastructure/DevOps operations;
-  b) Inspect, study, and modify the source code to adapt it for Your own
-     personal or internal organizational use;
-  c) Share unmodified or modified copies publicly in source or binary form
-     strictly free of charge, provided all recipients remain bound by this
-     same License and retain all copyright and license notices.
+## Acceptance
 
-================================================================================
-3. RESTRICTIONS (NO SELLING, NO PAID SAAS / MANAGED HOSTING)
-================================================================================
-You MAY NOT, whether directly or indirectly, in whole or in part:
+In order to get any license under these terms, you must agree to them as both strict obligations and conditions to all your licenses.
 
-  a) Sell, resell, rent, lease, sublicense for money or commercial
-     consideration, or charge any fee for the Software, any modified version,
-     fork, derivative work, or rebranded distribution of the Software;
-  b) Offer, host, operate, or provide the Software (or any modified version or
-     derivative work based on the Software) as a paid, commercial, or
-     subscription-based Software-as-a-Service (SaaS), managed service, hosted
-     cloud platform, or commercial appliance to third parties;
-  c) Distribute the Software or derivative works inside a commercial product,
-     paid bundle, or proprietary closed-source offering without separate prior
-     written commercial authorization signed by the Licensor (Ibrar Ansari);
-  d) Remove, obscure, or alter any copyright notice, attribution, repository
-     reference (https://github.com/meibraransari/infra-vault), or this LICENSE
-     file in any copy or derivative work.
+## Copyright License
 
-For clarity: Using Infra Vault internally inside a business or organization to
-manage your own team's infrastructure secrets at zero charge is PERMITTED.
-Selling Infra Vault, selling a modified/rebranded version of Infra Vault, or
-charging third parties/customers to use or host Infra Vault is STRICTLY
-PROHIBITED unless you obtain separate written permission from the Licensor.
+The licensor grants you a copyright license for the software to do everything you might do with the software that would otherwise infringe the licensor's copyright in it for any permitted purpose.  However, you may only distribute the software according to [Distribution License](#distribution-license) and make changes or new works based on the software according to [Changes and New Works License](#changes-and-new-works-license).
 
-================================================================================
-4. CONTRIBUTIONS
-================================================================================
-Any contribution intentionally submitted by You for inclusion in this repository
-shall be governed by the terms and conditions of this License, without any
-additional terms or conditions, unless expressly stated otherwise in writing.
+## Distribution License
 
-================================================================================
-5. NOTICE OF NON-OSI SOURCE-AVAILABLE STATUS & TERMINATION
-================================================================================
-This License is a Source-Available Non-Resale license rather than an OSI-approved
-permissive license (such as MIT or Apache-2.0) specifically because Section 3
-prohibits commercial resale and paid hosting.
+The licensor grants you an additional copyright license to distribute copies of the software.  Your license to distribute covers distributing the software with changes and new works permitted by [Changes and New Works License](#changes-and-new-works-license).
 
-Any violation of Section 3 automatically and immediately terminates all rights
-granted to You under this License.
+## Notices
 
-================================================================================
-6. DISCLAIMER OF WARRANTY & LIMITATION OF LIABILITY
-================================================================================
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE, NON-INFRINGEMENT, OR DATA SECURITY.
+You must ensure that anyone who gets a copy of any part of the software from you also gets a copy of these terms or the URL for them above, as well as copies of any plain-text lines beginning with `Required Notice:` that the licensor provided with the software.  For example:
 
-IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY CLAIM,
-DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
-(INCLUDING, BUT NOT LIMITED TO, LOSS OF CREDENTIALS, DATA LOSS, OR BUSINESS
-INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-CONTRACT, STRICT LIABILITY, OR TORT, ARISING IN ANY WAY OUT OF THE USE OF THIS
-SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+> Required Notice: Copyright Yoyodyne, Inc. (http://example.com)
+
+## Changes and New Works License
+
+The licensor grants you an additional copyright license to make changes and new works based on the software for any permitted purpose.
+
+## Patent License
+
+The licensor grants you a patent license for the software that covers patent claims the licensor can license, or becomes able to license, that you would infringe by using the software.
+
+## Noncommercial Purposes
+
+Any noncommercial purpose is a permitted purpose.
+
+## Personal Uses
+
+Personal use for research, experiment, and testing for the benefit of public knowledge, personal study, private entertainment, hobby projects, amateur pursuits, or religious observance, without any anticipated commercial application, is use for a permitted purpose.
+
+## Noncommercial Organizations
+
+Use by any charitable organization, educational institution, public research organization, public safety or health organization, environmental protection organization, or government institution is use for a permitted purpose regardless of the source of funding or obligations resulting from the funding.
+
+## Fair Use
+
+You may have "fair use" rights for the software under the law. These terms do not limit them.
+
+## No Other Rights
+
+These terms do not allow you to sublicense or transfer any of your licenses to anyone else, or prevent the licensor from granting licenses to anyone else.  These terms do not imply any other licenses.
+
+## Patent Defense
+
+If you make any written claim that the software infringes or contributes to infringement of any patent, your patent license for the software granted under these terms ends immediately. If your company makes such a claim, your patent license ends immediately for work on behalf of your company.
+
+## Violations
+
+The first time you are notified in writing that you have violated any of these terms, or done anything with the software not covered by your licenses, your licenses can nonetheless continue if you come into full compliance with these terms, and take practical steps to correct past violations, within 32 days of receiving notice.  Otherwise, all your licenses end immediately.
+
+## No Liability
+
+***As far as the law allows, the software comes as is, without any warranty or condition, and the licensor will not be liable to you for any damages arising out of these terms or the use or nature of the software, under any kind of legal claim.***
+
+## Definitions
+
+The **licensor** is the individual or entity offering these terms, and the **software** is the software the licensor makes available under these terms.
+
+**You** refers to the individual or entity agreeing to these terms.
+
+**Your company** is any legal entity, sole proprietorship, or other kind of organization that you work for, plus all organizations that have control over, are under the control of, or are under common control with that organization.  **Control** means ownership of substantially all the assets of an entity, or the power to direct its management and policies by vote, contract, or otherwise.  Control can be direct or indirect.
+
+**Your licenses** are all the licenses granted to you for the software under these terms.
+
+**Use** means anything you do with the software requiring one of your licenses.

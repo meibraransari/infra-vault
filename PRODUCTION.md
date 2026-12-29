@@ -2,7 +2,7 @@
 
 Everything needed to run Infra Vault for real users: from an empty Linux server to backups, updates and key rotation. To try it out on your own computer, use the [Quick Start](./README.md#-quick-start). To update an older installation, read [`UPGRADING.md`](./UPGRADING.md) first.
 
-**Contents:** [1. What you need](#1-what-you-need) · [2. Prepare the server](#2-prepare-the-server) · [3. Configure](#3-configure) · [4. Certificate](#4-certificate) · [5. Start](#5-start) · [6. First administrator](#6-first-administrator) · [7. Settings to review](#7-settings-to-review) · [8. Backups](#8-backups) · [9. Monitoring](#9-monitoring) · [10. Updates](#10-updates) · [11. Changing keys and passwords](#11-changing-keys-and-passwords) · [12. Machines and CI](#12-machines-and-ci) · [13. Emergencies](#13-emergencies) · [14. Go-live checklist](#14-go-live-checklist)
+**Contents:** [1. What you need](#1-what-you-need) · [2. Prepare the server](#2-prepare-the-server) · [3. Configure](#3-configure) · [4. Certificate](#4-certificate) · [5. Start](#5-start) · [6. First administrator](#6-first-administrator) · [7. Settings to review](#7-settings-to-review) · [8. Backups](#8-backups) · [9. Monitoring](#9-monitoring) · [10. Updates](#10-updates) · [11. Changing keys and passwords](#11-changing-keys-and-passwords) · [12. Machines and CI](#12-machines-and-ci) · [13. Emergencies](#13-emergencies) · [14. Go-live checklist](#14-go-live-checklist) · [15. The containers explained](#15-the-containers-explained)
 
 > ⚠️ **Never run `docker compose down -v` in production.** `-v` deletes the database with all accounts and secrets. `docker compose down` without `-v` is safe.
 
@@ -359,3 +359,66 @@ More symptoms and causes are listed in the [Usage Guide](./USAGE_GUIDE.md#common
 - [ ] Daily backup runs, is copied elsewhere and **was restored once as a test**
 - [ ] Monitoring reports a failed health check, an expiring certificate and a missing backup
 - [ ] Everybody who operates the server knows this guide, above all: no `down -v`
+
+## 15. The containers explained
+
+The stack has eight containers. Six run all the time, and two do one job at every start and then stop.
+
+```text
+Browser, iv-run, CI
+      │  HTTPS, port 8443
+      ▼
+infra_vault_gateway ◄── certificate ── infra_vault_gateway_certs
+      │
+      ├── pages ─────────► infra_vault_web
+      │
+      └── /api, /health ─► infra_vault_api ──► infra_vault_db
+                                          └──► infra_vault_redis
+```
+
+### Always running
+
+| Container | Service name | What it does | If it stops |
+| :--- | :--- | :--- | :--- |
+| `infra_vault_gateway` | `gateway` | nginx. The only container with an open port. Handles HTTPS, limits requests and passes them to the web app or API. | Nobody can reach Infra Vault. |
+| `infra_vault_gateway_certs` | `gateway-certs` | Creates the certificate or picks up yours. Checks it every 12 hours and renews the built-in one 90 days before it expires. Has no network, because it holds the private key of the built-in certificate authority. | The site keeps working, but the certificate is no longer renewed or replaced. |
+| `infra_vault_web` | `frontend` | The web pages (Next.js). Stores nothing. | The pages show "not available". The API and `iv-run.sh` still work. |
+| `infra_vault_api` | `api` | The application itself: sign-in, permissions, encryption, audit log, emails and alerts. The only container in normal operation that uses the master key. | Nobody can sign in or read secrets. |
+| `infra_vault_db` | `postgres` | PostgreSQL. Holds all accounts, settings, audit records and the encrypted secrets. | Nothing works until it is back. |
+| `infra_vault_redis` | `redis` | Counts requests and failed sign-ins for the limits. Holds no secrets of your users. | The API keeps counting in its own memory. |
+
+### Run once at every start
+
+| Container | Service name | What it does |
+| :--- | :--- | :--- |
+| `infra_vault_db_roles` | `db-roles` | Creates the two restricted database users, one for the API and one for migrations, and sets their permissions. |
+| `infra_vault_migrate` | `migrate` | Brings the database tables to the current version. |
+
+`docker compose ps --all` shows both as `Exited (0)`. **That is correct**: `0` means the job succeeded. With any other number the API does not start; read the reason with `docker compose logs db-roles migrate`.
+
+### Start order
+
+`postgres` → `db-roles` → `migrate` → `api` → `frontend` → `gateway`. Redis must be ready before the API, and the certificate before the gateway. If one step fails, the following ones do not start.
+
+### Where the data is
+
+| Volume | Content | If it is deleted |
+| :--- | :--- | :--- |
+| `infra_vault_postgres_data` | The whole database | **Everything is lost**, unless you have a [backup](#8-backups) |
+| `infra_vault_gateway_ca` | Built-in certificate authority | All devices need a new root certificate |
+| `infra_vault_gateway_tls` | Certificate the gateway uses now | Created again |
+| `infra_vault_redis_data` | Counters for the limits | The counters start again at zero |
+
+Containers can be removed and created again without losing data. Volumes cannot, which is why `docker compose down -v` is forbidden in production.
+
+### Useful commands
+
+Commands use the service name, not the container name:
+
+```bash
+docker compose ps --all                 # state of all containers
+docker compose logs --tail 50 api       # last messages of one service
+docker compose restart api              # restart one service
+```
+
+Memory and process limits are listed in [section 9](#memory-and-process-limits).

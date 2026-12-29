@@ -25,7 +25,7 @@ Welcome to the official end-to-end **Infra Vault** operations manual (`https://g
 ## 🚀 1. First-Run Deployment & Authentication
 
 ### A. Starting the Stack (Local, LAN & Offline/Air-Gapped)
-- **Automated LAN + Local Setup:**
+- **Automated LAN + Local Setup (for testing, not for production servers):**
   ```bash
   bash scripts/start-lan.sh
   ```
@@ -34,8 +34,7 @@ Welcome to the official end-to-end **Infra Vault** operations manual (`https://g
 - **Updating an existing installation:** see [`UPGRADING.md`](./UPGRADING.md).
 - **Standard Docker Compose (from `.env.example`):**
   ```bash
-  cp .env.example .env
-  bash scripts/generate-secrets.sh   # Paste generated secrets into .env
+  bash -c 'source scripts/lib.sh && ensure_env_file'   # Creates .env with strong random secrets
   docker compose up -d --build --wait
   ```
 - **100% Air-Gapped / Offline Runtime:** All frontend JS, CSS, SVG/PNG graphics, Swagger UI (`swagger-ui-dist`), and WOFF2 fonts (`@fontsource/space-grotesk`, `@fontsource/inter`, `@fontsource/roboto-mono`) are compiled inside the Docker images — browsers make **zero** external requests to Google Fonts or public CDNs.

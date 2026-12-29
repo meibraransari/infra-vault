@@ -142,7 +142,13 @@ Express API
 - Docker & Docker Compose
 - Node.js 24 LTS *(only if running API/frontend directly outside Docker)*
 
-### 🌐 Option 1: Automated LAN + Local Launch (Recommended)
+| You want to | Use |
+| :--- | :--- |
+| Try it on your computer or in your local network | [Option 1](#-option-1-automated-lan--local-launch-for-testing) |
+| Set the addresses yourself | [Option 2](#-option-2-standard-docker-compose) |
+| Run it for real users with your own domain | [Option 3](#-option-3-production-server) |
+
+### 🌐 Option 1: Automated LAN + Local Launch (for testing)
 Auto-detects your host LAN IPv4 address, generates cryptographic secrets if missing, sets the HTTPS addresses, builds the containers, runs all 12 Prisma migrations, waits for health checks and saves the root certificate that other devices need to import:
 
 ```bash
@@ -151,15 +157,21 @@ cd infra-vault
 bash scripts/start-lan.sh
 ```
 
+Do not use this script on a production server: it can replace your domain in `.env` with `localhost` and the LAN IP.
+
 ### 🐳 Option 2: Standard Docker Compose
 
 ```bash
 git clone https://github.com/meibraransari/infra-vault.git
 cd infra-vault
-cp .env.example .env
-# Generate strong random secrets with `bash scripts/generate-secrets.sh` and update .env
+# Creates .env with strong random secrets (existing values are kept)
+bash -c 'source scripts/lib.sh && ensure_env_file'
+# Set PUBLIC_URL and SITE_ORIGINS in .env if you need more than https://localhost:8443
 docker compose up -d --build
 ```
+
+### 🏭 Option 3: Production Server
+Follow [**`PRODUCTION.md`**](./PRODUCTION.md) from the beginning. It covers the domain, certificate, firewall, backups, monitoring, updates and key rotation, and ends with a go-live checklist. Use a Linux host, because Docker Desktop hides the address of clients.
 
 ### 🌍 Default Service Endpoints
 
@@ -171,9 +183,6 @@ docker compose up -d --build
 | **❤️ Health Endpoint** | `https://localhost:8443/health` | `https://<LAN_IP>:8443/health` |
 
 The gateway (nginx) is the only open port. It uses its own certificate authority unless you provide a certificate (`TLS_CONFIG`).
-
-### 🏭 Production
-Follow [**`PRODUCTION.md`**](./PRODUCTION.md): server and firewall, certificate, first administrator, settings, backups and restore, monitoring, updates, key rotation and a go-live checklist. Run production on a Linux host, because Docker Desktop hides the address of clients.
 
 The gateway accepts TLS 1.2 and 1.3, up to 2 MB per request, and 100 requests per second (bursts of 500) and 300 at the same time per client. The API adds much stricter limits, for example for sign-in. Its log never contains addresses of pages, which can include share tokens.
 

@@ -34,8 +34,7 @@ cd infra-vault
 bash scripts/start-lan.sh
 
 # Option B: Manual .env setup + clean build
-cp .env.example .env
-bash scripts/generate-secrets.sh   # Replace CHANGE_ME_* values in .env
+bash -c 'source scripts/lib.sh && ensure_env_file'   # Creates .env with strong random secrets
 docker compose down -v && docker compose up -d --build --wait
 ```
 

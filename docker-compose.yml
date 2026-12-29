@@ -12,6 +12,9 @@ x-logging: &logging
     max-size: 20m
     max-file: '5'
 
+# Every service has a memory and process limit, so that a fault in one cannot take down the server.
+# memswap_limit equals mem_limit: no swap, which also keeps decrypted secrets off the disk.
+
 services:
   # ─── HTTPS Gateway ───────────────────────────────────────────────────────
   gateway:
@@ -48,6 +51,9 @@ services:
     stop_grace_period: 35s
     restart: unless-stopped
     logging: *logging
+    mem_limit: 256m
+    memswap_limit: 256m
+    pids_limit: 256
     healthcheck:
       test: ["CMD-SHELL", "curl -fsk -o /dev/null https://127.0.0.1:$$HTTPS_PORT/gateway-health"]
       interval: 10s
@@ -89,6 +95,9 @@ services:
       - no-new-privileges:true
     restart: unless-stopped
     logging: *logging
+    mem_limit: 128m
+    memswap_limit: 128m
+    pids_limit: 64
     healthcheck:
       test: ["CMD", "test", "-f", "/tmp/ready"]
       interval: 10s
@@ -112,6 +121,8 @@ services:
         condition: service_healthy
     networks:
       - edge
+    # Removes leftover child processes, which would count towards pids_limit
+    init: true
     read_only: true
     tmpfs:
       - /tmp
@@ -122,6 +133,9 @@ services:
       - no-new-privileges:true
     restart: unless-stopped
     logging: *logging
+    mem_limit: ${WEB_MEMORY_LIMIT:-512m}
+    memswap_limit: ${WEB_MEMORY_LIMIT:-512m}
+    pids_limit: 128
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8082').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 10s
@@ -160,6 +174,8 @@ services:
     networks:
       - edge
       - data
+    # Removes leftover child processes, which would count towards pids_limit
+    init: true
     read_only: true
     tmpfs:
       - /tmp
@@ -169,6 +185,9 @@ services:
       - no-new-privileges:true
     restart: unless-stopped
     logging: *logging
+    mem_limit: ${API_MEMORY_LIMIT:-1g}
+    memswap_limit: ${API_MEMORY_LIMIT:-1g}
+    pids_limit: 256
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8081/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 10s
@@ -201,6 +220,9 @@ services:
       disable: true
     restart: 'no'
     logging: *logging
+    mem_limit: 512m
+    memswap_limit: 512m
+    pids_limit: 128
 
   # ─── Database roles (runs once per start) ────────────────────────────────
   db-roles:
@@ -231,6 +253,9 @@ services:
       - no-new-privileges:true
     restart: 'no'
     logging: *logging
+    mem_limit: 128m
+    memswap_limit: 128m
+    pids_limit: 64
 
   # ─── PostgreSQL 18 ───────────────────────────────────────────────────────
   postgres:
@@ -256,6 +281,9 @@ services:
       - no-new-privileges:true
     restart: unless-stopped
     logging: *logging
+    mem_limit: ${DB_MEMORY_LIMIT:-1g}
+    memswap_limit: ${DB_MEMORY_LIMIT:-1g}
+    pids_limit: 256
     healthcheck:
       # Over TCP: during the first start a temporary server listens on the socket only
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-infravault}"]
@@ -285,6 +313,9 @@ services:
       - no-new-privileges:true
     restart: unless-stopped
     logging: *logging
+    mem_limit: 256m
+    memswap_limit: 256m
+    pids_limit: 64
     healthcheck:
       test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
       interval: 5s

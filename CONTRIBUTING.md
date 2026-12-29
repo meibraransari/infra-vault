@@ -12,7 +12,7 @@ We welcome bug fixes, security hardening, UI/UX refinements, credential template
 **Please do NOT report security vulnerabilities in public GitHub Issues or Pull Requests.**
 
 If you discover a cryptographic flaw, authentication bypass, RBAC escalation, SSRF vector, or secret-leak risk:
-1. Report it privately to the maintainer (**Ibrar Ansari**) via GitHub Private Vulnerability Reporting on [github.com/meibraransari/infra-vault/security](https://github.com/meibraransari/infra-vault/security) or direct maintainer contact.
+1. Report it privately to the maintainer (**Ibrar Ansari**) as described in [`SECURITY.md`](./SECURITY.md).
 2. Include clear reproduction steps, affected endpoints/files, and potential impact.
 3. Never commit or paste real API tokens, `.env` secrets, private keys, or customer credentials into issues, tests, or commits.
 

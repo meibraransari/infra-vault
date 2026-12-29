@@ -245,6 +245,26 @@ docker compose logs --no-log-prefix gateway | grep '"status":5'      # failed re
 
 Docker keeps at most 5 files of 20 MB per service. Send the logs to a central system if you need them longer. Requests have the same `requestId` in the logs of the gateway, web app and API. Page addresses and tokens are never logged.
 
+### Memory and process limits
+
+Every service has a limit, so that a fault in one cannot take down the whole server. A service that needs more memory than allowed is stopped and starts again by itself.
+
+| Service | Memory | Processes and threads | Change it in `.env` |
+| :--- | :--- | :--- | :--- |
+| API | 1 GB | 256 | `API_MEMORY_LIMIT` |
+| PostgreSQL | 1 GB | 256 | `DB_MEMORY_LIMIT` |
+| Web app | 512 MB | 128 | `WEB_MEMORY_LIMIT` |
+| Gateway | 256 MB | 256 | |
+| Redis | 256 MB | 64 | |
+| Certificate service | 128 MB | 64 | |
+
+```bash
+docker stats --no-stream      # use and limit of every service
+docker inspect -f '{{.Name}} restarts={{.RestartCount}} out-of-memory={{.State.OOMKilled}}' $(docker compose ps -q)
+```
+
+If a service often uses more than 80 % of its memory or restarts, raise its limit, for example `API_MEMORY_LIMIT=2g`, and run `docker compose up -d`. Together the limits should stay below the memory of the server. They do not apply to building the images.
+
 ## 10. Updates
 
 Read the release notes and [`UPGRADING.md`](./UPGRADING.md), and try the update on a test server first.

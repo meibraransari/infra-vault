@@ -108,6 +108,7 @@ Express API
 ├── USAGE_GUIDE.md                # Complete A-to-Z user, admin, security & CLI manual
 ├── API_REFERENCE.md              # Full REST API, schema & Runtime CLI specification
 ├── CONTRIBUTING.md               # Contributor guidelines & security PR checklist
+├── SECURITY.md                   # How to report a vulnerability privately
 ├── CODE_OF_CONDUCT.md            # Community standards & moderation guidelines
 ├── LICENSE                       # PolyForm Noncommercial 1.0.0 (free for noncommercial use)
 ├── deploy/
@@ -260,6 +261,7 @@ curl --cacert deploy/certs/infra-vault-ca.crt -X POST https://192.168.1.11:8443/
 ## 🤝 Contributing, Community & 📜 License
 
 - **🛠️ Contributions:** Bug reports, security hardening, and pull requests are welcome — please read [`CONTRIBUTING.md`](./CONTRIBUTING.md) first for local setup steps and our security/audit/migration checklist.
+- **🔒 Security:** Found a vulnerability? Please report it privately, as described in [`SECURITY.md`](./SECURITY.md).
 - **🤝 Code of Conduct:** Participation in this project is governed by our [`CODE_OF_CONDUCT.md`](./CODE_OF_CONDUCT.md).
 - **📜 License ([`LICENSE`](./LICENSE)):** [PolyForm Noncommercial 1.0.0](https://polyformproject.org/licenses/noncommercial/1.0.0) — Copyright © 2026 **Ibrar Ansari**. This summary does not replace the license text:
 

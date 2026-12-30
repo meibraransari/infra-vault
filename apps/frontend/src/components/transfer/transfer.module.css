@@ -1,0 +1,358 @@
+/* The dialogs for importing and exporting credentials */
+
+.dialog {
+  max-width: 760px;
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+  outline: none;
+}
+
+.header {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+  padding: 1.15rem 1.35rem 0.95rem;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.icon {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--radius-md);
+  border: 1px solid rgba(45, 212, 191, 0.35);
+  background: rgba(45, 212, 191, 0.12);
+  font-size: 1.15rem;
+}
+
+.titles {
+  flex: 1;
+  min-width: 0;
+}
+
+.titles h3 {
+  margin: 0;
+  font-size: 1.05rem;
+}
+
+.titles p {
+  margin: 0.2rem 0 0;
+  font-size: 0.8rem;
+  color: var(--on-surface-variant);
+}
+
+.body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 1.1rem 1.35rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1.1rem;
+  font-size: 0.84rem;
+}
+
+.error {
+  padding: 0 1.35rem 0.85rem;
+  font-size: 0.84rem;
+}
+
+.footer {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+  padding: 0.85rem 1.35rem;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  min-width: 0;
+}
+
+.section h4 {
+  margin: 0;
+  font-size: 0.9rem;
+}
+
+.section p {
+  margin: 0;
+  color: var(--on-surface-variant);
+}
+
+.columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 0.75rem;
+}
+
+.inline {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+}
+
+.choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 0.6rem;
+}
+
+.choice {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.6rem;
+  padding: 0.7rem 0.8rem;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-container-low);
+  cursor: pointer;
+}
+
+.choice:focus-within {
+  border-color: rgba(56, 220, 201, 0.5);
+  box-shadow: 0 0 0 3px rgba(56, 220, 201, 0.16);
+}
+
+.choice input {
+  margin-top: 0.2rem;
+  accent-color: var(--primary);
+}
+
+.choice strong {
+  display: block;
+  font-weight: 600;
+}
+
+.choice small {
+  display: block;
+  margin-top: 0.2rem;
+  font-size: 0.76rem;
+  line-height: 1.45;
+  color: var(--on-surface-variant);
+}
+
+.chosen {
+  border-color: rgba(45, 212, 191, 0.55);
+  background: rgba(45, 212, 191, 0.08);
+}
+
+.unavailable {
+  opacity: 0.62;
+  cursor: not-allowed;
+}
+
+.confirm {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.6rem;
+  cursor: pointer;
+}
+
+.confirm input {
+  flex-shrink: 0;
+  margin-top: 0.15rem;
+  width: 15px;
+  height: 15px;
+  accent-color: var(--primary);
+}
+
+.notice {
+  padding: 0.7rem 0.85rem;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface-container-low);
+  line-height: 1.5;
+}
+
+.notice ul {
+  margin: 0.3rem 0 0;
+  padding-left: 1.1rem;
+}
+
+.info {
+  border-color: rgba(56, 189, 248, 0.35);
+  background: rgba(56, 189, 248, 0.09);
+}
+
+.success {
+  border-color: rgba(74, 222, 128, 0.35);
+  background: rgba(74, 222, 128, 0.09);
+}
+
+.warning {
+  border-color: rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.1);
+  color: #fde68a;
+}
+
+.danger {
+  border-color: rgba(244, 63, 94, 0.45);
+  background: rgba(244, 63, 94, 0.1);
+  color: #fecdd3;
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.chip {
+  padding: 0.2rem 0.6rem;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-full);
+  background: var(--surface-container-high);
+  color: var(--on-surface);
+  font-size: 0.76rem;
+}
+
+button.chip {
+  cursor: pointer;
+}
+
+button.chip[aria-pressed='true'] {
+  border-color: var(--primary);
+  background: rgba(45, 212, 191, 0.14);
+}
+
+.passphrase {
+  padding: 0.6rem 0.8rem;
+  border: 1px dashed rgba(45, 212, 191, 0.5);
+  border-radius: var(--radius-md);
+  background: var(--surface-container-low);
+  font-family: var(--font-mono);
+  font-size: 0.95rem;
+  user-select: all;
+}
+
+.dropzone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 1.35rem 1rem;
+  border: 2px dashed var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface-container-low);
+  text-align: center;
+  cursor: pointer;
+}
+
+.dropzone:hover,
+.dropzone:focus-within,
+.dropping {
+  border-color: var(--primary);
+  background: rgba(45, 212, 191, 0.07);
+}
+
+.dropzone input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+}
+
+.dropzone small {
+  color: var(--on-surface-variant);
+}
+
+.tableFrame {
+  max-height: 340px;
+  overflow: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.78rem;
+}
+
+.table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 0.5rem 0.65rem;
+  background: var(--surface-container-high);
+  color: var(--on-surface-variant);
+  font-size: 0.7rem;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.table td {
+  padding: 0.5rem 0.65rem;
+  border-top: 1px solid var(--border-subtle);
+  vertical-align: top;
+}
+
+.table td:first-child {
+  white-space: nowrap;
+}
+
+.table td:nth-child(2) {
+  min-width: 170px;
+}
+
+.table code {
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
+.place {
+  color: var(--on-surface-variant);
+}
+
+.problem,
+.hint {
+  margin: 0.15rem 0 0;
+}
+
+.problem {
+  color: #fda4af;
+}
+
+.hint {
+  color: #fcd34d;
+}
+
+/* On a phone the parts of a row stand below each other, so that the notes are never out of sight */
+@media (max-width: 640px) {
+  .table thead {
+    display: none;
+  }
+
+  .table tr {
+    display: block;
+    padding: 0.55rem 0.65rem;
+    border-top: 1px solid var(--border-subtle);
+  }
+
+  .table tr:first-child {
+    border-top: 0;
+  }
+
+  .table td {
+    display: block;
+    padding: 0.1rem 0;
+    border-top: 0;
+  }
+
+  .table td:first-child {
+    color: var(--on-surface-variant);
+  }
+
+  .table td:first-child::before {
+    content: 'Row ';
+  }
+}

@@ -18,7 +18,7 @@ import { getAuditActionBadgeClass } from '@/lib/badge-styles';
 import { useToast } from '@/lib/toast-context';
 import { useResetOnChange } from '@/lib/use-reset-on-change';
 import * as api from '@/lib/api';
-import { Fragment, useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 
 const ACTION_OPTIONS = [
   'REGISTER',
@@ -104,6 +104,11 @@ const ACTION_OPTIONS = [
   'DELETE',
   'SECRET_RESTORE',
   'SECRET_PURGE',
+  'CREDENTIAL_EXPORT',
+  'CREDENTIAL_EXPORT_DENIED',
+  'CREDENTIAL_IMPORT',
+  'CREDENTIAL_IMPORT_PREVIEW',
+  'CREDENTIAL_IMPORT_DENIED',
   'BULK_IMPORT',
   'BULK_MOVE',
   'BULK_DELETE',
@@ -290,9 +295,18 @@ export default function AuditPage() {
     addToast(`${label} copied`);
   }
 
-  const filterKey = JSON.stringify([
-    activeOrganization?.id, auditScope, projectFilter, action, actorType, fromDate, toDate, auditPageSize,
-  ]);
+  const filters = useMemo<api.AuditFilters>(
+    () => ({
+      scope: auditScope,
+      projectId: projectFilter,
+      action,
+      actorType,
+      from: fromDate && `${fromDate}T00:00:00.000Z`,
+      to: toDate && `${toDate}T23:59:59.999Z`,
+    }),
+    [auditScope, projectFilter, action, actorType, fromDate, toDate],
+  );
+  const filterKey = JSON.stringify([activeOrganization?.id, filters, auditPageSize]);
   useResetOnChange(filterKey, () => setAuditPage(1));
   useResetOnChange(JSON.stringify([filterKey, accessToken, auditPage]), () => {
     if (accessToken && activeOrganization?.id) setLoading(true);
@@ -302,15 +316,7 @@ export default function AuditPage() {
     if (!accessToken || !activeOrganization?.id) return;
     let cancelled = false;
     api
-      .listOrgAudit(accessToken, activeOrganization.id, auditPageSize, {
-        page: auditPage,
-        scope: auditScope,
-        projectId: projectFilter || undefined,
-        action: action || undefined,
-        actorType: actorType || undefined,
-        from: fromDate ? `${fromDate}T00:00:00.000Z` : undefined,
-        to: toDate ? `${toDate}T23:59:59.999Z` : undefined,
-      })
+      .listOrgAudit(accessToken, activeOrganization.id, auditPageSize, { ...filters, page: auditPage })
       .then(res => {
         if (cancelled) return;
         setLogs(res.data || []);
@@ -331,7 +337,7 @@ export default function AuditPage() {
     return () => {
       cancelled = true;
     };
-  }, [accessToken, activeOrganization?.id, auditScope, projectFilter, action, actorType, fromDate, toDate, auditPage, auditPageSize]);
+  }, [accessToken, activeOrganization?.id, filters, auditPage, auditPageSize]);
 
   async function handleVerifyChain() {
     if (!accessToken || !activeOrganization?.id) return;
@@ -350,8 +356,12 @@ export default function AuditPage() {
   async function handleExport(format: 'csv' | 'json') {
     if (!accessToken || !activeOrganization?.id) return;
     try {
-      await api.downloadAuditExport(accessToken, activeOrganization.id, format, auditScope);
-      addToast(`Exported audit logs (${format.toUpperCase()})`);
+      const leftOut = await api.downloadAuditExport(accessToken, activeOrganization.id, format, filters);
+      if (leftOut > 0) {
+        addToast(`Saved the newest entries. ${leftOut.toLocaleString()} older ones did not fit: narrow the dates to get them`, 'warning');
+      } else {
+        addToast(`Exported audit logs (${format.toUpperCase()})`);
+      }
     } catch (err: unknown) {
       addToast((err as Error).message, 'error');
     }

@@ -535,6 +535,7 @@ model ExternalShareLink {
   createdAt       DateTime  @default(now())
 
   @@index([tenantId, projectId])
+  @@index([secretId])
 }
 
 // ==========================================
@@ -615,6 +616,7 @@ model AuditLog {
 
   @@unique([chainKey, sequence])
   @@index([tenantId, createdAt])
+  @@index([tenantId, action, createdAt])
   @@index([projectId, createdAt])
   @@index([ipAddress])
 }

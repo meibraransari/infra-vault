@@ -8,6 +8,15 @@ export function sanitizeEnvVarKey(raw: string): string {
     .replace(/^_+|_+$/g, '');
 }
 
+/** Variables that make a shell, an interpreter or the system loader run something else. The same as in scripts/iv-run.sh. */
+export const EXECUTION_VARIABLES = new RegExp(
+  '^(PATH|PATHEXT|COMSPEC|SHELL|IFS|ENV|BASH_ENV|BASH_FUNC_.*|BASHOPTS|SHELLOPTS|PROMPT_COMMAND|PS4|ZDOTDIR|' +
+    'LD_.*|DYLD_.*|GCONV_PATH|NODE_OPTIONS|NODE_PATH|NODE_EXTRA_CA_CERTS|NODE_TLS_REJECT_UNAUTHORIZED|' +
+    'PYTHONPATH|PYTHONHOME|PYTHONSTARTUP|PERL5OPT|PERL5LIB|PERL5DB|RUBYOPT|RUBYLIB|PHPRC|PHP_INI_SCAN_DIR|' +
+    'JAVA_TOOL_OPTIONS|_JAVA_OPTIONS|JDK_JAVA_OPTIONS|CLASSPATH|DOTNET_STARTUP_HOOKS|' +
+    'GIT_SSH|GIT_SSH_COMMAND|GIT_EXEC_PATH|GIT_CONFIG.*|EDITOR|VISUAL|PAGER|INFRA_VAULT_TOKEN)$',
+);
+
 export interface RuntimeBundleMeta {
   id: string;
   name: string;

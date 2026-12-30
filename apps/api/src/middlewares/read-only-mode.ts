@@ -5,8 +5,8 @@ import { safeRequestPath } from '../utils/redact';
 import { getAuthContext } from '../utils/request';
 
 /**
- * Blocks vault/share/identity write mutations when VAULT_READ_ONLY_MODE is active.
- * Keeps reads, audit logs, session termination, share revocation, and System Settings accessible
+ * Blocks vault/share/identity write mutations and credential exports when VAULT_READ_ONLY_MODE is
+ * active. Keeps single reads, audit logs, session termination, share revocation, and System Settings accessible
  * so administrators can contain incidents and lift freeze mode safely.
  */
 export async function requireWritableControlPlane(
@@ -32,7 +32,7 @@ export async function requireWritableControlPlane(
   });
 
   res.status(423).json({
-    error: 'Vault is currently in Incident Read-Only Freeze Mode (VAULT_READ_ONLY_MODE). Writes, shares, and passport creation are temporarily paused.',
+    error: 'Vault is currently in Incident Read-Only Freeze Mode (VAULT_READ_ONLY_MODE). Writes, imports, exports, shares, and passport creation are temporarily paused.',
     code: 'VAULT_READ_ONLY_MODE',
   });
 }

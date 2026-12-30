@@ -1,13 +1,51 @@
-# ⬆️ Upgrading to the security-hardened release (Node.js 24 LTS)
+# ⬆️ Upgrading
 
 Read this before you update an existing installation. New installations can skip to the [README](./README.md).
 
-## Before you start
+| You are updating from | Read |
+| :--- | :--- |
+| A version that already runs behind the HTTPS gateway on port 8443 | [📥📤 Import and export of credentials](#-import-and-export-of-credentials) |
+| An older version, with the web app on port 8081 | Everything on this page, starting with the [🔒 security-hardened release](#-security-hardened-release-nodejs-24-lts) |
+
+## 📥📤 Import and export of credentials
+
+```bash
+bash scripts/backup.sh
+git pull
+docker compose up -d --build
+docker compose logs migrate          # "All migrations have been successfully applied."
+```
+
+Nothing has to be set in `.env`. The migration `20261230000000_credential_transfers` changes no credentials: it adds a permission to some roles, events to some alert channels, and two indexes.
+
+**Afterwards, check these two things:**
+
+1. **👥 Customized roles:** Look under **Access & Roles → Role Manager** at who has the new permission **Export Credentials to a File**. `OWNER`, `ADMIN` and members with the project role `ADMIN` may export. Roles you customized got the permission only if they could already read, manage, delete and share credentials. Take it away where nobody should export.
+2. **🗂️ Folder shares with `_` in the folder name:** Until now, a share of the folder `web_app` also opened the *subfolders* of folders that differ only in that character, such as `web-app/db`. Renaming, deleting or loading `web_app` reached them as well. This is fixed. If you have such pairs of folders, look for `FOLDER_SHARE_ACCESS` in the audit log, and change credentials that were opened by mistake.
+
+| Area | Change |
+| :--- | :--- |
+| **📤 "Export .env" in the credential form** | Everybody who could read credentials could use it. It now needs the right to export, opens the new dialog, and writes `.env` files only if readable files are allowed. |
+| **🔒 Export files** | New setting **Credential Export Files** (`CREDENTIAL_EXPORT_MODE`): encrypted files only, unless a platform administrator changes it. |
+| **📊 "Export Inventory CSV"** | Is now called **Inventory CSV (no secrets)** and works as before. |
+| **⏳ Temporary access** | People with temporary (JIT) access can give roles, shares, external links and passports only until their own access ends. What exists already stays as it is. |
+| **📜 Audit log** | Reading a credential whose value contains `${NAME}` references also records the referenced credentials. |
+| **🔔 Alerts** | Channels that watch `ACCESS_VALUE` also report exports. Those that watch `CREATE` or `UPDATE` also report imports. Text written by users is shown without links and cannot call a whole channel. |
+| **📤 Export of the audit log** | Contains what the filters on the page select, up to the newest 100,000 entries. Until now it ignored them and stopped at 1,000 entries without saying so. For **All Orgs**, your role needs **Verify Chain & Export Audit** in every organization whose log you may read. |
+| **🤖 Runtime bundle** | An answer of more than 32 MB is refused (`BUNDLE_TOO_LARGE`). Load one folder at a time. |
+| **📏 Requests to the API** | Have to be uncompressed UTF-8 with up to 20,000 values. A credential holds up to 16,384 characters as its value, 10,000 details as fields, and 8,192 characters with 200 details as metadata. See [Size & Format of Requests](./API_REFERENCE.md#-size--format-of-requests). |
+| **🗑️ Many credentials at once** | Up to 5,000 can be moved, deleted, restored or purged together. The audit log gets one `DELETE` for each deleted credential in addition to `BULK_DELETE`. |
+| **❄️ Freeze mode** | Also stops imports and exports. |
+| **🌐 Gateway** | Accepts 12 MB for imports, and 64 MB for restoring a backup under **Settings**, which failed for backups above 2 MB. A proxy of your own in front of the gateway has to allow the same for `/api/v1/transfers/import`, `/api/v1/transfers/import/preview` and `/api/v1/system-settings/backup/restore`. |
+
+## 🔒 Security-hardened release (Node.js 24 LTS)
+
+### Before you start
 
 1. **Back up the database** with `bash scripts/backup.sh`, and your `.env`. The migration cannot be undone without a backup.
 2. **Keep `ENCRYPTION_MASTER_KEY` and `AUDIT_HMAC_SECRET` exactly as they are**, even if `AUDIT_HMAC_SECRET` is empty. Changing the first makes stored secrets unreadable; changing the second makes the existing audit records unverifiable.
 
-## Update
+### Update
 
 1. Add the new values to `.env` (see `.env.example`): `DB_MIGRATOR_PASSWORD`, `DB_APP_PASSWORD`, `PUBLIC_URL`, `SITE_ORIGINS`, `HTTPS_PORT`, `TLS_CONFIG`. `bash scripts/start-lan.sh` adds them for you.
 2. Set `NODE_ENV=production` and `PRINT_OTP_IN_LOG=false` unless this is a development machine.
@@ -21,7 +59,7 @@ Read this before you update an existing installation. New installations can skip
 
 If a migration fails, the API does not start and says so in its log. Fix the cause or restore the backup.
 
-## What behaves differently
+### What behaves differently
 
 | Area | Change |
 | :--- | :--- |
@@ -43,6 +81,6 @@ If a migration fails, the API does not start and says so in its log. Fix the cau
 | **`/health`** | Answers only `{"status":"OK"}`. |
 | **Database** | The API uses a role without schema or administrator rights. A separate container applies migrations. |
 
-## Going back
+## ↩️ Going back
 
 Keep the output of `node scripts/check-images.mjs --release .env` for every deployment. To roll back, set `API_IMAGE` and `WEB_IMAGE` to the previous values and restore the matching database backup as described in [`PRODUCTION.md`](./PRODUCTION.md#restore).

@@ -171,7 +171,7 @@ export async function canResetMemberPassword(
             receivedScopeShares: { where: { tenantId: { not: tenantId }, revokedAt: null } },
           },
         },
-        projectMemberships: { where: { project: { tenantId } }, select: { projectId: true, role: true } },
+        projectMemberships: { where: { project: { tenantId } }, select: { projectId: true, role: true, jitExpiresAt: true } },
       },
     }),
   ]);
@@ -196,6 +196,7 @@ export async function canResetMemberPassword(
       { actorType: 'USER', actorId: actor.userId, tenantId },
       membership.projectId,
       membership.role,
+      membership.jitExpiresAt,
     );
     if (!grant.allowed && grant.status !== 404) return refusal;
   }

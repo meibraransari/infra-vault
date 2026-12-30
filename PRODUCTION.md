@@ -181,14 +181,22 @@ Under **Settings**, as a platform administrator. The defaults are strict; these 
 | `ENABLE_SWAGGER` | on | Switch off if nobody uses the API documentation. |
 | `REQUIRE_TOTP_2FA` | on | Leave on. |
 | `ALLOW_EXTERNAL_SHARE_LINKS` | off | Leave off unless you share secrets with people outside. |
+| `CREDENTIAL_EXPORT_MODE` | encrypted files only | Leave it, or choose **No exports** if nobody should take credentials out as a file. Allow readable files only for as long as somebody needs them. |
 | `REQUIRE_PASSPORT_IP_ALLOWLIST` | on | Leave on. |
 | `SESSION_IDLE_TIMEOUT_MINUTES`, `SESSION_ABSOLUTE_TIMEOUT_HOURS` | 60, 12 | Shorten for strict requirements. |
 | `AUDIT_RETENTION_DAYS`, `AUDIT_AUTO_PRUNE_ENABLED` | 365, off | Match your legal requirements before switching automatic deletion on. |
 | `TRASH_RETENTION_DAYS` | 30 | How long deleted secrets can be restored. |
 
-Also set up at least one channel under **Alerts** and send a test alert. Do not load demo data in production.
+Also set up at least one channel under **Alerts**, add the preset **Import & Export**, and send a test alert. Do not load demo data in production.
 
 If the database existed before this release, or you restored an old backup, run `docker compose exec api npm run crypto:upgrade`. A new installation has nothing to convert. When it reports `"unreadable": 0`, set `REQUIRE_BOUND_CIPHERTEXT=true` in `.env` and run `docker compose up -d`.
+
+### 📥 Bring your credentials in
+
+1. Invite your colleagues and decide who becomes `ADMIN`, `EDITOR` or `VIEWER` of which project.
+2. Open **Vault Explorer → 📥 Import**, download the template, fill it in, check it and import it. Your `.env` files work as well. The [Usage Guide](./USAGE_GUIDE.md#d--import-credentials-from-a-file) shows every step.
+3. **Delete the files afterwards**, also from recycle bins, synchronized folders and emails: they contain every password in readable form.
+4. Change the credentials that were in many hands before, for example in a shared spreadsheet.
 
 ## 8. Backups
 
@@ -210,6 +218,8 @@ Every night at 2:15, in the crontab of a user who may use Docker:
 ```
 
 Copy the dumps to another machine. Secrets stay encrypted in them, but email addresses, names and password hashes are readable, so protect them.
+
+A file from **📤 Export** is **not** a backup: it has no accounts, roles, shares, older versions or audit log.
 
 ### Restore
 
@@ -243,7 +253,7 @@ docker compose logs -f --since 10m gateway api
 docker compose logs --no-log-prefix gateway | grep '"status":5'      # failed requests
 ```
 
-Docker keeps at most 5 files of 20 MB per service. Send the logs to a central system if you need them longer. Requests have the same `requestId` in the logs of the gateway, web app and API. Page addresses and tokens are never logged.
+Docker keeps at most 5 files of 20 MB per service. Send the logs to a central system if you need them longer. Requests have the same `requestId` in the logs of the gateway, web app and API. `"brokenOff":true` in the API log means that the connection ended before the answer was complete: the browser was closed, or the answer took longer than 10 seconds because the server or its disk is overloaded. Page addresses and tokens are never logged.
 
 ### Memory and process limits
 
@@ -336,7 +346,8 @@ bash scripts/iv-run.sh run --url https://vault.company.com \
 
 | Situation | What to do |
 | :--- | :--- |
-| **Suspected break-in** | Switch on `VAULT_READ_ONLY_MODE`, end all sessions under **Settings → Session Management → Emergency Purge**, check the audit log, then change the affected secrets. |
+| **Suspected break-in** | Switch on `VAULT_READ_ONLY_MODE`, which also stops exports, end all sessions under **Settings → Session Management → Emergency Purge**, check the audit log, then change the affected secrets. |
+| **An export file got into the wrong hands** | An encrypted file is safe as long as its passphrase is. Otherwise find the `CREDENTIAL_EXPORT` entry under **Audit Logs**: the `ACCESS_VALUE` entries with the same `transferId` name every credential in the file. Change all of them. |
 | **A passport leaked** | Revoke it under **Access & Roles → Machine Passports** and change the secrets it could read. |
 | **Authenticator and recovery codes lost** | `docker compose exec api npm run admin -- reset-mfa <email>` |
 | **An administrator left** | Remove the account, then `docker compose exec api npm run admin -- revoke-admin <email>` if it is still listed. |
@@ -356,6 +367,7 @@ More symptoms and causes are listed in the [Usage Guide](./USAGE_GUIDE.md#common
 - [ ] Two platform administrators, recovery codes stored
 - [ ] Test email and test alert received
 - [ ] Settings in [section 7](#7-settings-to-review) reviewed, no demo data
+- [ ] Files used for [importing credentials](#-bring-your-credentials-in) deleted everywhere
 - [ ] Daily backup runs, is copied elsewhere and **was restored once as a test**
 - [ ] Monitoring reports a failed health check, an expiring certificate and a missing backup
 - [ ] Everybody who operates the server knows this guide, above all: no `down -v`

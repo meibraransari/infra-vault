@@ -3,6 +3,7 @@ import { authenticate } from '../middlewares/auth';
 import { requireUser } from '../middlewares/rbac';
 import { rateLimitMiddleware } from '../middlewares/rate-limit';
 import { requireWritableControlPlane } from '../middlewares/read-only-mode';
+import { longTimeLimit } from '../middlewares/time-limit';
 import {
   bulkPurgeRecycleBinEndpoint,
   bulkRestoreRecycleBinEndpoint,
@@ -31,6 +32,7 @@ router.post(
   requireUser,
   requireWritableControlPlane as any,
   rateLimitMiddleware(20, '60s') as any,
+  longTimeLimit,
   bulkRestoreRecycleBinEndpoint as any,
 );
 
@@ -40,6 +42,7 @@ router.post(
   requireUser,
   requireWritableControlPlane as any,
   rateLimitMiddleware(20, '60s') as any,
+  longTimeLimit,
   bulkPurgeRecycleBinEndpoint as any,
 );
 
@@ -49,6 +52,7 @@ router.post(
   requireUser,
   requireWritableControlPlane as any,
   rateLimitMiddleware(30, '60s') as any,
+  longTimeLimit,
   restoreRecycleBinItem as any,
 );
 
@@ -58,6 +62,7 @@ router.delete(
   requireUser,
   requireWritableControlPlane as any,
   rateLimitMiddleware(30, '60s') as any,
+  longTimeLimit,
   purgeRecycleBinItem as any,
 );
 
@@ -67,6 +72,7 @@ router.post(
   requireUser,
   requireWritableControlPlane as any,
   rateLimitMiddleware(5, '60s') as any,
+  longTimeLimit,
   emptyRecycleBinEndpoint as any,
 );
 

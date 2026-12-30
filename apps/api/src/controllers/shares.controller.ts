@@ -5,7 +5,7 @@ import { outsideAccountWarning } from '../services/access-policy';
 import { getAuthContext } from '../utils/request';
 import { AuthContext } from '../middlewares/auth';
 import { logger } from '../utils/logger';
-import { assertProjectAccess, listAccessibleProjectIds, listVisibleProjects } from '../utils/project-access';
+import { assertProjectAccess, limitToOwnEnd, listAccessibleProjectIds, listVisibleProjects } from '../utils/project-access';
 import {
   createExternalLinkSchema,
   createFolderShareSchema,
@@ -51,19 +51,21 @@ function sendShareMutationError(res: Response, err: unknown, fallbackMessage: st
   res.status(500).json({ error: fallbackMessage });
 }
 
-/** Nobody can hand out more than they may do themselves. */
+/** Nobody can hand out more than they may do themselves, or for longer. */
 async function refuseIfNotAllowedToShare(
   res: Response,
   authCtx: AuthContext,
   projectId: string,
   permission: 'READ' | 'WRITE',
+  until: Date,
 ): Promise<boolean> {
   const checks = [
     await assertProjectAccess(authCtx, projectId, 'ADMIN', ['share_secrets']),
     await assertProjectAccess(authCtx, projectId, 'VIEWER', ['read_secrets']),
     ...(permission === 'WRITE' ? [await assertProjectAccess(authCtx, projectId, 'EDITOR', ['manage_secrets'])] : []),
   ];
-  for (const check of checks) {
+  for (const access of checks) {
+    const check = limitToOwnEnd(access, until);
     if (check.allowed) continue;
     res.status(check.status).json({ error: check.error });
     return true;
@@ -113,13 +115,13 @@ async function refuseIfNotAllowedToShareAll(
 async function refuseShareUpdate(
   res: Response,
   authCtx: AuthContext,
-  share: { projectId: string | null; permission: 'READ' | 'WRITE' } | null,
-  updates: { permission?: 'READ' | 'WRITE'; expiresAt?: unknown },
+  share: { projectId: string | null; permission: 'READ' | 'WRITE'; expiresAt: Date } | null,
+  updates: { permission?: 'READ' | 'WRITE'; expiresAt?: Date | string },
 ): Promise<boolean> {
   if (!share || (!updates.permission && !updates.expiresAt)) return false;
   const permission = updates.permission ?? share.permission;
   return share.projectId
-    ? refuseIfNotAllowedToShare(res, authCtx, share.projectId, permission)
+    ? refuseIfNotAllowedToShare(res, authCtx, share.projectId, permission, new Date(updates.expiresAt ?? share.expiresAt))
     : refuseIfNotAllowedToShareAll(res, authCtx, permission);
 }
 
@@ -161,7 +163,8 @@ export async function createCredentialShare(req: Request, res: Response): Promis
     res.status(400).json({ error: 'Invalid share payload', details: parsed.error.flatten() });
     return;
   }
-  if (await refuseIfNotAllowedToShare(res, authCtx, projectCheck.data, parsed.data.permission)) return;
+  const expiresAt = new Date(parsed.data.expiresAt);
+  if (await refuseIfNotAllowedToShare(res, authCtx, projectCheck.data, parsed.data.permission, expiresAt)) return;
 
   try {
     if (await refuseUnconfirmedRecipient(res, authCtx, parsed.data)) return;
@@ -172,7 +175,7 @@ export async function createCredentialShare(req: Request, res: Response): Promis
       sharedByUserId: authCtx.actorId,
       targetEmail: parsed.data.email,
       permission: parsed.data.permission,
-      expiresAt: new Date(parsed.data.expiresAt),
+      expiresAt,
       note: parsed.data.note,
     });
 
@@ -292,7 +295,7 @@ export async function updateCredentialShare(req: Request, res: Response): Promis
 
   const current = await prisma.credentialShare.findFirst({
     where: { id: shareCheck.data, tenantId: authCtx.tenantId },
-    select: { projectId: true, permission: true },
+    select: { projectId: true, permission: true, expiresAt: true },
   });
   if (await refuseShareUpdate(res, authCtx, current, { permission, expiresAt })) return;
 
@@ -479,7 +482,8 @@ export async function createFolderShare(req: Request, res: Response): Promise<vo
     res.status(400).json({ error: 'Invalid folder share payload', details: parsed.error.flatten() });
     return;
   }
-  if (await refuseIfNotAllowedToShare(res, authCtx, projCheck.data, parsed.data.permission)) return;
+  const expiresAt = new Date(parsed.data.expiresAt);
+  if (await refuseIfNotAllowedToShare(res, authCtx, projCheck.data, parsed.data.permission, expiresAt)) return;
 
   try {
     if (await refuseUnconfirmedRecipient(res, authCtx, parsed.data)) return;
@@ -491,7 +495,7 @@ export async function createFolderShare(req: Request, res: Response): Promise<vo
       sharedByUserId: authCtx.actorId,
       targetEmail: parsed.data.email,
       permission: parsed.data.permission,
-      expiresAt: new Date(parsed.data.expiresAt),
+      expiresAt,
       note: parsed.data.note,
     });
     res.status(201).json({ share });
@@ -545,7 +549,7 @@ export async function updateFolderShare(req: Request, res: Response): Promise<vo
   }
   const current = await prisma.folderShare.findFirst({
     where: { id: idCheck.data, tenantId: authCtx.tenantId },
-    select: { projectId: true, permission: true },
+    select: { projectId: true, permission: true, expiresAt: true },
   });
   if (await refuseShareUpdate(res, authCtx, current, parsed.data)) return;
   try {
@@ -696,10 +700,11 @@ export async function createScopeShare(req: Request, res: Response): Promise<voi
     res.status(400).json({ error: 'Invalid scope share payload', details: parsed.error.flatten() });
     return;
   }
+  const expiresAt = new Date(parsed.data.expiresAt);
   if (parsed.data.scopeLevel === 'TENANT') {
     if (await refuseIfNotAllowedToShareAll(res, authCtx, parsed.data.permission)) return;
   } else if (parsed.data.projectId) {
-    if (await refuseIfNotAllowedToShare(res, authCtx, parsed.data.projectId, parsed.data.permission)) return;
+    if (await refuseIfNotAllowedToShare(res, authCtx, parsed.data.projectId, parsed.data.permission, expiresAt)) return;
   }
   try {
     if (await refuseUnconfirmedRecipient(res, authCtx, parsed.data)) return;
@@ -711,7 +716,7 @@ export async function createScopeShare(req: Request, res: Response): Promise<voi
       sharedByUserId: authCtx.actorId,
       targetEmail: parsed.data.email,
       permission: parsed.data.permission,
-      expiresAt: new Date(parsed.data.expiresAt),
+      expiresAt,
       note: parsed.data.note,
     });
     res.status(201).json({ share });
@@ -764,7 +769,7 @@ export async function updateScopeShare(req: Request, res: Response): Promise<voi
   }
   const current = await prisma.scopeShare.findFirst({
     where: { id: idCheck.data, tenantId: authCtx.tenantId },
-    select: { projectId: true, permission: true },
+    select: { projectId: true, permission: true, expiresAt: true },
   });
   if (await refuseShareUpdate(res, authCtx, current, parsed.data)) return;
   try {
@@ -916,12 +921,13 @@ export async function createExternalLink(req: Request, res: Response): Promise<v
     res.status(400).json({ error: 'Invalid projectId or secretId' });
     return;
   }
-  if (await refuseIfNotAllowedToShare(res, authCtx, projCheck.data, 'READ')) return;
   const parsed = createExternalLinkSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid external link payload', details: parsed.error.flatten() });
     return;
   }
+  const expiresAt = new Date(parsed.data.expiresAt);
+  if (await refuseIfNotAllowedToShare(res, authCtx, projCheck.data, 'READ', expiresAt)) return;
 
   try {
     const link = await shareService.createExternalShareLink({
@@ -929,7 +935,7 @@ export async function createExternalLink(req: Request, res: Response): Promise<v
       projectId: projCheck.data,
       secretId: secCheck.data,
       createdByUserId: authCtx.actorId,
-      expiresAt: new Date(parsed.data.expiresAt),
+      expiresAt,
       maxViews: parsed.data.maxViews,
       pin: parsed.data.pin,
       note: parsed.data.note,

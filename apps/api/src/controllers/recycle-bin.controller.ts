@@ -1,8 +1,13 @@
 import { Request, Response } from 'express';
 import { getAuthContext } from '../utils/request';
 import { sendFailure } from '../utils/client-error';
-import { recycleBinService, type RecycleBinItemKind } from '../services/recycle-bin.service';
+import { recycleBinService, type RecycleBinItemKind, type RecycleBinTarget } from '../services/recycle-bin.service';
 import { uuidSchema } from '../schemas/common-schema';
+
+/** As many credentials as one request can delete. Other items are handled one by one, so fewer of them. */
+const MAX_TARGETS = 5_000;
+const MAX_OTHER_TARGETS = 100;
+const BULK_HINT = `Select 1 to ${MAX_TARGETS} items, at most ${MAX_OTHER_TARGETS} of them other than credentials`;
 
 const VALID_ITEM_KINDS = new Set<RecycleBinItemKind>([
   'SECRET',
@@ -162,12 +167,12 @@ export async function emptyRecycleBinEndpoint(req: Request, res: Response): Prom
   }
 }
 
-function parseBulkTargets(rawItems: unknown): Array<{ itemKind: RecycleBinItemKind; id: string }> | null {
-  if (!Array.isArray(rawItems) || rawItems.length === 0 || rawItems.length > 100) {
+function parseBulkTargets(rawItems: unknown): RecycleBinTarget[] | null {
+  if (!Array.isArray(rawItems) || rawItems.length === 0 || rawItems.length > MAX_TARGETS) {
     return null;
   }
   const seen = new Set<string>();
-  const targets: Array<{ itemKind: RecycleBinItemKind; id: string }> = [];
+  const targets: RecycleBinTarget[] = [];
   for (const item of rawItems) {
     if (!item || typeof item !== 'object') return null;
     const kind = String((item as any).itemKind || '').trim().toUpperCase() as RecycleBinItemKind;
@@ -179,7 +184,7 @@ function parseBulkTargets(rawItems: unknown): Array<{ itemKind: RecycleBinItemKi
       targets.push({ itemKind: kind, id: idCheck.data });
     }
   }
-  return targets;
+  return targets.filter(target => target.itemKind !== 'SECRET').length > MAX_OTHER_TARGETS ? null : targets;
 }
 
 /** POST /api/v1/recycle-bin/bulk-restore */
@@ -192,7 +197,7 @@ export async function bulkRestoreRecycleBinEndpoint(req: Request, res: Response)
 
   const targets = parseBulkTargets(req.body?.items);
   if (!targets) {
-    res.status(400).json({ error: 'Provide 1 to 100 valid { itemKind, id } items' });
+    res.status(400).json({ error: BULK_HINT });
     return;
   }
 
@@ -214,7 +219,7 @@ export async function bulkPurgeRecycleBinEndpoint(req: Request, res: Response): 
 
   const targets = parseBulkTargets(req.body?.items);
   if (!targets) {
-    res.status(400).json({ error: 'Provide 1 to 100 valid { itemKind, id } items' });
+    res.status(400).json({ error: BULK_HINT });
     return;
   }
 

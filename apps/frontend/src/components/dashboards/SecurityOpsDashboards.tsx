@@ -1,6 +1,7 @@
 'use client';
 
 import { BarChart, CHART_PALETTE, DonutPieChart, TrendAreaChart } from '@/components/Charts';
+import TransferStats from '@/components/dashboards/TransferStats';
 import { useViewMode, ViewModeToggle } from '@/components/PageViewChrome';
 import UserAvatar from '@/components/UserAvatar';
 import * as api from '@/lib/api';
@@ -310,6 +311,7 @@ export function AuditPageDashboard({
           </div>
           <div className="stat-delta positive">Immutable hash chain</div>
         </div>
+        <TransferStats analytics={analytics} />
       </div>
 
       <TrendAreaChart

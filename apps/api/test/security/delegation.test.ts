@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished } from 'vitest';
 import { maintenanceService } from '../../src/services/maintenance.service';
 import { getRedisClient } from '../../src/config/redis';
 import { resetDatabase } from '../helpers/seed';
@@ -129,6 +129,83 @@ describe('Nobody gives or takes over access they do not have', () => {
         .send({ password: 'Another-Horse-Battery-77' });
       expect(res.status).toBe(status);
     }
+  });
+
+  it('does not turn temporary project access into access without an end date', async () => {
+    const override = await prisma.builtinRoleOverride.create({
+      data: { tenantId: world.tenant.id, roleKey: 'USER', permissions: ['read_secrets', 'manage_projects'] },
+    });
+    const [person, friend] = [await createPerson(world.tenant.id, 'USER'), await createPerson(world.tenant.id, 'USER')];
+    const jitExpiresAt = new Date(Date.now() + 3_600_000);
+    await prisma.projectMember.create({
+      data: { userId: person.id, projectId: world.projectA.id, role: 'EDITOR', jitExpiresAt },
+    });
+    for (const { email } of [person, friend]) {
+      const res = await request(app)
+        .post(`${org()}/projects/${world.projectA.id}/members`)
+        .set(bearer(person.token))
+        .send({ email, role: 'EDITOR' });
+      expect(res.status).toBe(403);
+    }
+    await prisma.builtinRoleOverride.delete({ where: { id: override.id } });
+    expect(await prisma.projectMember.findMany({ where: { userId: { in: [person.id, friend.id] } } })).toMatchObject([
+      { userId: person.id, role: 'EDITOR', jitExpiresAt },
+    ]);
+  });
+
+  it('lets nobody with temporary access hand out something that lasts longer', async () => {
+    onTestFinished(await useSettings({ ALLOW_EXTERNAL_SHARE_LINKS: 'true' }));
+    const until = new Date(Date.now() + 1_800_000).toISOString();
+    const temporaryAccess = (person: Person, role: 'VIEWER' | 'ADMIN') =>
+      prisma.projectMember.create({
+        data: { userId: person.id, projectId: world.projectA.id, role, jitExpiresAt: new Date(Date.now() + 3_600_000) },
+      });
+    const send = (person: Person, method: 'post' | 'patch', path: string, body: object) =>
+      request(app)[method](path).set({ ...bearer(person.token), ...newClient() }).send(body);
+
+    const [member, friend] = [await createPerson(world.tenant.id, 'USER'), await createPerson(world.tenant.id, 'USER')];
+    const person = await personWith(['read_secrets', 'manage_secrets', 'share_secrets']);
+    for (const temporary of [member, person]) await temporaryAccess(temporary, 'ADMIN');
+    const secret = await createSecret(world.tenant.id, world.projectA.id, 'dev', 'LASTING', 'value');
+    const vault = `/api/v1/vault/${world.projectA.id}`;
+    const share = { email: friend.email, permission: 'READ' };
+    const project = { ...share, projectId: world.projectA.id };
+    const kinds: Array<[string, object, string?]> = [
+      [`${vault}/secrets/${secret.id}/shares`, share, '/api/v1/shares'],
+      [`${vault}/folders/shares`, { ...share, environment: 'dev', folderPath: 'app' }, '/api/v1/shares/folders'],
+      ['/api/v1/shares/scopes', { ...project, scopeLevel: 'PROJECT' }, '/api/v1/shares/scopes'],
+      ['/api/v1/shares/scopes', { ...project, scopeLevel: 'ENVIRONMENT', environment: 'dev' }, '/api/v1/shares/scopes'],
+      [`${vault}/secrets/${secret.id}/external-links`, { pin: '482915' }],
+    ];
+    for (const [path, body, existing] of kinds) {
+      expect([path, (await send(person, 'post', path, { ...body, expiresAt: inAWeek() })).status]).toEqual([path, 403]);
+      const created = await send(person, 'post', path, { ...body, expiresAt: until });
+      expect([path, created.status]).toEqual([path, 201]);
+      if (!existing) continue;
+      const item = `${existing}/${created.body.share.id}`;
+      expect((await send(person, 'patch', item, { expiresAt: inAWeek() })).status).toBe(403);
+      expect((await send(person, 'patch', item, { permission: 'WRITE' })).status).toBe(200);
+      // More rights in a share that somebody else gave for longer
+      expect((await send(world.owner, 'patch', item, { permission: 'READ', expiresAt: inAWeek() })).status).toBe(200);
+      expect((await send(person, 'patch', item, { permission: 'WRITE' })).status).toBe(403);
+    }
+
+    const [path, body] = kinds[0];
+    for (const [expiresAt, status] of [[inAWeek(), 403], [until, 201]]) {
+      expect((await send(member, 'post', path, { ...body, expiresAt })).status).toBe(status);
+    }
+
+    const operator = await personWith(['manage_identities', 'read_secrets']);
+    await temporaryAccess(operator, 'VIEWER');
+    const passports = `/api/v1/identities/${world.tenant.id}/passports`;
+    const allowedIps = ['198.51.100.7'];
+    const machine = { name: 'build-server', scopes: ['dev:read'], projectId: world.projectA.id, allowedIps };
+    for (const [expiresAt, status] of [[undefined, 403], [inAWeek(), 403], [until, 201]]) {
+      expect((await send(operator, 'post', passports, { ...machine, expiresAt })).status).toBe(status);
+    }
+    const lasting = await createPassport(world.tenant.id, world.projectA.id, ['dev:write'], allowedIps);
+    const reduce = await send(operator, 'patch', `${passports}/${lasting.identityId}`, { scopes: ['dev:read'] });
+    expect([reduce.status, reduce.body.error]).toEqual([403, expect.stringContaining('cannot last longer')]);
   });
 
   it('approves temporary access only up to the access of the reviewer', async () => {

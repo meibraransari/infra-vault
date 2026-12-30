@@ -17,6 +17,7 @@ interface CommandPaletteProps {
 const NAV_COMMANDS = [
   { id: 'nav-dashboard', label: 'Go to Operations Dashboard', hint: '/dashboard', emoji: '📊', href: '/dashboard' },
   { id: 'nav-vault', label: 'Open Vault Explorer', hint: '/vault', emoji: '🔐', href: '/vault' },
+  { id: 'nav-transfer', label: 'Import or Export Credentials (📥 / 📤 in the Vault Explorer)', hint: '/vault', emoji: '📥', href: '/vault' },
   { id: 'nav-shares', label: 'View Shared With Me', hint: '/shares', emoji: '🔗', href: '/shares' },
   { id: 'nav-workspace', label: 'Switch Organization / Project', hint: '/workspace', emoji: '🧭', href: '/workspace' },
   { id: 'nav-access', label: 'Access, Roles & JIT Requests', hint: '/access', emoji: '🛡️', href: '/access' },

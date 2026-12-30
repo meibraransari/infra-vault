@@ -1,7 +1,8 @@
 import { randomBytes, randomUUID } from 'crypto';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { config } from '../../src/config/env';
-import { logAuditEvent, pruneAuditChain, verifyAuditChain } from '../../src/services/audit.service';
+import database from '../../src/lib/prisma';
+import { logAuditEvent, logAuditEvents, pruneAuditChain, verifyAuditChain } from '../../src/services/audit.service';
 import { backupService } from '../../src/services/backup.service';
 import {
   encryptionContext,
@@ -9,12 +10,24 @@ import {
   encryptionService,
   isLegacyCiphertext,
 } from '../../src/services/encryption';
+import { encodeSecretPayload } from '../../src/services/secret-service';
 import { MAX_PIN_ATTEMPTS, shareService } from '../../src/services/share.service';
 import { SYSTEM_SETTING_DEFINITIONS, systemSettingsService } from '../../src/services/system-settings.service';
 import type { ResolvedAddress, WebhookRequest } from '../../src/services/webhook-transport';
 import { WebhookService } from '../../src/services/webhook.service';
 import { resetDatabase } from '../helpers/seed';
-import { app, bearer, clearRateLimits, createSecret, createWorld, newClient, prisma, request, useSettings } from '../helpers/world';
+import {
+  app,
+  bearer,
+  clearRateLimits,
+  createPerson,
+  createSecret,
+  createWorld,
+  newClient,
+  prisma,
+  request,
+  useSettings,
+} from '../helpers/world';
 
 type World = Awaited<ReturnType<typeof createWorld>>;
 let world: World;
@@ -89,6 +102,65 @@ describe('IV-014 and IV-015: audit chain', () => {
     expect(await pruneAuditChain(tenantId, new Date(Date.now() + 1000))).toBe(4);
     await logAuditEvent(event(tenantId, 5));
     expect(await verifyAuditChain(tenantId)).toMatchObject({ valid: true, totalChecked: 2, prunedThroughSequence: 4 });
+  });
+
+  it('can be saved as a file with exactly the entries that the page shows', async () => {
+    const { tenant, projectA, owner } = await createWorld();
+    const records = Array.from({ length: 2300 }, (_, n) => ({ ...event(tenant.id, n), projectId: n % 2 ? projectA.id : null }));
+    records.slice(2000).forEach(record => { record.action = 'OTHER_EVENT'; });
+    await logAuditEvents(records);
+    const get = (path: string, query: Record<string, string>) =>
+      request(app)
+        .get(`/api/v1/organizations/${tenant.id}/audit${path}?${new URLSearchParams(query)}`)
+        .set({ ...bearer(owner.token), ...newClient() });
+    const idsOf = (entries: Array<{ id: string }>) => entries.map(entry => entry.id);
+
+    const filters = { action: 'test_event', actorType: 'USER' };
+    const [page, file] = [await get('', { ...filters, limit: '500' }), await get('/export', { ...filters, format: 'json' })];
+    expect(file.headers['content-disposition']).toMatch(/^attachment; filename="infra-vault-audit-.*\.json"$/);
+    expect(file.body).toMatchObject({ count: 2000, leftOut: 0 });
+    expect(new Set(idsOf(file.body.entries)).size).toBe(2000);
+    expect(idsOf(file.body.entries).slice(0, 500)).toEqual(idsOf(page.body.data));
+
+    const inProject = await get('/export', { ...filters, projectId: projectA.id, format: 'csv' });
+    expect(inProject.text.split('\n')).toHaveLength(1 + 1000);
+    expect((await get('/export', { from: '2100-01-01T00:00:00Z' })).body).toMatchObject({ count: 0, leftOut: 0, entries: [] });
+    expect((await get('/export', { projectId: 'x' })).status).toBe(400);
+
+    const newest = await get('/export', { ...filters, limit: '1200' });
+    expect(idsOf(newest.body.entries)).toEqual(idsOf(file.body.entries).slice(0, 1200));
+    expect([newest.body.leftOut, newest.headers['x-left-out']]).toEqual([800, '800']);
+    const [recorded] = await prisma.auditLog.findMany({ where: { tenantId: tenant.id, action: 'AUDIT_EXPORT' }, orderBy: { sequence: 'desc' } });
+    expect(recorded.metadata).toMatchObject({ format: 'json', count: 1200, leftOut: 800, action: 'TEST_EVENT' });
+    expect((await get('', { page: '99999999999999999999' })).body.data).toEqual([]);
+
+    // A part of the log must not look like all of it
+    const findMany = database.auditLog.findMany.bind(database.auditLog);
+    vi.spyOn(database.auditLog, 'findMany')
+      .mockImplementationOnce(((args: never) => findMany(args)) as never)
+      .mockRejectedValueOnce(new Error('connection lost'));
+    await expect(get('/export', filters)).rejects.toThrow(/aborted|hang up/);
+  });
+
+  it('is only exported from organizations in which the role allows it', async () => {
+    const [home, other] = [await createWorld(), await createWorld()];
+    const person = await createPerson(home.tenant.id, 'AUDITOR');
+    const inOther = { tenantId: other.tenant.id, role: 'AUDITOR' as const };
+    const { id } = await prisma.customRole.create({
+      data: { tenantId: other.tenant.id, name: 'Reader', slug: 'reader', baseRole: 'AUDITOR', permissions: ['read_audit'] },
+    });
+    await prisma.userTenant.create({ data: { ...inOther, userId: person.id, customRoleId: id } });
+    await logAuditEvent(event(other.tenant.id, 1));
+    const get = (path: string) =>
+      request(app).get(`/api/v1/organizations/${home.tenant.id}/audit${path}`).set({ ...bearer(person.token), ...newClient() });
+
+    expect((await get('?scope=all&action=TEST_EVENT')).body.data).toHaveLength(1);
+    const refused = await get('/export?scope=all');
+    expect([refused.status, refused.body.error]).toEqual([403, expect.stringContaining(`Your role in "${other.tenant.name}"`)]);
+    expect(await prisma.auditLog.count({ where: { actorId: person.id, action: 'RBAC_DENIED' } })).toBe(1);
+    expect((await get('/export?scope=org&action=TEST_EVENT')).body.count).toBe(0);
+    await prisma.customRole.update({ where: { id }, data: { permissions: ['read_audit', 'verify_audit'] } });
+    expect((await get('/export?scope=all&action=TEST_EVENT')).body.count).toBe(1);
   });
 
   it('says which fields older records do not cover', async () => {
@@ -183,6 +255,75 @@ describe('IV-016: ciphertext belongs to one record', () => {
       .get(`/api/v1/projects/${other.projectA.id}/environments/prod/secrets/BACKED_UP/value`)
       .set(bearer(other.owner.token));
     expect(res.body.value).toBe('backup-value');
+  });
+});
+
+describe('References between credentials', () => {
+  it('leave a trace for every credential whose value was given out', async () => {
+    const { projectA: project, owner } = await createWorld();
+    const { tenantId } = project;
+    const add = (name: string, value: string) => createSecret(tenantId, project.id, 'dev', name, value);
+    const root = await add('ROOT_PASSWORD', 'value-of-root');
+    const middle = await add('MIDDLE', '${ROOT_PASSWORD}/${MIDDLE}');
+    const url = await add('URL', 'https://${MIDDLE}@db?${UNKNOWN}');
+    await prisma.secret.updateMany({ where: { id: { in: [root.id, middle.id] } }, data: { folderPath: 'infra' } });
+    await prisma.secret.update({ where: { id: url.id }, data: { folderPath: 'app' } });
+    const headers = { ...bearer(owner.token), ...newClient() };
+    const resolved = 'https://value-of-root/${MIDDLE}@db?${UNKNOWN}';
+
+    const single = await request(app).get(`/api/v1/vault/${project.id}/secrets/${url.id}/value?resolve=true`).set(headers);
+    expect([single.status, single.body.value]).toEqual([200, resolved]);
+    const reads = await prisma.auditLog.findMany({ where: { tenantId, action: 'ACCESS_VALUE' }, orderBy: { sequence: 'asc' } });
+    expect(reads.map(({ resourceId, metadata }) => ({ resourceId, ...(metadata as object) }))).toMatchObject([
+      { resourceId: 'URL', secretId: url.id, folderPath: 'app', referenced: ['MIDDLE', 'ROOT_PASSWORD'] },
+      { resourceId: 'MIDDLE', secretId: middle.id, folderPath: 'infra', via: 'REFERENCE', referencedBy: url.id },
+      { resourceId: 'ROOT_PASSWORD', secretId: root.id, folderPath: 'infra', via: 'REFERENCE', referencedBy: url.id },
+    ]);
+
+    const bundle = await request(app)
+      .post(`/api/v1/projects/${project.id}/environments/dev/runtime-bundle`)
+      .set(headers)
+      .send({ folderPath: 'app' });
+    expect(bundle.body.variables).toEqual({ URL: resolved });
+    const loaded = await prisma.auditLog.findFirstOrThrow({ where: { tenantId, action: 'RUNTIME_BUNDLE_FETCH' } });
+    expect(loaded.metadata).toMatchObject({
+      folderPath: 'app', credentialCount: 1, referencedCount: 2, referenced: ['MIDDLE', 'ROOT_PASSWORD'],
+    });
+    expect(JSON.stringify([reads, loaded])).not.toContain('value-of-root');
+  });
+
+  it('cannot make the bundle for a program endlessly large', async () => {
+    const { projectA: project, owner } = await createWorld();
+    await createSecret(project.tenantId, project.id, 'dev', 'LONG', 'x'.repeat(16_000));
+    for (let index = 0; index < 22; index += 1) {
+      await createSecret(project.tenantId, project.id, 'dev', `MANY_${index}`, '${LONG}'.repeat(60));
+    }
+    const load = (body: object) =>
+      request(app).post(`/api/v1/projects/${project.id}/environments/dev/runtime-bundle`).set({ ...bearer(owner.token), ...newClient() }).send(body);
+    const all = await load({});
+    expect([all.status, all.body.code]).toEqual([422, 'BUNDLE_TOO_LARGE']);
+    // Not the one that means "nothing has changed" to a program
+    expect(all.headers.etag).toMatch(/^W\//);
+    await prisma.secret.updateMany({ where: { projectId: project.id, name: { in: ['MANY_1', 'MANY_2'] } }, data: { folderPath: 'app' } });
+    expect((await load({ folderPath: 'app' })).body.variables.MANY_1).toHaveLength(960_000);
+    expect((await load({ resolve: false })).body.count).toBe(23);
+
+    // Small fields, but each becomes a variable with the long name of the credential
+    const fields = Object.fromEntries(Array.from({ length: 9_900 }, (_, index) => [`f${index}`, '1']));
+    for (let index = 0; index < 14; index += 1) {
+      await createSecret(project.tenantId, project.id, 'dev', `${'N'.repeat(120)}_${index}`, encodeSecretPayload('', fields), 'names');
+    }
+    await prisma.secret.updateMany({ where: { projectId: project.id, folderPath: 'names' }, data: { credentialType: 'GENERIC' } });
+    expect((await load({ folderPath: 'names' })).body.code).toBe('BUNDLE_TOO_LARGE');
+  });
+
+  it('always gives programs the same one of two credentials with the same name', async () => {
+    const { projectA: project, owner } = await createWorld();
+    for (const folder of ['b', 'c', 'a']) await createSecret(project.tenantId, project.id, 'dev', 'SAME', `from-${folder}`, folder);
+    const { body } = await request(app)
+      .post(`/api/v1/projects/${project.id}/environments/dev/runtime-bundle`).set({ ...bearer(owner.token), ...newClient() }).send({});
+    expect(body.variables).toEqual({ SAME: 'from-c' });
+    expect(body.credentials.map(({ folderPath }: { folderPath: string }) => folderPath)).toEqual(['a', 'b', 'c']);
   });
 });
 

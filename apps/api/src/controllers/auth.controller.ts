@@ -151,13 +151,14 @@ export async function completeForcedTotpEnrollment(req: Request, res: Response):
   sendSession(req, res, result);
 }
 
-const PASSPORT_TTL_SECONDS: Record<string, number> = {
-  '15m': 900,
-  '1h': 3600,
-  '4h': 14400,
-  '12h': 43200,
-  '24h': 86400,
-};
+const PASSPORT_TTL_SECONDS = new Map([
+  ['15m', 900],
+  ['1h', 3600],
+  ['4h', 14400],
+  ['12h', 43200],
+  ['24h', 86400],
+]);
+const secondsOf = (ttl: string): number => PASSPORT_TTL_SECONDS.get(ttl) ?? 0;
 
 /** POST /passport-login — Exchange a Machine Identity Passport (bv_...) for a short-lived Bearer JWT */
 export async function passportLogin(req: Request, res: Response): Promise<void> {
@@ -217,9 +218,9 @@ export async function passportLogin(req: Request, res: Response): Promise<void> 
   }
 
   const configuredMaxTtl = systemSettingsService.get('MAX_PASSPORT_TOKEN_TTL').trim();
-  const maxTtl = PASSPORT_TTL_SECONDS[configuredMaxTtl] ? configuredMaxTtl : '24h';
+  const maxTtl = PASSPORT_TTL_SECONDS.has(configuredMaxTtl) ? configuredMaxTtl : '24h';
   const requested = typeof req.body?.expiresIn === 'string' ? req.body.expiresIn.trim() : '';
-  if (PASSPORT_TTL_SECONDS[requested] > PASSPORT_TTL_SECONDS[maxTtl]) {
+  if (secondsOf(requested) > secondsOf(maxTtl)) {
     await audit('PASSPORT_TTL_DENIED', { requestedExpiresIn: requested, maxPassportTokenTtl: maxTtl });
     res.status(403).json({
       error: `Requested passport token TTL (${requested}) exceeds system policy MAX_PASSPORT_TOKEN_TTL (${maxTtl}).`,
@@ -227,9 +228,8 @@ export async function passportLogin(req: Request, res: Response): Promise<void> 
     });
     return;
   }
-  const ttl = PASSPORT_TTL_SECONDS[requested]
-    ? requested
-    : PASSPORT_TTL_SECONDS['1h'] <= PASSPORT_TTL_SECONDS[maxTtl] ? '1h' : maxTtl;
+  const defaultTtl = secondsOf('1h') <= secondsOf(maxTtl) ? '1h' : maxTtl;
+  const ttl = PASSPORT_TTL_SECONDS.has(requested) ? requested : defaultTtl;
 
   // The token never outlives the passport. Revoking the passport also ends it at once.
   const remainingSeconds = identity.expiresAt
@@ -238,7 +238,7 @@ export async function passportLogin(req: Request, res: Response): Promise<void> 
   const { token } = signToken(
     'machine',
     { sub: identity.id, tenantId: identity.tenantId },
-    Math.min(PASSPORT_TTL_SECONDS[ttl], remainingSeconds),
+    Math.min(secondsOf(ttl), remainingSeconds),
   );
   await audit('PASSPORT_LOGIN', { identityName: identity.name, scopes: identity.scopes, expiresIn: ttl });
 

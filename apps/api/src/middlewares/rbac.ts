@@ -24,7 +24,7 @@ const ROLE_MATRIX: Record<Role, Role[]> = {
 /** Actions for the whole installation need a proof of identity that is at most this old. */
 export const FRESH_AUTH_WINDOW_MS = 10 * 60 * 1000;
 
-async function auditDenial(req: Request, authCtx: AuthContext, metadata: Record<string, unknown>): Promise<void> {
+export async function auditDenial(req: Request, authCtx: AuthContext, metadata: Record<string, unknown>): Promise<void> {
   await safeLogAuditEvent({
     tenantId: authCtx.tenantId || null,
     actorId: authCtx.actorId,
@@ -47,6 +47,12 @@ async function refuseMachine(req: Request, res: Response, authCtx: AuthContext):
 function hasIdentity(req: Request): boolean {
   return Boolean((req as any).authContext);
 }
+
+const isUnrestrictedOwner = (authCtx: AuthContext): boolean => authCtx.role === 'owner' && !authCtx.customRoleId;
+
+/** The rule of rbacMiddleware() for a permission, for functions that need it only in some cases. */
+export const holdsPermission = (authCtx: AuthContext, permission: PermissionKey): boolean =>
+  isUnrestrictedOwner(authCtx) || (authCtx.permissions || []).includes(permission);
 
 /** Only human users, without any further role requirement. */
 export const requireUser = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
@@ -88,13 +94,12 @@ export const rbacMiddleware = (requiredRole: Role, requiredPermission?: Permissi
     }
 
     const role = (authCtx.role as Role) || 'viewer';
-    const isUnrestrictedOwner = role === 'owner' && !authCtx.customRoleId;
     const hasCoarseRole = ROLE_MATRIX[requiredRole].includes(role);
 
     let isAllowed: boolean;
-    if (isUnrestrictedOwner) isAllowed = true;
+    if (isUnrestrictedOwner(authCtx)) isAllowed = true;
     else if (requiredRole === 'owner') isAllowed = false;
-    else if (requiredPermission) isAllowed = (authCtx.permissions || []).includes(requiredPermission);
+    else if (requiredPermission) isAllowed = holdsPermission(authCtx, requiredPermission);
     // A custom role is defined by its permissions, so its base role alone opens nothing beyond reading.
     else isAllowed = hasCoarseRole && (requiredRole === 'viewer' || !authCtx.customRoleId);
 

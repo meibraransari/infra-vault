@@ -1,6 +1,6 @@
 import { Request, Response } from 'express';
 import { coversEnvironment } from '../utils/project-access';
-import { vaultStructureService } from '../services/vault-structure.service';
+import { NameConflictError, vaultStructureService } from '../services/vault-structure.service';
 import {
   createVaultEnvironmentSchema,
   createVaultFolderSchema,
@@ -270,6 +270,10 @@ export async function deleteVaultFolder(req: Request, res: Response): Promise<vo
   } catch (err: any) {
     if (err.message === 'Folder not found') {
       res.status(404).json({ error: err.message });
+      return;
+    }
+    if (err instanceof NameConflictError) {
+      res.status(409).json({ error: err.message, code: 'NAME_CONFLICT' });
       return;
     }
     res.status(500).json({ error: 'Failed to delete folder' });

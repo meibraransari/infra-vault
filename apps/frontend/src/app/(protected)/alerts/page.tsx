@@ -42,6 +42,10 @@ const ALERT_EVENT_OPTIONS: SmoothMultiSelectOption[] = [
   { value: 'ACCESS_VALUE', label: 'ACCESS_VALUE', description: 'Decrypted plaintext credential viewed/fetched', group: 'Vault Credentials' },
   { value: 'RUNTIME_BUNDLE_FETCH', label: 'RUNTIME_BUNDLE_FETCH', description: 'Batch runtime secret bundle injected via iv-run.sh / API', group: 'Vault Credentials' },
   { value: 'BULK_IMPORT', label: 'BULK_IMPORT', description: '.env batch import executed', group: 'Vault Credentials' },
+  { value: 'CREDENTIAL_EXPORT', label: 'CREDENTIAL_EXPORT', description: 'Credentials taken out of the vault as a file', group: 'Vault Credentials' },
+  { value: 'CREDENTIAL_EXPORT_DENIED', label: 'CREDENTIAL_EXPORT_DENIED', description: 'Attempt to export credentials without the right to do so', group: 'Vault Credentials' },
+  { value: 'CREDENTIAL_IMPORT', label: 'CREDENTIAL_IMPORT', description: 'Credentials created or updated from a file', group: 'Vault Credentials' },
+  { value: 'CREDENTIAL_IMPORT_DENIED', label: 'CREDENTIAL_IMPORT_DENIED', description: 'Attempt to import credentials without the right to do so', group: 'Vault Credentials' },
   { value: 'BULK_MOVE', label: 'BULK_MOVE', description: 'Bulk credentials moved between folders', group: 'Vault Credentials' },
   { value: 'BULK_DELETE', label: 'BULK_DELETE', description: 'Bulk credentials moved to Vault Trash', group: 'Vault Credentials' },
 
@@ -133,11 +137,15 @@ const EVENT_QUICK_PRESETS = [
   { label: 'All Events (*)', values: ['*'] },
   {
     label: 'Edit / Update / Delete',
-    values: ['CREATE', 'UPDATE', 'ROTATE', 'ACTIVATE_VERSION', 'DELETE', 'ENV_RENAME', 'ENV_DELETE', 'FOLDER_RENAME', 'FOLDER_DELETE', 'PROJECT_UPDATE', 'PROJECT_DELETE'],
+    values: ['CREATE', 'UPDATE', 'CREDENTIAL_IMPORT', 'ROTATE', 'ACTIVATE_VERSION', 'DELETE', 'ENV_RENAME', 'ENV_DELETE', 'FOLDER_RENAME', 'FOLDER_DELETE', 'PROJECT_UPDATE', 'PROJECT_DELETE'],
   },
   {
     label: 'Auth & IP Security',
     values: ['LOGIN_FAILED', 'PASSPORT_IP_DENIED', 'PASSPORT_LOGIN', 'SYSTEM_SETTINGS_UPDATE'],
+  },
+  {
+    label: 'Import & Export',
+    values: ['CREDENTIAL_EXPORT', 'CREDENTIAL_EXPORT_DENIED', 'CREDENTIAL_IMPORT', 'CREDENTIAL_IMPORT_DENIED'],
   },
   {
     label: 'Sharing & JIT',
@@ -154,6 +162,10 @@ const DEFAULT_SELECTED_EVENTS = [
   'PASSPORT_IP_DENIED',
   'SHARE_CREATE',
   'EXTERNAL_LINK_ACCESS',
+  'CREDENTIAL_EXPORT',
+  'CREDENTIAL_EXPORT_DENIED',
+  'CREDENTIAL_IMPORT',
+  'CREDENTIAL_IMPORT_DENIED',
 ];
 
 function inferChannelTypeFromUrl(url: string): api.WebhookChannelType | null {

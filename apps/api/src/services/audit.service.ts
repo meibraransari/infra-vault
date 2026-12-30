@@ -17,6 +17,8 @@ export interface AuditEventInput {
   resourceId: string;
   ipAddress?: string | null;
   metadata?: Record<string, unknown>;
+  /** Recorded like any other event, but not sent to alert channels, because another one sums it up. */
+  silent?: boolean;
 }
 
 /** Chain for events that belong to the installation rather than to one organization. */
@@ -184,79 +186,105 @@ async function withRetry<T>(task: () => Promise<T>, attempts = 5): Promise<T> {
 }
 
 const TX_OPTIONS = { maxWait: 10_000, timeout: 20_000 };
+const BATCH_TX_OPTIONS = { maxWait: 10_000, timeout: 60_000 };
+const INSERT_BATCH = 500;
+
+const chainOf = (tenantId: string | null | undefined): string => tenantId || PLATFORM_CHAIN;
+
+/** An event as it is stored. Reads the current request, so it has to run while that is handled. */
+function toRecord(input: AuditEventInput) {
+  const reqCtx = getRequestContext();
+  return {
+    tenantId: input.tenantId ?? null,
+    projectId: input.projectId ?? null,
+    actorId: input.actorId,
+    actorType: input.actorType || 'USER',
+    action: input.action,
+    resourceType: input.resourceType,
+    resourceId: input.resourceId.replace(/\0/g, ''),
+    ipAddress: (input.ipAddress ?? reqCtx?.ipAddress ?? null) || null,
+    metadata: toStoredMetadata({
+      ...(reqCtx?.requestId ? { requestId: reqCtx.requestId } : {}),
+      ...(input.metadata || {}),
+    }),
+  };
+}
 
 /**
- * Write an HMAC-chained audit log entry and trigger matching async webhooks.
- *
- * The predecessor lookup, the new record and the new chain head are one transaction that holds a
- * lock on the chain. An interrupted write therefore leaves neither a gap nor a duplicate.
+ * The predecessor lookup, the new records and the new chain head belong to one transaction that
+ * holds a lock on the chain. An interrupted write therefore leaves neither a gap nor a duplicate.
  */
-export async function logAuditEvent(input: AuditEventInput) {
-  const tenantId = input.tenantId ?? null;
-  const projectId = input.projectId ?? null;
-  const chainKey = tenantId || PLATFORM_CHAIN;
-  const actorType = input.actorType || 'USER';
-  const reqCtx = getRequestContext();
-  const resolvedIp = (input.ipAddress ?? reqCtx?.ipAddress ?? null) || null;
-  const metadata = toStoredMetadata({
-    ...(reqCtx?.requestId ? { requestId: reqCtx.requestId } : {}),
-    ...(input.metadata || {}),
-  });
-  const resourceId = input.resourceId.replace(/\0/g, '');
+async function appendToChain(tx: Prisma.TransactionClient, chainKey: string, records: Array<ReturnType<typeof toRecord>>) {
+  const head = await lockChainHead(tx, chainKey);
+  let sequence = head.last_sequence;
+  let lastHash = head.last_hash;
+  const createdAt = new Date();
 
-  const created = await runInChainOrder(chainKey, () =>
+  const rows = records.map(({ tenantId, projectId, ...event }) => {
+    sequence += 1;
+    const record: AuditRecordV2 = {
+      ...event,
+      id: randomUUID(),
+      chainKey,
+      sequence,
+      createdAt,
+      projectRef: projectId,
+      prevHash: lastHash,
+    };
+    lastHash = computeAuditHashV2(record);
+    return { ...record, metadata: event.metadata as Prisma.InputJsonObject, hashVersion: 2, hmacHash: lastHash, tenantId, projectId };
+  });
+
+  for (let start = 0; start < rows.length; start += INSERT_BATCH) {
+    await tx.auditLog.createMany({ data: rows.slice(start, start + INSERT_BATCH) });
+  }
+  await tx.auditChain.update({ where: { chainKey }, data: { lastSequence: sequence, lastHash } });
+  return rows;
+}
+
+type AuditRow = Awaited<ReturnType<typeof appendToChain>>[number];
+
+function notifyAlertChannels(row: AuditRow): void {
+  if (!row.tenantId) return;
+  void webhookService.dispatchEvent(row.tenantId, row.action, {
+    auditId: row.id,
+    projectId: row.projectId,
+    actorId: row.actorId,
+    actorType: row.actorType,
+    resourceType: row.resourceType,
+    resourceId: row.resourceId,
+    ipAddress: row.ipAddress,
+    metadata: row.metadata,
+  });
+}
+
+/** Write HMAC-chained audit log entries for one organization and trigger matching async webhooks. */
+export async function logAuditEvents(inputs: AuditEventInput[]): Promise<AuditRow[]> {
+  if (inputs.length === 0) return [];
+  const records = inputs.map(toRecord);
+  const chainKey = chainOf(records[0].tenantId);
+  const rows = await runInChainOrder(chainKey, () =>
     withRetry(() =>
-      prisma.$transaction(async tx => {
-        const head = await lockChainHead(tx, chainKey);
-        const record: AuditRecordV2 = {
-          id: randomUUID(),
-          chainKey,
-          sequence: head.last_sequence + 1,
-          createdAt: new Date(),
-          projectRef: projectId,
-          actorId: input.actorId,
-          actorType,
-          action: input.action,
-          resourceType: input.resourceType,
-          resourceId,
-          ipAddress: resolvedIp,
-          metadata,
-          prevHash: head.last_hash,
-        };
-        const hmacHash = computeAuditHashV2(record);
-        const row = await tx.auditLog.create({
-          data: {
-            ...record,
-            metadata: metadata as Prisma.InputJsonValue,
-            hashVersion: 2,
-            hmacHash,
-            tenantId,
-            projectId,
-          },
-        });
-        await tx.auditChain.update({
-          where: { chainKey },
-          data: { lastSequence: record.sequence, lastHash: hmacHash },
-        });
-        return row;
-      }, TX_OPTIONS),
+      prisma.$transaction(tx => appendToChain(tx, chainKey, records), records.length > 1 ? BATCH_TX_OPTIONS : TX_OPTIONS),
     ),
   );
+  rows.filter((_row, index) => !inputs[index].silent).forEach(notifyAlertChannels);
+  return rows;
+}
 
-  if (tenantId) {
-    void webhookService.dispatchEvent(tenantId, input.action, {
-      auditId: created.id,
-      projectId,
-      actorId: input.actorId,
-      actorType,
-      resourceType: input.resourceType,
-      resourceId,
-      ipAddress: resolvedIp,
-      metadata,
-    });
-  }
+export async function logAuditEvent(input: AuditEventInput): Promise<AuditRow> {
+  const [row] = await logAuditEvents([input]);
+  return row;
+}
 
-  return created;
+/**
+ * Writes the entries inside the caller's transaction, so a change and its record exist together or
+ * not at all. Has to be the last step: everybody else who writes to this chain waits until the
+ * transaction ends. Returns a function that sends the alerts, to be called after the commit.
+ */
+export async function appendAuditEvents(tx: Prisma.TransactionClient, inputs: AuditEventInput[]): Promise<() => void> {
+  const rows = await appendToChain(tx, chainOf(inputs[0].tenantId), inputs.map(toRecord));
+  return () => rows.filter((_row, index) => !inputs[index].silent).forEach(notifyAlertChannels);
 }
 
 export async function safeLogAuditEvent(input: AuditEventInput): Promise<void> {

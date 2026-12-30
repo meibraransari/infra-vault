@@ -5,11 +5,13 @@ import CalendarPicker from '@/components/CalendarPicker';
 import CloseButton from '@/components/CloseButton';
 import ConfirmActionModal from '@/components/ConfirmActionModal';
 import { ManageOrgsPageDashboard } from '@/components/dashboards/VaultOrgDashboards';
-import { IconBuilding, IconFolder, IconFolderOpen } from '@/components/kv-icons';
+import { IconBuilding, IconDownload, IconFolder, IconFolderOpen } from '@/components/kv-icons';
 import OrgAvatar from '@/components/OrgAvatar';
 import { PageModeTabs, usePageModeTab } from '@/components/PageViewChrome';
 import RecipientSelect from '@/components/RecipientSelect';
 import SmoothSelect from '@/components/SmoothSelect';
+import ExportCredentialsModal, { type ExportChoice } from '@/components/transfer/ExportCredentialsModal';
+import ImportCredentialsModal from '@/components/transfer/ImportCredentialsModal';
 import { useAuth } from '@/lib/auth-context';
 import { useToast } from '@/lib/toast-context';
 import * as api from '@/lib/api';
@@ -96,6 +98,11 @@ export default function OrgsAndProjectsPage() {
   });
   const [scopeNote, setScopeNote] = useState('');
   const [sharingScope, setSharingScope] = useState(false);
+
+  // Import and export of credentials as files. The server decides again, row by row
+  const [importOpen, setImportOpen] = useState(false);
+  const [exportChoice, setExportChoice] = useState<ExportChoice | null>(null);
+  const canImport = canManageProjectsInActive || projects.some(project => project.role !== 'VIEWER');
 
   async function handleCreateOrg(e: React.FormEvent) {
     e.preventDefault();
@@ -470,6 +477,22 @@ export default function OrgsAndProjectsPage() {
                         🔗 Share Org
                       </button>
                     )}
+                    {active && projects.some(project => project.canExport) && (
+                      <button
+                        type="button"
+                        className="vault-scope-btn"
+                        title="Save the credentials of every project you may export as one file"
+                        onClick={() =>
+                          setExportChoice({
+                            id: 'ORGANIZATION',
+                            label: `🏢 Organization: ${org.name}`,
+                            scope: { kind: 'ORGANIZATION' },
+                          })
+                        }
+                      >
+                        <IconDownload size={12} /> Export
+                      </button>
+                    )}
                     {isOwner && organizations.length > 1 && (
                       <button type="button" className="vault-scope-btn danger" onClick={() => void handleDeleteOrg(org)}>
                         Delete
@@ -489,6 +512,17 @@ export default function OrgsAndProjectsPage() {
               <IconFolderOpen size={15} />
             </span>
             <span>Projects in {activeOrganization?.name || 'Organization'} ({projects.length})</span>
+            {canImport && (
+              <button
+                type="button"
+                className="vault-scope-btn accent"
+                style={{ marginLeft: 'auto' }}
+                title="Create projects, environments, folders and credentials from a file. A template is included"
+                onClick={() => setImportOpen(true)}
+              >
+                📥 Import
+              </button>
+            )}
           </h3>
           {canManageProjectsInActive && (
             <form onSubmit={handleCreateProject} style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', marginBottom: 'var(--space-md)', paddingBottom: 'var(--space-md)', borderBottom: '1px solid var(--border-subtle)' }}>
@@ -593,6 +627,21 @@ export default function OrgsAndProjectsPage() {
                         }
                       >
                         🔗 Share Project
+                      </button>
+                    )}
+                    {p.canExport && (
+                      <button
+                        type="button"
+                        className="vault-scope-btn"
+                        onClick={() =>
+                          setExportChoice({
+                            id: 'PROJECT',
+                            label: `📁 Project: ${p.name}`,
+                            scope: { kind: 'PROJECT', projectId: p.id },
+                          })
+                        }
+                      >
+                        <IconDownload size={12} /> Export
                       </button>
                     )}
                     {canEditProject && projects.length > 1 && (
@@ -1025,6 +1074,22 @@ export default function OrgsAndProjectsPage() {
             </form>
           </div>
         </div>
+      )}
+
+      {importOpen && (
+        <ImportCredentialsModal
+          projects={projects}
+          start={{ projectId: '', environment: '', folderPath: '' }}
+          onClose={() => setImportOpen(false)}
+          onImported={() => void refreshOrganizations()}
+        />
+      )}
+      {exportChoice && (
+        <ExportCredentialsModal
+          choices={[exportChoice]}
+          initialChoice={exportChoice.id}
+          onClose={() => setExportChoice(null)}
+        />
       )}
     </>
   );

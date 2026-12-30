@@ -45,12 +45,12 @@ const GUIDE_STEPS = [
     accentBg: 'rgba(192, 132, 252, 0.14)',
     accentBorder: 'rgba(192, 132, 252, 0.38)',
     emoji: '🔐',
-    title: 'Store & Version Typed Credentials',
-    where: 'Vault Explorer → + Add Credential',
+    title: 'Import or Add Your Credentials',
+    where: 'Vault Explorer → 📥 Import or + Add Credential',
     href: '/vault',
     cta: 'Go to Vault',
     summary:
-      'Choose from 35 templates (AWS, Postgres, SSH keys, API tokens, or batch Import/Export .env). Every save encrypts in RAM with AES-256-GCM, tracks versions v1 → v2, and protects deletions in the sidebar Recycle Bin.',
+      'Moving in? Click 📥 Import, download the template, fill it in and upload it—or bring your .env files. For single entries there are 35 types (AWS, Postgres, SSH keys, API tokens…). Every save encrypts in RAM with AES-256-GCM, tracks versions v1 → v2, and protects deletions in the sidebar Recycle Bin.',
   },
   {
     step: 4,

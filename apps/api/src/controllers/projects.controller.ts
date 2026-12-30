@@ -1,11 +1,11 @@
 import { Request, Response } from 'express';
-import { randomBytes } from 'crypto';
 import prisma from '../lib/prisma';
 import { getAuthContext, isActiveTenant } from '../utils/request';
 import { assertCanGrantProjectRole, listAccessibleProjectIds, listVisibleProjects } from '../utils/project-access';
 import { logger } from '../utils/logger';
 import { canGrantAccess, loadMemberAuthority, resolveRoleGrant } from '../services/access-policy';
 import { safeLogAuditEvent } from '../services/audit.service';
+import { vaultStructureService } from '../services/vault-structure.service';
 import { authService } from '../services/user-auth';
 import {
   createProjectSchema,
@@ -15,17 +15,6 @@ import {
   updateProjectSchema,
   uuidSchema,
 } from '../schemas/common-schema';
-
-function slugifyName(name: string): string {
-  return (
-    name
-      .toLowerCase()
-      .trim()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '')
-      .slice(0, 48) || 'project'
-  );
-}
 
 // ─── Organization-Scoped Projects (Organization -> Project -> Env -> Creds) ─
 
@@ -107,24 +96,7 @@ export async function createOrgProject(req: Request, res: Response): Promise<voi
   }
 
   try {
-    const project = await prisma.project.create({
-      data: {
-        name: parsed.data.name,
-        slug: `${slugifyName(parsed.data.name)}-${randomBytes(2).toString('hex')}`,
-        description: parsed.data.description,
-        environmentDefaults: parsed.data.environmentDefaults || ['development', 'quality', 'staging', 'production'],
-        metadata: parsed.data.metadata ? (parsed.data.metadata as any) : undefined,
-        tenantId: orgCheck.data,
-      },
-    });
-
-    await prisma.projectMember.create({
-      data: {
-        userId: authCtx.actorId,
-        projectId: project.id,
-        role: 'ADMIN',
-      },
-    });
+    const project = await vaultStructureService.createProject(prisma, orgCheck.data, authCtx.actorId, parsed.data);
 
     await safeLogAuditEvent({
       tenantId: orgCheck.data,

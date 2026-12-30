@@ -19,7 +19,8 @@ import { getRequestContext, runWithRequestContext } from './utils/request-contex
 import { verifyToken } from './utils/tokens';
 import { getDynamicLogLevel, logger } from './utils/logger';
 import routes from './routes';
-import { errorHandler } from './middlewares/error-handler';
+import { assertFewValues, assertStorable, errorHandler } from './middlewares/error-handler';
+import { usualTimeLimit } from './middlewares/time-limit';
 
 const app = express();
 
@@ -52,11 +53,7 @@ app.use((req, res, next) => {
 });
 
 // ─── TIMEOUTS (basic DoS protection) ───────────────────────────────────────
-app.use((req, res, next) => {
-  req.setTimeout(10_000);
-  res.setTimeout(10_000);
-  next();
-});
+app.use(usualTimeLimit);
 
 const isHttps = config.REQUIRE_HTTPS || config.API_URL.startsWith('https://');
 
@@ -169,7 +166,15 @@ app.use(cors({
     'X-InfraVault-CSRF', // required on cookie-authenticated routes
     'X-InfraVault-Background', // marks requests that are not user activity
   ],
-  exposedHeaders: ['ETag', 'X-Request-Id', 'X-RateLimit-Limit', 'X-RateLimit-Remaining', 'X-RateLimit-Reset'],
+  exposedHeaders: [
+    'Content-Disposition', // the name of a downloaded file
+    'X-Left-Out', // how many audit entries did not fit into it
+    'ETag',
+    'X-Request-Id',
+    'X-RateLimit-Limit',
+    'X-RateLimit-Remaining',
+    'X-RateLimit-Reset',
+  ],
   maxAge: 600,
 }));
 
@@ -185,14 +190,6 @@ app.use((_req, res, next) => {
   next();
 });
 
-// ─── BODY PARSER WITH SIZE LIMIT ─────────────────────────────────────────
-// A backup can be much larger. Its route reads the body itself, after checking who is asking.
-const jsonParser = express.json({ limit: '1mb' });
-app.use((req, res, next) =>
-  req.path === '/api/v1/system-settings/backup/restore' ? next() : jsonParser(req, res, next),
-);
-app.use(express.urlencoded({ extended: false, limit: '1mb' }));
-
 // ─── HOT-RELOAD CONSOLE REQUEST LOGGING ───────────────────────────────────
 app.use((req, res, next) => {
   if (!systemSettingsService.getBoolean('ENABLE_CONSOLE_LOG')) {
@@ -202,16 +199,19 @@ app.use((req, res, next) => {
   const started = Date.now();
   const { path } = req; // routers change req.path while they handle the request
   const context = getRequestContext() || {};
-  res.on('finish', () => {
+  // Also comes when the connection ends early, for example because of the time limit
+  res.on('close', () => {
+    const isBrokenOff = !res.writableFinished;
     const status = res.statusCode;
     const ua = typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : '';
     const isInternalProbe =
+      !isBrokenOff &&
       status < 400 &&
       (path === '/health' || (path === '/api/v1/system-settings/public' && ua === 'node'));
     const meta = {
       method: req.method,
       path: safeRequestPath(req),
-      status,
+      ...(isBrokenOff ? { brokenOff: true } : { status }),
       ms: Date.now() - started,
       ...(getDynamicLogLevel() === 'DEBUG'
         ? {
@@ -221,8 +221,8 @@ app.use((req, res, next) => {
         : {}),
     };
     const level =
-      status >= 500 ? 'error' : status >= 400 ? 'warn' : isInternalProbe ? 'debug' : 'info';
-    // 'finish' can fire outside the request's async context, which carries the request id
+      status >= 500 ? 'error' : status >= 400 || isBrokenOff ? 'warn' : isInternalProbe ? 'debug' : 'info';
+    // 'close' can fire outside the request's async context, which carries the request id
     runWithRequestContext(context, () => logger[level]('[HTTP]', meta));
   });
   next();
@@ -231,6 +231,24 @@ app.use((req, res, next) => {
 // ─── TRANSPORT & GLOBAL IP / SUBNET ACCESS CONTROL ────────────────────────
 app.use(requireHttps);
 app.use(globalIpRestrictionMiddleware);
+
+// ─── BODY PARSER WITH SIZE LIMIT ─────────────────────────────────────────
+// Backups and credential files can be much larger. Their routes read the body themselves, after
+// checking who is asking.
+const LARGE_BODY_PATHS = new Set([
+  '/api/v1/system-settings/backup/restore',
+  '/api/v1/transfers/import',
+  '/api/v1/transfers/import/preview',
+]);
+// Anybody can send these. Compressed ones are refused, because a kilobyte can contain a megabyte.
+const bodyLimits = { limit: '1mb', inflate: false };
+const jsonParser = express.json({ ...bodyLimits, verify: (_req, _res, body, charset) => assertFewValues(body, charset) });
+app.use((req, res, next) => (LARGE_BODY_PATHS.has(req.path) ? next() : jsonParser(req, res, next)));
+app.use(express.urlencoded({ ...bodyLimits, extended: false }));
+app.use((req, _res, next) => {
+  assertStorable(req, req.body);
+  next();
+});
 
 // Swagger API Documentation (gated live by ENABLE_SWAGGER + mandatory authentication)
 const swaggerGate = (_req: express.Request, res: express.Response, next: express.NextFunction) => {

@@ -10,6 +10,7 @@ import { useAuth } from '@/lib/auth-context';
 import { getAuditActionBadgeClass } from '@/lib/badge-styles';
 import { getCredentialTypeDef } from '@/lib/credential-types';
 import { useToast } from '@/lib/toast-context';
+import { countOf, EXPORT_MODES } from '@/lib/transfer-file';
 import * as api from '@/lib/api';
 import { useNow } from '@/lib/use-now';
 import { useEffect, useMemo, useState } from 'react';
@@ -523,6 +524,17 @@ export default function DashboardPage() {
                 <div style={{ fontSize: '0.73rem', color: 'var(--on-surface-variant)', marginTop: 3 }}>
                   Max {g.maxExternalShareViews} views · {g.requireExternalSharePin ? 'PIN Mandatory' : 'PIN Optional'}
                 </div>
+              </div>
+              <div className="surface-item" style={{ padding: '0.8rem' }}>
+                <div style={{ fontSize: '0.74rem', color: 'var(--outline)' }}>📤 Credential Exports</div>
+                <div style={{ fontWeight: 700, fontSize: '0.9rem', marginTop: 4, color: g.credentialExportMode === 'ALLOW_PLAINTEXT' ? '#fcd34d' : '#34d399' }}>
+                  {EXPORT_MODES[g.credentialExportMode]}
+                </div>
+                {analytics.transfers && (
+                  <div style={{ fontSize: '0.73rem', color: 'var(--on-surface-variant)', marginTop: 3 }}>
+                    {countOf(analytics.transfers.exports.files, 'export')} · {countOf(analytics.transfers.imports.files, 'import')} in {analytics.transfers.days} days
+                  </div>
+                )}
               </div>
               <div className="surface-item" style={{ padding: '0.8rem' }}>
                 <div style={{ fontSize: '0.74rem', color: 'var(--outline)' }}>🤖 Passport &amp; JIT Guardrails</div>

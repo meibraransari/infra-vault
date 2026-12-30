@@ -53,6 +53,8 @@ Before opening a Pull Request, verify that your changes respect all core Infra V
 - Every protected API route uses `authenticate` (`jti` revocation check + live DB user/role check) and `rbacMiddleware(...)` / `assertProjectAccess(...)`.
 - Never return decrypted secret plaintext or KEKs/DEKs in list endpoints, error logs, or browser-cacheable responses (`Cache-Control: no-store`).
 - Cross-tenant and non-member boundaries must remain airtight; micro-level shares (`TENANT`, `PROJECT`, `ENVIRONMENT`, `FOLDER`, `SUBFOLDER`, `CREDENTIAL`) must never escalate into Organization or Project memberships.
+- Files with decrypted values are made only by the server, after `assertExportAccess(...)`. Never collect values in the browser to build a file. Shares, temporary access and passports never include exporting.
+- Compare folder paths with the helpers in `utils/folder-path.ts`. In database filters, `_` stands for any character, so a plain `startsWith` reaches into other folders.
 - Outbound HTTP requests (such as alert webhooks) must preserve the checks in `webhook-transport.ts` (address checked at every delivery, connection pinned to it, no redirects).
 
 ### ✅ Complete Audit Trail Coverage
@@ -63,6 +65,7 @@ Before opening a Pull Request, verify that your changes respect all core Infra V
 - Never add request addresses or headers to the nginx logs, including `error_log` below `emerg`: they contain share and session tokens.
 - Forwarded headers are set by the gateway and never taken from the client (`X-Forwarded-For $remote_addr`).
 - New API paths outside `/api/`, `/docs`, `/api-docs` and `/health` need a rule in `nginx.conf.template`.
+- Requests are limited to 2 MB. A route that needs more gets an exact `location` with its own limit and `proxy_request_buffering off`, and must check the sign-in before it reads the body, as `middlewares/file-transfer.ts` does.
 - Pin new images by digest (`npm run check:images`).
 
 ### ✅ Prisma Schema & From-Scratch Migrations

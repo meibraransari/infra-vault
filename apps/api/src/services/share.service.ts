@@ -16,18 +16,11 @@ import { encryptionContext, encryptionService } from './encryption';
 import { decodeSecretPayload, encodeSecretPayload } from './secret-service';
 import { safeLogAuditEvent } from './audit.service';
 import { systemSettingsService } from './system-settings.service';
+import { inFolderTree, normalizeFolderPath } from '../utils/folder-path';
 
 export function buildFolderScopeWhere(folderPath: string) {
-  const normalized = folderPath.replace(/^\/+|\/+$/g, '').replace(/\/+/g, '/');
-  if (!normalized) {
-    return null;
-  }
-  return {
-    OR: [
-      { folderPath: normalized },
-      { folderPath: { startsWith: `${normalized}/` } },
-    ],
-  };
+  const normalized = normalizeFolderPath(folderPath);
+  return normalized ? inFolderTree(normalized) : null;
 }
 
 export function assertInternalShareExpiryWithinLimit(expiresAt: Date): void {

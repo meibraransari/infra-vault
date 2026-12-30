@@ -16,7 +16,7 @@ import { safeLogAuditEvent } from '../services/audit.service';
 import { systemSettingsService } from '../services/system-settings.service';
 import { createPassportSchema, identityIdSchema, tenantIdSchema, updatePassportSchema } from '../schemas/common-schema';
 import { parseAllowlistEntries, validateAllowlist } from '../utils/ip-allowlist';
-import { assertProjectAccess, ProjectAccessResult } from '../utils/project-access';
+import { assertProjectAccess, limitToOwnEnd, ProjectAccessResult } from '../utils/project-access';
 import { getAuthContext } from '../utils/request';
 import { logger } from '../utils/logger';
 
@@ -120,7 +120,8 @@ export async function createPassport(req: Request, res: Response): Promise<void>
       await refuseMissingAllowlist(res, authCtx, tenantCheck.data, name);
       return;
     }
-    const delegation = await mayDelegate(authCtx, projectId, scopes);
+    const expiresAt = parsed.data.expiresAt ? new Date(parsed.data.expiresAt) : null;
+    const delegation = limitToOwnEnd(await mayDelegate(authCtx, projectId, scopes), expiresAt);
     if (!delegation.allowed) {
       await refuseDelegation(res, authCtx, tenantCheck.data, name, delegation, { name, scopes, projectId });
       return;
@@ -132,7 +133,7 @@ export async function createPassport(req: Request, res: Response): Promise<void>
       name,
       scopes,
       allowedIps: allowlist.ips,
-      expiresAt: parsed.data.expiresAt ? new Date(parsed.data.expiresAt) : undefined,
+      expiresAt: expiresAt ?? undefined,
     });
 
     // Never log the token. A problem with the log must not swallow the only copy of it either.
@@ -260,7 +261,7 @@ export async function updatePassport(req: Request, res: Response): Promise<void>
       }
     }
     if (next.projectId) {
-      const after = await mayDelegate(authCtx, next.projectId, next.scopes);
+      const after = limitToOwnEnd(await mayDelegate(authCtx, next.projectId, next.scopes), current.expiresAt);
       if (!after.allowed) {
         await refuseDelegation(res, authCtx, tenantCheck.data, current.id, after, {
           scopes: next.scopes,

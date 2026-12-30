@@ -8,6 +8,7 @@ import {
   needsRenewal,
   renewAccessToken,
 } from './session-token.ts';
+import { saveFile } from './save-file';
 
 export function getApiBase(): string {
   const configured = process.env.NEXT_PUBLIC_API_URL?.trim();
@@ -210,6 +211,8 @@ export interface ProjectSummary {
   metadata?: ProjectMetadata | null;
   tenantId?: string;
   role: string;
+  /** Whether the user may take the credentials of this project out as a file */
+  canExport?: boolean;
   secretCount?: number;
   memberCount?: number;
   shareCount?: number;
@@ -471,6 +474,7 @@ export interface SystemInfoResponse {
       allowExternalShareLinks?: boolean;
       requireExternalSharePin?: boolean;
       maxExternalShareViews?: number;
+      credentialExportMode?: ExportMode;
       maintenanceBannerActive?: boolean;
       defaultRotationDays?: number;
       accessTokenTtlMinutes?: number;
@@ -1573,6 +1577,9 @@ export async function updateVaultCredential(
   });
 }
 
+/** As many credentials as one request can move, export, delete, restore or purge. */
+export const MAX_SELECTED = 5_000;
+
 export async function bulkMoveVaultCredentials(token: string, projectId: string, secretIds: string[], folderPath: string) {
   return apiFetch<{ success: boolean; movedCount: number; skipped: string[]; targetFolder: string }>(
     `/api/v1/vault/${projectId}/secrets/bulk-move`,
@@ -1824,6 +1831,120 @@ export async function exportVaultInventory(
   if (environment) params.set('environment', environment);
   const res = await request(`/api/v1/vault/${projectId}/inventory?${params.toString()}`, { token });
   return format === 'csv' ? res.blob() : res.json();
+}
+
+// ─── Import and export of credentials as files ─────────────────────────────
+
+export type TransferFormat = 'encrypted' | 'json' | 'csv' | 'env';
+export type ExportMode = 'ENCRYPTED_ONLY' | 'ALLOW_PLAINTEXT' | 'DISABLED';
+
+export type ExportScope =
+  | { kind: 'CREDENTIALS'; projectId: string; secretIds: string[] }
+  | { kind: 'FOLDER'; projectId: string; environment: string; folderPath: string; includeSubfolders: boolean }
+  | { kind: 'ENVIRONMENT'; projectId: string; environment: string }
+  | { kind: 'PROJECT'; projectId: string }
+  | { kind: 'ORGANIZATION' };
+
+export interface ExportPreview {
+  total: number;
+  /** The most credentials one file can hold */
+  limit: number;
+  projects: Array<{ id: string; name: string; count: number }>;
+  environments: Array<{ name: string; count: number }>;
+  types: Array<{ type: string; count: number }>;
+  /** Projects that the user sees but may not export */
+  leftOut: string[];
+  formats: Array<{ format: TransferFormat; allowed: boolean; reason: string | null }>;
+}
+
+export interface ImportOptions {
+  fileName: string;
+  content: string;
+  passphrase?: string;
+  /** FILE: each row goes where the file says. TARGET: everything goes to the place named here */
+  placement: 'FILE' | 'TARGET';
+  projectId?: string;
+  environment?: string;
+  folderPath: string;
+  /** What happens to credentials that exist already */
+  onConflict: 'SKIP' | 'UPDATE';
+}
+
+export type ImportAction = 'CREATE' | 'UPDATE' | 'UNCHANGED' | 'SKIP' | 'ERROR';
+
+export interface ImportPreviewRow {
+  position: number;
+  project: string;
+  environment: string;
+  folder: string;
+  name: string;
+  type: string;
+  action: ImportAction;
+  problems: string[];
+  hints: string[];
+}
+
+export interface ImportPreview {
+  format: TransferFormat;
+  totals: Record<ImportAction, number>;
+  newProjects: string[];
+  newEnvironments: Array<{ project: string; environment: string }>;
+  protectedEnvironments: Array<{ project: string; environment: string }>;
+  /** Other people who can read the new credentials at once, because the place is shared with them */
+  newReaders: number;
+  notes: string[];
+  rows: ImportPreviewRow[];
+  /** Stands for exactly this plan. The import is refused if anything has changed since */
+  planDigest: string;
+}
+
+export interface ImportConfirmation {
+  planDigest: string;
+  createProjects: boolean;
+  createEnvironments: boolean;
+  changeProtected: boolean;
+}
+
+export interface ImportResult {
+  transferId: string;
+  totals: Record<ImportAction, number>;
+  newProjects: number;
+  newEnvironments: number;
+}
+
+export interface DownloadedFile {
+  blob: Blob;
+  name: string;
+}
+
+async function fetchFile(path: string, opts: FetchOptions): Promise<DownloadedFile> {
+  const res = await request(path, opts);
+  const name = /filename="([^"]+)"/.exec(res.headers.get('Content-Disposition') ?? '')?.[1];
+  return { blob: await res.blob(), name: name ?? 'infra-vault-download' };
+}
+
+export async function downloadImportTemplate(token: string, format: 'csv' | 'json', types: string[]) {
+  const params = new URLSearchParams({ format, types: types.join(',') });
+  return fetchFile(`/api/v1/transfers/template?${params.toString()}`, { token });
+}
+
+export async function previewExport(token: string, scope: ExportScope) {
+  return apiFetch<ExportPreview>('/api/v1/transfers/export/preview', { method: 'POST', body: { scope }, token });
+}
+
+export async function exportCredentials(
+  token: string,
+  input: { scope: ExportScope; format: TransferFormat; passphrase?: string; reason?: string },
+) {
+  return fetchFile('/api/v1/transfers/export', { method: 'POST', body: input, token });
+}
+
+export async function previewImport(token: string, input: ImportOptions) {
+  return apiFetch<ImportPreview>('/api/v1/transfers/import/preview', { method: 'POST', body: input, token });
+}
+
+export async function importCredentials(token: string, input: ImportOptions & ImportConfirmation) {
+  return apiFetch<ImportResult>('/api/v1/transfers/import', { method: 'POST', body: input, token });
 }
 
 // ─── Share Recipient Directory (Searchable Dropdown) ───────────────────────
@@ -2089,20 +2210,34 @@ export async function verifyOrgAuditChain(token: string, orgId: string) {
   );
 }
 
+export interface AuditFilters {
+  projectId?: string;
+  action?: string;
+  actorType?: string;
+  resourceType?: string;
+  from?: string;
+  to?: string;
+  scope?: 'org' | 'all';
+}
+
+function auditQuery(filters: AuditFilters & { page?: number; limit?: number; format?: 'csv' | 'json' }): string {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(filters)) {
+    if (value) params.set(key, String(value));
+  }
+  return params.toString();
+}
+
+/** Saves the entries that match the filters. Returns how many older ones did not fit into the file. */
 export async function downloadAuditExport(
   token: string,
   orgId: string,
   format: 'csv' | 'json',
-  scope: 'org' | 'all' = 'org',
-) {
-  const res = await request(`/api/v1/organizations/${orgId}/audit/export?format=${format}&scope=${scope}`, { token });
-  const blob = await res.blob();
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `infra-vault-audit.${format}`;
-  a.click();
-  URL.revokeObjectURL(url);
+  filters: AuditFilters,
+): Promise<number> {
+  const res = await request(`/api/v1/organizations/${orgId}/audit/export?${auditQuery({ ...filters, format })}`, { token });
+  saveFile(await res.blob(), `infra-vault-audit.${format}`);
+  return Number(res.headers.get('X-Left-Out')) || 0;
 }
 
 // ─── Machine Identities ───────────────────────────────────────────────────
@@ -2161,25 +2296,14 @@ export async function listOrgAudit(
   token: string,
   orgId: string,
   limit = 100,
-  filters?: { projectId?: string; action?: string; actorType?: string; resourceType?: string; from?: string; to?: string; page?: number; scope?: 'org' | 'all' },
+  filters?: AuditFilters & { page?: number },
 ) {
-  const params = new URLSearchParams();
-  params.set('limit', String(limit));
-  if (filters?.page) params.set('page', String(filters.page));
-  if (filters?.scope) params.set('scope', filters.scope);
-  if (filters?.projectId) params.set('projectId', filters.projectId);
-  if (filters?.action) params.set('action', filters.action);
-  if (filters?.actorType) params.set('actorType', filters.actorType);
-  if (filters?.resourceType) params.set('resourceType', filters.resourceType);
-  if (filters?.from) params.set('from', filters.from);
-  if (filters?.to) params.set('to', filters.to);
-
   return apiFetch<{
     data: AuditEntry[];
     pagination?: { page: number; limit: number; total: number; totalPages: number };
     chainStatus: 'present' | 'empty';
     scope?: 'org' | 'all';
-  }>(`/api/v1/organizations/${orgId}/audit?${params.toString()}`, { token });
+  }>(`/api/v1/organizations/${orgId}/audit?${auditQuery({ ...filters, limit })}`, { token });
 }
 
 export async function listOrgSecrets(token: string, orgId: string) {
@@ -2503,6 +2627,13 @@ export async function cleanAllData(
   });
 }
 
+export interface TransferFigures {
+  days: number;
+  exports: { files: number; credentials: number; readableFiles: number };
+  imports: { files: number; credentials: number };
+  refused: number;
+}
+
 export interface OrganizationAnalyticsResponse {
   generatedAt: string;
   scope: { tenantId: string; projectId: string | null };
@@ -2627,8 +2758,11 @@ export interface OrganizationAnalyticsResponse {
       securityAlerts: number;
     }>;
   };
+  /** Files with credentials that left or entered the vault. Null without the right to read the audit log */
+  transfers?: TransferFigures | null;
   governance?: {
     vaultReadOnlyMode: boolean;
+    credentialExportMode: ExportMode;
     maintenanceBannerActive: boolean;
     allowExternalShareLinks: boolean;
     requireExternalSharePin: boolean;

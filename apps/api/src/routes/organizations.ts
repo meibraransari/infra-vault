@@ -3,6 +3,7 @@ import { authenticate } from '../middlewares/auth';
 import { rbacMiddleware, requireUser } from '../middlewares/rbac';
 import { rateLimitMiddleware } from '../middlewares/rate-limit';
 import { requireWritableControlPlane } from '../middlewares/read-only-mode';
+import { longTimeLimit } from '../middlewares/time-limit';
 import {
   addOrgMember,
   createOrganization,
@@ -79,7 +80,7 @@ router.post('/organizations', authenticate, requireUser, rateLimitMiddleware(20,
 router.get('/organizations/:tenantId', authenticate, rbacMiddleware('viewer') as any, getOrganizationDetails as any);
 router.get('/organizations/:tenantId/analytics', authenticate, rbacMiddleware('viewer') as any, getOrganizationAnalytics as any);
 router.patch('/organizations/:tenantId', authenticate, requireWritableControlPlane as any, rbacMiddleware('admin', 'manage_tenant') as any, updateOrganization as any);
-router.delete('/organizations/:tenantId', authenticate, requireWritableControlPlane as any, rbacMiddleware('owner') as any, deleteOrganization as any);
+router.delete('/organizations/:tenantId', authenticate, requireWritableControlPlane as any, rbacMiddleware('owner') as any, longTimeLimit, deleteOrganization as any);
 
 router.get('/organizations/:tenantId/members', authenticate, rbacMiddleware('viewer') as any, listOrgMembers as any);
 router.post('/organizations/:tenantId/members', authenticate, rbacMiddleware('admin', 'invite_users') as any, addOrgMember as any);
@@ -181,10 +182,22 @@ router.get('/organizations/:tenantId/audit/verify', authenticate, rbacMiddleware
  *       - in: query
  *         name: format
  *         schema: { type: string, enum: ["csv", "json"] }
+ *       - in: query
+ *         name: limit
+ *         description: The newest entries up to this number. The header X-Left-Out says how many older ones are not in the file
+ *         schema: { type: integer, default: 100000, maximum: 100000 }
+ *     description: "Takes the filters of the list as well: scope, projectId, action, actorType, resourceType, from and to."
  *     responses:
  *       200: { description: Exported audit stream }
+ *       403: { description: "The right to export is missing here or, with scope=all, in another organization whose log the caller may read" }
  */
-router.get('/organizations/:tenantId/audit/export', authenticate, rbacMiddleware('auditor', 'verify_audit') as any, exportOrgAudit as any);
+router.get(
+  '/organizations/:tenantId/audit/export',
+  authenticate,
+  rbacMiddleware('auditor', 'verify_audit') as any,
+  rateLimitMiddleware(10, '60s') as any,
+  exportOrgAudit as any,
+);
 router.get('/organizations/:tenantId/settings', authenticate, rbacMiddleware('viewer') as any, getTenantSettings as any);
 router.put('/organizations/:tenantId/settings', authenticate, rbacMiddleware('admin', 'manage_tenant') as any, updateTenantSettings as any);
 

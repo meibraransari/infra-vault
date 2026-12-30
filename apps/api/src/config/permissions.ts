@@ -30,6 +30,12 @@ export const PERMISSION_CATALOG = [
     description: 'Rotate credential values and roll back to prior SecretVersion snapshots.',
   },
   {
+    key: 'export_secrets',
+    group: 'Vault',
+    label: 'Export Credentials to a File',
+    description: 'Take the credentials of accessible projects out of Infra Vault as a file. Also needs Read & Decrypt.',
+  },
+  {
     key: 'delete_secrets',
     group: 'Vault',
     label: 'Delete Credentials',

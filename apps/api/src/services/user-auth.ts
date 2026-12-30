@@ -37,6 +37,7 @@ import {
   generateTotpSecret,
   matchTotpStep,
 } from '../utils/totp';
+import { listExportingRoles } from '../utils/project-access';
 import { signToken, verifyToken } from '../utils/tokens';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
@@ -417,7 +418,7 @@ export class AuthService {
                     userId,
                     OR: [{ jitExpiresAt: null }, { jitExpiresAt: { gt: new Date() } }],
                   },
-                  select: { role: true },
+                  select: { role: true, jitExpiresAt: true },
                 },
               },
               orderBy: { createdAt: 'asc' },
@@ -435,6 +436,7 @@ export class AuthService {
       .then(rows => new Map(rows.map(r => [`${r.tenantId}:${r.roleKey}`, r.permissions])))
       .catch(() => new Map<string, string[]>());
 
+    const exportsAllowed = systemSettingsService.get('CREDENTIAL_EXPORT_MODE') !== 'DISABLED';
     return memberships.map(m => {
       const customPerms = m.customRole?.permissions || [];
       const builtinPerms = overrideMap.get(`${m.tenant.id}:${m.role}`);
@@ -450,6 +452,7 @@ export class AuthService {
         effectiveOrgRole === 'AUDITOR' ||
         effectivePerms.includes('access_all_projects') ||
         effectivePerms.includes('manage_projects');
+      const exportingRoles = exportsAllowed ? listExportingRoles(m, effectivePerms) : [];
       const visibleProjects = m.tenant.projects
         .filter(p => isOrgAdmin || p.memberships.length > 0)
         .map(p => ({
@@ -465,6 +468,9 @@ export class AuthService {
             effectiveOrgRole === 'OWNER' || effectiveOrgRole === 'ADMIN' || effectivePerms.includes('manage_projects')
               ? 'ADMIN'
               : p.memberships[0]?.role || 'VIEWER',
+          canExport:
+            exportingRoles === null ||
+            p.memberships.some(member => !member.jitExpiresAt && exportingRoles.includes(member.role)),
           createdAt: p.createdAt,
           updatedAt: p.updatedAt,
         }));

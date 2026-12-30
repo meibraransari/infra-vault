@@ -183,6 +183,7 @@ export default function RecycleBinPage() {
   });
 
   const itemKey = (i: { itemKind: api.RecycleBinItemKind; id: string }) => `${i.itemKind}:${i.id}`;
+  const selectableItems = filteredItems.filter(i => i.canRestore || i.canPurge);
 
   const selectedItems = useMemo(() => {
     const set = new Set(selectedKeys);
@@ -557,6 +558,16 @@ export default function RecycleBinPage() {
                 ✓ {selectedItems.length} item(s) selected
               </div>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem' }}>
+                {selectedItems.length < Math.min(selectableItems.length, api.MAX_SELECTED) && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    style={{ padding: '0.28rem 0.65rem', fontSize: '0.76rem' }}
+                    onClick={() => setSelectedKeys(selectableItems.slice(0, api.MAX_SELECTED).map(itemKey))}
+                  >
+                    Select {selectableItems.length > api.MAX_SELECTED ? `the first ${api.MAX_SELECTED}` : `all ${selectableItems.length}`}
+                  </button>
+                )}
                 <button
                   type="button"
                   className="vault-scope-btn accent"
@@ -773,10 +784,10 @@ export default function RecycleBinPage() {
                           style={{ accentColor: 'var(--primary)', width: 15, height: 15, cursor: 'pointer' }}
                         />
                       </th>
-                      <th>Item</th>
+                      <th style={{ minWidth: 170 }}>Item</th>
                       <th>Category</th>
-                      <th>Workspace / Scope</th>
-                      <th>Deleted By</th>
+                      <th style={{ minWidth: 170 }}>Workspace / Scope</th>
+                      <th style={{ minWidth: 150 }}>Deleted By</th>
                       <th>Deleted At</th>
                       <th style={{ textAlign: 'right' }}>Actions</th>
                     </tr>

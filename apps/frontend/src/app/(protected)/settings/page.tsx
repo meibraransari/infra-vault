@@ -11,6 +11,7 @@ import { IconCheck, IconRefresh, IconSearch, IconSettings, IconSliders } from '@
 import { useAuth } from '@/lib/auth-context';
 import { summarizeUserAgent } from '@/lib/format-ua';
 import { useToast } from '@/lib/toast-context';
+import { EXPORT_MODES } from '@/lib/transfer-file';
 import { useLatestRequest } from '@/lib/use-latest-request';
 import { useResetOnChange } from '@/lib/use-reset-on-change';
 import { useMinPasswordLength } from '@/lib/use-min-password-length';
@@ -1531,7 +1532,9 @@ export default function SettingsPage() {
                                   ? SMTP_PROVIDER_META[opt].label
                                   : item.key === 'MAX_PASSPORT_TOKEN_TTL' && ttlLabels[opt]
                                     ? ttlLabels[opt]
-                                    : opt;
+                                    : item.key === 'CREDENTIAL_EXPORT_MODE'
+                                      ? EXPORT_MODES[opt as api.ExportMode]
+                                      : opt;
                               return { value: opt, label };
                             })}
                           />

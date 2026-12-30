@@ -1,6 +1,7 @@
 'use client';
 
 import { BarChart, CHART_PALETTE, DonutPieChart, TrendAreaChart } from '@/components/Charts';
+import TransferStats from '@/components/dashboards/TransferStats';
 import OrgAvatar from '@/components/OrgAvatar';
 import { useViewMode, ViewModeToggle } from '@/components/PageViewChrome';
 import { getCredentialTypeDef } from '@/lib/credential-types';
@@ -342,6 +343,7 @@ export function VaultPageDashboard({
               : 'Auto-purge disabled'}
           </div>
         </div>
+        <TransferStats analytics={analytics} />
       </div>
 
       {analytics?.governance?.vaultReadOnlyMode && (

@@ -3,6 +3,7 @@ import { authenticate } from '../middlewares/auth';
 import { requireUser } from '../middlewares/rbac';
 import { rateLimitMiddleware } from '../middlewares/rate-limit';
 import { requireWritableControlPlane } from '../middlewares/read-only-mode';
+import { longTimeLimit } from '../middlewares/time-limit';
 import {
   activateVaultSecretVersion,
   bulkDeleteVaultCredentials,
@@ -93,8 +94,8 @@ router.get('/:projectId/summary', authenticate, getVaultSummary as any);
 router.get('/:projectId/diff', authenticate, getVaultDiffMatrix as any);
 router.get('/:projectId/inventory', authenticate, exportVaultInventory as any);
 router.get('/:projectId/trash', authenticate, listVaultTrash as any);
-router.post('/:projectId/secrets/bulk-move', authenticate, requireWritableControlPlane as any, rateLimitMiddleware(20, '60s') as any, bulkMoveVaultCredentials as any);
-router.post('/:projectId/secrets/bulk-delete', authenticate, requireWritableControlPlane as any, rateLimitMiddleware(20, '60s') as any, bulkDeleteVaultCredentials as any);
+router.post('/:projectId/secrets/bulk-move', authenticate, requireWritableControlPlane as any, rateLimitMiddleware(20, '60s') as any, longTimeLimit, bulkMoveVaultCredentials as any);
+router.post('/:projectId/secrets/bulk-delete', authenticate, requireWritableControlPlane as any, rateLimitMiddleware(20, '60s') as any, longTimeLimit, bulkDeleteVaultCredentials as any);
 router.post('/:projectId/secrets/:secretId/restore', authenticate, requireWritableControlPlane as any, restoreVaultCredential as any);
 router.delete('/:projectId/secrets/:secretId/purge', authenticate, requireWritableControlPlane as any, purgeVaultCredential as any);
 
@@ -127,15 +128,15 @@ router.delete('/:projectId/secrets/:secretId/purge', authenticate, requireWritab
 router.get('/:projectId/environments', authenticate, listVaultEnvironments as any);
 router.post('/:projectId/environments', authenticate, requireWritableControlPlane as any, createVaultEnvironment as any);
 router.get('/:projectId/environments/:environment/details', authenticate, getVaultEnvironmentDetails as any);
-router.patch('/:projectId/environments/:environment', authenticate, requireWritableControlPlane as any, updateVaultEnvironment as any);
-router.delete('/:projectId/environments/:environment', authenticate, requireWritableControlPlane as any, deleteVaultEnvironment as any);
+router.patch('/:projectId/environments/:environment', authenticate, requireWritableControlPlane as any, longTimeLimit, updateVaultEnvironment as any);
+router.delete('/:projectId/environments/:environment', authenticate, requireWritableControlPlane as any, longTimeLimit, deleteVaultEnvironment as any);
 
 // ─── Folder Manager ────────────────────────────────────────────────────────
 router.get('/:projectId/environments/:environment/folders', authenticate, listVaultFolders as any);
 router.get('/:projectId/environments/:environment/folders/details', authenticate, getVaultFolderDetails as any);
 router.post('/:projectId/environments/:environment/folders', authenticate, requireWritableControlPlane as any, createVaultFolder as any);
-router.patch('/:projectId/environments/:environment/folders', authenticate, requireWritableControlPlane as any, updateVaultFolder as any);
-router.delete('/:projectId/environments/:environment/folders', authenticate, requireWritableControlPlane as any, deleteVaultFolder as any);
+router.patch('/:projectId/environments/:environment/folders', authenticate, requireWritableControlPlane as any, longTimeLimit, updateVaultFolder as any);
+router.delete('/:projectId/environments/:environment/folders', authenticate, requireWritableControlPlane as any, longTimeLimit, deleteVaultFolder as any);
 
 /**
  * @openapi

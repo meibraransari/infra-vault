@@ -21,10 +21,12 @@ import {
 } from '../services/access-policy';
 import { systemSettingsService } from '../services/system-settings.service';
 import { safeLogAuditEvent } from '../services/audit.service';
+import { summarizeTransfers } from '../services/transfer-metrics.service';
 import prisma from '../lib/prisma';
 import { getAuthContext, isActiveTenant } from '../utils/request';
 import { listAccessibleProjectIds, listVisibleProjects } from '../utils/project-access';
 import { logger } from '../utils/logger';
+import { sendList } from '../utils/send-list';
 import {
   createOrganizationSchema,
   inviteUserRequestSchema,
@@ -819,6 +821,7 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
       callerOrgs,
       projects,
       secrets,
+      rotationDays,
       trashCount,
       totalSecretVersions,
       environments,
@@ -841,6 +844,7 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
       totalAuditCount,
       deletedProjectsCount,
       recycleEntries,
+      transfers,
     ] = await Promise.all([
       authCtx.actorType === 'USER' && authCtx.actorId
         ? prisma.userTenant.findMany({
@@ -894,11 +898,11 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
           folderPath: true,
           version: true,
           projectId: true,
-          metadata: true,
           createdAt: true,
           updatedAt: true,
         },
       }),
+      secretService.findRotationDays(tid),
       prisma.secret.count({
         where: {
           tenantId: tid,
@@ -986,10 +990,13 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
         where: { tenantId: tid },
         select: { id: true, name: true, channelType: true, isActive: true, lastStatus: true, lastError: true, lastTriggeredAt: true, events: true },
       }),
+      // An export or import writes one entry per credential, all with the same time. Grouped, each
+      // of them is one row here instead of thousands.
       mayReadAudit
-        ? prisma.auditLog.findMany({
+        ? prisma.auditLog.groupBy({
+            by: ['action', 'actorType', 'ipAddress', 'createdAt'],
             where: { tenantId: tid, ...projectFilter, createdAt: { gte: start14d } },
-            select: { action: true, actorType: true, resourceType: true, ipAddress: true, createdAt: true },
+            _count: { id: true },
             orderBy: { createdAt: 'asc' },
           })
         : Promise.resolve([]),
@@ -1001,6 +1008,9 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
         where: { tenantId: tid, ...projectFilter },
         select: { entityType: true },
       }),
+      mayReadAudit
+        ? summarizeTransfers(tid, scopedProjectId ? [scopedProjectId] : visible.all ? null : visible.ids)
+        : Promise.resolve(null),
     ]);
 
     const recycleByType = {
@@ -1037,9 +1047,7 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
         protectedEnvSecrets += 1;
       }
       if (s.version > 1) multiVersionSecrets += 1;
-      const metaRot = Number((s.metadata as Record<string, unknown> | null)?.rotationDays);
-      const defaultRot = systemSettingsService.getNumber('DEFAULT_ROTATION_DAYS');
-      const rotDays = Number.isFinite(metaRot) && metaRot > 0 ? metaRot : defaultRot;
+      const rotDays = rotationDays.get(s.id) ?? systemSettingsService.getNumber('DEFAULT_ROTATION_DAYS');
       if (Number.isFinite(rotDays) && rotDays > 0) {
         const ageDays = Math.floor((now.getTime() - s.updatedAt.getTime()) / (1000 * 60 * 60 * 24));
         const remaining = Math.ceil(rotDays - ageDays);
@@ -1152,35 +1160,38 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
     const actionCounts = new Map<string, number>();
     const ipCounts = new Map<string, number>();
     const actorTypeCounts: Record<string, number> = { USER: 0, MACHINE: 0, SYSTEM: 0 };
+    let audit14d = 0;
     let audit24h = 0;
     let securityAlerts24h = 0;
     let machineAuth24h = 0;
 
     const WRITE_ACTIONS = new Set(['CREATE', 'UPDATE', 'ROTATE', 'ROLLBACK', 'VERSION_ACTIVATE', 'BULK_IMPORT', 'BULK_MOVE', 'BULK_DELETE']);
     const SHARE_ACTIONS = new Set(['SHARE_CREATE', 'SHARE_UPDATE', 'FOLDER_SHARE_CREATE', 'SCOPE_SHARE_CREATE', 'SCOPE_SHARE_UPDATE', 'EXTERNAL_LINK_CREATE']);
-    const ALERT_ACTIONS = new Set(['LOGIN_FAILED', 'LOGIN_LOCKED', 'PASSPORT_IP_DENIED', 'GLOBAL_IP_DENIED', 'DELETE', 'SYSTEM_SETTINGS_UPDATE', 'MEMBER_REMOVE', 'SESSION_KICK', 'SESSION_KICK_USER_ALL', 'OFFBOARD_SHARES_REVOKED']);
+    const ALERT_ACTIONS = new Set(['LOGIN_FAILED', 'LOGIN_LOCKED', 'PASSPORT_IP_DENIED', 'GLOBAL_IP_DENIED', 'DELETE', 'SYSTEM_SETTINGS_UPDATE', 'MEMBER_REMOVE', 'SESSION_KICK', 'SESSION_KICK_USER_ALL', 'OFFBOARD_SHARES_REVOKED', 'CREDENTIAL_EXPORT', 'CREDENTIAL_EXPORT_DENIED', 'CREDENTIAL_IMPORT_DENIED']);
 
     for (const ev of recentAudits) {
-      actionCounts.set(ev.action, (actionCounts.get(ev.action) || 0) + 1);
-      actorTypeCounts[ev.actorType] = (actorTypeCounts[ev.actorType] || 0) + 1;
+      const count = ev._count.id;
+      audit14d += count;
+      actionCounts.set(ev.action, (actionCounts.get(ev.action) || 0) + count);
+      actorTypeCounts[ev.actorType] = (actorTypeCounts[ev.actorType] || 0) + count;
       if (ev.ipAddress) {
-        ipCounts.set(ev.ipAddress, (ipCounts.get(ev.ipAddress) || 0) + 1);
+        ipCounts.set(ev.ipAddress, (ipCounts.get(ev.ipAddress) || 0) + count);
       }
 
       const dayKey = ev.createdAt.toISOString().slice(0, 10);
       const bucket = dayBuckets.get(dayKey);
       if (bucket) {
-        bucket.auditTotal += 1;
-        if (WRITE_ACTIONS.has(ev.action)) bucket.writes += 1;
-        if (ev.action === 'ACCESS_VALUE' || ev.action === 'SHARE_ACCESS' || ev.action === 'EXTERNAL_LINK_ACCESS') bucket.reads += 1;
-        if (SHARE_ACTIONS.has(ev.action)) bucket.shares += 1;
-        if (ALERT_ACTIONS.has(ev.action)) bucket.securityAlerts += 1;
+        bucket.auditTotal += count;
+        if (WRITE_ACTIONS.has(ev.action)) bucket.writes += count;
+        if (ev.action === 'ACCESS_VALUE' || ev.action === 'SHARE_ACCESS' || ev.action === 'EXTERNAL_LINK_ACCESS') bucket.reads += count;
+        if (SHARE_ACTIONS.has(ev.action)) bucket.shares += count;
+        if (ALERT_ACTIONS.has(ev.action)) bucket.securityAlerts += count;
       }
 
       if (ev.createdAt >= ago24h) {
-        audit24h += 1;
-        if (ALERT_ACTIONS.has(ev.action)) securityAlerts24h += 1;
-        if (ev.actorType === 'MACHINE' || ev.action === 'PASSPORT_LOGIN') machineAuth24h += 1;
+        audit24h += count;
+        if (ALERT_ACTIONS.has(ev.action)) securityAlerts24h += count;
+        if (ev.actorType === 'MACHINE' || ev.action === 'PASSPORT_LOGIN') machineAuth24h += count;
       }
     }
 
@@ -1295,7 +1306,7 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
       },
       audit: {
         totalCount: totalAuditCount,
-        recent14dCount: recentAudits.length,
+        recent14dCount: audit14d,
         recent24hCount: audit24h,
         securityAlerts24h,
         machineAuth24h,
@@ -1312,8 +1323,11 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
         byActorType: Object.entries(actorTypeCounts).map(([actorType, count]) => ({ actorType, count })),
         dailyTrends: Array.from(dayBuckets.values()),
       },
+      // Null for people who may not read the audit log
+      transfers,
       governance: {
         vaultReadOnlyMode: systemSettingsService.getBoolean('VAULT_READ_ONLY_MODE'),
+        credentialExportMode: systemSettingsService.get('CREDENTIAL_EXPORT_MODE'),
         maintenanceBannerActive: systemSettingsService.get('MAINTENANCE_BANNER_TEXT').trim().length > 0,
         allowExternalShareLinks: systemSettingsService.getBoolean('ALLOW_EXTERNAL_SHARE_LINKS'),
         requireExternalSharePin: systemSettingsService.getBoolean('REQUIRE_EXTERNAL_SHARE_PIN'),
@@ -1350,7 +1364,7 @@ export async function listTenantSecrets(req: Request, res: Response): Promise<vo
   }
 
   try {
-    const secrets = await secretService.getSecrets(tenantCheck.data, {
+    const { count, batches } = await secretService.listSecrets(tenantCheck.data, {
       projectIds: await listAccessibleProjectIds(authCtx, 'VIEWER'),
     });
     await safeLogAuditEvent({
@@ -1360,10 +1374,10 @@ export async function listTenantSecrets(req: Request, res: Response): Promise<vo
       action: 'TENANT_SECRET_LIST',
       resourceType: 'TENANT',
       resourceId: tenantCheck.data,
-      metadata: { count: secrets.length },
+      metadata: { count },
     });
 
-    res.json({ secrets });
+    await sendList(res, 'secrets', batches);
   } catch {
     logger.error('[Organizations:Secrets] Read failed', { tenantId: tenantCheck.data });
     res.status(500).json({ error: 'Failed to read secrets' });

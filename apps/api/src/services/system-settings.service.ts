@@ -306,6 +306,18 @@ export const SYSTEM_SETTING_DEFINITIONS: SystemSettingDefinition[] = [
     max: 100,
   },
   {
+    key: 'CREDENTIAL_EXPORT_MODE',
+    category: 'security',
+    label: 'Credential Export Files',
+    description:
+      'Encrypted files open only with their passphrase. Readable CSV, JSON and .env files can be used by anybody who gets hold of them. Without exports, no credentials leave the vault as a file.',
+    valueType: 'select',
+    options: ['ENCRYPTED_ONLY', 'ALLOW_PLAINTEXT', 'DISABLED'],
+    sortOrder: 339,
+    defaultValue: () => 'ENCRYPTED_ONLY',
+    baseline: { expected: 'ENCRYPTED_ONLY or DISABLED', isMet: value => value !== 'ALLOW_PLAINTEXT' },
+  },
+  {
     key: 'MAX_EXTERNAL_SHARE_HOURS',
     category: 'security',
     label: 'Max External Share TTL (Hours)',
@@ -466,7 +478,7 @@ export const SYSTEM_SETTING_DEFINITIONS: SystemSettingDefinition[] = [
     key: 'VAULT_READ_ONLY_MODE',
     category: 'security',
     label: 'Incident Read-Only Freeze Mode',
-    description: 'Emergency freeze switch: blocks secret creation/edits/deletes, share grants, JIT & passports while keeping reads and audit logs online.',
+    description: 'Emergency freeze switch: blocks secret creation/edits/deletes, imports & exports, share grants, JIT & passports while keeping reads and audit logs online.',
     valueType: 'boolean',
     sortOrder: 355,
     defaultValue: () => 'false',

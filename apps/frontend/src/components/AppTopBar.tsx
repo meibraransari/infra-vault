@@ -138,6 +138,7 @@ export default function AppTopBar({
         style={{
           display: 'flex',
           alignItems: 'center',
+          flexWrap: 'wrap',
           gap: '0.6rem',
           fontSize: '0.75rem',
           color: 'var(--on-surface-variant)',

@@ -43,7 +43,8 @@ export function getAuditActionBadgeClass(action?: string | null): string {
     upper.includes('RESET') ||
     upper.includes('DIGEST') ||
     upper.includes('DISABLED') ||
-    upper.includes('EXPIRE')
+    upper.includes('EXPIRE') ||
+    upper === 'CREDENTIAL_EXPORT'
   ) {
     return 'badge badge-warning';
   }

@@ -162,11 +162,11 @@ export function isIpAllowed(clientIpRaw: string | undefined | null, allowlist: s
   return false;
 }
 
-const TRUSTED_PROXY_PRESETS: Record<string, string[]> = {
-  loopback: ['127.0.0.0/8', '::1/128'],
-  linklocal: ['169.254.0.0/16', 'fe80::/10'],
-  uniquelocal: ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', 'fc00::/7'],
-};
+const TRUSTED_PROXY_PRESETS = new Map([
+  ['loopback', ['127.0.0.0/8', '::1/128']],
+  ['linklocal', ['169.254.0.0/16', 'fe80::/10']],
+  ['uniquelocal', ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', 'fc00::/7']],
+]);
 
 export function validateTrustedProxyList(raw: string): {
   valid: boolean;
@@ -180,7 +180,7 @@ export function validateTrustedProxyList(raw: string): {
 
   for (const token of tokens) {
     const lower = token.toLowerCase();
-    if (TRUSTED_PROXY_PRESETS[lower] || lower === 'all' || lower === '*') {
+    if (TRUSTED_PROXY_PRESETS.has(lower) || lower === 'all' || lower === '*') {
       const canonical = lower === '*' ? 'all' : lower;
       if (!seen.has(canonical)) {
         seen.add(canonical);
@@ -207,11 +207,7 @@ export function isTrustedProxyIp(remoteIpRaw: string | undefined | null, setting
   for (const token of tokens) {
     const lower = token.toLowerCase();
     if (lower === 'all' || lower === '*') return true;
-    if (TRUSTED_PROXY_PRESETS[lower]) {
-      expanded.push(...TRUSTED_PROXY_PRESETS[lower]);
-    } else {
-      expanded.push(token);
-    }
+    expanded.push(...(TRUSTED_PROXY_PRESETS.get(lower) ?? [token]));
   }
   return isIpAllowed(remoteIpRaw, expanded);
 }

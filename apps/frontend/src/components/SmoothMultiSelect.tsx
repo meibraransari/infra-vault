@@ -29,6 +29,8 @@ interface SmoothMultiSelectProps {
   disabled?: boolean;
   quickActions?: SmoothMultiSelectQuickAction[];
   customOptionValidator?: (query: string) => SmoothMultiSelectOption | null;
+  /** What the options are, in the singular */
+  noun?: string;
   className?: string;
   style?: React.CSSProperties;
 }
@@ -44,6 +46,7 @@ export default function SmoothMultiSelect({
   disabled = false,
   quickActions,
   customOptionValidator,
+  noun = 'scope',
   className = '',
   style,
 }: SmoothMultiSelectProps) {
@@ -279,7 +282,7 @@ export default function SmoothMultiSelect({
               )}
 
               {filteredOptions.length === 0 && !customCandidate ? (
-                <div className="smooth-select-empty">No matching scopes</div>
+                <div className="smooth-select-empty">No matching {noun}s</div>
               ) : (
                 groupedSections.map((sec, sIdx) => (
                   <div key={sec.group ?? `grp-${sIdx}`}>
@@ -320,7 +323,7 @@ export default function SmoothMultiSelect({
 
             <div className="smooth-multi-footer">
               <span style={{ fontSize: '0.72rem', color: 'var(--outline)', fontFamily: 'var(--font-mono)' }}>
-                {values.length} scope{values.length === 1 ? '' : 's'} selected
+                {values.length} {noun}{values.length === 1 ? '' : 's'} selected
               </span>
               <button
                 type="button"

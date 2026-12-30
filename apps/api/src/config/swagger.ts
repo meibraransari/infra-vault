@@ -175,6 +175,47 @@ Data is isolated by Organization and Project, with optional micro-level time-bou
           },
         },
 
+        // ─── Import and export ──────────────────────────────────────────────
+        ExportScope: {
+          type: 'object',
+          required: ['kind'],
+          description:
+            'CREDENTIALS needs projectId and secretIds, FOLDER projectId, environment and folderPath, ENVIRONMENT projectId and environment, PROJECT projectId. ORGANIZATION covers every project whose credentials you may export.',
+          properties: {
+            kind: { type: 'string', enum: ['CREDENTIALS', 'FOLDER', 'ENVIRONMENT', 'PROJECT', 'ORGANIZATION'] },
+            projectId: { type: 'string', format: 'uuid' },
+            environment: { type: 'string', example: 'production' },
+            folderPath: { type: 'string', example: 'databases/main' },
+            includeSubfolders: { type: 'boolean', default: true },
+            secretIds: { type: 'array', maxItems: 5000, items: { type: 'string', format: 'uuid' } },
+          },
+        },
+        ImportRequest: {
+          type: 'object',
+          required: ['content'],
+          properties: {
+            fileName: { type: 'string', description: 'Only for the audit log', example: 'credentials.csv' },
+            content: { type: 'string', description: 'The text of a .csv, .json, .env or .ivexport file, up to 7 MB' },
+            passphrase: { type: 'string', description: 'For encrypted files' },
+            placement: {
+              type: 'string',
+              enum: ['FILE', 'TARGET'],
+              default: 'FILE',
+              description:
+                'FILE uses the project, environment and folder in the file, and the ones below where it has none. TARGET puts everything below the place named here.',
+            },
+            projectId: { type: 'string', format: 'uuid' },
+            environment: { type: 'string', example: 'production' },
+            folderPath: { type: 'string', example: 'databases' },
+            onConflict: {
+              type: 'string',
+              enum: ['SKIP', 'UPDATE'],
+              default: 'SKIP',
+              description: 'What happens to credentials that exist already. UPDATE saves a new version of them.',
+            },
+          },
+        },
+
         // ─── Machine Identities ─────────────────────────────────────────────
         CreatePassportRequest: {
           type: 'object',

@@ -13,7 +13,7 @@ export interface ConfirmDetailItem {
 export interface ConfirmActionModalProps {
   open: boolean;
   tone?: 'danger' | 'warning';
-  icon?: string;
+  icon?: ReactNode;
   title: string;
   subtitle?: string;
   itemTitle?: string;

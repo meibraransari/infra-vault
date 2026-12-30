@@ -9,12 +9,11 @@ import UserAvatar from '@/components/UserAvatar';
 import {
   IconBuilding,
   IconChevronRight,
-  IconFolder,
-  IconFolderOpen,
   IconGitHub,
   IconLink,
   IconMenu,
   IconSearch,
+  VaultFolderIcon,
 } from '@/components/kv-icons';
 
 const ROUTE_LABELS: Record<string, string> = {
@@ -108,7 +107,7 @@ export default function AppTopBar({
         </div>
         <IconChevronRight aria-hidden className="opacity-50" />
         <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', minWidth: 0, maxWidth: '100%' }}>
-          <IconFolder size={13} style={{ color: 'var(--outline)', flexShrink: 0 }} />
+          <VaultFolderIcon size="xs" open={Boolean(activeProject)} active={Boolean(activeProject)} />
           <SmoothSelect
             ariaLabel="Active Project"
             compact
@@ -120,11 +119,7 @@ export default function AppTopBar({
               ...projects.map(p => ({
                 value: p.id,
                 label: p.name,
-                icon: (
-                  <span className="vault-folder-icon-wrap" style={{ width: 20, height: 20, borderRadius: 5 }} aria-hidden="true">
-                    {p.id === activeProject?.id ? <IconFolderOpen size={12} /> : <IconFolder size={12} />}
-                  </span>
-                ),
+                icon: <VaultFolderIcon size="xs" open={p.id === activeProject?.id} />,
               })),
             ]}
             style={{ width: 'fit-content', minWidth: 0, maxWidth: 'min(420px, 40vw)' }}

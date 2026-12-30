@@ -119,12 +119,12 @@ export function Choice({ name, title, text, checked, disabled = false, onChoose 
 }
 
 /** Up to eight short facts in a row, and how many more there are. */
-export function Chips({ items }: { items: string[] }) {
+export function Chips({ items }: { items: ReactNode[] }) {
   const shown = items.slice(0, 8);
   return (
     <div className={styles.chips}>
-      {shown.map(item => (
-        <span key={item} className={styles.chip}>{item}</span>
+      {shown.map((item, idx) => (
+        <span key={idx} className={styles.chip}>{item}</span>
       ))}
       {items.length > shown.length && <span className={styles.chip}>+ {items.length - shown.length} more</span>}
     </div>

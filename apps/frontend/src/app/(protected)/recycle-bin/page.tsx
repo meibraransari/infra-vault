@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import AppPageHeader from '@/components/AppPageHeader';
 import CloseButton from '@/components/CloseButton';
@@ -9,7 +9,7 @@ import { EmptyState, LoadingState } from '@/components/LoadingState';
 import { BarChart, CHART_PALETTE, DonutPieChart } from '@/components/Charts';
 import { PageModeTabs, usePageModeTab, useViewMode, ViewModeToggle } from '@/components/PageViewChrome';
 import SmoothSelect from '@/components/SmoothSelect';
-import { IconEye, IconRefresh, IconTrash } from '@/components/kv-icons';
+import { FolderInlineLabel, IconEye, IconRefresh, IconTrash, VaultFolderIcon } from '@/components/kv-icons';
 import { useAuth } from '@/lib/auth-context';
 import { useToast } from '@/lib/toast-context';
 import { getCredentialTypeDef } from '@/lib/credential-types';
@@ -21,12 +21,12 @@ type KindFilter = 'ALL' | api.RecycleBinItemKind;
 
 const KIND_META: Record<
   api.RecycleBinItemKind,
-  { label: string; shortLabel: string; emoji: string; color: string }
+  { label: string; shortLabel: string; emoji: ReactNode; color: string }
 > = {
   SECRET: { label: 'Credential', shortLabel: 'Credentials', emoji: '🔐', color: '#2dd4bf' },
-  PROJECT: { label: 'Project', shortLabel: 'Projects', emoji: '📁', color: '#38bdf8' },
+  PROJECT: { label: 'Project', shortLabel: 'Projects', emoji: <VaultFolderIcon size="xs" open />, color: '#38bdf8' },
   VAULT_ENVIRONMENT: { label: 'Environment', shortLabel: 'Environments', emoji: '🌿', color: '#34d399' },
-  VAULT_FOLDER: { label: 'Folder', shortLabel: 'Folders', emoji: '📂', color: '#f59e0b' },
+  VAULT_FOLDER: { label: 'Folder', shortLabel: 'Folders', emoji: <VaultFolderIcon size="xs" open />, color: '#f59e0b' },
   CUSTOM_ROLE: { label: 'Custom Role', shortLabel: 'Roles', emoji: '🎭', color: '#a78bfa' },
   WEBHOOK: { label: 'Alert Channel', shortLabel: 'Alerts', emoji: '🔔', color: '#f472b6' },
   ORG_MEMBER: { label: 'Deleted User', shortLabel: 'Users', emoji: '👤', color: '#818cf8' },
@@ -324,7 +324,7 @@ export default function RecycleBinPage() {
   const categoryChartData = useMemo(
     () =>
       ALL_KINDS.map((k, idx) => ({
-        label: `${KIND_META[k].emoji} ${KIND_META[k].shortLabel}`,
+        label: KIND_META[k].shortLabel,
         value: counts[k],
         color: KIND_META[k].color || CHART_PALETTE[idx % CHART_PALETTE.length],
       })),
@@ -416,7 +416,7 @@ export default function RecycleBinPage() {
               <div className="stat-delta neutral">Encrypted snapshots preserved in RAM/DB</div>
             </div>
             <div className="stat-card">
-              <div className="stat-label">📁 Projects &amp; Structure</div>
+              <div className="stat-label"><FolderInlineLabel open>Projects &amp; Structure</FolderInlineLabel></div>
               <div className="stat-value">{counts.PROJECT + counts.VAULT_ENVIRONMENT + counts.VAULT_FOLDER}</div>
               <div className="stat-delta neutral">
                 {counts.PROJECT} project(s) · {counts.VAULT_ENVIRONMENT} env(s) · {counts.VAULT_FOLDER} folder(s)
@@ -440,7 +440,7 @@ export default function RecycleBinPage() {
               emptyMessage="Recycle Bin is currently empty."
             />
             <BarChart
-              title="📁 Deleted Items by Workspace Scope"
+              title={<FolderInlineLabel size="sm" open>Deleted Items by Workspace Scope</FolderInlineLabel>}
               subtitle="Projects and org-wide resources with recoverable items"
               data={projectBreakdownData}
               emptyMessage="No deleted items across workspaces."
@@ -494,7 +494,7 @@ export default function RecycleBinPage() {
                   className={`vault-scope-btn ${active ? 'accent' : ''}`}
                   onClick={() => setKindFilter(k)}
                 >
-                  <span>{meta.emoji} {meta.shortLabel}</span>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>{meta.emoji} {meta.shortLabel}</span>
                   <span className="badge" style={{ marginLeft: 4 }}>{counts[k]}</span>
                 </button>
               );
@@ -527,7 +527,11 @@ export default function RecycleBinPage() {
                   onChange={setProjectFilter}
                   options={[
                     { value: '', label: 'All Projects & Org Scope' },
-                    ...projects.map(p => ({ value: p.id, label: `📁 ${p.name}` })),
+                    ...projects.map(p => ({
+                      value: p.id,
+                      label: p.name,
+                      icon: <VaultFolderIcon size="xs" open={p.id === projectFilter} />,
+                    })),
                   ]}
                 />
               </div>
@@ -660,6 +664,9 @@ export default function RecycleBinPage() {
                               color: meta.color,
                               background: 'rgba(148, 163, 184, 0.1)',
                               border: `1px solid ${meta.color}40`,
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 5,
                             }}
                           >
                             {meta.emoji} {meta.label}
@@ -699,15 +706,16 @@ export default function RecycleBinPage() {
                       style={{
                         display: 'flex',
                         flexWrap: 'wrap',
+                        alignItems: 'center',
                         gap: '0.35rem 0.7rem',
                         fontSize: '0.73rem',
                         color: 'var(--outline)',
                         fontFamily: 'var(--font-mono)',
                       }}
                     >
-                      {item.projectName && <span>📁 {item.projectName}</span>}
+                      {item.projectName && <FolderInlineLabel open>{item.projectName}</FolderInlineLabel>}
                       {item.environment && <span>🌿 {item.environment}</span>}
-                      {item.folderPath && <span>📂 {item.folderPath}</span>}
+                      {item.folderPath && <FolderInlineLabel open>{item.folderPath}</FolderInlineLabel>}
                     </div>
 
                     <div style={{ fontSize: '0.72rem', color: 'var(--outline)' }}>
@@ -840,6 +848,9 @@ export default function RecycleBinPage() {
                                   color: meta.color,
                                   background: 'rgba(148, 163, 184, 0.1)',
                                   border: `1px solid ${meta.color}40`,
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: 5,
                                 }}
                               >
                                 {meta.emoji} {meta.label}
@@ -852,11 +863,16 @@ export default function RecycleBinPage() {
                             </div>
                           </td>
                           <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.75rem' }}>
-                            <div>{item.projectName ? `📁 ${item.projectName}` : '🏢 Organization'}</div>
+                            <div>{item.projectName ? <FolderInlineLabel open>{item.projectName}</FolderInlineLabel> : '🏢 Organization'}</div>
                             {(item.environment || item.folderPath) && (
-                              <div style={{ color: 'var(--outline)', marginTop: 2 }}>
-                                {item.environment ? `🌿 ${item.environment}` : ''}
-                                {item.folderPath ? ` › 📂 ${item.folderPath}` : ''}
+                              <div style={{ color: 'var(--outline)', marginTop: 2, display: 'inline-flex', alignItems: 'center', flexWrap: 'wrap', gap: 5 }}>
+                                {item.environment && <span>🌿 {item.environment}</span>}
+                                {item.folderPath && (
+                                  <>
+                                    <span>›</span>
+                                    <FolderInlineLabel open>{item.folderPath}</FolderInlineLabel>
+                                  </>
+                                )}
                               </div>
                             )}
                           </td>
@@ -1031,8 +1047,9 @@ export default function RecycleBinPage() {
           <div className="modal" style={{ maxWidth: 560 }} onClick={e => e.stopPropagation()}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.75rem', marginBottom: '0.85rem' }}>
               <div>
-                <h3 style={{ margin: 0 }}>
-                  {KIND_META[inspectTarget.itemKind].emoji} {inspectTarget.title}
+                <h3 style={{ margin: 0, display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                  {KIND_META[inspectTarget.itemKind].emoji}
+                  <span>{inspectTarget.title}</span>
                 </h3>
                 <p style={{ margin: '0.2rem 0 0', fontSize: '0.76rem', color: 'var(--outline)' }}>
                   Preserved Recycle Bin Snapshot · {KIND_META[inspectTarget.itemKind].label}
@@ -1054,7 +1071,7 @@ export default function RecycleBinPage() {
                 {inspectTarget.projectName && (
                   <div>
                     <div className="form-label">Project</div>
-                    <span>📁 {inspectTarget.projectName}</span>
+                    <FolderInlineLabel open>{inspectTarget.projectName}</FolderInlineLabel>
                   </div>
                 )}
                 {inspectTarget.environment && (
@@ -1066,7 +1083,9 @@ export default function RecycleBinPage() {
                 {inspectTarget.folderPath && (
                   <div>
                     <div className="form-label">Folder Path</div>
-                    <span style={{ fontFamily: 'var(--font-mono)' }}>📂 {inspectTarget.folderPath}</span>
+                    <span style={{ fontFamily: 'var(--font-mono)' }}>
+                      <FolderInlineLabel open>{inspectTarget.folderPath}</FolderInlineLabel>
+                    </span>
                   </div>
                 )}
               </div>

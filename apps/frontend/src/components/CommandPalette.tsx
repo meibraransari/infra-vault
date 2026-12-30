@@ -1,13 +1,13 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '@/lib/auth-context';
 import { useToast } from '@/lib/toast-context';
 import * as api from '@/lib/api';
 import { useResetOnChange } from '@/lib/use-reset-on-change';
 import CloseButton from '@/components/CloseButton';
-import { IconSearch } from '@/components/kv-icons';
+import { IconSearch, VaultFolderIcon } from '@/components/kv-icons';
 
 interface CommandPaletteProps {
   open: boolean;
@@ -63,7 +63,7 @@ export default function CommandPalette({ open, onClose }: CommandPaletteProps) {
       id: string;
       label: string;
       hint: string;
-      emoji: string;
+      emoji: ReactNode;
       run: () => void | Promise<void>;
     }> = [];
 
@@ -101,7 +101,7 @@ export default function CommandPalette({ open, onClose }: CommandPaletteProps) {
         id: `proj-${proj.id}`,
         label: `Open Project: ${proj.name}`,
         hint: `${proj.secretCount ?? 0} credentials`,
-        emoji: '📁',
+        emoji: <VaultFolderIcon size="xs" open />,
         run: () => {
           selectProject(proj.id);
           router.push('/vault');

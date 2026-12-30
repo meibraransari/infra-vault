@@ -17,7 +17,6 @@ import {
   IconCompass,
   IconCpu,
   IconDashboard,
-  IconFolder,
   IconInfo,
   IconLink,
   IconLock,
@@ -27,6 +26,7 @@ import {
   IconShield,
   IconTerminal,
   IconTrash,
+  VaultFolderIcon,
 } from '@/components/kv-icons';
 
 interface SidebarProps {
@@ -210,7 +210,7 @@ export default function Sidebar({
                   minWidth: 0,
                 }}
               >
-                <IconFolder size={12} style={{ flexShrink: 0, opacity: 0.9 }} />
+                <VaultFolderIcon size="xs" open={Boolean(activeProject)} active={Boolean(activeProject)} />
                 <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                   {activeProject?.name || 'Select Project →'}
                 </span>

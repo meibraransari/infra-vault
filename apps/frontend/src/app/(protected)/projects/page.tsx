@@ -5,7 +5,7 @@ import CalendarPicker from '@/components/CalendarPicker';
 import CloseButton from '@/components/CloseButton';
 import ConfirmActionModal from '@/components/ConfirmActionModal';
 import { ManageOrgsPageDashboard } from '@/components/dashboards/VaultOrgDashboards';
-import { IconBuilding, IconDownload, IconFolder, IconFolderOpen } from '@/components/kv-icons';
+import { FolderInlineLabel, IconBuilding, IconDownload, IconFolder, IconFolderOpen, VaultFolderIcon } from '@/components/kv-icons';
 import OrgAvatar from '@/components/OrgAvatar';
 import { PageModeTabs, usePageModeTab } from '@/components/PageViewChrome';
 import RecipientSelect from '@/components/RecipientSelect';
@@ -618,7 +618,7 @@ export default function OrgsAndProjectsPage() {
                         onClick={() =>
                           setScopeShareTarget({
                             scopeLevel: 'PROJECT',
-                            label: `📁 Project: ${p.name}`,
+                            label: `Project: ${p.name}`,
                             projectId: p.id,
                           })
                         }
@@ -633,7 +633,7 @@ export default function OrgsAndProjectsPage() {
                         onClick={() =>
                           setExportChoice({
                             id: 'PROJECT',
-                            label: `📁 Project: ${p.name}`,
+                            label: `Project: ${p.name}`,
                             scope: { kind: 'PROJECT', projectId: p.id },
                           })
                         }
@@ -774,7 +774,9 @@ export default function OrgsAndProjectsPage() {
           <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 560 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.75rem', marginBottom: 'var(--space-md)' }}>
               <div>
-                <h3 style={{ margin: 0, marginBottom: 4 }}>📁 {viewProjDetail.name}</h3>
+                <h3 style={{ margin: 0, marginBottom: 4 }}>
+                  <FolderInlineLabel size="sm" open>{viewProjDetail.name}</FolderInlineLabel>
+                </h3>
                 <div style={{ fontFamily: 'var(--font-mono)', fontSize: '0.74rem', color: 'var(--outline)' }}>
                   ID: {viewProjDetail.id} · Slug: {viewProjDetail.slug}
                 </div>
@@ -964,7 +966,7 @@ export default function OrgsAndProjectsPage() {
       <ConfirmActionModal
         open={Boolean(deleteProjectTarget)}
         tone="danger"
-        icon="📁"
+        icon={<VaultFolderIcon size="lg" open />}
         title="Delete Project (Move to Recycle Bin)"
         subtitle="Recoverable organization workspace removal"
         itemTitle={deleteProjectTarget?.name}

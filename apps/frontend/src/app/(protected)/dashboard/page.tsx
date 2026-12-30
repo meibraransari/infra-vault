@@ -5,7 +5,7 @@ import { BarChart, CHART_PALETTE, DonutPieChart, MiniSparkline, TrendAreaChart }
 import OrgAvatar from '@/components/OrgAvatar';
 import { AuditHiddenNotice, useViewMode, ViewModeToggle } from '@/components/PageViewChrome';
 import SmoothSelect from '@/components/SmoothSelect';
-import { IconDashboard, IconFolder, IconFolderOpen } from '@/components/kv-icons';
+import { IconDashboard, IconFolder, IconFolderOpen, VaultFolderIcon } from '@/components/kv-icons';
 import { useAuth } from '@/lib/auth-context';
 import { getAuditActionBadgeClass } from '@/lib/badge-styles';
 import { getCredentialTypeDef } from '@/lib/credential-types';
@@ -681,10 +681,13 @@ export default function DashboardPage() {
                   </div>
                   <span className="badge badge-primary">{String(p.metadata?.criticality || 'STANDARD')}</span>
                 </div>
-                <div style={{ display: 'flex', gap: '0.75rem', fontSize: '0.75rem', fontFamily: 'var(--font-mono)', color: 'var(--on-surface-variant)' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', fontSize: '0.75rem', fontFamily: 'var(--font-mono)', color: 'var(--on-surface-variant)' }}>
                   <span>🔑 {p.secretCount}</span>
                   <span>🌿 {p.envCount}</span>
-                  <span>📂 {p.folderCount}</span>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }} title="Folders">
+                    <VaultFolderIcon size="xs" open />
+                    <span>{p.folderCount}</span>
+                  </span>
                   <span>🔗 {p.shareCount}</span>
                 </div>
                 <div style={{ display: 'flex', gap: '0.4rem', marginTop: 4 }}>

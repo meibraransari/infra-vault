@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import PasswordInput from '@/components/PasswordInput';
 import SmoothSelect from '@/components/SmoothSelect';
+import { VaultFolderIcon } from '@/components/kv-icons';
 import TransferDialog, { Chips, Choice, Notice } from '@/components/transfer/TransferDialog';
 import styles from '@/components/transfer/transfer.module.css';
 import * as api from '@/lib/api';
@@ -221,7 +222,12 @@ export default function ExportCredentialsModal({
           <Chips
             items={[
               ...(filledProjects.length > 1
-                ? filledProjects.map(({ name, count }) => `📁 ${name}: ${count}`)
+                ? filledProjects.map(({ name, count }) => (
+                    <span key={name} style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                      <VaultFolderIcon size="xs" open />
+                      <span>{name}: {count}</span>
+                    </span>
+                  ))
                 : preview.environments.map(({ name, count }) => `🌿 ${name}: ${count}`)),
               ...preview.types
                 .slice(0, 4)

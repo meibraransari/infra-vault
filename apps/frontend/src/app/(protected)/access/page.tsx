@@ -25,6 +25,7 @@ import {
   IconShield,
   IconSliders,
   IconTrash,
+  VaultFolderIcon,
 } from '@/components/kv-icons';
 import { useAuth } from '@/lib/auth-context';
 import { summarizeUserAgent } from '@/lib/format-ua';
@@ -39,7 +40,14 @@ import { useSearchParams } from 'next/navigation';
 import { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 
 function PassportProject({ passport }: { passport: api.MachineIdentity }) {
-  if (passport.project) return <span style={{ fontSize: '0.76rem' }}>📁 {passport.project.name}</span>;
+  if (passport.project) {
+    return (
+      <span style={{ fontSize: '0.76rem', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+        <VaultFolderIcon size="xs" open />
+        <span>{passport.project.name}</span>
+      </span>
+    );
+  }
   return (
     <span className="badge badge-warning" title="This passport is refused until it belongs to a project. Use Edit to choose one.">
       ⚠️ No project
@@ -784,7 +792,7 @@ function AccessManagement() {
           <span className="tab-count">{builtinRoles.length + customRoles.length}</span>
         </button>
         <button type="button" role="tab" aria-selected={tab === 'project'} className={`tab-pill ${tab === 'project' ? 'active' : ''}`} onClick={() => setTab('project')}>
-          <IconFolder size={14} />
+          <VaultFolderIcon size="xs" open={tab === 'project'} active={tab === 'project'} />
           <span>Project Roles</span>
           <span className="tab-count">{projMembers.length}</span>
         </button>
@@ -1242,8 +1250,10 @@ function AccessManagement() {
             <>
               {canManageProjectMembers && (
                 <div className="card">
-                  <h3 style={{ fontSize: '1rem', marginBottom: 'var(--space-md)' }}>
-                    Assign Project Role for 📁 {activeProject.name}
+                  <h3 style={{ fontSize: '1rem', marginBottom: 'var(--space-md)', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    <span>Assign Project Role for</span>
+                    <VaultFolderIcon size="xs" open />
+                    <span>{activeProject.name}</span>
                   </h3>
                   <form onSubmit={handleAssignProjectMember} style={{ display: 'flex', gap: 'var(--space-sm)', flexWrap: 'wrap', alignItems: 'flex-end' }}>
                     <div style={{ flex: '1 1 220px' }}>
@@ -1508,7 +1518,10 @@ function AccessManagement() {
                       >
                         <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.78rem' }}>{req.requesterUser.email}</td>
                         <td>
-                          <div style={{ fontWeight: 600 }}>📁 {req.project.name}</div>
+                          <div style={{ fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                            <VaultFolderIcon size="xs" open />
+                            <span>{req.project.name}</span>
+                          </div>
                           <div style={{ fontSize: '0.72rem', color: 'var(--outline)' }}>{req.requestedRole} · {req.durationHours}h</div>
                         </td>
                         <td style={{ fontSize: '0.8rem' }}>{req.reason}</td>

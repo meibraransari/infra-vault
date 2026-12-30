@@ -9,12 +9,14 @@ import FolderTreePicker from '@/components/FolderTreePicker';
 import PasswordInput from '@/components/PasswordInput';
 import { VaultPageDashboard } from '@/components/dashboards/VaultOrgDashboards';
 import {
+  FolderInlineLabel,
   IconChevronDown,
   IconChevronRight,
   IconDownload,
   IconFolder,
   IconFolderOpen,
   IconLock,
+  VaultFolderIcon,
 } from '@/components/kv-icons';
 import { PageModeTabs, usePageModeTab, useViewMode, ViewModeToggle } from '@/components/PageViewChrome';
 import RecipientSelect from '@/components/RecipientSelect';
@@ -1574,7 +1576,7 @@ function VaultExplorer() {
 
     const choices: ExportChoice[] = [
       { id: 'ENVIRONMENT', label: `🌿 Environment: ${environmentName}`, scope: { kind: 'ENVIRONMENT', projectId, environment } },
-      { id: 'PROJECT', label: `📁 Project: ${activeProject.name}`, scope: { kind: 'PROJECT', projectId } },
+      { id: 'PROJECT', label: `Project: ${activeProject.name}`, scope: { kind: 'PROJECT', projectId } },
       {
         id: 'ORGANIZATION',
         label: `🏢 Organization: ${activeOrganization?.name ?? ''} (every project you may export)`,
@@ -1584,7 +1586,7 @@ function VaultExplorer() {
     if (folderPath) {
       choices.unshift({
         id: 'FOLDER',
-        label: `📂 Folder: ${environmentName} / ${folderPath}`,
+        label: `Folder: ${environmentName} / ${folderPath}`,
         scope: { kind: 'FOLDER', projectId, environment, folderPath, includeSubfolders },
       });
     }
@@ -2060,7 +2062,8 @@ function VaultExplorer() {
               className={`btn ${viewMode === 'manage' ? 'btn-primary' : 'btn-ghost'}`}
               onClick={() => setViewMode(viewMode === 'manage' ? 'list' : 'manage')}
             >
-              🗂️ {viewMode === 'manage' ? 'Back to Credentials' : 'Manage Envs & Folders'}
+              <VaultFolderIcon size="xs" open={viewMode === 'manage'} active={viewMode === 'manage'} />
+              <span>{viewMode === 'manage' ? 'Back to Credentials' : 'Manage Envs & Folders'}</span>
             </button>
             <button
               type="button"
@@ -2410,8 +2413,9 @@ function VaultExplorer() {
           <div className="card">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 'var(--space-md)', gap: '0.5rem', flexWrap: 'wrap' }}>
               <div>
-                <h3 style={{ margin: 0, fontSize: '1rem' }}>
-                  📂 Folders in {getEnvIcon(activeEnv, envDetails.find(e => e.slug === activeEnv)?.icon)} {envDetails.find(e => e.slug === activeEnv)?.name || activeEnv} ({folderDetails.length})
+                <h3 style={{ margin: 0, fontSize: '1rem', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                  <VaultFolderIcon size="sm" open />
+                  <span>Folders in {getEnvIcon(activeEnv, envDetails.find(e => e.slug === activeEnv)?.icon)} {envDetails.find(e => e.slug === activeEnv)?.name || activeEnv} ({folderDetails.length})</span>
                 </h3>
                 <p style={{ margin: '0.15rem 0 0', fontSize: '0.76rem', color: 'var(--outline)' }}>
                   Create folders, inspect server metadata, rename paths across credentials/shares, or remove.
@@ -2508,7 +2512,7 @@ function VaultExplorer() {
                         className={`vault-scope-btn ${isSelectedProj ? 'accent' : ''}`}
                         style={{ padding: '0.24rem 0.62rem', fontSize: '0.76rem' }}
                       >
-                        <IconFolder size={14} />
+                        <VaultFolderIcon size="xs" open={isSelectedProj} active={isSelectedProj} />
                         <span>{proj.name}</span>
                       </button>
                     );
@@ -2926,7 +2930,7 @@ function VaultExplorer() {
                         style={{ fontFamily: 'var(--font-mono)', fontSize: '0.74rem' }}
                         onClick={() => setActiveFolder(sub)}
                       >
-                        <IconFolder size={13} style={{ color: '#fbbf24' }} />
+                        <VaultFolderIcon size="xs" open />
                         <span>{seg}</span>
                       </button>
                     );
@@ -2971,7 +2975,8 @@ function VaultExplorer() {
                           setBulkMoveOpen(true);
                         }}
                       >
-                        📂 Move to Folder
+                        <VaultFolderIcon size="xs" open active />
+                        <span>Move to Folder</span>
                       </button>
                     )}
                     {canExportCreds && (
@@ -3087,7 +3092,7 @@ function VaultExplorer() {
                                 {item.name}
                               </div>
                               <div style={{ fontSize: '0.72rem', color: 'var(--outline)', marginTop: 2 }}>
-                                {item.folderPath ? `📂 ${item.folderPath}` : `🌿 ${item.environment}`}
+                                {item.folderPath ? <FolderInlineLabel open>{item.folderPath}</FolderInlineLabel> : `🌿 ${item.environment}`}
                               </div>
                             </div>
                           </div>
@@ -3231,7 +3236,7 @@ function VaultExplorer() {
                               </span>
                             </td>
                             <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.76rem', color: 'var(--on-surface-variant)', whiteSpace: 'nowrap' }}>
-                              {item.folderPath ? `📂 ${item.folderPath}` : '—'}
+                              {item.folderPath ? <FolderInlineLabel open>{item.folderPath}</FolderInlineLabel> : '—'}
                             </td>
                             <td style={{ whiteSpace: 'nowrap' }}>
                               {item.isShared ? (
@@ -3580,8 +3585,9 @@ function VaultExplorer() {
                           <span style={{ fontSize: '0.75rem', color: 'var(--on-surface-variant)' }}>
                             Paste <code>KEY=VALUE</code> lines or load a <code>.env</code> file into pairs below:
                           </span>
-                          <label className="btn btn-ghost" style={{ padding: '0.22rem 0.55rem', fontSize: '0.72rem', cursor: 'pointer' }}>
-                            📂 Choose .env File
+                          <label className="btn btn-ghost" style={{ padding: '0.22rem 0.55rem', fontSize: '0.72rem', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                            <VaultFolderIcon size="xs" open />
+                            <span>Choose .env File</span>
                             <input
                               type="file"
                               accept=".env,.txt,text/plain"
@@ -3834,8 +3840,15 @@ function VaultExplorer() {
                 <h3 style={{ margin: 0 }}>
                   {getCredentialTypeDef(revealed.credentialType).emoji} {revealed.name}
                 </h3>
-                <div style={{ fontSize: '0.75rem', color: 'var(--outline)', fontFamily: 'var(--font-mono)', marginTop: 2 }}>
-                  🌿 {revealed.environment} {revealed.folderPath ? `› 📂 ${revealed.folderPath}` : ''} · v{revealed.version}
+                <div style={{ fontSize: '0.75rem', color: 'var(--outline)', fontFamily: 'var(--font-mono)', marginTop: 2, display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 5 }}>
+                  <span>🌿 {revealed.environment}</span>
+                  {revealed.folderPath && (
+                    <>
+                      <span>›</span>
+                      <FolderInlineLabel open>{revealed.folderPath}</FolderInlineLabel>
+                    </>
+                  )}
+                  <span>· v{revealed.version}</span>
                 </div>
               </div>
               <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
@@ -4038,9 +4051,17 @@ function VaultExplorer() {
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.75rem', marginBottom: 'var(--space-md)' }}>
               <div>
                 <h3 style={{ margin: 0, marginBottom: 4 }}>🔗 Share Credential</h3>
-                <p style={{ fontSize: '0.78rem', fontFamily: 'var(--font-mono)', color: 'var(--primary)', margin: 0 }}>
-                  🏢 {activeOrganization?.name} › 📁 {activeProject.name} › 🌿 {shareTarget.environment}
-                  {shareTarget.folderPath ? ` › 📂 ${shareTarget.folderPath}` : ''} › {shareTarget.name}
+                <p style={{ fontSize: '0.78rem', fontFamily: 'var(--font-mono)', color: 'var(--primary)', margin: 0, display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 5 }}>
+                  <span>🏢 {activeOrganization?.name} ›</span>
+                  <FolderInlineLabel open>{activeProject.name}</FolderInlineLabel>
+                  <span>› 🌿 {shareTarget.environment}</span>
+                  {shareTarget.folderPath && (
+                    <>
+                      <span>›</span>
+                      <FolderInlineLabel open>{shareTarget.folderPath}</FolderInlineLabel>
+                    </>
+                  )}
+                  <span>› {shareTarget.name}</span>
                 </p>
               </div>
               <CloseButton onClick={() => setShareTarget(null)} />
@@ -4240,8 +4261,11 @@ function VaultExplorer() {
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.75rem', marginBottom: 'var(--space-md)' }}>
               <div>
                 <h3 style={{ margin: 0, marginBottom: 4 }}>🔗 Share Entire Folder</h3>
-                <p style={{ fontSize: '0.78rem', fontFamily: 'var(--font-mono)', color: 'var(--primary)', margin: 0 }}>
-                  🏢 {activeOrganization?.name} › 📁 {activeProject.name} › 🌿 {activeEnv} › 📂 {`${activeFolder}/*`}
+                <p style={{ fontSize: '0.78rem', fontFamily: 'var(--font-mono)', color: 'var(--primary)', margin: 0, display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 5 }}>
+                  <span>🏢 {activeOrganization?.name} ›</span>
+                  <FolderInlineLabel open>{activeProject.name}</FolderInlineLabel>
+                  <span>› 🌿 {activeEnv} ›</span>
+                  <FolderInlineLabel open active>{`${activeFolder}/*`}</FolderInlineLabel>
                 </p>
               </div>
               <CloseButton onClick={() => setFolderShareOpen(false)} />
@@ -4527,7 +4551,7 @@ function VaultExplorer() {
                 />
                 {computedFolderPath && (
                   <div style={{ fontSize: '0.74rem', fontFamily: 'var(--font-mono)', color: 'var(--primary)', marginTop: 6, display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
-                    <IconFolder size={13} />
+                    <VaultFolderIcon size="xs" open />
                     <span>Full path: {computedFolderPath}</span>
                   </div>
                 )}
@@ -4589,11 +4613,10 @@ function VaultExplorer() {
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
-                    fontSize: '1.1rem',
                     flexShrink: 0,
                   }}
                 >
-                  📂
+                  <VaultFolderIcon size="md" open style={{ background: 'transparent', borderColor: 'transparent', color: '#fda4af' }} />
                 </div>
                 <div style={{ minWidth: 0 }}>
                   <h3 style={{ margin: 0, fontSize: '1.02rem', color: '#fda4af' }}>

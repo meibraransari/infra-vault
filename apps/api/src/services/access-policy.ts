@@ -7,6 +7,11 @@
  */
 
 import prisma from '../lib/prisma';
+import {
+  BUILTIN_ROLE_PERMISSIONS,
+  computeEffectivePermissions,
+  normalizePermissionOverrides,
+} from '../config/permissions';
 import { assertCanGrantProjectRole } from '../utils/project-access';
 import { builtinRolesService } from './builtin-roles.service';
 import { getEffectiveRoleRank } from './session-manager.service';
@@ -17,6 +22,9 @@ export interface OrgAuthority {
   role: OrgRole;
   customRoleId: string | null;
   customRoleName: string | null;
+  basePermissions: string[];
+  grantedPermissions: string[];
+  revokedPermissions: string[];
   permissions: string[];
 }
 
@@ -25,31 +33,61 @@ export type PolicyDecision = { allowed: true } | { allowed: false; status: 400 |
 const ALLOWED: PolicyDecision = { allowed: true };
 const deny = (reason: string, status: 400 | 403 | 404 = 403): PolicyDecision => ({ allowed: false, status, reason });
 
-/** What a role assignment is worth: a custom role counts with its own base role and permissions. */
+/** What a role assignment is worth: base role/custom role permissions merged with per-user overrides. */
 export async function resolveRoleGrant(
   tenantId: string,
-  requested: { role?: string | null; customRoleId?: string | null },
+  requested: {
+    role?: string | null;
+    customRoleId?: string | null;
+    grantedPermissions?: readonly string[] | null;
+    revokedPermissions?: readonly string[] | null;
+  },
 ): Promise<OrgAuthority | null> {
+  const { grantedPermissions, revokedPermissions } = normalizePermissionOverrides(
+    requested.grantedPermissions,
+    requested.revokedPermissions,
+  );
+
   if (requested.customRoleId) {
     const custom = await prisma.customRole.findFirst({
       where: { id: requested.customRoleId, tenantId },
       select: { id: true, name: true, baseRole: true, permissions: true },
     });
     if (!custom) return null;
+    const basePermissions = [...custom.permissions];
     return {
       role: custom.baseRole as OrgRole,
       customRoleId: custom.id,
       customRoleName: custom.name,
-      permissions: custom.permissions,
+      basePermissions,
+      grantedPermissions,
+      revokedPermissions,
+      permissions: computeEffectivePermissions(basePermissions, grantedPermissions, revokedPermissions),
     };
   }
   const role = (requested.role || 'USER').toUpperCase() as OrgRole;
   if (!['OWNER', 'ADMIN', 'AUDITOR', 'USER'].includes(role)) return null;
+  if (role === 'OWNER') {
+    const full = [...BUILTIN_ROLE_PERMISSIONS.OWNER];
+    return {
+      role,
+      customRoleId: null,
+      customRoleName: null,
+      basePermissions: full,
+      grantedPermissions: [],
+      revokedPermissions: [],
+      permissions: full,
+    };
+  }
+  const basePermissions = await builtinRolesService.getEffectiveRolePermissions(tenantId, role);
   return {
     role,
     customRoleId: null,
     customRoleName: null,
-    permissions: await builtinRolesService.getEffectiveRolePermissions(tenantId, role),
+    basePermissions,
+    grantedPermissions,
+    revokedPermissions,
+    permissions: computeEffectivePermissions(basePermissions, grantedPermissions, revokedPermissions),
   };
 }
 
@@ -57,7 +95,12 @@ export async function resolveRoleGrant(
 export async function loadMemberAuthority(userId: string, tenantId: string): Promise<OrgAuthority | null> {
   const membership = await prisma.userTenant.findUnique({
     where: { userId_tenantId: { userId, tenantId } },
-    select: { role: true, customRoleId: true },
+    select: {
+      role: true,
+      customRoleId: true,
+      grantedPermissions: true,
+      revokedPermissions: true,
+    },
   });
   if (!membership) return null;
   return resolveRoleGrant(tenantId, membership);
@@ -72,9 +115,8 @@ export function canGrantAccess(actor: OrgAuthority | null, grant: OrgAuthority):
   if (grant.role === 'OWNER') return deny('Only an organization OWNER can assign the OWNER role');
   if (!actor.permissions.includes('invite_users')) return deny('Requires the invite_users permission');
 
-  // A plain project-scoped user gets nothing until a project is assigned, so anyone who may invite
-  // people can add one.
-  if (grant.role === 'USER' && !grant.customRoleId) return ALLOWED;
+  // A plain project-scoped user gets nothing beyond default USER unless per-user grants or a custom role are added.
+  if (grant.role === 'USER' && !grant.customRoleId && grant.grantedPermissions.length === 0) return ALLOWED;
 
   if (getEffectiveRoleRank(grant.role) > getEffectiveRoleRank(actor.role)) {
     return deny(`You cannot assign a role above your own (${grant.customRoleName || grant.role})`);
@@ -119,7 +161,7 @@ export function canManageMember(actor: OrgAuthority | null, target: OrgAuthority
   if (getEffectiveRoleRank(target.role) > getEffectiveRoleRank(actor.role)) {
     return deny('You cannot manage a member with a higher role than your own');
   }
-  if (target.role === 'USER' && !target.customRoleId) return ALLOWED;
+  if (target.role === 'USER' && !target.customRoleId && target.grantedPermissions.length === 0) return ALLOWED;
   // Two roles of the same rank can hold very different permissions
   return holdsAllPermissions(actor, target.permissions).allowed
     ? ALLOWED

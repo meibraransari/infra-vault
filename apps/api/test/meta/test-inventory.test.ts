@@ -45,6 +45,7 @@ test/security/share-recipients.test.ts
 test/security/sign-in.test.ts
 test/security/tenant-isolation.test.ts
 test/security/totp-and-hardening.test.ts
+test/security/user-role-permissions-vapt.test.ts
 `.trim().split('\n');
 
 const ROOT = path.resolve(__dirname, '../..');

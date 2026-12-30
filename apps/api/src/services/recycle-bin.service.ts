@@ -2,7 +2,7 @@ import { randomBytes } from 'crypto';
 import type { Prisma } from '@prisma/client';
 import prisma from '../lib/prisma';
 import { AuthContext } from '../middlewares/auth';
-import { BUILTIN_ROLE_PERMISSIONS } from '../config/permissions';
+import { BUILTIN_ROLE_PERMISSIONS, computeEffectivePermissions } from '../config/permissions';
 import { builtinRolesService } from './builtin-roles.service';
 import {
   Located,
@@ -100,7 +100,11 @@ async function resolveActorCapabilities(authCtx: AuthContext, tenantId: string):
 
   const membership = await prisma.userTenant.findUnique({
     where: { userId_tenantId: { userId: authCtx.actorId, tenantId } },
-    include: {
+    select: {
+      role: true,
+      customRoleId: true,
+      grantedPermissions: true,
+      revokedPermissions: true,
       customRole: { select: { permissions: true, baseRole: true } },
     },
   });
@@ -118,20 +122,25 @@ async function resolveActorCapabilities(authCtx: AuthContext, tenantId: string):
   }
 
   const isOwner = membership.role === 'OWNER' && !membership.customRole;
-  const isAuditor = !membership.customRole && membership.role === 'AUDITOR';
+  const isAuditor = !membership.customRole && membership.role === 'AUDITOR' && membership.grantedPermissions.length === 0;
 
-  let permissions = new Set<string>();
+  let basePerms: string[] = [];
   if (isOwner) {
-    permissions = new Set(BUILTIN_ROLE_PERMISSIONS.OWNER);
+    basePerms = [...BUILTIN_ROLE_PERMISSIONS.OWNER];
   } else if (membership.customRole) {
-    permissions = new Set(membership.customRole.permissions);
+    basePerms = [...membership.customRole.permissions];
   } else {
     const effectiveBuiltins = await builtinRolesService.getEffectiveBuiltinRoles(tenantId);
     const match = effectiveBuiltins.find(r => r.id === membership.role);
-    permissions = new Set(match?.permissions || BUILTIN_ROLE_PERMISSIONS[membership.role] || []);
+    basePerms = [...(match?.permissions || BUILTIN_ROLE_PERMISSIONS[membership.role] || [])];
   }
+  const permissions = new Set<string>(
+    isOwner
+      ? basePerms
+      : computeEffectivePermissions(basePerms, membership.grantedPermissions, membership.revokedPermissions),
+  );
 
-  // Only treat ADMIN as full-admin if BuiltinRoleOverride has not restricted their permissions
+  // Only treat ADMIN as full-admin if neither BuiltinRoleOverride nor revokedPermissions removed admin permissions
   const isOwnerOrAdmin =
     isOwner ||
     (!membership.customRole &&
@@ -230,6 +239,23 @@ export class RecycleBinService {
     const caps = await resolveActorCapabilities(authCtx, tenantId);
     if (!caps.isOwnerOrAdmin && !caps.isAuditor && caps.permissions.size === 0 && caps.projectRoles.size === 0) {
       throw new Error('Forbidden: Not a member of this organization');
+    }
+    const hasRecyclePermission =
+      caps.isOwnerOrAdmin ||
+      caps.isAuditor ||
+      [
+        'delete_secrets',
+        'manage_secrets',
+        'manage_projects',
+        'manage_roles',
+        'manage_webhooks',
+        'invite_users',
+        'manage_tenant',
+      ].some(p => caps.permissions.has(p)) ||
+      (!caps.hasCustomRole &&
+        Array.from(caps.projectRoles.values()).some(role => role === 'ADMIN' || role === 'EDITOR'));
+    if (!hasRecyclePermission) {
+      throw new Error('Forbidden: You do not have permission to access Recycle Bin');
     }
 
     const canSeeProjects = caps.isOwnerOrAdmin || caps.isAuditor || caps.permissions.has('manage_projects');
@@ -939,7 +965,9 @@ export class RecycleBinService {
         email?: string;
         role?: string;
         customRoleId?: string | null;
-        projectMemberships?: Array<{ projectId: string; role: string }>;
+        grantedPermissions?: string[];
+        revokedPermissions?: string[];
+        projectMemberships?: Array<{ projectId: string; role: string; allowedEnvironments?: string[] }>;
       };
       const targetRole = snap.role || 'USER';
       if (targetRole === 'OWNER' && !caps.isOwner) {
@@ -959,9 +987,13 @@ export class RecycleBinService {
 
       // A custom role that was deleted meanwhile is replaced by the least privileged one, not by the
       // built-in role underneath it.
-      const grant =
-        (await resolveRoleGrant(tenantId, { role: targetRole, customRoleId: snap.customRoleId })) ||
-        (await resolveRoleGrant(tenantId, { role: 'USER' }));
+      const resolvedPrimary = await resolveRoleGrant(tenantId, {
+        role: targetRole,
+        customRoleId: snap.customRoleId,
+        grantedPermissions: snap.grantedPermissions,
+        revokedPermissions: snap.revokedPermissions,
+      });
+      const grant = resolvedPrimary || (await resolveRoleGrant(tenantId, { role: 'USER' }));
       const decision = grant && canGrantAccess(await loadMemberAuthority(authCtx.actorId, tenantId), grant);
       if (!grant || !decision?.allowed) {
         throw new Error(`Forbidden: ${decision && !decision.allowed ? decision.reason : 'Role is not available'}`);
@@ -994,6 +1026,8 @@ export class RecycleBinService {
             tenantId,
             role: grant.role,
             customRoleId: grant.customRoleId,
+            grantedPermissions: grant.grantedPermissions,
+            revokedPermissions: grant.revokedPermissions,
           },
         });
 

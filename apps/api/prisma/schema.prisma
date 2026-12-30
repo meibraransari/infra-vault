@@ -264,12 +264,14 @@ model UserSession {
 // ORGANIZATION MEMBERSHIPS (Per-Org Roles)
 // ==========================================
 model UserTenant {
-  id           String      @id @default(uuid())
-  userId       String      @map("user_id")
-  tenantId     String      @map("tenant_id")
-  role         Role        @default(USER)
-  customRoleId String?     @map("custom_role_id")
-  createdAt    DateTime    @default(now())
+  id                 String      @id @default(uuid())
+  userId             String      @map("user_id")
+  tenantId           String      @map("tenant_id")
+  role               Role        @default(USER)
+  customRoleId       String?     @map("custom_role_id")
+  grantedPermissions String[]    @default([]) @map("granted_permissions")
+  revokedPermissions String[]    @default([]) @map("revoked_permissions")
+  createdAt          DateTime    @default(now())
 
   user         User        @relation(fields: [userId], references: [id], onDelete: Cascade)
   tenant       Tenant      @relation(fields: [tenantId], references: [id], onDelete: Cascade)

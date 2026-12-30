@@ -102,7 +102,7 @@ export async function resolveSession(
 
   const membership = await prisma.userTenant.findUnique({
     where: { userId_tenantId: { userId: session.user.id, tenantId: claims.tenantId } },
-    select: { role: true, customRoleId: true },
+    select: { role: true, customRoleId: true, grantedPermissions: true, revokedPermissions: true },
   });
   const authority = membership ? await resolveRoleGrant(claims.tenantId, membership) : null;
   if (!authority) {

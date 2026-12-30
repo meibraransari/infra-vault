@@ -129,9 +129,10 @@ Every request gets an `X-Request-Id`, which is the same in the logs of the gatew
 
 | Method | Path | Auth / Permission | Description |
 | :--- | :--- | :--- | :--- |
-| `GET` | `/api/v1/organizations/:tenantId/members` | Bearer (`VIEWER`) | Lists all organization members with built-in/custom role details |
-| `POST` | `/api/v1/organizations/:tenantId/members` | Bearer (`ADMIN` / `invite_users`) | Adds existing user OR provisions brand-new user account `{ email, role, customRoleId?, password? }` (sets `mustChangePassword=true` for provisioned passwords) |
-| `PATCH` | `/api/v1/organizations/:tenantId/members/:userId` | Bearer (`ADMIN` / `invite_users`) | Updates member role `{ role, customRoleId }` (only `OWNER` can assign/modify `OWNER`) |
+| `GET` | `/api/v1/organizations/:tenantId/members` | Bearer (`invite_users`, `manage_roles`, `manage_projects`, or `manage_tenant`) | Lists all organization members with built-in/custom role details, `basePermissions`, `grantedPermissions`, `revokedPermissions`, and `effectivePermissions` |
+| `POST` | `/api/v1/organizations/:tenantId/members` | Bearer (`ADMIN` / `invite_users`) | Adds existing user OR provisions brand-new user account `{ email, role, customRoleId?, grantedPermissions?, revokedPermissions?, password? }` (sets `mustChangePassword=true` for provisioned passwords) |
+| `PATCH` | `/api/v1/organizations/:tenantId/members/:userId` | Bearer (`ADMIN` / `invite_users`) | Updates member role `{ role, customRoleId, clearPermissionOverrides? }` (only `OWNER` can assign/modify `OWNER`; clears previous per-user overrides on role change unless retained) |
+| `PUT` | `/api/v1/organizations/:tenantId/members/:userId/permissions` | Bearer (`ADMIN` / `invite_users`) | Assigns per-user granular overrides `{ grantedPermissions[], revokedPermissions[] }` (`403` on non-escalation or higher-tier targets, `400` on self/OWNER/unknown keys; records `MEMBER_PERMISSIONS_UPDATE`) |
 | `POST` | `/api/v1/organizations/:tenantId/members/:userId/reset-password` | Bearer (`ADMIN` / `invite_users`) | Sets temporary password `{ password }` and enforces `mustChangePassword=true` on next login |
 | `DELETE` | `/api/v1/organizations/:tenantId/members/:userId` | Bearer (`ADMIN` / `invite_users`) | Removes member from organization, revokes active sessions, and revokes access |
 
@@ -139,7 +140,7 @@ Every request gets an `X-Request-Id`, which is the same in the logs of the gatew
 
 | Method | Path | Auth / Permission | Description |
 | :--- | :--- | :--- | :--- |
-| `GET` | `/api/v1/organizations/:tenantId/sessions` | Bearer (`VIEWER`; org-wide for `AUDITOR`/`ADMIN`/`OWNER`) | Lists active `user_session` entries with `ipAddress`, `userAgent`, `authMethod`, `lastActiveAt`, `isCurrent`, and `canKick` (`USER` sees self only) |
+| `GET` | `/api/v1/organizations/:tenantId/sessions` | Bearer (`invite_users` or `manage_tenant`) | Lists active `user_session` entries with `ipAddress`, `userAgent`, `authMethod`, `lastActiveAt`, `isCurrent`, and `canKick` |
 | `DELETE` | `/api/v1/organizations/:tenantId/sessions/:sessionId` | Bearer (`ADMIN` / `invite_users`) | Terminates a specific session (`SESSION_KICK`), revoking both access & refresh `jti` (`ADMIN` blocked from kicking `OWNER` -> `403`) |
 | `POST` | `/api/v1/organizations/:tenantId/sessions/user/:userId/kick-all` | Bearer (`ADMIN` / `invite_users`) | Terminates all active sessions for `{userId}` (`SESSION_KICK_USER_ALL`) and increments `token_epoch` (`403` for least roles or `ADMIN` targeting `OWNER`) |
 
@@ -147,7 +148,7 @@ Every request gets an `X-Request-Id`, which is the same in the logs of the gatew
 
 | Method | Path | Auth / Permission | Description |
 | :--- | :--- | :--- | :--- |
-| `GET` | `/api/v1/organizations/:tenantId/roles` | Bearer (`VIEWER`) | Returns `builtinRoles` (merged with `builtin_role_override`), `customRoles`, and `permissionCatalog` (16 permission definitions) |
+| `GET` | `/api/v1/organizations/:tenantId/roles` | Bearer (`manage_roles`, `invite_users`, `manage_tenant`, or `manage_identities`) | Returns `builtinRoles` (merged with `builtin_role_override`), `customRoles`, and `permissionCatalog` (16 permission definitions) |
 | `POST` | `/api/v1/organizations/:tenantId/roles` | Bearer (`ADMIN` / `manage_roles`) | Creates a custom RBAC role `{ name, description?, baseRole, color?, permissions[] }` |
 | `PATCH` | `/api/v1/organizations/:tenantId/roles/:roleId` | Bearer (`ADMIN` / `manage_roles`) | Updates a custom role (`name`, `description`, `baseRole`, `color`, `permissions`) |
 | `DELETE` | `/api/v1/organizations/:tenantId/roles/:roleId` | Bearer (`ADMIN` / `manage_roles`) | Deletes custom role and resets assigned members back to `USER` |

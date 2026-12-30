@@ -5,11 +5,13 @@ import Link from 'next/link';
 import AppPageHeader from '@/components/AppPageHeader';
 import CloseButton from '@/components/CloseButton';
 import ConfirmActionModal from '@/components/ConfirmActionModal';
+import RoutePermissionGuard from '@/components/RoutePermissionGuard';
 import { EmptyState, LoadingState } from '@/components/LoadingState';
 import { BarChart, CHART_PALETTE, DonutPieChart } from '@/components/Charts';
 import { PageModeTabs, usePageModeTab, useViewMode, ViewModeToggle } from '@/components/PageViewChrome';
 import SmoothSelect from '@/components/SmoothSelect';
 import { FolderInlineLabel, IconEye, IconRefresh, IconTrash, VaultFolderIcon } from '@/components/kv-icons';
+import { evaluateUiAccess } from '@/lib/access-control';
 import { useAuth } from '@/lib/auth-context';
 import { useToast } from '@/lib/toast-context';
 import { getCredentialTypeDef } from '@/lib/credential-types';
@@ -55,8 +57,12 @@ export default function RecycleBinPage() {
   const { mode: pageMode, setMode: setPageMode, observer: pageTabObserver } = usePageModeTab('workspace');
   const [viewMode, setViewMode] = useViewMode('infravault_view_recycle_bin', 'row');
 
+  const uiAccess = useMemo(
+    () => evaluateUiAccess({ user, activeOrganization, projects }),
+    [user, activeOrganization, projects],
+  );
   const orgId = activeOrganization?.id;
-  const canLoad = Boolean(accessToken && orgId);
+  const canLoad = Boolean(accessToken && orgId && uiAccess.canAccessRecycleBin);
   const startRequest = useLatestRequest();
   const [items, setItems] = useState<api.UnifiedRecycleBinItem[]>([]);
   const [counts, setCounts] = useState<api.RecycleBinCounts>({
@@ -105,7 +111,10 @@ export default function RecycleBinPage() {
 
   const fetchData = useCallback(async () => {
     const isLatest = startRequest();
-    if (!accessToken || !orgId) return;
+    if (!accessToken || !orgId || !uiAccess.canAccessRecycleBin) {
+      if (isLatest()) setLoading(false);
+      return;
+    }
     await Promise.all([
       api.listRecycleBin(accessToken),
       api.getOrganizationAnalytics(accessToken, orgId).catch(() => null),
@@ -136,7 +145,7 @@ export default function RecycleBinPage() {
       .finally(() => {
         if (isLatest()) setLoading(false);
       });
-  }, [accessToken, orgId, startRequest]);
+  }, [accessToken, orgId, startRequest, uiAccess.canAccessRecycleBin]);
 
   function beginLoading() {
     setLoading(canLoad);
@@ -349,7 +358,11 @@ export default function RecycleBinPage() {
   const retentionDays = analytics?.governance?.trashRetentionDays ?? 30;
 
   return (
-    <>
+    <RoutePermissionGuard
+      allowed={uiAccess.canAccessRecycleBin}
+      pageTitle="Recycle Bin"
+      requiredHint="delete_secrets, manage_secrets, manage_projects, manage_roles, manage_webhooks, invite_users, or Project Editor/Admin"
+    >
       <AppPageHeader
         kicker="Soft-Deleted Recovery & Permanent Erasure"
         title="Recycle Bin"
@@ -1202,6 +1215,6 @@ export default function RecycleBinPage() {
           </div>
         </div>
       )}
-    </>
+    </RoutePermissionGuard>
   );
 }

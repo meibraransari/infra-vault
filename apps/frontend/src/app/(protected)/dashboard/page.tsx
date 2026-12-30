@@ -6,6 +6,7 @@ import OrgAvatar from '@/components/OrgAvatar';
 import { AuditHiddenNotice, useViewMode, ViewModeToggle } from '@/components/PageViewChrome';
 import SmoothSelect from '@/components/SmoothSelect';
 import { IconDashboard, IconFolder, IconFolderOpen, VaultFolderIcon } from '@/components/kv-icons';
+import { canVisitHref, evaluateUiAccess } from '@/lib/access-control';
 import { useAuth } from '@/lib/auth-context';
 import { getAuditActionBadgeClass } from '@/lib/badge-styles';
 import { getCredentialTypeDef } from '@/lib/credential-types';
@@ -20,7 +21,6 @@ export default function DashboardPage() {
   const {
     accessToken,
     user,
-    hasPermission,
     organizations,
     activeOrganization,
     projects,
@@ -29,11 +29,13 @@ export default function DashboardPage() {
   } = useAuth();
   const { addToast } = useToast();
 
-  const isUnrestrictedOwner =
-    (user?.role === 'owner' || activeOrganization?.role === 'OWNER') && !user?.customRoleId;
-  const canViewGrantedShares = Boolean(activeOrganization?.canShare) || projects.some(project => project.canShare);
-  const canViewOrgAudit = isUnrestrictedOwner || hasPermission('read_audit');
-  const canViewWebhooks = isUnrestrictedOwner || hasPermission('manage_webhooks');
+  const uiAccess = useMemo(
+    () => evaluateUiAccess({ user, activeOrganization, projects }),
+    [user, activeOrganization, projects],
+  );
+  const canViewGrantedShares = uiAccess.canAccessGrantedShares;
+  const canViewOrgAudit = uiAccess.canAccessAudit;
+  const canViewWebhooks = uiAccess.canAccessAlerts;
 
   const now = useNow();
   const [viewMode, setViewMode] = useViewMode('infravault_view_main_dashboard', 'card');
@@ -209,8 +211,8 @@ export default function DashboardPage() {
         secondaryStat: `${au?.machineAuth24h ?? 0} machine calls (24h) · Memory-only injection`,
         badge: 'iv-run.sh',
       },
-    ];
-  }, [analytics, organizations.length, projects.length, activeOrganization, activeProject, receivedShares.length, webhooks.length]);
+    ].filter(tile => canVisitHref(tile.href, uiAccess));
+  }, [analytics, organizations.length, projects.length, activeOrganization, activeProject, receivedShares.length, webhooks.length, uiAccess]);
 
   return (
     <>
@@ -300,7 +302,9 @@ export default function DashboardPage() {
             </button>
           )}
           <Link href="/workspace" className="btn btn-ghost" style={{ padding: '0.35rem 0.75rem', fontSize: '0.78rem' }}>🧭 Switch Workspace</Link>
-          <Link href="/alerts" className="btn btn-ghost" style={{ padding: '0.35rem 0.75rem', fontSize: '0.78rem' }}>🔔 Alerts ({webhooks.length})</Link>
+          {uiAccess.canAccessAlerts && (
+            <Link href="/alerts" className="btn btn-ghost" style={{ padding: '0.35rem 0.75rem', fontSize: '0.78rem' }}>🔔 Alerts ({webhooks.length})</Link>
+          )}
         </div>
       </div>
 
@@ -447,22 +451,23 @@ export default function DashboardPage() {
         ];
         const passed = checks.filter(c => c.ok).length;
         const postureScore = Math.round((passed / checks.length) * 100);
-        const attentionItems: Array<{ label: string; href: string; tone: 'danger' | 'warn' }> = [];
+        const rawAttentionItems: Array<{ label: string; href: string; tone: 'danger' | 'warn' }> = [];
         if ((analytics.vault.rotationOverdueCount ?? 0) > 0) {
-          attentionItems.push({ label: `${analytics.vault.rotationOverdueCount} overdue secret rotation(s)`, href: '/vault?tab=dashboard', tone: 'danger' });
+          rawAttentionItems.push({ label: `${analytics.vault.rotationOverdueCount} overdue secret rotation(s)`, href: '/vault?tab=dashboard', tone: 'danger' });
         }
         if (analytics.alerts.webhooksFailing > 0) {
-          attentionItems.push({ label: `${analytics.alerts.webhooksFailing} failing alert webhook(s)`, href: '/alerts', tone: 'danger' });
+          rawAttentionItems.push({ label: `${analytics.alerts.webhooksFailing} failing alert webhook(s)`, href: '/alerts', tone: 'danger' });
         }
-        if (analytics.access.jitPending > 0) {
-          attentionItems.push({ label: `${analytics.access.jitPending} pending JIT request(s)`, href: '/access?tab=jit', tone: 'warn' });
+        if (analytics.access.jitPending > 0 && uiAccess.accessTabs.jit) {
+          rawAttentionItems.push({ label: `${analytics.access.jitPending} pending JIT request(s)`, href: '/access?tab=jit', tone: 'warn' });
         }
         if (analytics.shares.expiringSoon48h > 0) {
-          attentionItems.push({ label: `${analytics.shares.expiringSoon48h} share(s) expiring <48h`, href: '/shares?tab=dashboard', tone: 'warn' });
+          rawAttentionItems.push({ label: `${analytics.shares.expiringSoon48h} share(s) expiring <48h`, href: '/shares?tab=dashboard', tone: 'warn' });
         }
-        if ((analytics.access.passportsExpiring7d ?? 0) > 0) {
-          attentionItems.push({ label: `${analytics.access.passportsExpiring7d} passport(s) expiring <7d`, href: '/access?tab=passports', tone: 'warn' });
+        if ((analytics.access.passportsExpiring7d ?? 0) > 0 && uiAccess.accessTabs.passports) {
+          rawAttentionItems.push({ label: `${analytics.access.passportsExpiring7d} passport(s) expiring <7d`, href: '/access?tab=passports', tone: 'warn' });
         }
+        const attentionItems = rawAttentionItems.filter(item => canVisitHref(item.href, uiAccess));
 
         return (
           <div className="card" style={{ marginBottom: 'var(--space-lg)' }}>
@@ -481,9 +486,11 @@ export default function DashboardPage() {
                   Live enforcement guardrails from PostgreSQL System Settings across external burn-links, Machine Passports, JIT elevation, trash retention, and sessions.
                 </p>
               </div>
-              <Link href="/settings" className="btn btn-ghost" style={{ padding: '0.32rem 0.7rem', fontSize: '0.75rem' }}>
-                ⚙️ Configure Policies →
-              </Link>
+              {uiAccess.canAccessSettings && (
+                <Link href="/settings" className="btn btn-ghost" style={{ padding: '0.32rem 0.7rem', fontSize: '0.75rem' }}>
+                  ⚙️ Configure Policies →
+                </Link>
+              )}
             </div>
 
             {attentionItems.length > 0 && (
@@ -548,7 +555,9 @@ export default function DashboardPage() {
               <div className="surface-item" style={{ padding: '0.8rem' }}>
                 <div style={{ fontSize: '0.74rem', color: 'var(--outline)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                   <span>🗑️ Recycle Bin &amp; Digest</span>
-                  <Link href="/recycle-bin" style={{ color: 'var(--primary)', fontSize: '0.72rem' }}>Open →</Link>
+                  {uiAccess.canAccessRecycleBin && (
+                    <Link href="/recycle-bin" style={{ color: 'var(--primary)', fontSize: '0.72rem' }}>Open →</Link>
+                  )}
                 </div>
                 <div style={{ fontWeight: 700, fontSize: '0.9rem', marginTop: 4, color: '#f8fafc', fontFamily: 'var(--font-mono)' }}>
                   {analytics.vault.trashCount ?? 0} Deleted · {g.trashRetentionDays > 0 ? `${g.trashRetentionDays}d Purge` : 'Keep Forever'}
@@ -651,9 +660,11 @@ export default function DashboardPage() {
               All projects inside {activeOrganization?.name || 'your active organization'} ({analytics?.vault.byProject.length ?? projects.length} projects).
             </p>
           </div>
-          <Link href="/projects?tab=dashboard" className="btn btn-ghost" style={{ padding: '0.32rem 0.7rem', fontSize: '0.75rem' }}>
-            📊 Org Dashboard →
-          </Link>
+          {uiAccess.canAccessProjects && (
+            <Link href="/projects?tab=dashboard" className="btn btn-ghost" style={{ padding: '0.32rem 0.7rem', fontSize: '0.75rem' }}>
+              📊 Org Dashboard →
+            </Link>
+          )}
         </div>
 
         {viewMode === 'card' ? (
@@ -799,9 +810,11 @@ export default function DashboardPage() {
         <div className="card">
           <div className="section-header" style={{ marginBottom: 'var(--space-md)' }}>
             <h3 style={{ fontSize: '1rem', margin: 0 }}>📜 Live Audit Activity</h3>
-            <Link href="/audit?tab=dashboard" className="btn btn-ghost" style={{ padding: '0.28rem 0.65rem', fontSize: '0.74rem' }}>
-              📊 Audit Dashboard →
-            </Link>
+            {uiAccess.canAccessAudit && (
+              <Link href="/audit?tab=dashboard" className="btn btn-ghost" style={{ padding: '0.28rem 0.65rem', fontSize: '0.74rem' }}>
+                📊 Audit Dashboard →
+              </Link>
+            )}
           </div>
           {auditEvents.length === 0 ? (
             <div className="chart-empty">No recent audit activity recorded yet.</div>

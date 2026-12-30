@@ -3,6 +3,7 @@
 import AppPageHeader from '@/components/AppPageHeader';
 import CloseButton from '@/components/CloseButton';
 import ConfirmActionModal from '@/components/ConfirmActionModal';
+import RoutePermissionGuard from '@/components/RoutePermissionGuard';
 import { EmptyState, LoadingState } from '@/components/LoadingState';
 import { AlertsPageDashboard } from '@/components/dashboards/SecurityOpsDashboards';
 import { PageModeTabs, usePageModeTab, useViewMode, ViewModeToggle } from '@/components/PageViewChrome';
@@ -440,7 +441,11 @@ export default function AlertsPage() {
   }
 
   return (
-    <>
+    <RoutePermissionGuard
+      allowed={canManageWebhooks}
+      pageTitle="Alert Channels & Webhooks"
+      requiredHint="manage_webhooks"
+    >
       <AppPageHeader
         kicker="Real-Time Security & Change Notifications"
         title="Alert Channels & Webhooks"
@@ -1006,6 +1011,6 @@ export default function AlertsPage() {
         onCancel={() => setDeleteWebhookTarget(null)}
         onConfirm={executeDeleteWebhook}
       />
-    </>
+    </RoutePermissionGuard>
   );
 }

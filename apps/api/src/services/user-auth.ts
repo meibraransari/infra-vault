@@ -14,7 +14,7 @@ import { Role, UserSession } from '@prisma/client';
 import prisma from '../lib/prisma';
 import { config } from '../config/env';
 import { getRedisClient } from '../config/redis';
-import { BUILTIN_ROLE_PERMISSIONS } from '../config/permissions';
+import { BUILTIN_ROLE_PERMISSIONS, computeEffectivePermissions } from '../config/permissions';
 import { logger } from '../utils/logger';
 import { safeLogAuditEvent } from './audit.service';
 import { systemSettingsService } from './system-settings.service';
@@ -385,6 +385,8 @@ export class AuthService {
       where: { userId },
       select: {
         role: true,
+        grantedPermissions: true,
+        revokedPermissions: true,
         customRole: {
           select: { id: true, name: true, baseRole: true, permissions: true },
         },
@@ -446,7 +448,11 @@ export class AuthService {
         builtinPerms && builtinPerms.length > 0
           ? builtinPerms
           : ROLE_PERMISSIONS[m.role] || ROLE_PERMISSIONS.USER;
-      const effectivePerms = m.customRole ? customPerms : effectiveBuiltinPerms;
+      const basePerms = m.customRole ? customPerms : effectiveBuiltinPerms;
+      const isUnrestrictedOwner = m.role === 'OWNER' && !m.customRole;
+      const effectivePerms = isUnrestrictedOwner
+        ? basePerms
+        : computeEffectivePermissions(basePerms, m.grantedPermissions, m.revokedPermissions);
       const effectiveOrgRole = m.customRole ? m.customRole.baseRole : m.role;
       const isOrgAdmin =
         effectiveOrgRole === 'OWNER' ||
@@ -1056,6 +1062,8 @@ export class AuthService {
       email: string;
       role?: string;
       customRoleId?: string | null;
+      grantedPermissions?: string[];
+      revokedPermissions?: string[];
       password?: string;
       confirmExistingAccount?: boolean;
     },
@@ -1114,7 +1122,14 @@ export class AuthService {
           })
         ).id;
       await tx.userTenant.create({
-        data: { userId: id, tenantId, role: grant.role as Role, customRoleId: grant.customRoleId },
+        data: {
+          userId: id,
+          tenantId,
+          role: grant.role as Role,
+          customRoleId: grant.customRoleId,
+          grantedPermissions: grant.grantedPermissions,
+          revokedPermissions: grant.revokedPermissions,
+        },
       });
       return id;
     });
@@ -1130,6 +1145,8 @@ export class AuthService {
         email: emailLower,
         role: grant.role,
         ...(grant.customRoleName ? { customRoleName: grant.customRoleName } : {}),
+        ...(grant.grantedPermissions.length > 0 ? { grantedPermissions: grant.grantedPermissions } : {}),
+        ...(grant.revokedPermissions.length > 0 ? { revokedPermissions: grant.revokedPermissions } : {}),
       },
     });
     logger.audit('User invited to organization', {

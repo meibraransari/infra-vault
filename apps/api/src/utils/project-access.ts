@@ -8,6 +8,7 @@
 
 import prisma from '../lib/prisma';
 import { AuthContext } from '../middlewares/auth';
+import { computeEffectivePermissions } from '../config/permissions';
 import { safeLogAuditEvent } from '../services/audit.service';
 import { builtinRolesService } from '../services/builtin-roles.service';
 import { MachineAction, MachineIdentityService } from '../services/machine-identity.service';
@@ -142,18 +143,25 @@ type OrgDecision = 'granted' | Denial | { member: true; elevated: ProjectAccessL
 interface Membership {
   role: string;
   customRole: { permissions: string[] } | null;
+  grantedPermissions: string[];
+  revokedPermissions: string[];
 }
 
 const loadMembership = (authCtx: AuthContext) =>
   prisma.userTenant.findUnique({
     where: { userId_tenantId: { userId: authCtx.actorId, tenantId: authCtx.tenantId as string } },
-    select: { role: true, customRole: { select: { permissions: true } } },
+    select: {
+      role: true,
+      grantedPermissions: true,
+      revokedPermissions: true,
+      customRole: { select: { permissions: true } },
+    },
   });
 
 const reachesEveryProject = (permissions: string[]): boolean =>
   permissions.includes('access_all_projects') || permissions.includes('manage_projects');
 
-/** `permissions` are those of the role in this organization, which can change the built-in roles. */
+/** `permissions` are effective permissions after custom role / built-in overrides + per-user grants/revokes. */
 function decide(
   membership: Membership,
   permissions: string[],
@@ -179,17 +187,31 @@ function decide(
   if (membership.role === 'ADMIN') {
     return holdsOne
       ? 'granted'
-      : denied(403, `Forbidden: Role 'ADMIN' lacks '${requiredPermissions.join(' or ')}' permission`);
+      : denied(403, `Forbidden: Permission '${requiredPermissions.join(' or ')}' was revoked for your account`);
   }
   if (membership.role === 'AUDITOR') {
     const allowed = requiredPermissions.length > 0 ? holdsOne : required === 'VIEWER';
     return allowed ? 'granted' : denied(403, 'Forbidden: Auditors have read-only metadata access');
   }
 
-  // For ordinary users the project role says what they may do. The one permission of their
-  // organization role is reading credentials, and an organization can take that away.
+  // If an organization explicitly revoked read_secrets from this user, block secret reads everywhere.
   if (requiredPermissions.includes('read_secrets') && !permissions.includes('read_secrets')) {
-    return denied(403, "Forbidden: Role 'USER' lacks 'read_secrets' permission");
+    return denied(403, "Forbidden: Account lacks 'read_secrets' permission");
+  }
+  // If an organization explicitly granted extra permissions to this USER account, reflect their elevated scope.
+  if (membership.grantedPermissions.length > 0) {
+    const level = customPermsToProjectLevel(permissions);
+    if (reachesEveryProject(permissions)) {
+      if (!holdsOne) {
+        return denied(403, `Forbidden: Account lacks '${requiredPermissions.join(' or ')}' permission`);
+      }
+      return isSufficient(required, level)
+        ? 'granted'
+        : denied(403, `Forbidden: Account lacks project '${required}' permissions`);
+    }
+    if (holdsOne && isSufficient(required, level)) {
+      return { member: true, elevated: level };
+    }
   }
   return { member: true, elevated: null };
 }
@@ -201,12 +223,16 @@ async function decideForOrganization(
 ): Promise<OrgDecision> {
   const membership = await loadMembership(authCtx);
   if (!membership) return denied(403, 'Forbidden: Not a member of this organization');
-  const permissions =
+  const basePermissions =
     membership.customRole?.permissions ??
     // An owner may do everything, whatever the list says
     (membership.role === 'OWNER'
       ? []
       : await builtinRolesService.getEffectiveRolePermissions(authCtx.tenantId as string, membership.role));
+  const permissions =
+    membership.role === 'OWNER' && !membership.customRole
+      ? []
+      : computeEffectivePermissions(basePermissions, membership.grantedPermissions, membership.revokedPermissions);
   return decide(membership, permissions, required, requiredPermissions);
 }
 
@@ -289,9 +315,6 @@ export async function assertProjectAccess(
   const { member, expired } = await findActiveProjectMember(authCtx, project);
   if (expired) return denied(403, 'Forbidden: Temporary JIT project access has expired');
   if (!member) {
-    if (isSufficient(required, decision.elevated)) {
-      return { ...granted, endsAt: null, allowedEnvironments: null };
-    }
     return denied(403, 'Forbidden: You do not have access to this project');
   }
 
@@ -476,8 +499,13 @@ export function listExportingRoles(membership: Membership, permissions: string[]
     return reachesEveryProject(permissions) ? null : PROJECT_HIERARCHY.VIEWER;
   }
   if (membership.role === 'OWNER') return null;
-  // As everywhere, the project role decides for ordinary users
-  if (membership.role === 'USER') return permissions.includes('read_secrets') ? PROJECT_HIERARCHY.ADMIN : [];
+  if (membership.role === 'USER') {
+    if (!permissions.includes('read_secrets')) return [];
+    if (membership.grantedPermissions.includes('export_secrets')) {
+      return reachesEveryProject(permissions) ? null : PROJECT_HIERARCHY.VIEWER;
+    }
+    return PROJECT_HIERARCHY.ADMIN;
+  }
   return mayExport ? null : [];
 }
 
@@ -491,9 +519,13 @@ export async function listExportableProjectIds(authCtx: AuthContext): Promise<st
   const membership = await loadMembership(authCtx);
   if (!membership) return [];
 
-  const permissions =
+  const basePermissions =
     membership.customRole?.permissions ??
     (await builtinRolesService.getEffectiveRolePermissions(authCtx.tenantId, membership.role));
+  const permissions =
+    membership.role === 'OWNER' && !membership.customRole
+      ? basePermissions
+      : computeEffectivePermissions(basePermissions, membership.grantedPermissions, membership.revokedPermissions);
   const memberRoles = listExportingRoles(membership, permissions);
 
   const projects = await prisma.project.findMany({
@@ -536,9 +568,23 @@ export async function listVisibleProjects(authCtx: AuthContext): Promise<{ all: 
   const membership = await loadMembership(authCtx);
   if (!membership) return { all: false, ids: [] };
 
-  const all = membership.customRole
-    ? reachesEveryProject(membership.customRole.permissions)
-    : membership.role !== 'USER';
+  const basePerms =
+    membership.customRole?.permissions ??
+    (membership.role === 'OWNER'
+      ? []
+      : await builtinRolesService.getEffectiveRolePermissions(authCtx.tenantId, membership.role));
+  const permissions =
+    membership.role === 'OWNER' && !membership.customRole
+      ? []
+      : computeEffectivePermissions(basePerms, membership.grantedPermissions, membership.revokedPermissions);
+  const all =
+    membership.role === 'OWNER' && !membership.customRole
+      ? true
+      : membership.customRole
+        ? reachesEveryProject(permissions)
+        : membership.role === 'AUDITOR'
+          ? permissions.includes('access_all_projects')
+          : reachesEveryProject(permissions);
   const projects = await prisma.project.findMany({
     where: {
       tenantId: authCtx.tenantId,

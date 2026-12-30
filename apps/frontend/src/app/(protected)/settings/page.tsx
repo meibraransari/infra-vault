@@ -5,10 +5,12 @@ import CloseButton from '@/components/CloseButton';
 import FederationWorkspacePanel from '@/components/FederationWorkspacePanel';
 import PasswordInput from '@/components/PasswordInput';
 import RecoveryCodesModal from '@/components/RecoveryCodesModal';
+import RoutePermissionGuard from '@/components/RoutePermissionGuard';
 import SessionKickModal, { type SessionKickTarget } from '@/components/SessionKickModal';
 import SmoothSelect from '@/components/SmoothSelect';
 import UserAvatar from '@/components/UserAvatar';
 import { IconCheck, IconRefresh, IconSearch, IconSettings, IconSliders } from '@/components/kv-icons';
+import { evaluateUiAccess } from '@/lib/access-control';
 import { useAuth } from '@/lib/auth-context';
 import { summarizeUserAgent } from '@/lib/format-ua';
 import { useToast } from '@/lib/toast-context';
@@ -195,6 +197,7 @@ export default function SettingsPage() {
     accessToken,
     user,
     activeOrganization,
+    projects,
     refreshOrganizations,
     applySession,
     updateTokens,
@@ -203,6 +206,27 @@ export default function SettingsPage() {
   } = useAuth();
   const { addToast } = useToast();
   const isSuperadmin = Boolean(user?.isPlatformAdmin);
+  const uiAccess = useMemo(
+    () => evaluateUiAccess({ user, activeOrganization, projects }),
+    [user, activeOrganization, projects],
+  );
+  const isCardAllowed = (id: CardCategoryId) => {
+    if (!uiAccess.canAccessSettings) return false;
+    switch (id) {
+      case 'all':
+        return true;
+      case 'federation':
+        return uiAccess.settingsSections.federation;
+      case 'sessions':
+        return uiAccess.settingsSections.sessions;
+      case 'guardrails':
+        return uiAccess.settingsSections.guardrails;
+      case 'account':
+        return uiAccess.settingsSections.platform || uiAccess.isUnrestrictedOwner;
+      default:
+        return uiAccess.settingsSections.platform;
+    }
+  };
 
   // Active card selection & search filter
   const [selectedCard, setSelectedCard] = useState<CardCategoryId>('all');
@@ -544,9 +568,9 @@ export default function SettingsPage() {
   const onSessionScopeChange = useEffectEvent(fetchActiveSessions);
 
   useEffect(() => {
-    if (!accessToken) return;
+    if (!accessToken || !uiAccess.settingsSections.sessions) return;
     void onSessionScopeChange(accessToken, activeOrganization?.id);
-  }, [accessToken, activeOrganization?.id]);
+  }, [accessToken, activeOrganization?.id, uiAccess.settingsSections.sessions]);
 
   async function handleExecuteKickConfirm() {
     if (!accessToken || !activeOrganization?.id || !kickConfirmTarget) return;
@@ -626,12 +650,12 @@ export default function SettingsPage() {
   }
 
   useEffect(() => {
-    if (!accessToken || !activeOrganization?.id) return;
+    if (!accessToken || !activeOrganization?.id || !uiAccess.settingsSections.guardrails) return;
     api
       .getOrgSettings(accessToken, activeOrganization.id)
       .then(res => setGuardrails(prev => ({ ...prev, ...(res.settings.secretGuardrails || {}) })))
       .catch(() => {});
-  }, [accessToken, activeOrganization?.id]);
+  }, [accessToken, activeOrganization?.id, uiAccess.settingsSections.guardrails]);
 
   const dirtyKeys = useMemo(() => {
     return systemSettings.filter(item => (draftValues[item.key] ?? item.value) !== item.value).map(i => i.key);
@@ -878,6 +902,7 @@ export default function SettingsPage() {
   }
 
   const showCard = (id: CardCategoryId) => {
+    if (!isCardAllowed(id)) return false;
     if (selectedCard !== 'all' && selectedCard !== id) return false;
     if (!normalizedQuery) return true;
     const meta = SETTING_CARDS.find(c => c.id === id);
@@ -888,7 +913,11 @@ export default function SettingsPage() {
   };
 
   return (
-    <>
+    <RoutePermissionGuard
+      allowed={uiAccess.canAccessSettings}
+      pageTitle="Settings, System Engine & Security"
+      requiredHint="manage_tenant, manage_identities, manage_roles, invite_users, or Platform Admin"
+    >
       <AppPageHeader
         kicker="Database-Backed Runtime Control Plane"
         title="Settings, System Engine & Security"
@@ -989,7 +1018,7 @@ export default function SettingsPage() {
             marginBottom: 'var(--space-sm)',
           }}
         >
-          {SETTING_CARDS.filter(c => !c.superadminOnly || isSuperadmin).map(card => {
+          {SETTING_CARDS.filter(c => isCardAllowed(c.id)).map(card => {
             const isSelected = selectedCard === card.id;
             const count = countForCard(card.id);
             return (
@@ -2677,6 +2706,6 @@ export default function SettingsPage() {
           </div>
         </div>
       )}
-    </>
+    </RoutePermissionGuard>
   );
 }

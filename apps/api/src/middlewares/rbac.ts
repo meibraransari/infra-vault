@@ -55,6 +55,57 @@ const isUnrestrictedOwner = (authCtx: AuthContext): boolean => authCtx.role === 
 export const holdsPermission = (authCtx: AuthContext, permission: PermissionKey): boolean =>
   isUnrestrictedOwner(authCtx) || (authCtx.permissions || []).includes(permission);
 
+/**
+ * Allows access when the caller is an unrestricted OWNER or holds AT LEAST ONE of `requiredPermissions`.
+ * With `{ orAsProjectAdmin: true }`, a Project ADMIN on `:projectId` is also allowed.
+ */
+export const requireAnyPermission = (
+  requiredPermissions: PermissionKey[],
+  { orAsProjectAdmin = false } = {},
+) => {
+  return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    if (!hasIdentity(req)) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+    const authCtx = getAuthContext(req);
+    if (authCtx.actorType !== 'USER') {
+      await refuseMachine(req, res, authCtx);
+      return;
+    }
+    if (!authCtx.tenantId) {
+      res.status(403).json({ error: 'Forbidden: No tenant context' });
+      return;
+    }
+    if (req.params.tenantId && req.params.tenantId !== authCtx.tenantId) {
+      res.status(403).json({ error: 'Forbidden: Cross-tenant access denied' });
+      return;
+    }
+
+    let isAllowed =
+      isUnrestrictedOwner(authCtx) || requiredPermissions.some(perm => (authCtx.permissions || []).includes(perm));
+
+    if (!isAllowed && orAsProjectAdmin) {
+      const targetProjectId = req.params.projectId;
+      const adminProjects = await listAccessibleProjectIds(authCtx, 'ADMIN', requiredPermissions);
+      isAllowed = targetProjectId ? adminProjects.includes(targetProjectId) : adminProjects.length > 0;
+    }
+
+    if (!isAllowed) {
+      await auditDenial(req, authCtx, {
+        requiredAnyPermission: requiredPermissions,
+        actualRole: (authCtx.role as Role) || 'viewer',
+        customRoleName: authCtx.customRoleName || null,
+      });
+      res.status(403).json({
+        error: `Forbidden: Requires one of [${requiredPermissions.join(', ')}]`,
+      });
+      return;
+    }
+    next();
+  };
+};
+
 /** Only human users, without any further role requirement. */
 export const requireUser = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   if (!hasIdentity(req)) {

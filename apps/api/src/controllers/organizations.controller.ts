@@ -13,12 +13,18 @@ import { authService } from '../services/user-auth';
 import { shareService } from '../services/share.service';
 import { liveSessionFilter, sessionManagerService } from '../services/session-manager.service';
 import {
+  BUILTIN_ROLE_PERMISSIONS,
+  computeEffectivePermissions,
+  VALID_PERMISSION_KEYS,
+} from '../config/permissions';
+import {
   canGrantAccess,
   canManageMember,
   loadMemberAuthority,
   PolicyDecision,
   resolveRoleGrant,
 } from '../services/access-policy';
+import { builtinRolesService } from '../services/builtin-roles.service';
 import { systemSettingsService } from '../services/system-settings.service';
 import { safeLogAuditEvent } from '../services/audit.service';
 import { summarizeTransfers } from '../services/transfer-metrics.service';
@@ -33,6 +39,7 @@ import {
   resetMemberPasswordSchema,
   tenantIdSchema,
   tenantSettingsSchema,
+  updateMemberPermissionsSchema,
   updateOrgMemberRoleSchema,
   updateOrganizationSchema,
   uuidSchema,
@@ -315,47 +322,69 @@ export async function listOrgMembers(req: Request, res: Response): Promise<void>
   }
 
   try {
-    const members = await prisma.userTenant.findMany({
-      where: { tenantId: tenantCheck.data },
-      orderBy: { createdAt: 'asc' },
-      select: {
-        id: true,
-        role: true,
-        customRoleId: true,
-        createdAt: true,
-        customRole: {
-          select: { id: true, name: true, color: true, baseRole: true, permissions: true },
-        },
-        user: {
-          select: {
-            id: true,
-            email: true,
-            displayName: true,
-            jobTitle: true,
-            avatarIcon: true,
-            avatarUrl: true,
-            createdAt: true,
+    const [members, builtinRoles] = await Promise.all([
+      prisma.userTenant.findMany({
+        where: { tenantId: tenantCheck.data },
+        orderBy: { createdAt: 'asc' },
+        select: {
+          id: true,
+          role: true,
+          customRoleId: true,
+          grantedPermissions: true,
+          revokedPermissions: true,
+          createdAt: true,
+          customRole: {
+            select: { id: true, name: true, color: true, baseRole: true, permissions: true },
+          },
+          user: {
+            select: {
+              id: true,
+              email: true,
+              displayName: true,
+              jobTitle: true,
+              avatarIcon: true,
+              avatarUrl: true,
+              createdAt: true,
+            },
           },
         },
-      },
-    });
+      }),
+      builtinRolesService.getEffectiveBuiltinRoles(tenantCheck.data),
+    ]);
+    const builtinMap = new Map(builtinRoles.map(r => [r.id, r.permissions]));
 
     res.json({
-      data: members.map(m => ({
-        membershipId: m.id,
-        userId: m.user.id,
-        email: m.user.email,
-        displayName: m.user.displayName || null,
-        jobTitle: m.user.jobTitle || null,
-        avatarIcon: m.user.avatarIcon || null,
-        avatarUrl: m.user.avatarUrl || null,
-        role: m.role,
-        customRoleId: m.customRoleId,
-        customRoleName: m.customRole?.name || null,
-        customRoleColor: m.customRole?.color || null,
-        permissions: m.customRole?.permissions || null,
-        joinedAt: m.createdAt,
-      })),
+      data: members.map(m => {
+        const isUnrestrictedOwner = m.role === 'OWNER' && !m.customRoleId;
+        const basePerms = m.customRole
+          ? [...m.customRole.permissions]
+          : [...(builtinMap.get(String(m.role) as any) || BUILTIN_ROLE_PERMISSIONS[m.role] || [])];
+        const granted = isUnrestrictedOwner ? [] : m.grantedPermissions || [];
+        const revoked = isUnrestrictedOwner ? [] : m.revokedPermissions || [];
+        const effectivePerms = isUnrestrictedOwner
+          ? basePerms
+          : computeEffectivePermissions(basePerms, granted, revoked);
+
+        return {
+          membershipId: m.id,
+          userId: m.user.id,
+          email: m.user.email,
+          displayName: m.user.displayName || null,
+          jobTitle: m.user.jobTitle || null,
+          avatarIcon: m.user.avatarIcon || null,
+          avatarUrl: m.user.avatarUrl || null,
+          role: m.role,
+          customRoleId: m.customRoleId,
+          customRoleName: m.customRole?.name || null,
+          customRoleColor: m.customRole?.color || null,
+          basePermissions: basePerms,
+          grantedPermissions: granted,
+          revokedPermissions: revoked,
+          permissions: effectivePerms,
+          effectivePermissions: effectivePerms,
+          joinedAt: m.createdAt,
+        };
+      }),
     });
   } catch {
     res.status(500).json({ error: 'Failed to list organization members' });
@@ -455,7 +484,13 @@ export async function updateOrgMemberRole(req: Request, res: Response): Promise<
       if (grant.role !== 'OWNER' && (await isLastOwner(tx, tenantCheck.data, userCheck.data))) return null;
       return tx.userTenant.update({
         where: { userId_tenantId: { userId: userCheck.data, tenantId: tenantCheck.data } },
-        data: { role: grant.role, customRoleId: grant.customRoleId },
+        data: {
+          role: grant.role,
+          customRoleId: grant.customRoleId,
+          ...(isChange || parsed.data.clearPermissionOverrides
+            ? { grantedPermissions: [], revokedPermissions: [] }
+            : {}),
+        },
         include: { user: { select: { email: true } } },
       });
     });
@@ -482,6 +517,140 @@ export async function updateOrgMemberRole(req: Request, res: Response): Promise<
     res.json({ success: true, role: updated.role, customRoleId: updated.customRoleId });
   } catch {
     res.status(500).json({ error: 'Failed to update member role' });
+  }
+}
+
+/** PUT /api/v1/organizations/:tenantId/members/:userId/permissions */
+export async function updateOrgMemberPermissions(req: Request, res: Response): Promise<void> {
+  const { tenantId, userId } = req.params;
+  const authCtx = getAuthContext(req);
+  const tenantCheck = tenantIdSchema.safeParse(tenantId);
+  const userCheck = uuidSchema.safeParse(userId);
+
+  if (!tenantCheck.success || !userCheck.success) {
+    res.status(400).json({ error: 'Invalid organization or user ID' });
+    return;
+  }
+  if (!isActiveTenant(authCtx, tenantCheck.data)) {
+    res.status(403).json({ error: 'Cross-organization access blocked' });
+    return;
+  }
+
+  const parsed = updateMemberPermissionsSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid permissions payload', details: parsed.error.flatten() });
+    return;
+  }
+
+  const invalidKeys = [...parsed.data.grantedPermissions, ...parsed.data.revokedPermissions].filter(
+    k => !VALID_PERMISSION_KEYS.has(k),
+  );
+  if (invalidKeys.length > 0) {
+    res.status(400).json({ error: `Unknown permission key(s): ${invalidKeys.join(', ')}` });
+    return;
+  }
+
+  if (userCheck.data === authCtx.actorId) {
+    res.status(400).json({ error: 'You cannot modify your own permission overrides' });
+    return;
+  }
+
+  try {
+    const [actor, existing] = await Promise.all([
+      loadMemberAuthority(authCtx.actorId, tenantCheck.data),
+      loadMemberAuthority(userCheck.data, tenantCheck.data),
+    ]);
+    if (!existing) {
+      res.status(404).json({ error: 'Member not found' });
+      return;
+    }
+
+    const manage = canManageMember(actor, existing);
+    if (!manage.allowed) {
+      await refuseMemberChange(
+        res,
+        {
+          tenantId: tenantCheck.data,
+          actorId: authCtx.actorId,
+          targetUserId: userCheck.data,
+          attempted: `permissions [+${parsed.data.grantedPermissions.join(',')} -${parsed.data.revokedPermissions.join(',')}]`,
+        },
+        manage,
+      );
+      return;
+    }
+
+    if (existing.role === 'OWNER' && !existing.customRoleId) {
+      res.status(400).json({
+        error: 'Organization OWNER retains full permissions; assign a non-OWNER or Custom Role first',
+      });
+      return;
+    }
+
+    const grant = await resolveRoleGrant(tenantCheck.data, {
+      role: existing.role,
+      customRoleId: existing.customRoleId,
+      grantedPermissions: parsed.data.grantedPermissions,
+      revokedPermissions: parsed.data.revokedPermissions,
+    });
+    if (!grant) {
+      res.status(404).json({ error: 'Role definition not found' });
+      return;
+    }
+
+    const decision = canGrantAccess(actor, grant);
+    if (!decision.allowed) {
+      await refuseMemberChange(
+        res,
+        {
+          tenantId: tenantCheck.data,
+          actorId: authCtx.actorId,
+          targetUserId: userCheck.data,
+          attempted: `permissions [+${grant.grantedPermissions.join(',')} -${grant.revokedPermissions.join(',')}]`,
+        },
+        decision,
+      );
+      return;
+    }
+
+    const updated = await prisma.userTenant.update({
+      where: { userId_tenantId: { userId: userCheck.data, tenantId: tenantCheck.data } },
+      data: {
+        grantedPermissions: grant.grantedPermissions,
+        revokedPermissions: grant.revokedPermissions,
+      },
+      include: { user: { select: { email: true } } },
+    });
+
+    await safeLogAuditEvent({
+      tenantId: tenantCheck.data,
+      actorId: authCtx.actorId,
+      actorType: 'USER',
+      action: 'MEMBER_PERMISSIONS_UPDATE',
+      resourceType: 'ORGANIZATION_MEMBER',
+      resourceId: userCheck.data,
+      metadata: {
+        email: updated.user.email,
+        role: grant.customRoleName || grant.role,
+        previousGranted: existing.grantedPermissions,
+        previousRevoked: existing.revokedPermissions,
+        grantedPermissions: grant.grantedPermissions,
+        revokedPermissions: grant.revokedPermissions,
+        effectivePermissions: grant.permissions,
+      },
+    });
+
+    res.json({
+      success: true,
+      role: updated.role,
+      customRoleId: updated.customRoleId,
+      basePermissions: grant.basePermissions,
+      grantedPermissions: grant.grantedPermissions,
+      revokedPermissions: grant.revokedPermissions,
+      effectivePermissions: grant.permissions,
+    });
+  } catch {
+    res.status(500).json({ error: 'Failed to update member permissions' });
   }
 }
 
@@ -610,6 +779,8 @@ export async function removeOrgMember(req: Request, res: Response): Promise<void
           role: existing.role,
           customRoleId: existing.customRoleId,
           customRoleName: existing.customRole?.name || null,
+          grantedPermissions: existing.grantedPermissions,
+          revokedPermissions: existing.revokedPermissions,
           projectMemberships: activeProjectBindings,
           revokedSharesCount: revokedSummary.totalRevoked,
         },
@@ -810,7 +981,22 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
       res.status(404).json({ error: 'Project not found' });
       return;
     }
-    const mayReadAudit = authCtx.orgRole === 'OWNER' || (authCtx.permissions || []).includes('read_audit');
+    const isUnrestrictedOwner = authCtx.orgRole === 'OWNER' && !authCtx.customRoleId;
+    const callerPerms = new Set(authCtx.permissions || []);
+    const mayReadAudit = isUnrestrictedOwner || callerPerms.has('read_audit');
+    const mayViewOrgMembers =
+      isUnrestrictedOwner ||
+      callerPerms.has('invite_users') ||
+      callerPerms.has('manage_roles') ||
+      callerPerms.has('manage_tenant');
+    const mayViewPassports = isUnrestrictedOwner || callerPerms.has('manage_identities');
+    const mayViewWebhooks = isUnrestrictedOwner || callerPerms.has('manage_webhooks');
+    const mayViewRecycleBin =
+      isUnrestrictedOwner ||
+      authCtx.orgRole === 'AUDITOR' ||
+      ['delete_secrets', 'manage_secrets', 'manage_projects', 'manage_roles', 'manage_webhooks', 'invite_users', 'manage_tenant'].some(p =>
+        callerPerms.has(p),
+      );
     const projectFilter = scopedProjectId
       ? { projectId: scopedProjectId }
       : visible.all
@@ -964,36 +1150,48 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
             where: { sharedWithUserId: authCtx.actorId, revokedAt: null, expiresAt: { gt: now } },
           })
         : Promise.resolve(0),
-      prisma.userTenant.findMany({
-        where: { tenantId: tid },
-        select: {
-          role: true,
-          customRoleId: true,
-          customRole: { select: { name: true } },
-          user: { select: { totpEnabled: true } },
-          createdAt: true,
-        },
-      }),
-      prisma.userSession.findMany({
-        where: { ...liveSessionFilter(now), tenantId: tid, user: { memberships: { some: { tenantId: tid } } } },
-        select: { id: true, userId: true, ipAddress: true, authMethod: true },
-      }),
-      prisma.customRole.count({ where: { tenantId: tid } }),
+      mayViewOrgMembers
+        ? prisma.userTenant.findMany({
+            where: { tenantId: tid },
+            select: {
+              role: true,
+              customRoleId: true,
+              customRole: { select: { name: true } },
+              user: { select: { totpEnabled: true } },
+              createdAt: true,
+            },
+          })
+        : Promise.resolve([]),
+      mayViewOrgMembers
+        ? prisma.userSession.findMany({
+            where: { ...liveSessionFilter(now), tenantId: tid, user: { memberships: { some: { tenantId: tid } } } },
+            select: { id: true, userId: true, ipAddress: true, authMethod: true },
+          })
+        : Promise.resolve([]),
+      mayViewOrgMembers ? prisma.customRole.count({ where: { tenantId: tid } }) : Promise.resolve(0),
       prisma.projectMember.count({
         where: { project: { tenantId: tid }, ...projectFilter },
       }),
       prisma.accessRequest.findMany({
-        where: { tenantId: tid, ...projectFilter },
+        where: {
+          tenantId: tid,
+          ...projectFilter,
+          ...(isUnrestrictedOwner || callerPerms.has('invite_users') ? {} : { requesterUserId: authCtx.actorId }),
+        },
         select: { id: true, status: true, requestedRole: true, durationHours: true, expiresAt: true, createdAt: true },
       }),
-      prisma.machineIdentity.findMany({
-        where: { tenantId: tid, ...(scopedProjectId ? { OR: [{ projectId: scopedProjectId }, { projectId: null }] } : {}) },
-        select: { id: true, name: true, isActive: true, allowedIps: true, scopes: true, expiresAt: true, lastUsedAt: true, createdAt: true },
-      }),
-      prisma.webhookEndpoint.findMany({
-        where: { tenantId: tid },
-        select: { id: true, name: true, channelType: true, isActive: true, lastStatus: true, lastError: true, lastTriggeredAt: true, events: true },
-      }),
+      mayViewPassports
+        ? prisma.machineIdentity.findMany({
+            where: { tenantId: tid, ...(scopedProjectId ? { OR: [{ projectId: scopedProjectId }, { projectId: null }] } : {}) },
+            select: { id: true, name: true, isActive: true, allowedIps: true, scopes: true, expiresAt: true, lastUsedAt: true, createdAt: true },
+          })
+        : Promise.resolve([]),
+      mayViewWebhooks
+        ? prisma.webhookEndpoint.findMany({
+            where: { tenantId: tid },
+            select: { id: true, name: true, channelType: true, isActive: true, lastStatus: true, lastError: true, lastTriggeredAt: true, events: true },
+          })
+        : Promise.resolve([]),
       // An export or import writes one entry per credential, all with the same time. Grouped, each
       // of them is one row here instead of thousands.
       mayReadAudit
@@ -1005,13 +1203,15 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
           })
         : Promise.resolve([]),
       mayReadAudit ? prisma.auditLog.count({ where: { tenantId: tid, ...projectFilter } }) : Promise.resolve(0),
-      scopedProjectId || !visible.all
+      !mayViewRecycleBin || scopedProjectId || !visible.all
         ? Promise.resolve(0)
         : prisma.project.count({ where: { tenantId: tid, isDeleted: true } }),
-      prisma.recycleBinEntry.findMany({
-        where: { tenantId: tid, ...projectFilter },
-        select: { entityType: true },
-      }),
+      mayViewRecycleBin
+        ? prisma.recycleBinEntry.findMany({
+            where: { tenantId: tid, ...projectFilter },
+            select: { entityType: true },
+          })
+        : Promise.resolve([]),
       mayReadAudit
         ? summarizeTransfers(tid, scopedProjectId ? [scopedProjectId] : visible.all ? null : visible.ids)
         : Promise.resolve(null),

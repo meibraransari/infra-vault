@@ -2,7 +2,8 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { canVisitHref, evaluateUiAccess } from '@/lib/access-control';
 import { useAuth } from '@/lib/auth-context';
 import * as api from '@/lib/api';
 import { useResetOnChange } from '@/lib/use-reset-on-change';
@@ -43,12 +44,18 @@ export default function Sidebar({
   onCloseMobile,
 }: SidebarProps) {
   const pathname = usePathname();
-  const { user, accessToken, activeOrganization, activeProject, logout } = useAuth();
+  const { user, accessToken, activeOrganization, activeProject, projects, logout } = useAuth();
+  const uiAccess = useMemo(
+    () => evaluateUiAccess({ user, activeOrganization, projects }),
+    [user, activeOrganization, projects],
+  );
   const [sharedCount, setSharedCount] = useState(0);
   const [recycleBinCount, setRecycleBinCount] = useState(0);
   const [infoOpen, setInfoOpen] = useState(false);
 
-  useResetOnChange(Boolean(accessToken && activeOrganization?.id), () => setRecycleBinCount(0));
+  useResetOnChange(Boolean(accessToken && activeOrganization?.id && uiAccess.canAccessRecycleBin), () =>
+    setRecycleBinCount(0),
+  );
 
   useEffect(() => {
     if (!accessToken) return;
@@ -60,7 +67,9 @@ export default function Sidebar({
   }, [accessToken, pathname]);
 
   useEffect(() => {
-    if (!accessToken || !activeOrganization?.id) return;
+    if (!accessToken || !activeOrganization?.id || !uiAccess.canAccessRecycleBin) {
+      return;
+    }
     const refreshBin = () => {
       api
         .listRecycleBin(accessToken)
@@ -70,22 +79,23 @@ export default function Sidebar({
     refreshBin();
     window.addEventListener('infravault:recycle-bin-updated', refreshBin);
     return () => window.removeEventListener('infravault:recycle-bin-updated', refreshBin);
-  }, [accessToken, activeOrganization?.id, pathname]);
+  }, [accessToken, activeOrganization?.id, pathname, uiAccess.canAccessRecycleBin]);
 
-  const navItems = [
+  const allNavItems = [
     { href: '/dashboard', label: 'Dashboard', Icon: IconDashboard },
     { href: '/workspace', label: 'Org & Project', Icon: IconCompass },
     { href: '/vault', label: 'Vault Explorer', Icon: IconLock },
     { href: '/shares', label: 'Shared With Me', Icon: IconLink, badge: sharedCount },
+    { href: '/recycle-bin', label: 'Recycle Bin', Icon: IconTrash, badge: recycleBinCount },
     { href: '/projects', label: 'Manage Orgs', Icon: IconBuilding },
     { href: '/access', label: 'Access & Roles', Icon: IconShield },
     { href: '/audit', label: 'Audit Logs', Icon: IconScroll },
     { href: '/alerts', label: 'Alerts', Icon: IconBell },
     { href: '/runtime-cli', label: 'Runtime CLI', Icon: IconTerminal },
-    ...(user?.isPlatformAdmin ? [{ href: '/system-info', label: 'System Info', Icon: IconCpu }] : []),
-    { href: '/recycle-bin', label: 'Recycle Bin', Icon: IconTrash, badge: recycleBinCount },
+    { href: '/system-info', label: 'System Info', Icon: IconCpu },
     { href: '/settings', label: 'Settings', Icon: IconSettings },
   ];
+  const navItems = allNavItems.filter(item => canVisitHref(item.href, uiAccess));
 
   return (
     <aside className={`sidebar ${collapsed ? 'collapsed' : ''} ${mobileOpen ? 'mobile-open' : ''}`}>

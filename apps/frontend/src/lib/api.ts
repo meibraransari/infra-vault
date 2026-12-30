@@ -387,7 +387,11 @@ export interface OrgMember {
   customRoleId?: string | null;
   customRoleName?: string | null;
   customRoleColor?: string | null;
+  basePermissions?: string[] | null;
+  grantedPermissions?: string[] | null;
+  revokedPermissions?: string[] | null;
   permissions?: string[] | null;
+  effectivePermissions?: string[] | null;
   joinedAt: string;
 }
 
@@ -1204,12 +1208,20 @@ export async function addOrgMember(
   role: string,
   password?: string,
   customRoleId?: string | null,
+  overrides?: { grantedPermissions?: string[]; revokedPermissions?: string[] },
 ) {
   return apiFetch<{ success: boolean; message: string; userId?: string }>(
     `/api/v1/organizations/${orgId}/members`,
     {
       method: 'POST',
-      body: { email, role, ...(password ? { password } : {}), ...(customRoleId ? { customRoleId } : {}) },
+      body: {
+        email,
+        role,
+        ...(password ? { password } : {}),
+        ...(customRoleId ? { customRoleId } : {}),
+        ...(overrides?.grantedPermissions?.length ? { grantedPermissions: overrides.grantedPermissions } : {}),
+        ...(overrides?.revokedPermissions?.length ? { revokedPermissions: overrides.revokedPermissions } : {}),
+      },
       token,
     },
   );
@@ -1221,11 +1233,41 @@ export async function updateOrgMemberRole(
   userId: string,
   role: string,
   customRoleId?: string | null,
+  clearPermissionOverrides?: boolean,
 ) {
   return apiFetch<{ success: boolean; role: string; customRoleId?: string | null }>(
     `/api/v1/organizations/${orgId}/members/${userId}`,
-    { method: 'PATCH', body: { role, customRoleId: customRoleId ?? null }, token },
+    {
+      method: 'PATCH',
+      body: {
+        role,
+        customRoleId: customRoleId ?? null,
+        ...(clearPermissionOverrides !== undefined ? { clearPermissionOverrides } : {}),
+      },
+      token,
+    },
   );
+}
+
+export async function updateOrgMemberPermissions(
+  token: string,
+  orgId: string,
+  userId: string,
+  input: { grantedPermissions: string[]; revokedPermissions: string[] },
+) {
+  return apiFetch<{
+    success: boolean;
+    role: string;
+    customRoleId?: string | null;
+    basePermissions: string[];
+    grantedPermissions: string[];
+    revokedPermissions: string[];
+    effectivePermissions: string[];
+  }>(`/api/v1/organizations/${orgId}/members/${userId}/permissions`, {
+    method: 'PUT',
+    body: input,
+    token,
+  });
 }
 
 export async function listOrgRoles(token: string, orgId: string) {

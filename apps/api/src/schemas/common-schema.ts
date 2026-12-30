@@ -140,6 +140,8 @@ export const inviteUserRequestSchema = z.object({
   email: emailSchema,
   role: z.enum(['USER', 'ADMIN', 'OWNER', 'AUDITOR']).optional(),
   customRoleId: z.string().uuid().nullable().optional(),
+  grantedPermissions: z.array(z.string().trim().min(1)).max(32).optional(),
+  revokedPermissions: z.array(z.string().trim().min(1)).max(32).optional(),
   password: z.string().min(8).max(128).optional(),
   confirmExistingAccount: z.boolean().optional(),
 });
@@ -147,6 +149,12 @@ export const inviteUserRequestSchema = z.object({
 export const updateOrgMemberRoleSchema = z.object({
   role: z.enum(['USER', 'ADMIN', 'OWNER', 'AUDITOR']),
   customRoleId: z.string().uuid().nullable().optional(),
+  clearPermissionOverrides: z.boolean().optional(),
+});
+
+export const updateMemberPermissionsSchema = z.object({
+  grantedPermissions: z.array(z.string().trim().min(1)).max(32).default([]),
+  revokedPermissions: z.array(z.string().trim().min(1)).max(32).default([]),
 });
 
 export const createCustomRoleSchema = z.object({

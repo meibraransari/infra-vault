@@ -4,6 +4,7 @@ import AppPageHeader from '@/components/AppPageHeader';
 import CalendarPicker from '@/components/CalendarPicker';
 import CloseButton from '@/components/CloseButton';
 import ConfirmActionModal from '@/components/ConfirmActionModal';
+import RoutePermissionGuard from '@/components/RoutePermissionGuard';
 import { ManageOrgsPageDashboard } from '@/components/dashboards/VaultOrgDashboards';
 import { FolderInlineLabel, IconBuilding, IconDownload, IconFolder, IconFolderOpen, VaultFolderIcon } from '@/components/kv-icons';
 import OrgAvatar from '@/components/OrgAvatar';
@@ -366,7 +367,11 @@ export default function OrgsAndProjectsPage() {
   }
 
   return (
-    <>
+    <RoutePermissionGuard
+      allowed={canManageProjectsInActive || canManageTenantInActive}
+      pageTitle="Manage Organizations & Projects"
+      requiredHint="manage_projects or manage_tenant"
+    >
       <AppPageHeader
         kicker="Organization & Project Lifecycle"
         title="Manage Organizations & Projects"
@@ -1089,6 +1094,6 @@ export default function OrgsAndProjectsPage() {
           onClose={() => setExportChoice(null)}
         />
       )}
-    </>
+    </RoutePermissionGuard>
   );
 }

@@ -1,6 +1,7 @@
 'use client';
 
 import AppPageHeader from '@/components/AppPageHeader';
+import RoutePermissionGuard from '@/components/RoutePermissionGuard';
 import { RuntimeCliPageDashboard } from '@/components/dashboards/SecurityOpsDashboards';
 import OrgAvatar from '@/components/OrgAvatar';
 import { PageModeTabs, usePageModeTab } from '@/components/PageViewChrome';
@@ -13,6 +14,7 @@ import {
   IconKey,
   IconTerminal,
 } from '@/components/kv-icons';
+import { evaluateUiAccess } from '@/lib/access-control';
 import { useAuth } from '@/lib/auth-context';
 import { useToast } from '@/lib/toast-context';
 import * as api from '@/lib/api';
@@ -30,6 +32,10 @@ const TOKEN_HINT = '# Reads the passport from INFRA_VAULT_TOKEN (or use --token-
 
 export default function RuntimeCliPage() {
   const { accessToken, user, activeOrganization, activeProject, projects, selectProject } = useAuth();
+  const uiAccess = useMemo(
+    () => evaluateUiAccess({ user, activeOrganization, projects }),
+    [user, activeOrganization, projects],
+  );
   const { addToast } = useToast();
 
   const [mode, setMode] = useState<CliTabMode>('cli');
@@ -80,7 +86,7 @@ export default function RuntimeCliPage() {
   useResetOnChange(Boolean(accessToken && selectedProjId), () => setVaultEnvs([]));
 
   useEffect(() => {
-    if (!accessToken || !selectedProjId) return;
+    if (!accessToken || !selectedProjId || !uiAccess.canAccessRuntimeCli) return;
     let cancelled = false;
     api
       .listVaultEnvironments(accessToken, selectedProjId)
@@ -93,7 +99,7 @@ export default function RuntimeCliPage() {
     return () => {
       cancelled = true;
     };
-  }, [accessToken, selectedProjId]);
+  }, [accessToken, selectedProjId, uiAccess.canAccessRuntimeCli]);
 
   const availableEnvs = useMemo(() => {
     if (vaultEnvs.length > 0) {
@@ -374,7 +380,11 @@ async function loadInfraVaultSecrets() {
   }
 
   return (
-    <>
+    <RoutePermissionGuard
+      allowed={uiAccess.canAccessRuntimeCli}
+      pageTitle="Runtime CLI & Production API"
+      requiredHint="manage_identities, manage_secrets, rotate_secrets, export_secrets, manage_projects, or Project Editor/Admin"
+    >
       <AppPageHeader
         kicker="Zero-Disk Runtime Secret Injection & Production CLI"
         title="Runtime CLI & Production API"
@@ -833,6 +843,6 @@ async function loadInfraVaultSecrets() {
           </div>
         </div>
       )}
-    </>
+    </RoutePermissionGuard>
   );
 }

@@ -268,7 +268,9 @@ Open **`Access & Roles`** (`/access`):
 2. **🎭 Role Manager (`16` Granular Permissions):**
    - **🏛️ Built-In Roles (`OWNER`, `ADMIN`, `AUDITOR`, `USER`):** Click **View** to inspect all 16 permissions across **Projects**, **Vault**, **Sharing**, **Audit**, and **Administration**; click **Edit** to customize display name, color, description, or permission overrides per organization (`builtin_role_override`), or **Reset to Default**. Every custom or customized built-in permission is enforced identically at both the API controller layer and component-level UI controls (Vault actions/decrypt/rotate/delete/folders/environments, Shares tabs & `+ Grant Share`, Recycle Bin categories & Empty Recycle Bin, Alerts webhooks & digests, Manage Orgs/Projects, Project Members, and Machine Passports).
    - **✨ Custom Roles (`custom_role`):** Create roles such as *SRE On-Call* or *CI Auditor* selecting any combination of the 16 permissions. **Export Credentials to a File** also needs **Read & Decrypt**.
-3. **📁 Per-Project Roles:** Assign `ADMIN`, `EDITOR`, or `VIEWER` overrides scoped to individual projects.
+3. **📁 Per-Project Roles & 🌿 Environment Roles (`/access?tab=project`):**
+   - Assign `ADMIN`, `EDITOR`, or `VIEWER` overrides scoped to individual projects, paired directly with the **Environment Role** multi-selector (`SmoothMultiSelect` fetching every environment in the project, including custom ones).
+   - Leave **Environment Role** empty for **🌐 All Environments (Unrestricted)**, or choose specific environments *(for example: assign developer accounts to **`development`** only, and QA accounts to **`quality`** only)* — enforceable inline anytime in the members table and blocked server-side across secrets, folders, exports, shares, and Recycle Bin (`ENV_SCOPE_DENIED`).
 4. **🙋 Just-In-Time (JIT) Elevation (`/access?tab=jit`):**
    - **Step 1 (Request):** Any member submits `{ Project, Requested Role, Duration Hours, Reason }`, generating a shareable **JIT Review URL**.
    - **Step 2 (Approve / Deny):** An org Admin approves or denies; approval sets `ProjectMember.jit_expires_at` and produces a direct **JIT Vault Access URL**.

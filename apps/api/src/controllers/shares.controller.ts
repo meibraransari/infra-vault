@@ -70,15 +70,30 @@ async function refuseIfNotAllowedToShare(
   projectId: string,
   permission: 'READ' | 'WRITE',
   until: Date,
+  environments?: string[] | 'ALL',
 ): Promise<boolean> {
+  const envArg = Array.isArray(environments) ? environments : undefined;
   const checks = [
-    await assertProjectAccess(authCtx, projectId, 'ADMIN', ['share_secrets']),
-    await assertProjectAccess(authCtx, projectId, 'VIEWER', ['read_secrets']),
-    ...(permission === 'WRITE' ? [await assertProjectAccess(authCtx, projectId, 'EDITOR', ['manage_secrets'])] : []),
+    await assertProjectAccess(authCtx, projectId, 'ADMIN', ['share_secrets'], undefined, envArg),
+    await assertProjectAccess(authCtx, projectId, 'VIEWER', ['read_secrets'], undefined, envArg),
+    ...(permission === 'WRITE'
+      ? [await assertProjectAccess(authCtx, projectId, 'EDITOR', ['manage_secrets'], undefined, envArg)]
+      : []),
   ];
   for (const access of checks) {
     const check = limitToOwnEnd(access, until);
     if (!check.allowed) return refuse(res, authCtx, check, { projectId, permission });
+    if (environments === 'ALL' && access.allowed && access.allowedEnvironments !== null) {
+      return refuse(
+        res,
+        authCtx,
+        {
+          status: 403,
+          error: `Forbidden: Your project access is restricted to [${access.allowedEnvironments.join(', ')}]; you cannot grant a project-wide share`,
+        },
+        { projectId, permission },
+      );
+    }
   }
   return false;
 }
@@ -171,8 +186,22 @@ export async function createCredentialShare(req: Request, res: Response): Promis
     res.status(400).json({ error: 'Invalid share payload', details: parsed.error.flatten() });
     return;
   }
+  const targetSecret = await prisma.secret.findFirst({
+    where: { id: secretCheck.data, projectId: projectCheck.data, tenantId: authCtx.tenantId, isDeleted: false },
+    select: { environment: true },
+  });
   const expiresAt = new Date(parsed.data.expiresAt);
-  if (await refuseIfNotAllowedToShare(res, authCtx, projectCheck.data, parsed.data.permission, expiresAt)) return;
+  if (
+    await refuseIfNotAllowedToShare(
+      res,
+      authCtx,
+      projectCheck.data,
+      parsed.data.permission,
+      expiresAt,
+      targetSecret ? [targetSecret.environment] : undefined,
+    )
+  )
+    return;
 
   try {
     if (await refuseUnconfirmedRecipient(res, authCtx, parsed.data)) return;
@@ -473,7 +502,17 @@ export async function createFolderShare(req: Request, res: Response): Promise<vo
     return;
   }
   const expiresAt = new Date(parsed.data.expiresAt);
-  if (await refuseIfNotAllowedToShare(res, authCtx, projCheck.data, parsed.data.permission, expiresAt)) return;
+  if (
+    await refuseIfNotAllowedToShare(
+      res,
+      authCtx,
+      projCheck.data,
+      parsed.data.permission,
+      expiresAt,
+      [parsed.data.environment],
+    )
+  )
+    return;
 
   try {
     if (await refuseUnconfirmedRecipient(res, authCtx, parsed.data)) return;
@@ -697,7 +736,20 @@ export async function createScopeShare(req: Request, res: Response): Promise<voi
   } else if (!parsed.data.projectId) {
     res.status(400).json({ error: 'projectId is required for PROJECT/ENVIRONMENT share' });
     return;
-  } else if (await refuseIfNotAllowedToShare(res, authCtx, parsed.data.projectId, parsed.data.permission, expiresAt)) {
+  } else if (
+    await refuseIfNotAllowedToShare(
+      res,
+      authCtx,
+      parsed.data.projectId,
+      parsed.data.permission,
+      expiresAt,
+      parsed.data.scopeLevel === 'PROJECT'
+        ? 'ALL'
+        : parsed.data.environment
+          ? [parsed.data.environment]
+          : undefined,
+    )
+  ) {
     return;
   }
   try {
@@ -921,8 +973,22 @@ export async function createExternalLink(req: Request, res: Response): Promise<v
     res.status(400).json({ error: 'Invalid external link payload', details: parsed.error.flatten() });
     return;
   }
+  const targetSecret = await prisma.secret.findFirst({
+    where: { id: secCheck.data, projectId: projCheck.data, tenantId: authCtx.tenantId, isDeleted: false },
+    select: { environment: true },
+  });
   const expiresAt = new Date(parsed.data.expiresAt);
-  if (await refuseIfNotAllowedToShare(res, authCtx, projCheck.data, 'READ', expiresAt)) return;
+  if (
+    await refuseIfNotAllowedToShare(
+      res,
+      authCtx,
+      projCheck.data,
+      'READ',
+      expiresAt,
+      targetSecret ? [targetSecret.environment] : undefined,
+    )
+  )
+    return;
 
   try {
     const link = await shareService.createExternalShareLink({

@@ -29,7 +29,7 @@ import {
   writeJson,
 } from '../utils/credential-file';
 import { inFolderTree } from '../utils/folder-path';
-import { assertExportAccess, listExportableProjectIds, listVisibleProjects } from '../utils/project-access';
+import { assertExportAccess, assertProjectAccess, isEnvironmentAllowed, listExportableProjectIds, listVisibleProjects } from '../utils/project-access';
 import { flattenCredentialToEnvVars } from '../utils/runtime-bundle';
 import { logAuditEvents, safeLogAuditEvent } from './audit.service';
 import { secretService, withMainValue } from './secret-service';
@@ -62,14 +62,39 @@ async function openScope(authCtx: AuthContext, scope: ExportScope) {
   if (!tenantId) throw new TransferError('Forbidden: No organization context', 'EXPORT_NOT_ALLOWED', 403);
 
   let projectIds: string[];
+  let envAllowFilter: Prisma.SecretWhereInput = {};
   if (scope.kind === 'ORGANIZATION') {
     projectIds = await listExportableProjectIds(authCtx);
     if (projectIds.length === 0) {
       throw new TransferError('There is no project whose credentials you may export', 'EXPORT_NOT_ALLOWED', 403);
     }
+    const members = await prisma.projectMember.findMany({
+      where: { userId: authCtx.actorId, projectId: { in: projectIds } },
+      select: { projectId: true, allowedEnvironments: true },
+    });
+    const restricted = members.filter(m => m.allowedEnvironments && m.allowedEnvironments.length > 0);
+    if (restricted.length > 0) {
+      const byProj = new Map(restricted.map(m => [m.projectId, m.allowedEnvironments.map(e => e.toLowerCase())]));
+      envAllowFilter = {
+        OR: projectIds.map(pid => {
+          const envs = byProj.get(pid);
+          return envs ? { projectId: pid, environment: { in: envs } } : { projectId: pid };
+        }),
+      };
+    }
   } else {
     const access = await assertExportAccess(authCtx, scope.projectId);
     if (!access.allowed) throw new TransferError(access.error, access.code || 'EXPORT_NOT_ALLOWED', access.status);
+    if ((scope.kind === 'ENVIRONMENT' || scope.kind === 'FOLDER') && !isEnvironmentAllowed(access.allowedEnvironments, scope.environment)) {
+      throw new TransferError(
+        `Your project access is restricted to environment(s): ${(access.allowedEnvironments || []).join(', ')}`,
+        'ENV_SCOPE_DENIED',
+        403,
+      );
+    }
+    if (access.allowedEnvironments && access.allowedEnvironments.length > 0) {
+      envAllowFilter = { environment: { in: access.allowedEnvironments } };
+    }
     projectIds = [scope.projectId];
   }
 
@@ -84,7 +109,7 @@ async function openScope(authCtx: AuthContext, scope: ExportScope) {
     /** Projects the user sees but may not export. */
     leftOut: scope.kind === 'ORGANIZATION' ? visible.filter(project => !projectIds.includes(project.id)) : [],
     labels: labelProjects(visible),
-    where: { ...scopeFilter(scope), tenantId, projectId: { in: projectIds }, isDeleted: false },
+    where: { ...scopeFilter(scope), ...envAllowFilter, tenantId, projectId: { in: projectIds }, isDeleted: false },
   };
 }
 

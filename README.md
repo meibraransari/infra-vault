@@ -74,6 +74,7 @@ _Encrypt everything in RAM. Share at micro-level with expiry. Own every bit of y
 | **Custom + Customizable Built-In Roles** | **Yes (`16` permissions across `custom_role` + `builtin_role_override`, enforced across API & UI components)** | Paid tier for Custom Roles | Fixed built-in roles | HCL Policies | Paid tier |
 | **Enterprise Identity (OIDC SSO, LDAP/AD, SCIM 2.0 & Role Mapping)** | **Included (PKCE OIDC + Zero-Dep LDAPS/StartTLS + SCIM + Live Claim Simulator)** | Enterprise / Paid SSO & SCIM | Basic / Paid SAML & SCIM | Paid Enterprise Namespaces | Paid Team / Enterprise |
 | **Secretless Federated Workload Identity (CI/CD OIDC)** | **Included (GitHub Actions, GitLab CI, Kubernetes & Custom OIDC JWKS Exchange)** | Machine Identities / Enterprise | Limited / API Keys | AWS/GCP/JWT Auth | OIDC on Enterprise |
+| **Per-Project Environment Roles (`dev`/`qa`-Only Devs)** | **Included (`allowedEnvironments` enforced across API, Vault Explorer, Diff, Export, Recycle Bin & Shares)** | Paid Environment Access | Limited | Complex HCL Path Rules | Per-Config Env Access |
 | **Zero-Restart DB Settings Control Plane** | **Yes (`88` hot-reloaded settings + 7 SMTP Providers + `.ivbackup` & KEK Re-Wrap)** | Restart/env changes required | Admin panel | HCL reload/restart | SaaS UI |
 | **Zero-Trust Auth & Swagger Security** | **Auth-Protected `/api-docs` & `/docs` (`401`), Restart Session Invalidation, Global + Passport IP/CIDR, Incident Freeze (`423`)** | Token revocation + Enterprise IP | 2FA / Password policy | Auth methods + CIDR tokens | Service tokens + Enterprise IP |
 | **HMAC Audit Chain + SSRF-Safe Alerts** | **100% Action Coverage + Source IPs + 9 Alert Providers (Slack, GChat, Discord, Teams, PagerDuty, Datadog, Mattermost, Telegram, SIEM) + Security Digest** | Paid audit retention | Basic org events | File/Syslog audit | Paid audit logs |
@@ -97,7 +98,7 @@ Express API
   ├── Redis 8 Rate Limiter, Lockout Tracker, JWT Blocklist & Metadata Cache
   ├── AES-256-GCM Envelope Encryption (Unique DEK per credential wrapped by Master KEK)
   ├── SystemSettingsService (Hot-reloaded from PostgreSQL `system_setting`)
-  └── PostgreSQL 18 (14 tracked Prisma migrations, applied by a separate container and database role)
+  └── PostgreSQL 18 (15 tracked Prisma migrations, applied by a separate container and database role)
 ```
 
 ```text
@@ -123,7 +124,7 @@ Express API
 │   │   ├── Dockerfile            # API multi-stage production container (Node.js 24)
 │   │   ├── prisma/
 │   │   │   ├── schema.prisma     # PostgreSQL 18 Prisma schema
-│   │   │   └── migrations/       # 14 tracked SQL migrations for zero-issue clean installs
+│   │   │   └── migrations/       # 15 tracked SQL migrations for zero-issue clean installs
 │   │   └── src/                  # Express routes, controllers, services, middlewares, schemas
 │   └── frontend/
 │       ├── Dockerfile            # Next.js 16 standalone container (Node.js 24)
@@ -153,7 +154,7 @@ Express API
 | Run it for real users with your own domain | [Option 3](#-option-3-production-server) |
 
 ### 🌐 Option 1: Automated LAN + Local Launch (for testing)
-Auto-detects your host LAN IPv4 address, generates cryptographic secrets if missing, sets the HTTPS addresses, builds the containers, runs all 14 Prisma migrations, waits for health checks and saves the root certificate that other devices need to import:
+Auto-detects your host LAN IPv4 address, generates cryptographic secrets if missing, sets the HTTPS addresses, builds the containers, runs all 15 Prisma migrations, waits for health checks and saves the root certificate that other devices need to import:
 
 ```bash
 git clone https://github.com/meibraransari/infra-vault.git

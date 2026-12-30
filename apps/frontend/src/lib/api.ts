@@ -503,6 +503,7 @@ export interface ProjectMember {
   userId: string;
   email: string;
   role: 'ADMIN' | 'EDITOR' | 'VIEWER';
+  allowedEnvironments?: string[];
   jitExpiresAt?: string | null;
   createdAt?: string;
 }
@@ -1306,11 +1307,16 @@ export async function updateProjectMemberRole(
   orgId: string,
   projectId: string,
   userId: string,
-  role: 'ADMIN' | 'EDITOR' | 'VIEWER',
+  roleOrPatch:
+    | 'ADMIN'
+    | 'EDITOR'
+    | 'VIEWER'
+    | { role?: 'ADMIN' | 'EDITOR' | 'VIEWER'; allowedEnvironments?: string[] },
 ) {
-  return apiFetch<{ success: boolean; role: string }>(
+  const body = typeof roleOrPatch === 'string' ? { role: roleOrPatch } : roleOrPatch;
+  return apiFetch<{ success: boolean; role: string; allowedEnvironments?: string[] }>(
     `/api/v1/organizations/${orgId}/projects/${projectId}/members/${userId}`,
-    { method: 'PATCH', body: { role }, token },
+    { method: 'PATCH', body, token },
   );
 }
 
@@ -1327,10 +1333,19 @@ export async function upsertProjectMember(
   projectId: string,
   email: string,
   role: 'ADMIN' | 'EDITOR' | 'VIEWER',
+  allowedEnvironments?: string[],
 ) {
   return apiFetch<{ member: ProjectMember }>(
     `/api/v1/organizations/${orgId}/projects/${projectId}/members`,
-    { method: 'POST', body: { email, role }, token },
+    {
+      method: 'POST',
+      body: {
+        email,
+        role,
+        ...(allowedEnvironments !== undefined ? { allowedEnvironments } : {}),
+      },
+      token,
+    },
   );
 }
 

@@ -23,8 +23,25 @@ export type ProjectAccessResult =
       tenantId: string;
       /** When temporary access runs out. Null for access without an end date. */
       endsAt: Date | null;
+      /** Null means all environments are allowed; non-empty array restricts to listed lowercase env slugs. */
+      allowedEnvironments: string[] | null;
     }
   | Denial;
+
+export function isEnvironmentAllowed(
+  allowedEnvironments: string[] | null | undefined,
+  environment: string,
+): boolean {
+  if (!allowedEnvironments || allowedEnvironments.length === 0) return true;
+  return allowedEnvironments.includes(environment.trim().toLowerCase());
+}
+
+function machineAllowedEnvironments(authCtx: AuthContext): string[] | null {
+  const scopes = authCtx.scopes || [];
+  if (scopes.some(s => s.startsWith('*:'))) return null;
+  const envs = Array.from(new Set(scopes.map(s => s.split(':')[0]?.trim().toLowerCase()).filter(Boolean)));
+  return envs;
+}
 
 /** What a machine identity needs for an operation. Omit it and machines are refused. */
 export interface MachineRequirement {
@@ -98,6 +115,7 @@ function checkMachine(
     projectId: project.id,
     tenantId: project.tenantId,
     endsAt: null,
+    allowedEnvironments: machineAllowedEnvironments(authCtx),
   };
   if (machine.environments === 'covered-only') {
     const hasAction = (authCtx.scopes || []).some(scope => ['*', machine.action].includes(scope.split(':')[1]));
@@ -203,7 +221,7 @@ function sufficientRoles(decision: OrgDecision, required: ProjectAccessLevel): P
 async function findActiveProjectMember(authCtx: AuthContext, project: { id: string; tenantId: string }) {
   const member = await prisma.projectMember.findUnique({
     where: { userId_projectId: { userId: authCtx.actorId, projectId: project.id } },
-    select: { id: true, role: true, jitExpiresAt: true },
+    select: { id: true, role: true, allowedEnvironments: true, jitExpiresAt: true },
   });
   if (!member?.jitExpiresAt || member.jitExpiresAt.getTime() > Date.now()) return { member, expired: false };
 
@@ -229,6 +247,7 @@ export async function assertProjectAccess(
   required: ProjectAccessLevel,
   requiredPermissions: string[] = [],
   machine?: MachineRequirement,
+  environments?: string[],
 ): Promise<ProjectAccessResult> {
   if (!authCtx.tenantId) {
     return denied(403, 'Forbidden: No organization context');
@@ -259,18 +278,41 @@ export async function assertProjectAccess(
     return result;
   }
 
+  const requestedEnvs =
+    environments ?? (Array.isArray(machine?.environments) ? machine.environments : undefined);
+
   const granted = { allowed: true as const, projectId: project.id, tenantId: project.tenantId };
   const decision = await decideForOrganization(authCtx, required, requiredPermissions);
-  if (decision === 'granted') return { ...granted, endsAt: null };
+  if (decision === 'granted') return { ...granted, endsAt: null, allowedEnvironments: null };
   if ('allowed' in decision) return decision;
 
   const { member, expired } = await findActiveProjectMember(authCtx, project);
   if (expired) return denied(403, 'Forbidden: Temporary JIT project access has expired');
-  if (!member) return denied(403, 'Forbidden: You do not have access to this project');
+  if (!member) {
+    if (isSufficient(required, decision.elevated)) {
+      return { ...granted, endsAt: null, allowedEnvironments: null };
+    }
+    return denied(403, 'Forbidden: You do not have access to this project');
+  }
 
   const memberLevel = member.role as ProjectAccessLevel;
   if (isSufficient(required, memberLevel) || isSufficient(required, decision.elevated)) {
-    return { ...granted, endsAt: member.jitExpiresAt };
+    const allowedEnvironments =
+      member.allowedEnvironments && member.allowedEnvironments.length > 0
+        ? member.allowedEnvironments.map(e => e.trim().toLowerCase()).filter(Boolean)
+        : null;
+    if (
+      allowedEnvironments &&
+      requestedEnvs &&
+      requestedEnvs.some(env => !isEnvironmentAllowed(allowedEnvironments, env))
+    ) {
+      return denied(
+        403,
+        `Forbidden: Your project role is restricted to environment(s): ${allowedEnvironments.join(', ')}`,
+        'ENV_SCOPE_DENIED',
+      );
+    }
+    return { ...granted, endsAt: member.jitExpiresAt, allowedEnvironments };
   }
   return denied(403, `Forbidden: Requires project '${required}' role, you have '${memberLevel}'`);
 }
@@ -303,6 +345,7 @@ export async function assertCanGrantProjectRole(
   projectId: string,
   role: ProjectAccessLevel,
   until: Date | null = null,
+  requestedEnvironments?: string[] | null,
 ): Promise<ProjectAccessResult> {
   let result: ProjectAccessResult = denied(403, 'Forbidden');
   for (const permission of PROJECT_ROLE_PERMISSIONS[role]) {
@@ -319,6 +362,25 @@ export async function assertCanGrantProjectRole(
     }
     result = limitToOwnEnd(result, until);
     if (!result.allowed) return result;
+  }
+
+  if (result.allowed && result.allowedEnvironments !== null) {
+    const cleanReq = (requestedEnvironments || []).map(e => e.trim().toLowerCase()).filter(Boolean);
+    if (cleanReq.length === 0) {
+      return denied(
+        403,
+        `Forbidden: Your access is limited to [${result.allowedEnvironments.join(', ')}]; you cannot grant All Environments`,
+        'ENV_SCOPE_DENIED',
+      );
+    }
+    const unauthorized = cleanReq.filter(env => !isEnvironmentAllowed(result.allowedEnvironments, env));
+    if (unauthorized.length > 0) {
+      return denied(
+        403,
+        `Forbidden: You cannot grant access to environment(s): ${unauthorized.join(', ')}`,
+        'ENV_SCOPE_DENIED',
+      );
+    }
   }
   return result;
 }
@@ -341,6 +403,10 @@ export async function listAccessibleProjectIds(
   const roles = sufficientRoles(await decideForOrganization(authCtx, required, requiredPermissions), required);
   if (roles?.length === 0) return [];
 
+  const requiredEnvs = Array.isArray(machine?.environments)
+    ? machine.environments.map(e => e.trim().toLowerCase()).filter(Boolean)
+    : null;
+
   const projects = await prisma.project.findMany({
     where: {
       tenantId: authCtx.tenantId,
@@ -356,9 +422,29 @@ export async function listAccessibleProjectIds(
       }),
     },
     orderBy: { createdAt: 'asc' },
-    select: { id: true },
+    select: {
+      id: true,
+      ...(roles && requiredEnvs
+        ? {
+            memberships: {
+              where: { userId: authCtx.actorId },
+              select: { allowedEnvironments: true },
+            },
+          }
+        : {}),
+    },
   });
-  return projects.map(project => project.id);
+
+  if (!roles || !requiredEnvs) return projects.map(project => project.id);
+
+  return projects
+    .filter(project => {
+      const m = (project as { memberships?: Array<{ allowedEnvironments: string[] }> }).memberships?.[0];
+      if (!m || !m.allowedEnvironments || m.allowedEnvironments.length === 0) return true;
+      const allowed = m.allowedEnvironments.map(e => e.trim().toLowerCase());
+      return requiredEnvs.every(env => allowed.includes(env));
+    })
+    .map(project => project.id);
 }
 
 // ─── Sharing ────────────────────────────────────────────────────────────────

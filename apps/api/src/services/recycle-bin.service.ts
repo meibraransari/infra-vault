@@ -73,6 +73,16 @@ interface ActorCapabilities {
   hasCustomRole: boolean;
   permissions: Set<string>;
   projectRoles: Map<string, 'VIEWER' | 'EDITOR' | 'ADMIN'>;
+  projectAllowedEnvs: Map<string, string[] | null>;
+}
+
+function isProjectEnvPermitted(caps: ActorCapabilities, projectId: string | null, environment?: string | null): boolean {
+  if (!environment || !projectId) return true;
+  if (caps.isOwnerOrAdmin || caps.isAuditor) return true;
+  if (caps.permissions.has('access_all_projects') || caps.permissions.has('manage_projects')) return true;
+  const allowed = caps.projectAllowedEnvs.get(projectId);
+  if (!allowed || allowed.length === 0) return true;
+  return allowed.includes(environment.trim().toLowerCase());
 }
 
 async function resolveActorCapabilities(authCtx: AuthContext, tenantId: string): Promise<ActorCapabilities> {
@@ -84,6 +94,7 @@ async function resolveActorCapabilities(authCtx: AuthContext, tenantId: string):
       hasCustomRole: false,
       permissions: new Set(),
       projectRoles: new Map(),
+      projectAllowedEnvs: new Map(),
     };
   }
 
@@ -102,6 +113,7 @@ async function resolveActorCapabilities(authCtx: AuthContext, tenantId: string):
       hasCustomRole: false,
       permissions: new Set(),
       projectRoles: new Map(),
+      projectAllowedEnvs: new Map(),
     };
   }
 
@@ -132,25 +144,42 @@ async function resolveActorCapabilities(authCtx: AuthContext, tenantId: string):
       project: { tenantId },
       OR: [{ jitExpiresAt: null }, { jitExpiresAt: { gt: new Date() } }],
     },
-    select: { projectId: true, role: true },
+    select: { projectId: true, role: true, allowedEnvironments: true },
   });
 
   const projectRoles = new Map<string, 'VIEWER' | 'EDITOR' | 'ADMIN'>();
+  const projectAllowedEnvs = new Map<string, string[] | null>();
   for (const pm of projMemberships) {
     projectRoles.set(pm.projectId, pm.role);
+    projectAllowedEnvs.set(
+      pm.projectId,
+      pm.allowedEnvironments && pm.allowedEnvironments.length > 0
+        ? pm.allowedEnvironments.map(e => e.trim().toLowerCase())
+        : null,
+    );
   }
 
-  return { isOwner, isOwnerOrAdmin, isAuditor, hasCustomRole: Boolean(membership.customRole), permissions, projectRoles };
+  return {
+    isOwner,
+    isOwnerOrAdmin,
+    isAuditor,
+    hasCustomRole: Boolean(membership.customRole),
+    permissions,
+    projectRoles,
+    projectAllowedEnvs,
+  };
 }
 
-function canViewVaultItem(caps: ActorCapabilities, projectId: string | null): boolean {
+function canViewVaultItem(caps: ActorCapabilities, projectId: string | null, environment?: string | null): boolean {
+  if (!isProjectEnvPermitted(caps, projectId, environment)) return false;
   if (caps.isOwnerOrAdmin || caps.isAuditor) return true;
   if (caps.permissions.has('access_all_projects') || caps.permissions.has('manage_projects')) return true;
   if (!projectId) return false;
   return caps.projectRoles.has(projectId);
 }
 
-function canRestoreVaultItem(caps: ActorCapabilities, projectId: string | null): boolean {
+function canRestoreVaultItem(caps: ActorCapabilities, projectId: string | null, environment?: string | null): boolean {
+  if (!isProjectEnvPermitted(caps, projectId, environment)) return false;
   if (caps.isOwnerOrAdmin) return true;
   if (caps.isAuditor) return false;
   if (caps.permissions.has('manage_secrets') || caps.permissions.has('delete_secrets')) {
@@ -163,7 +192,8 @@ function canRestoreVaultItem(caps: ActorCapabilities, projectId: string | null):
   return role === 'ADMIN' || role === 'EDITOR';
 }
 
-function canPurgeVaultItem(caps: ActorCapabilities, projectId: string | null): boolean {
+function canPurgeVaultItem(caps: ActorCapabilities, projectId: string | null, environment?: string | null): boolean {
+  if (!isProjectEnvPermitted(caps, projectId, environment)) return false;
   if (caps.isOwnerOrAdmin) return true;
   if (caps.isAuditor) return false;
   if (caps.permissions.has('delete_secrets')) {
@@ -268,7 +298,7 @@ export class RecycleBinService {
     const allItems: UnifiedRecycleBinItem[] = [];
 
     for (const s of deletedSecrets) {
-      if (!canViewVaultItem(caps, s.projectId)) continue;
+      if (!canViewVaultItem(caps, s.projectId, s.environment)) continue;
       allItems.push({
         id: s.id,
         itemKind: 'SECRET',
@@ -284,8 +314,8 @@ export class RecycleBinService {
         deletedById: s.deletedById || null,
         deletedByEmail: s.deletedById ? userEmails.get(s.deletedById) || null : null,
         deletedAt: (s.deletedAt || s.updatedAt).toISOString(),
-        canRestore: canRestoreVaultItem(caps, s.projectId),
-        canPurge: canPurgeVaultItem(caps, s.projectId),
+        canRestore: canRestoreVaultItem(caps, s.projectId, s.environment),
+        canPurge: canPurgeVaultItem(caps, s.projectId, s.environment),
         details: {
           version: s.version,
           credentialType: s.credentialType,
@@ -460,7 +490,7 @@ export class RecycleBinService {
       }
 
       if (kind === 'VAULT_ENVIRONMENT' || kind === 'VAULT_FOLDER') {
-        if (!canViewVaultItem(caps, entry.projectId)) continue;
+        if (!canViewVaultItem(caps, entry.projectId, entry.environment)) continue;
         const snap = (entry.snapshot || {}) as {
           env?: { slug?: string; isProtected?: boolean; description?: string | null };
           folders?: Array<{ path: string }>;
@@ -483,8 +513,8 @@ export class RecycleBinService {
           deletedById: entry.deletedById,
           deletedByEmail: entry.deletedByEmail || (entry.deletedById ? userEmails.get(entry.deletedById) || null : null),
           deletedAt: entry.deletedAt.toISOString(),
-          canRestore: canRestoreVaultItem(caps, entry.projectId),
-          canPurge: canPurgeVaultItem(caps, entry.projectId),
+          canRestore: canRestoreVaultItem(caps, entry.projectId, entry.environment),
+          canPurge: canPurgeVaultItem(caps, entry.projectId, entry.environment),
           details: {
             ...((entry.metadata as Record<string, unknown>) || {}),
             relatedSecretsCount: entry.relatedSecretIds.length,
@@ -558,10 +588,10 @@ export class RecycleBinService {
     if (itemKind === 'SECRET') {
       const sec = await prisma.secret.findFirst({
         where: { id, tenantId, isDeleted: true },
-        select: { id: true, projectId: true },
+        select: { id: true, projectId: true, environment: true },
       });
       if (!sec || !sec.projectId) throw new Error('Deleted item not found');
-      if (!canRestoreVaultItem(caps, sec.projectId)) {
+      if (!canRestoreVaultItem(caps, sec.projectId, sec.environment)) {
         throw new Error('Forbidden: Missing permission to restore this credential');
       }
       const restored = await secretService.restoreDeletedSecret(tenantId, sec.id, sec.projectId);
@@ -737,7 +767,7 @@ export class RecycleBinService {
     }
 
     if (itemKind === 'VAULT_ENVIRONMENT') {
-      if (!entry.projectId || !canRestoreVaultItem(caps, entry.projectId)) {
+      if (!entry.projectId || !canRestoreVaultItem(caps, entry.projectId, entry.environment)) {
         throw new Error('Forbidden: Missing permission to restore this environment');
       }
       const project = await prisma.project.findFirst({
@@ -826,7 +856,7 @@ export class RecycleBinService {
     }
 
     if (itemKind === 'VAULT_FOLDER') {
-      if (!entry.projectId || !canRestoreVaultItem(caps, entry.projectId)) {
+      if (!entry.projectId || !canRestoreVaultItem(caps, entry.projectId, entry.environment)) {
         throw new Error('Forbidden: Missing permission to restore this folder');
       }
       const project = await prisma.project.findFirst({
@@ -1022,10 +1052,10 @@ export class RecycleBinService {
     if (itemKind === 'SECRET') {
       const sec = await prisma.secret.findFirst({
         where: { id, tenantId, isDeleted: true },
-        select: { id: true, projectId: true },
+        select: { id: true, projectId: true, environment: true },
       });
       if (!sec || !sec.projectId) throw new Error('Deleted item not found');
-      if (!canPurgeVaultItem(caps, sec.projectId)) {
+      if (!canPurgeVaultItem(caps, sec.projectId, sec.environment)) {
         throw new Error('Forbidden: Missing permission to permanently delete this credential');
       }
       const purged = await secretService.purgeDeletedSecret(tenantId, sec.id, sec.projectId);
@@ -1114,7 +1144,7 @@ export class RecycleBinService {
     }
 
     if (itemKind === 'VAULT_ENVIRONMENT' || itemKind === 'VAULT_FOLDER') {
-      if (!entry.projectId || !canPurgeVaultItem(caps, entry.projectId)) {
+      if (!entry.projectId || !canPurgeVaultItem(caps, entry.projectId, entry.environment)) {
         throw new Error('Forbidden: Missing permission to permanently delete this item');
       }
       await prisma.$transaction(async tx => {
@@ -1335,7 +1365,9 @@ export class RecycleBinService {
       }
       for (const [projectId, secrets] of byProject) {
         await attempt(secrets.map(({ id }) => ({ itemKind: 'SECRET', id })), async () => {
-          if (!canHandle(caps, projectId)) throw new Error(`Forbidden: Missing permission to ${action} this credential`);
+          if (!secrets.every(s => canHandle(caps, projectId, s.environment))) {
+            throw new Error(`Forbidden: Missing permission to ${action} this credential`);
+          }
           await handleSecrets(projectId, secrets);
         });
       }

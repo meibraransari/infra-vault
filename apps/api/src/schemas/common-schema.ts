@@ -268,15 +268,25 @@ export const updateVaultFolderSchema = z.object({
   metadata: folderMetadataSchema.optional(),
 });
 
+const allowedEnvironmentsSchema = z
+  .array(environmentSchema.transform(v => v.toLowerCase()))
+  .max(50, 'Select at most 50 environments')
+  .transform(v => Array.from(new Set(v)));
+
 export const projectMemberSchema = z.object({
   email: emailSchema,
   confirmExistingAccount: z.boolean().optional(),
   role: z.enum(['ADMIN', 'EDITOR', 'VIEWER']).default('VIEWER'),
+  allowedEnvironments: allowedEnvironmentsSchema.optional(),
 });
 
 export const updateProjectMemberRoleSchema = z.object({
-  role: z.enum(['ADMIN', 'EDITOR', 'VIEWER']),
-});
+  role: z.enum(['ADMIN', 'EDITOR', 'VIEWER']).optional(),
+  allowedEnvironments: allowedEnvironmentsSchema.optional(),
+}).refine(
+  data => data.role !== undefined || data.allowedEnvironments !== undefined,
+  'Provide role or allowedEnvironments to update',
+);
 
 export const createShareSchema = z.object({
   email: emailSchema,

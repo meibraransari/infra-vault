@@ -24,6 +24,7 @@ import { getAuthContext, isActiveTenant } from '../utils/request';
 import {
   assertProjectAccess,
   coversEnvironment,
+  isEnvironmentAllowed,
   listAccessibleProjectIds,
   ProjectAccessLevel,
 } from '../utils/project-access';
@@ -68,7 +69,8 @@ const queryText = (value: unknown): string | undefined => (typeof value === 'str
 export async function getVaultSummary(req: Request, res: Response): Promise<void> {
   const scope = await openProject(req, res, 'VIEWER', [], { action: 'read', environments: 'covered-only' });
   if (!scope) return;
-  const isVisible = (environment: string) => coversEnvironment(scope.authCtx, environment, 'read');
+  const isVisible = (environment: string) =>
+    coversEnvironment(scope.authCtx, environment, 'read') && isEnvironmentAllowed(scope.allowedEnvironments, environment);
 
   try {
     const project = await prisma.project.findUnique({
@@ -302,11 +304,17 @@ export async function updateVaultCredential(req: Request, res: Response): Promis
   try {
     const validated = ZodSchema.secret.update(req.body);
     // Moving a credential also writes to the environment it goes to.
-    if (validated.environment && !coversEnvironment(scope.authCtx, validated.environment, 'write')) {
+    if (
+      validated.environment &&
+      (!coversEnvironment(scope.authCtx, validated.environment, 'write') ||
+        !isEnvironmentAllowed(scope.allowedEnvironments, validated.environment))
+    ) {
       refuse(res, {
         status: 403,
-        error: `Forbidden: Passport lacks scope '${validated.environment}:write'`,
-        code: 'PASSPORT_SCOPE',
+        error: !isEnvironmentAllowed(scope.allowedEnvironments, validated.environment)
+          ? `Forbidden: Your project role is restricted to environment(s): ${(scope.allowedEnvironments || []).join(', ')}`
+          : `Forbidden: Passport lacks scope '${validated.environment}:write'`,
+        code: !isEnvironmentAllowed(scope.allowedEnvironments, validated.environment) ? 'ENV_SCOPE_DENIED' : 'PASSPORT_SCOPE',
       });
       return;
     }
@@ -490,8 +498,13 @@ export async function getVaultDiffMatrix(req: Request, res: Response): Promise<v
   }
 
   try {
-    const diff = await secretService.getDiffMatrix(scope.tenantId, scope.projectId, requestedEnvs, environment =>
-      coversEnvironment(scope.authCtx, environment, 'read'),
+    const diff = await secretService.getDiffMatrix(
+      scope.tenantId,
+      scope.projectId,
+      requestedEnvs,
+      environment =>
+        coversEnvironment(scope.authCtx, environment, 'read') &&
+        isEnvironmentAllowed(scope.allowedEnvironments, environment),
     );
     await audit(scope, 'VAULT_DIFF', scope.projectId, { environments: diff.environments }, 'PROJECT');
     res.json(diff);
@@ -628,11 +641,14 @@ async function openNamedSecret(
         code: 'PASSPORT_UNBOUND',
       });
     }
-    const access = await assertProjectAccess(authCtx, target, level, permissions, machine);
+    const access = await assertProjectAccess(authCtx, target, level, permissions, machine, [envCheck.data]);
     if (!access.allowed) return refuse(res, access);
     projectIds = [access.projectId];
   } else {
-    projectIds = await listAccessibleProjectIds(authCtx, level, permissions);
+    projectIds = await listAccessibleProjectIds(authCtx, level, permissions, {
+      action: machineAction || 'read',
+      environments: [envCheck.data],
+    });
   }
 
   const matches = (
@@ -849,7 +865,8 @@ export async function listVaultTrash(req: Request, res: Response): Promise<void>
   if (!scope) return;
 
   try {
-    const data = await secretService.listDeletedSecrets(scope.tenantId, scope.projectId);
+    const raw = await secretService.listDeletedSecrets(scope.tenantId, scope.projectId);
+    const data = raw.filter(s => isEnvironmentAllowed(scope.allowedEnvironments, s.environment));
     await audit(scope, 'VAULT_TRASH_LIST', scope.projectId, { count: data.length }, 'PROJECT');
     res.json({ data });
   } catch {
@@ -1044,7 +1061,9 @@ async function openBatch(req: Request, res: Response, scope: ProjectScope) {
     orderBy: [{ environment: 'asc' }, { folderPath: 'asc' }, { name: 'asc' }],
     select: LOCATION_COLUMNS,
   });
-  const covered = targets.filter(t => coversEnvironment(scope.authCtx, t.environment, 'write'));
+  const covered = targets.filter(
+    t => coversEnvironment(scope.authCtx, t.environment, 'write') && isEnvironmentAllowed(scope.allowedEnvironments, t.environment),
+  );
   if (covered.length === ids.length) return targets;
 
   if (covered.length < targets.length) {
@@ -1186,7 +1205,9 @@ export async function exportVaultInventory(req: Request, res: Response): Promise
     ]);
 
     const inventory = rows
-      .filter(r => coversEnvironment(scope.authCtx, r.environment, 'read'))
+      .filter(
+        r => coversEnvironment(scope.authCtx, r.environment, 'read') && isEnvironmentAllowed(scope.allowedEnvironments, r.environment),
+      )
       .map(r => {
         const rotDays = rotationDays.get(r.id) ?? defaultRot;
         let rotationStatus = 'OK';

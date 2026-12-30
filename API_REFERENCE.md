@@ -165,9 +165,9 @@ Every request gets an `X-Request-Id`, which is the same in the logs of the gatew
 | `GET` | `/api/v1/organizations/:tenantId/projects/:projectId` | Bearer (`VIEWER`) | Returns full project details, metadata, counts, and memberships |
 | `PATCH` | `/api/v1/organizations/:tenantId/projects/:projectId` | Bearer (`ADMIN` / `manage_projects`) | Renames/updates project name, description, `environmentDefaults`, or `metadata` |
 | `DELETE` | `/api/v1/organizations/:tenantId/projects/:projectId` | Bearer (`ADMIN` / `manage_projects`) | Deletes project and cascades its secrets, environments, folders, and shares |
-| `GET` | `/api/v1/organizations/:tenantId/projects/:projectId/members` | Bearer (`VIEWER`) | Lists members assigned directly to the project |
-| `POST` | `/api/v1/organizations/:tenantId/projects/:projectId/members` | Bearer (`ADMIN` / `manage_projects`) | Assigns `{ email, role: 'ADMIN' \| 'EDITOR' \| 'VIEWER' }` on the project |
-| `PATCH` | `/api/v1/organizations/:tenantId/projects/:projectId/members/:userId` | Bearer (`ADMIN` / `manage_projects`) | Updates member's per-project role |
+| `GET` | `/api/v1/organizations/:tenantId/projects/:projectId/members` | Bearer (`VIEWER`) | Lists members assigned directly to the project including `role` and `allowedEnvironments` (`[]` = all environments) |
+| `POST` | `/api/v1/organizations/:tenantId/projects/:projectId/members` | Bearer (`ADMIN` / `manage_projects`) | Assigns `{ email, role: 'ADMIN' \| 'EDITOR' \| 'VIEWER', allowedEnvironments?: string[] }` (`allowedEnvironments` defaults to `[]` = all; non-empty restricts strictly to listed envs) |
+| `PATCH` | `/api/v1/organizations/:tenantId/projects/:projectId/members/:userId` | Bearer (`ADMIN` / `manage_projects`) | Updates member's per-project `{ role?, allowedEnvironments? }` (enforces `assertCanGrantProjectRole` environment delegation check) |
 | `DELETE` | `/api/v1/organizations/:tenantId/projects/:projectId/members/:userId` | Bearer (`ADMIN` / `manage_projects`) | Removes member from the project |
 
 ---

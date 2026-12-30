@@ -16,6 +16,7 @@ export interface ProjectScope {
   authCtx: AuthContext;
   tenantId: string;
   projectId: string;
+  allowedEnvironments?: string[] | null;
 }
 
 export function refuse(res: Response, denial: { status: number; error: string; code?: string }): null {
@@ -30,14 +31,20 @@ export async function openProject(
   level: ProjectAccessLevel,
   permissions: string[] = [],
   machine?: MachineRequirement,
+  environments?: string[],
 ): Promise<ProjectScope | null> {
   const projectId = uuidSchema.safeParse(req.params.projectId);
   if (!projectId.success) return refuse(res, { status: 400, error: 'Invalid projectId' });
 
   const authCtx = getAuthContext(req);
-  const access = await assertProjectAccess(authCtx, projectId.data, level, permissions, machine);
+  const access = await assertProjectAccess(authCtx, projectId.data, level, permissions, machine, environments);
   if (!access.allowed) return refuse(res, access);
-  return { authCtx, tenantId: access.tenantId, projectId: access.projectId };
+  return {
+    authCtx,
+    tenantId: access.tenantId,
+    projectId: access.projectId,
+    allowedEnvironments: access.allowedEnvironments,
+  };
 }
 
 export async function openEnvironment(
@@ -57,13 +64,13 @@ export async function openEnvironment(
     level,
     permissions,
     machineAction && { action: machineAction, environments: [environment.data] },
+    [environment.data],
   );
   return scope && { ...scope, environment: environment.data };
 }
 
 /**
- * What a passport may do with a credential depends on the environment it is in. Credentials outside
- * its scopes look exactly like ones that do not exist.
+ * What a passport or environment-restricted user may do with a credential depends on the environment it is in.
  */
 export async function openCredential(
   req: Request,
@@ -79,18 +86,32 @@ export async function openCredential(
   }
 
   const authCtx = getAuthContext(req);
+  const target = await prisma.secret.findFirst({
+    where: { id: secretId.data, projectId: projectId.data, tenantId: authCtx.tenantId },
+    select: { environment: true },
+  });
+
   let machine: MachineRequirement | undefined;
   if (authCtx.actorType !== 'USER' && machineAction) {
-    const target = await prisma.secret.findFirst({
-      where: { id: secretId.data, projectId: projectId.data, tenantId: authCtx.tenantId, isDeleted: false },
-      select: { environment: true },
-    });
     machine = { action: machineAction, environments: target ? [target.environment] : [] };
   }
 
-  const access = await assertProjectAccess(authCtx, projectId.data, level, permissions, machine);
+  const access = await assertProjectAccess(
+    authCtx,
+    projectId.data,
+    level,
+    permissions,
+    machine,
+    target ? [target.environment] : undefined,
+  );
   if (!access.allowed) {
     return refuse(res, access.code === 'PASSPORT_SCOPE' ? { status: 404, error: 'Credential not found' } : access);
   }
-  return { authCtx, tenantId: access.tenantId, projectId: access.projectId, secretId: secretId.data };
+  return {
+    authCtx,
+    tenantId: access.tenantId,
+    projectId: access.projectId,
+    secretId: secretId.data,
+    allowedEnvironments: access.allowedEnvironments,
+  };
 }

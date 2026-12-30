@@ -32,6 +32,7 @@ test/security/credential-export.test.ts
 test/security/credential-import.test.ts
 test/security/data-protection.test.ts
 test/security/delegation.test.ts
+test/security/environment-roles.test.ts
 test/security/folder-boundaries.test.ts
 test/security/identity-federation-vapt.test.ts
 test/security/input-hardening.test.ts

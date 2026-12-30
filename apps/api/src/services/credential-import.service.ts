@@ -115,13 +115,27 @@ async function loadDirectory(authCtx: AuthContext, tenantId: string) {
     listAccessibleProjectIds(authCtx, 'ADMIN', ['manage_projects', 'manage_secrets']),
     listAccessibleProjectIds(authCtx, 'VIEWER', ['read_secrets']),
   ]);
-  const [projects, environments] = await Promise.all([
+  const [projects, environments, memberRows] = await Promise.all([
     prisma.project.findMany({
       where: { tenantId, id: { in: visible.ids } },
       select: { id: true, name: true, slug: true },
     }),
     vaultStructureService.describeEnvironments(tenantId, writable),
+    prisma.projectMember.findMany({
+      where: { userId: authCtx.actorId, project: { tenantId } },
+      select: { projectId: true, allowedEnvironments: true },
+    }),
   ]);
+  const projectAllowedEnvs = new Map<string, string[] | null>();
+  for (const row of memberRows) {
+    projectAllowedEnvs.set(
+      row.projectId,
+      row.allowedEnvironments && row.allowedEnvironments.length > 0
+        ? row.allowedEnvironments.map(e => e.trim().toLowerCase())
+        : null,
+    );
+  }
+  const hasOrgAllAccess = holdsPermission(authCtx, 'access_all_projects') || holdsPermission(authCtx, 'manage_projects');
   return {
     projects,
     environments,
@@ -129,6 +143,7 @@ async function loadDirectory(authCtx: AuthContext, tenantId: string) {
     /** Projects in which the user may create environments. */
     structured: new Set(structured),
     readable: new Set(readable),
+    projectAllowedEnvs: hasOrgAllAccess ? new Map<string, string[] | null>() : projectAllowedEnvs,
     mayCreateProjects: holdsPermission(authCtx, 'manage_projects') && holdsPermission(authCtx, 'manage_secrets'),
   };
 }
@@ -208,11 +223,16 @@ function planPlaces(file: CredentialFile, request: ImportPreviewRequest, directo
     }
 
     if (project && slug && !(project.id && !directory.writable.has(project.id))) {
-      const isKnown = project.id !== null && directory.environments.get(project.id)?.has(slug);
-      if (!isKnown && project.id && !directory.structured.has(project.id)) {
-        problems.push(`This project has no environment ${shorten(slug)}, and you may not create one there`);
-      } else if (!isKnown) {
-        newEnvironments.set(environmentKey({ project, environment: slug }), { project, environment: slug });
+      const restrictedEnvs = project.id ? directory.projectAllowedEnvs.get(project.id) ?? null : null;
+      if (restrictedEnvs && !restrictedEnvs.includes(slug)) {
+        problems.push(`Your environment access in this project is restricted to [${restrictedEnvs.join(', ')}]`);
+      } else {
+        const isKnown = project.id !== null && directory.environments.get(project.id)?.has(slug);
+        if (!isKnown && project.id && (!directory.structured.has(project.id) || restrictedEnvs !== null)) {
+          problems.push(`This project has no environment ${shorten(slug)}, and you may not create one there`);
+        } else if (!isKnown) {
+          newEnvironments.set(environmentKey({ project, environment: slug }), { project, environment: slug });
+        }
       }
     }
 

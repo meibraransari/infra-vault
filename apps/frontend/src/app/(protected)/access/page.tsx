@@ -121,6 +121,7 @@ function AccessManagement() {
   const [projMembers, setProjMembers] = useState<api.ProjectMember[]>([]);
   const [projEmail, setProjEmail] = useState('');
   const [projRole, setProjRole] = useState<'ADMIN' | 'EDITOR' | 'VIEWER'>('VIEWER');
+  const [projEnvironments, setProjEnvironments] = useState<string[]>([]);
   const [assigningProj, setAssigningProj] = useState(false);
 
   // JIT Access Requests
@@ -238,6 +239,40 @@ function AccessManagement() {
     setLoadingSessions(true);
     fetchAll();
   }
+
+  const projectEnvOptions = useMemo<SmoothMultiSelectOption[]>(() => {
+    const map = new Map<string, SmoothMultiSelectOption>();
+    for (const ve of vaultEnvs) {
+      map.set(ve.slug.toLowerCase(), {
+        value: ve.slug.toLowerCase(),
+        label: `${ve.icon ? `${ve.icon} ` : ''}${ve.name} (${ve.slug})`,
+        description: ve.isProtected ? 'Protected environment' : 'Project environment',
+        group: 'Project Environments',
+      });
+    }
+    for (const slug of activeProject?.environmentDefaults || []) {
+      const clean = slug.trim().toLowerCase();
+      if (clean && !map.has(clean)) {
+        map.set(clean, {
+          value: clean,
+          label: clean,
+          description: 'Default environment',
+          group: 'Project Environments',
+        });
+      }
+    }
+    return Array.from(map.values());
+  }, [vaultEnvs, activeProject?.environmentDefaults]);
+
+  const projectEnvQuickActions = useMemo(
+    () => [
+      { label: '🌐 All Environments', values: [] as string[] },
+      ...projectEnvOptions
+        .filter(o => ['development', 'quality', 'staging', 'production'].includes(o.value))
+        .map(o => ({ label: `Only ${o.value}`, values: [o.value] })),
+    ],
+    [projectEnvOptions],
+  );
 
   const passportScopeOptions = useMemo<SmoothMultiSelectOption[]>(() => {
     const opts: SmoothMultiSelectOption[] = [
@@ -470,9 +505,18 @@ function AccessManagement() {
     if (!accessToken || !activeOrganization?.id || !activeProject?.id || !projEmail.trim()) return;
     setAssigningProj(true);
     try {
-      await api.upsertProjectMember(accessToken, activeOrganization.id, activeProject.id, projEmail.trim(), projRole);
-      addToast(`Assigned ${projEmail.trim()} to ${activeProject.name} (${projRole})`);
+      await api.upsertProjectMember(
+        accessToken,
+        activeOrganization.id,
+        activeProject.id,
+        projEmail.trim(),
+        projRole,
+        projEnvironments,
+      );
+      const envSummary = projEnvironments.length > 0 ? projEnvironments.join(', ') : 'All Environments';
+      addToast(`Assigned ${projEmail.trim()} to ${activeProject.name} (${projRole} · ${envSummary})`);
       setProjEmail('');
+      setProjEnvironments([]);
       await loadAll();
     } catch (err: unknown) {
       addToast((err as Error).message, 'error');
@@ -486,11 +530,21 @@ function AccessManagement() {
     setAccessConfirm({ kind: 'remove-project-member', userId, email });
   }
 
-  async function handleUpdateProjectMemberRole(userId: string, role: 'ADMIN' | 'EDITOR' | 'VIEWER') {
+  async function handleUpdateProjectMemberRole(
+    userId: string,
+    patch: { role?: 'ADMIN' | 'EDITOR' | 'VIEWER'; allowedEnvironments?: string[] },
+  ) {
     if (!accessToken || !activeOrganization?.id || !activeProject?.id) return;
     try {
-      await api.updateProjectMemberRole(accessToken, activeOrganization.id, activeProject.id, userId, role);
-      addToast(`Updated project role to ${role}`);
+      await api.updateProjectMemberRole(accessToken, activeOrganization.id, activeProject.id, userId, patch);
+      if (patch.role && patch.allowedEnvironments !== undefined) {
+        addToast('Updated project & environment role');
+      } else if (patch.role) {
+        addToast(`Updated project role to ${patch.role}`);
+      } else {
+        const list = patch.allowedEnvironments || [];
+        addToast(`Updated environment role to ${list.length > 0 ? list.join(', ') : 'All Environments'}`);
+      }
       await loadAll();
     } catch (err: unknown) {
       addToast((err as Error).message, 'error');
@@ -1276,10 +1330,26 @@ function AccessManagement() {
                         ]}
                       />
                     </div>
+                    <div style={{ minWidth: 250, flex: '1 1 250px' }}>
+                      <label className="form-label">Environment Role</label>
+                      <SmoothMultiSelect
+                        ariaLabel="Environment Role"
+                        values={projEnvironments}
+                        onChange={setProjEnvironments}
+                        options={projectEnvOptions}
+                        quickActions={projectEnvQuickActions}
+                        placeholder="🌐 All Environments (Unrestricted)"
+                        searchPlaceholder="Filter environments…"
+                        noun="environment"
+                      />
+                    </div>
                     <button type="submit" className="btn btn-primary" disabled={assigningProj}>
                       {assigningProj ? 'Saving…' : 'Assign Role'}
                     </button>
                   </form>
+                  <p style={{ margin: '0.55rem 0 0', fontSize: '0.74rem', color: 'var(--outline)' }}>
+                    Leave Environment Role empty for <strong>🌐 All Environments</strong>, or select specific environments (e.g. <code>development</code> only for devs, <code>quality</code> only for QA).
+                  </p>
                 </div>
               )}
 
@@ -1289,47 +1359,73 @@ function AccessManagement() {
                     <tr>
                       <th>Member Email</th>
                       <th>Project Role</th>
+                      <th>Environment Role</th>
                       <th style={{ textAlign: 'right' }}>Actions</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {projMembers.map(pm => (
-                      <tr key={pm.id}>
-                        <td>
-                          <div style={{ fontFamily: 'var(--font-mono)', fontSize: '0.82rem' }}>{pm.email}</div>
-                          {pm.jitExpiresAt && (
-                            <div style={{ fontSize: '0.7rem', color: 'var(--tertiary)', marginTop: 2 }}>
-                              ⏳ Temporary JIT elevation · Expires {new Date(pm.jitExpiresAt).toLocaleString()}
-                            </div>
-                          )}
-                        </td>
-                        <td>
-                          <SmoothSelect
-                            compact
-                            value={pm.role}
-                            disabled={!canManageProjectMembers}
-                            onChange={val => void handleUpdateProjectMemberRole(pm.userId, val as 'ADMIN' | 'EDITOR' | 'VIEWER')}
-                            options={[
-                              { value: 'VIEWER', label: 'VIEWER (Read Secrets)' },
-                              { value: 'EDITOR', label: 'EDITOR (Write Secrets)' },
-                              { value: 'ADMIN', label: 'ADMIN (Manage + Share)' },
-                            ]}
-                            style={{ width: 'auto', minWidth: 175 }}
-                          />
-                        </td>
-                        <td style={{ textAlign: 'right' }}>
-                          {canManageProjectMembers && (
-                            <button
-                              type="button"
-                              className="vault-scope-btn danger"
-                              onClick={() => handleRemoveProjectMember(pm.userId, pm.email)}
-                            >
-                              <IconTrash size={13} /> Remove
-                            </button>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
+                    {projMembers.map(pm => {
+                      const envs = pm.allowedEnvironments || [];
+                      return (
+                        <tr key={pm.id}>
+                          <td>
+                            <div style={{ fontFamily: 'var(--font-mono)', fontSize: '0.82rem' }}>{pm.email}</div>
+                            {pm.jitExpiresAt && (
+                              <div style={{ fontSize: '0.7rem', color: 'var(--tertiary)', marginTop: 2 }}>
+                                ⏳ Temporary JIT elevation · Expires {new Date(pm.jitExpiresAt).toLocaleString()}
+                              </div>
+                            )}
+                          </td>
+                          <td>
+                            <SmoothSelect
+                              compact
+                              value={pm.role}
+                              disabled={!canManageProjectMembers}
+                              onChange={val => void handleUpdateProjectMemberRole(pm.userId, { role: val as 'ADMIN' | 'EDITOR' | 'VIEWER' })}
+                              options={[
+                                { value: 'VIEWER', label: 'VIEWER (Read Secrets)' },
+                                { value: 'EDITOR', label: 'EDITOR (Write Secrets)' },
+                                { value: 'ADMIN', label: 'ADMIN (Manage + Share)' },
+                              ]}
+                              style={{ width: 'auto', minWidth: 175 }}
+                            />
+                          </td>
+                          <td style={{ minWidth: 230 }}>
+                            {canManageProjectMembers ? (
+                              <SmoothMultiSelect
+                                ariaLabel={`Environment role for ${pm.email}`}
+                                values={envs}
+                                onChange={nextEnvs => void handleUpdateProjectMemberRole(pm.userId, { allowedEnvironments: nextEnvs })}
+                                options={projectEnvOptions}
+                                quickActions={projectEnvQuickActions}
+                                placeholder="🌐 All Environments"
+                                searchPlaceholder="Filter environments…"
+                                noun="environment"
+                              />
+                            ) : envs.length === 0 ? (
+                              <span className="badge badge-primary">🌐 All Environments</span>
+                            ) : (
+                              <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                                {envs.map(e => (
+                                  <span key={e} className="badge">{e}</span>
+                                ))}
+                              </div>
+                            )}
+                          </td>
+                          <td style={{ textAlign: 'right' }}>
+                            {canManageProjectMembers && (
+                              <button
+                                type="button"
+                                className="vault-scope-btn danger"
+                                onClick={() => handleRemoveProjectMember(pm.userId, pm.email)}
+                              >
+                                <IconTrash size={13} /> Remove
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

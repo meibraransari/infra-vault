@@ -295,8 +295,9 @@ const FIELD_RULES = {
 /** Notes in the row what is not allowed. The value of an update can be a text of all fields, so only the one from the file counts. */
 function validateContent(row: PlannedRow, inFile: StoredSecret): void {
   const content = { ...row.content, name: row.name, value: inFile.value };
+  const secretShape = 'shape' in SecretSchema ? (SecretSchema as any).shape : (SecretSchema as any)._def.schema.shape;
   for (const [key, rule] of Object.entries(FIELD_RULES) as Array<[keyof typeof FIELD_RULES, string]>) {
-    if (!SecretSchema.shape[key].safeParse(content[key]).success) row.problems.push(rule);
+    if (!secretShape[key].safeParse(content[key]).success) row.problems.push(rule);
   }
   if (row.action === 'CREATE' && !inFile.value && !inFile.payload) row.problems.push('Neither a value nor a field is filled in');
   if (sizeOfFields(content.payload ?? null) > MAX_FIELDS_LENGTH) row.problems.push('The fields are too large');

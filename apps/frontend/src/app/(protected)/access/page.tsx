@@ -3,6 +3,7 @@
 import AppPageHeader from '@/components/AppPageHeader';
 import CloseButton from '@/components/CloseButton';
 import ConfirmActionModal from '@/components/ConfirmActionModal';
+import FederationWorkspacePanel from '@/components/FederationWorkspacePanel';
 import PasswordInput from '@/components/PasswordInput';
 import { AccessPageDashboard } from '@/components/dashboards/SecurityOpsDashboards';
 import { PageModeTabs, usePageModeTab, useViewMode, ViewModeToggle } from '@/components/PageViewChrome';
@@ -55,7 +56,7 @@ function PassportProject({ passport }: { passport: api.MachineIdentity }) {
   );
 }
 
-const ACCESS_TABS = ['org', 'roles', 'project', 'jit', 'passports', 'sessions'] as const;
+const ACCESS_TABS = ['org', 'roles', 'project', 'jit', 'passports', 'sessions', 'federation'] as const;
 type AccessTab = (typeof ACCESS_TABS)[number];
 
 export default function AccessManagementPage() {
@@ -809,6 +810,9 @@ function AccessManagement() {
         <button type="button" role="tab" aria-selected={tab === 'sessions'} className={`tab-pill ${tab === 'sessions' ? 'active' : ''}`} onClick={() => setTab('sessions')}>
           <span>🖥️ Session Manager</span>
           <span className="tab-count">{sessions.length}</span>
+        </button>
+        <button type="button" role="tab" aria-selected={tab === 'federation'} className={`tab-pill ${tab === 'federation' ? 'active' : ''}`} onClick={() => setTab('federation')}>
+          <span>🧬 Federation &amp; SCIM</span>
         </button>
       </div>
 
@@ -2083,6 +2087,8 @@ function AccessManagement() {
           </div>
         </div>
       )}
+
+      {tab === 'federation' && <FederationWorkspacePanel />}
 
       {editingPassportIps && (
         <div className="modal-overlay" onClick={() => setEditingPassportIps(null)}>

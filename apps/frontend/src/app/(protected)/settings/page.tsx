@@ -2,6 +2,7 @@
 
 import AppPageHeader from '@/components/AppPageHeader';
 import CloseButton from '@/components/CloseButton';
+import FederationWorkspacePanel from '@/components/FederationWorkspacePanel';
 import PasswordInput from '@/components/PasswordInput';
 import RecoveryCodesModal from '@/components/RecoveryCodesModal';
 import SessionKickModal, { type SessionKickTarget } from '@/components/SessionKickModal';
@@ -26,6 +27,9 @@ type CardCategoryId =
   | 'swagger'
   | 'smtp'
   | 'security'
+  | 'oidc'
+  | 'ldap'
+  | 'federation'
   | 'sessions'
   | 'network'
   | 'guardrails'
@@ -47,6 +51,9 @@ const SETTING_CARDS: CategoryMeta[] = [
   { id: 'swagger', icon: '📘', title: 'Swagger OpenAPI', subtitle: 'Toggle API Docs Live', superadminOnly: true },
   { id: 'smtp', icon: '✉️', title: 'Email Delivery (SMTP)', subtitle: 'Relay, TLS & OTP Fallback', superadminOnly: true },
   { id: 'security', icon: '🛡️', title: 'Security & Auth', subtitle: 'Login, OTP TTL & Retention', superadminOnly: true },
+  { id: 'oidc', icon: '🪪', title: 'OIDC / SSO', subtitle: 'Arcane, Keycloak, Okta & PKCE', superadminOnly: true },
+  { id: 'ldap', icon: '🗂️', title: 'LDAP / Active Directory', subtitle: 'LDAPS, StartTLS & Group Sync', superadminOnly: true },
+  { id: 'federation', icon: '🧬', title: 'SCIM, Role Mapping & Federation', subtitle: 'Provisioning, Rules & Workload OIDC' },
   { id: 'sessions', icon: '💻', title: 'Session Management', subtitle: 'TTLs, Restart Policy & Active Users' },
   { id: 'network', icon: '🌐', title: 'Network & IP Access', subtitle: 'Global IP & Subnet Allowlist', superadminOnly: true },
   { id: 'guardrails', icon: '🔏', title: 'Vault Guardrails', subtitle: 'Org Metadata & Prod Rules' },
@@ -56,7 +63,7 @@ const SETTING_CARDS: CategoryMeta[] = [
 ];
 
 const SYSTEM_GROUP_HEADERS: Record<
-  'general' | 'swagger' | 'smtp' | 'security' | 'sessions' | 'network',
+  'general' | 'swagger' | 'smtp' | 'security' | 'oidc' | 'ldap' | 'federation' | 'sessions' | 'network',
   { icon: string; badge?: string; title: string; subtitle: string }
 > = {
   general: {
@@ -81,6 +88,24 @@ const SYSTEM_GROUP_HEADERS: Record<
     badge: 'Policy',
     title: 'Authentication & Retention Policy',
     subtitle: 'Control password login availability, OTP TTL, browser clipboard clearing, and retention defaults.',
+  },
+  oidc: {
+    icon: '🪪',
+    badge: 'OIDC + PKCE',
+    title: 'Enterprise OpenID Connect (SSO)',
+    subtitle: 'Configure PKCE S256 SSO with Arcane, Authentik, Keycloak, Okta, Entra ID, Google Workspace, or Pocket ID.',
+  },
+  ldap: {
+    icon: '🗂️',
+    badge: 'LDAPv3 / AD',
+    title: 'LDAP / Active Directory Authentication',
+    subtitle: 'Zero-dependency LDAPS / StartTLS directory bind authentication and group synchronization.',
+  },
+  federation: {
+    icon: '🧬',
+    badge: 'SCIM & Workloads',
+    title: 'Global SCIM 2.0 & Workload Federation Policy',
+    subtitle: 'Configure global SCIM deprovision behavior, internal JWKS trust, and workload token lifetime caps.',
   },
   sessions: {
     icon: '💻',
@@ -199,6 +224,20 @@ export default function SettingsPage() {
     provider?: string;
     messageId?: string;
     message: string;
+  } | null>(null);
+  const [testingOidc, setTestingOidc] = useState(false);
+  const [oidcTestResult, setOidcTestResult] = useState<{
+    ok: boolean;
+    message: string;
+    jwksKeyCount?: number;
+    issuer?: string;
+  } | null>(null);
+  const [ldapTestUsername, setLdapTestUsername] = useState('');
+  const [testingLdap, setTestingLdap] = useState(false);
+  const [ldapTestResult, setLdapTestResult] = useState<{
+    ok: boolean;
+    message: string;
+    sampleUser?: { dn: string; email?: string; groups: string[] } | null;
   } | null>(null);
 
   // Organization guardrails
@@ -777,8 +816,12 @@ export default function SettingsPage() {
     if (id === 'all') {
       return systemSettings.length + 6 + 2 + (isSuperadmin ? 5 : 0);
     }
-    if (id === 'general' || id === 'swagger' || id === 'smtp' || id === 'security' || id === 'network') {
+    if (id === 'general' || id === 'swagger' || id === 'smtp' || id === 'security' || id === 'oidc' || id === 'ldap' || id === 'network') {
       return systemSettings.filter(s => s.category === id).length;
+    }
+    if (id === 'federation') {
+      const c = systemSettings.filter(s => s.category === 'federation').length;
+      return c > 0 ? c : 3;
     }
     if (id === 'sessions') {
       const policyCount = systemSettings.filter(s => s.category === 'sessions').length;
@@ -794,11 +837,14 @@ export default function SettingsPage() {
   const normalizedQuery = searchQuery.trim().toLowerCase();
 
   const visibleSystemCategories = useMemo(() => {
-    const order: Array<'general' | 'swagger' | 'smtp' | 'security' | 'sessions' | 'network'> = [
+    const order: Array<'general' | 'swagger' | 'smtp' | 'security' | 'oidc' | 'ldap' | 'federation' | 'sessions' | 'network'> = [
       'general',
       'swagger',
       'smtp',
       'security',
+      'oidc',
+      'ldap',
+      'federation',
       'sessions',
       'network',
     ];
@@ -1273,7 +1319,173 @@ export default function SettingsPage() {
                     )}
                   </div>
                 )}
+
+                {category === 'oidc' && (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      style={{ fontSize: '0.76rem' }}
+                      onClick={() => {
+                        const base = (draftValues['APP_BASE_URL'] || (typeof window !== 'undefined' ? window.location.origin : 'https://localhost:8443')).replace(/\/+$/, '');
+                        const cb = `${base}/api/v1/auth/oidc/callback`;
+                        navigator.clipboard?.writeText(cb).catch(() => {});
+                        addToast(`Copied Redirect URI: ${cb}`);
+                      }}
+                    >
+                      📋 Copy Redirect URI
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      style={{ fontSize: '0.76rem' }}
+                      disabled={testingOidc || !accessToken}
+                      onClick={async () => {
+                        if (!accessToken) return;
+                        setTestingOidc(true);
+                        try {
+                          const res = await api.testOidcDiscovery(accessToken, {
+                            issuerUrl: draftValues['OIDC_ISSUER_URL'] || undefined,
+                            allowInternal: (draftValues['OIDC_ALLOW_INTERNAL_ISSUER'] ?? 'false') === 'true',
+                          });
+                          setOidcTestResult({
+                            ok: true,
+                            issuer: res.issuer,
+                            jwksKeyCount: res.jwksKeyCount,
+                            message: `Discovery verified (${res.issuer}) · ${res.jwksKeyCount} JWKS signing key(s)`,
+                          });
+                          addToast('OIDC Discovery & JWKS verified');
+                        } catch (err: unknown) {
+                          setOidcTestResult({ ok: false, message: (err as Error).message });
+                          addToast((err as Error).message, 'error');
+                        } finally {
+                          setTestingOidc(false);
+                        }
+                      }}
+                    >
+                      {testingOidc ? 'Testing Discovery…' : '🔍 Test OIDC Discovery'}
+                    </button>
+                  </div>
+                )}
+
+                {category === 'ldap' && (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+                    <input
+                      className="form-input"
+                      style={{ width: 200, padding: '0.35rem 0.65rem', fontSize: '0.76rem' }}
+                      placeholder="Optional lookup username"
+                      value={ldapTestUsername}
+                      onChange={e => setLdapTestUsername(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      style={{ fontSize: '0.76rem' }}
+                      disabled={testingLdap || !accessToken}
+                      onClick={async () => {
+                        if (!accessToken) return;
+                        setTestingLdap(true);
+                        try {
+                          const res = await api.testLdapConnection(accessToken, ldapTestUsername.trim() || undefined);
+                          setLdapTestResult({
+                            ok: true,
+                            sampleUser: res.sampleUser,
+                            message: `Bound to ${res.baseDn} cleanly${res.sampleUser ? ` · Found ${res.sampleUser.dn}` : ''}`,
+                          });
+                          addToast('LDAP Bind & Search succeeded');
+                        } catch (err: unknown) {
+                          setLdapTestResult({ ok: false, message: (err as Error).message });
+                          addToast((err as Error).message, 'error');
+                        } finally {
+                          setTestingLdap(false);
+                        }
+                      }}
+                    >
+                      {testingLdap ? 'Binding…' : '🔌 Test LDAP Bind & Search'}
+                    </button>
+                  </div>
+                )}
               </div>
+
+              {category === 'oidc' && (
+                <div style={{ marginBottom: '0.75rem', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                  <div
+                    style={{
+                      padding: '0.65rem 0.85rem',
+                      borderRadius: 'var(--radius-md)',
+                      background: 'rgba(45, 212, 191, 0.06)',
+                      border: '1px solid rgba(45, 212, 191, 0.22)',
+                      fontSize: '0.76rem',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: '0.5rem',
+                      flexWrap: 'wrap',
+                    }}
+                  >
+                    <span>
+                      <strong>Redirect URI:</strong>{' '}
+                      <code>
+                        {(draftValues['APP_BASE_URL'] || (typeof window !== 'undefined' ? window.location.origin : 'https://localhost:8443')).replace(/\/+$/, '')}
+                        /api/v1/auth/oidc/callback
+                      </code>
+                    </span>
+                    <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
+                      {[
+                        { label: 'Arcane / Authentik', scopes: 'openid email profile groups', groups: 'groups' },
+                        { label: 'Keycloak', scopes: 'openid email profile roles', groups: 'groups' },
+                        { label: 'Okta / Entra', scopes: 'openid email profile groups', groups: 'groups' },
+                        { label: 'Pocket ID', scopes: 'openid email profile groups', groups: 'groups' },
+                      ].map(p => (
+                        <button
+                          key={p.label}
+                          type="button"
+                          className="vault-scope-btn"
+                          style={{ padding: '0.15rem 0.45rem', fontSize: '0.7rem' }}
+                          onClick={() => {
+                            updateDraft('OIDC_PROVIDER_NAME', p.label);
+                            updateDraft('OIDC_SCOPES', p.scopes);
+                            updateDraft('OIDC_GROUPS_CLAIM', p.groups);
+                            addToast(`Applied ${p.label} preset claims & scopes to draft`);
+                          }}
+                        >
+                          {p.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  {oidcTestResult && (
+                    <div
+                      style={{
+                        padding: '0.55rem 0.8rem',
+                        borderRadius: 8,
+                        fontSize: '0.77rem',
+                        background: oidcTestResult.ok ? 'rgba(16, 185, 129, 0.1)' : 'rgba(244, 63, 94, 0.1)',
+                        border: oidcTestResult.ok ? '1px solid rgba(52, 211, 153, 0.35)' : '1px solid rgba(244, 63, 94, 0.35)',
+                        color: oidcTestResult.ok ? '#6ee7b7' : '#fda4af',
+                      }}
+                    >
+                      {oidcTestResult.ok ? '✅' : '❌'} {oidcTestResult.message}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {category === 'ldap' && ldapTestResult && (
+                <div
+                  style={{
+                    marginBottom: '0.75rem',
+                    padding: '0.55rem 0.8rem',
+                    borderRadius: 8,
+                    fontSize: '0.77rem',
+                    background: ldapTestResult.ok ? 'rgba(16, 185, 129, 0.1)' : 'rgba(244, 63, 94, 0.1)',
+                    border: ldapTestResult.ok ? '1px solid rgba(52, 211, 153, 0.35)' : '1px solid rgba(244, 63, 94, 0.35)',
+                    color: ldapTestResult.ok ? '#6ee7b7' : '#fda4af',
+                  }}
+                >
+                  {ldapTestResult.ok ? '✅' : '❌'} {ldapTestResult.message}
+                </div>
+              )}
 
               {/* Provider Guidance & Live Test Result inside Email Delivery */}
               {category === 'smtp' && (() => {
@@ -1600,6 +1812,13 @@ export default function SettingsPage() {
             </div>
           );
         })}
+
+      {/* Organization Role Mapping, SCIM 2.0 Tokens & Federated Workload Credentials */}
+      {showCard('federation') && (
+        <div style={{ marginBottom: 'var(--space-lg)' }}>
+          <FederationWorkspacePanel compact />
+        </div>
+      )}
 
       {/* Dedicated User Session Management Card (Visible to All Operators in Settings -> Session Management) */}
       {showCard('sessions') && (

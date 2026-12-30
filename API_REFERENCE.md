@@ -86,6 +86,11 @@ Every request gets an `X-Request-Id`, which is the same in the logs of the gatew
 | `POST` | `/api/v1/auth/login` | Public | 10 / 300s | Sign in via `{ email, password, totpCode? }` or `{ email, otp }` (blocked `403` if corresponding `ALLOW_PASSWORD_LOGIN` or `ALLOW_OTP_LOGIN` policy is disabled); returns `{ requiresTotp: true }` when 2FA is active or `{ requiresTotpSetup: true, totpSetup }` when `REQUIRE_TOTP_2FA=true` on an un-enrolled user |
 | `POST` | `/api/v1/auth/totp/enroll-complete` | Public | 15 / 300s | Completes forced offline QR enrollment `{ enrollToken, code }` during login, sets `totpEnabled=true`, logs `TOTP_ENABLED` + `LOGIN` with IP, and returns session JWTs |
 | `POST` | `/api/v1/auth/passport-login` | Public *(via Passport token)* | 20 / 60s | Exchanges Machine Identity Passport (`body.token` or `X-Passport-Token`) for a short-lived `Bearer` JWT (`expiresIn`: `15m`–`24h`) scoped to the machine's org & environments |
+| `GET` | `/api/v1/auth/oidc/login` | Public | 30 / 60s | Initiates Authorization Code + PKCE S256 SSO redirect to configured OpenID Provider and sets HttpOnly Login-CSRF state binding cookie |
+| `GET` | `/api/v1/auth/oidc/callback` | Public | 30 / 60s | Validates OIDC `state`, browser CSRF cookie, `nonce`, ID token JWKS signature, `email_verified`, pre-hijack rules, syncs Role Mappings, and mints single-use `sso_code` |
+| `POST` | `/api/v1/auth/oidc/exchange` | Public *(via `sso_code`)* | 30 / 60s | Exchanges one-time `sso_code` for Vault `accessToken` + HttpOnly `iv_refresh_token` cookie (enforces `REQUIRE_TOTP_2FA` if applicable) |
+| `POST` | `/api/v1/auth/ldap/login` | Public | 15 / 300s | Authenticates `{ username, password }` directly against enterprise LDAP / Active Directory (LDAPS/StartTLS), syncs group Role Mappings, and opens Vault session |
+| `POST` | `/api/v1/auth/federated-login` | Public *(via OIDC Workload JWT)* | 60 / 60s | Exchanges external CI/Kubernetes signed OIDC JWT (`{ token, policyId \| projectId }`) verified via live JWKS + `sub` glob + `claimConditions` for ephemeral Vault Bearer JWT |
 | `POST` | `/api/v1/auth/refresh` | `iv_refresh_token` cookie + CSRF header | 20 / 300s | Rotates the refresh token once and returns a new `accessToken`. `401 NO_SESSION` / `SESSION_ENDED`; `409 REFRESH_SUPERSEDED` if another tab was faster (try again) |
 | `POST` | `/api/v1/auth/logout` | Bearer or cookie + CSRF header | — | Ends the session in the database, clears the cookie, and logs a `LOGOUT` audit event |
 | `GET` | `/api/v1/auth/me` | Bearer | — | Returns authenticated user profile (`displayName`, `jobTitle`, `department`, `phone`, `timezone`, `bio`, `avatarIcon`, `avatarUrl`, `totpEnabled`), organizations, visible projects, and live effective permissions |
@@ -462,3 +467,29 @@ Centralized soft-delete recovery & irreversible purge endpoints enforcing strict
 | `POST` | `/api/v1/recycle-bin/bulk-restore` | Bearer (20/60s) | Restores up to 5,000 `{ items: [{ itemKind, id }] }`, at most 100 of them other than credentials (`RECYCLE_BIN_BULK_RESTORE`, and one entry per item). A credential whose name is taken by now gets the ending `_restored_…` |
 | `POST` | `/api/v1/recycle-bin/bulk-purge` | Bearer (20/60s) | Deletes the same number of items for good (`RECYCLE_BIN_BULK_PURGE`, and one entry per item) |
 | `POST` | `/api/v1/recycle-bin/empty` | Bearer (5/60s, `canPurge` items) | Permanently purges all permitted items (optionally filtered by `{ itemKind }`) and logs `RECYCLE_BIN_EMPTY` |
+
+---
+
+## 🪪 11. Enterprise Federation, Role Mapping & SCIM 2.0 (`/api/v1/federation`, `/api/v1/scim/v2`)
+
+### Identity Federation Management (`/api/v1/federation`)
+
+| Method | Path | Auth / Permission | Description |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/api/v1/federation/presets` | Bearer | Returns OIDC presets (Arcane, Keycloak, Okta, Entra ID, Google, Pocket ID) & Workload Federation templates (GitHub Actions, GitLab CI, Kubernetes) |
+| `POST` | `/api/v1/federation/oidc/test` | Bearer (Platform Admin) | Tests OIDC `.well-known/openid-configuration` discovery and fetches live JWKS key count |
+| `POST` | `/api/v1/federation/ldap/test` | Bearer (Platform Admin) | Tests LDAP/AD service bind over LDAPS/StartTLS and optional user lookup |
+| `GET` | `/api/v1/federation/:tenantId/role-mappings` | Bearer (`ADMIN` / `manage_roles`) | Lists claim/group → Role Mapping rules for an organization |
+| `POST` | `/api/v1/federation/:tenantId/role-mappings` | Bearer (`ADMIN` / `manage_roles`; `OWNER` for `OWNER` target) | Creates rule (`ANY \| OIDC \| LDAP \| SCIM`, `EXACT \| PREFIX \| CONTAINS \| REGEX`); logged `ROLE_MAPPING_CREATE` |
+| `PATCH` / `DELETE` | `/api/v1/federation/:tenantId/role-mappings/:ruleId` | Bearer (`ADMIN` / `manage_roles`) | Updates or deletes a Role Mapping rule |
+| `POST` | `/api/v1/federation/:tenantId/role-mappings/simulate` | Bearer (`ADMIN` / `manage_roles`) | Dry-run claim & group evaluator returning matched rules and resolved Org/Custom/Project roles |
+| `GET` / `POST` / `DELETE` | `/api/v1/federation/:tenantId/scim-tokens` | Bearer (`ADMIN` / `manage_identities`) | Lists, issues (with optional CIDR allowlist & expiry), or revokes org-scoped SHA-256 SCIM 2.0 Bearer tokens |
+| `GET` / `POST` / `PATCH` / `DELETE` | `/api/v1/federation/:tenantId/policies` | Bearer (`ADMIN` / `manage_identities` + project scope delegation) | Manages Federated Workload Credential Policies (blocks temporary JIT users from minting permanent workload policies) |
+
+### SCIM 2.0 Directory Provisioning (`/api/v1/scim/v2`)
+
+| Method | Path | Auth | Description |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/api/v1/scim/v2/ServiceProviderConfig`, `/ResourceTypes`, `/Schemas` | SCIM Bearer (`scim_...`) | SCIM 2.0 RFC 7643/7644 capability discovery |
+| `GET` / `POST` / `PUT` / `PATCH` / `DELETE` | `/api/v1/scim/v2/Users` *(and `/:id`)* | SCIM Bearer (`scim_...`) + CIDR allowlist | Tenant-isolated user lifecycle; `active: false` or `DELETE` immediately revokes `UserSession`s & `OFFBOARD_SHARES_REVOKED` micro-shares |
+| `GET` / `POST` / `PUT` / `PATCH` / `DELETE` | `/api/v1/scim/v2/Groups` *(and `/:id`)* | SCIM Bearer (`scim_...`) + CIDR allowlist | Syncs Okta/Entra Push Groups to `User.externalGroups` and re-evaluates `RoleMappingRule`s |

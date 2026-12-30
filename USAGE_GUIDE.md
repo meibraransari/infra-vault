@@ -22,6 +22,7 @@ Welcome to the official end-to-end **Infra Vault** operations manual (`https://g
 11. [⚙️ Database System Settings, Global IP Rules, Demo Seeder & Danger Zone](#-11-database-system-settings-global-ip-rules-demo-seeder--danger-zone)
 12. [👤 Operator Profile, Avatars & Recovery Codes](#-12-operator-profile-offline-totp-2fa-avatars--recovery-codes)
 13. [🖥️ Live System Info & Troubleshooting](#-13-live-system-info--troubleshooting)
+14. [🪪 Enterprise Identity Federation: OIDC, LDAP, SCIM, Role Mapping & Workloads](#-14-enterprise-identity-federation-oidc-ldap-scim-role-mapping--workloads)
 
 ---
 
@@ -355,7 +356,7 @@ Open **`Alerts`** (`/alerts`):
 
 Open **`Settings`** (`/settings` — changes save to PostgreSQL `system_setting` and **hot-reload immediately in RAM without container restarts**):
 
-- **Categorized Setting Cards (with Live Count Badges + Floating Sticky Save/Discard Bar):** Every card displays its live item count pill (`All Settings`, `General & Hub` `6`, `Swagger OpenAPI` `1`, `Email Delivery` `8`, `Security & Auth` `25`, `Session Management` `5`, `Network & IP Access` `4`, `Vault Guardrails` `6`, `Password & Recovery` `2`, `Backup & KEK Recovery` `3`, `Demo Data & Danger Zone` `2`):
+- **Categorized Setting Cards (with Live Count Badges + Floating Sticky Save/Discard Bar):** Every card displays its live item count pill (`All Settings`, `General & Hub`, `Swagger OpenAPI`, `Email Delivery`, `Security & Auth`, `OIDC / SSO`, `LDAP / Active Directory`, `SCIM, Role Mapping & Federation`, `Session Management`, `Network & IP Access`, `Vault Guardrails`, `Password & Recovery`, `Backup & KEK Recovery`, `Demo Data & Danger Zone`):
   1. **🧭 General & Runtime:** `APP_NAME`, `APP_BASE_URL`, `CORS_ORIGINS`, **`ENABLE_CONSOLE_LOG`**, **`LOG_LEVEL`** (`DEBUG`, `INFO`, `WARN`, `ERROR` — hot-reloaded live across both `infra_vault_api` and `infra_vault_web` container stdout logs), and **`MAINTENANCE_BANNER_TEXT`** *(optional dismissible global announcement banner with inline preview)*.
   2. **📘 Swagger OpenAPI UI:** Toggle `ENABLE_SWAGGER` (`/api-docs`, `/api-docs/swagger.json` & `/docs`) on/off live. Every Swagger route enforces authentication (`401 Unauthorized` without a valid Bearer JWT, Machine Passport, or authenticated browser docs session opened via **Open `/api-docs` ↗** in Settings).
   3. **📧 Email Delivery (Single-Active Mail Provider & Test Console):** Pick **one** active outbound mail provider in **`SMTP_PROVIDER`** (**🔌 Custom SMTP**, **☁️ AWS SES** with quick region pills, **📧 SendGrid**, **📬 Mailgun**, **📮 Postmark**, **✉️ Gmail**, **🪟 Microsoft 365**) — selecting a provider auto-populates recommended host/port/TLS defaults, encrypts `SMTP_PASS` at rest with AES-256-GCM *(with `Reveal` button)*, and includes **`🔌 Test Connection`** and **`📧 Send Test Email`** diagnostics (audited under `SMTP_TEST`).
@@ -409,3 +410,27 @@ Open **`System Info`** (`/system-info`) to inspect:
 | **LAN access blocked by CORS** | Add your address (`https://<LAN_IP>:8443`) to `SITE_ORIGINS` in `.env` and run `docker compose up -d`, or re-run `bash scripts/start-lan.sh`. |
 | **Swagger `/api-docs` returns `401` or `404`** | Ensure **Swagger OpenAPI Documentation UI** is enabled under **Settings → Swagger** (`ENABLE_SWAGGER=true`), and open Swagger from **Settings → Open `/api-docs` ↗** (or pass `Authorization: Bearer <token>`) because `/api-docs` and `/docs` require authentication. |
 | **Clean database reset needed** | This deletes all organizations, accounts and secrets. Run `docker compose down -v && docker compose up -d --build` and verify `All migrations have been successfully applied.` in `docker compose logs migrate`. |
+
+
+---
+
+## 🪪 14. Enterprise Identity Federation: OIDC, LDAP, SCIM, Role Mapping & Workloads
+
+Configure enterprise single sign-on, directory provisioning, claim-based RBAC mapping, and secretless CI/CD federation across **Settings (`/settings`)** and **Access & Roles (`/access?tab=federation`)**:
+
+1. **🪪 OpenID Connect (OIDC SSO):**
+   - Open **`Settings -> OIDC / SSO`**, pick a provider preset (**Arcane / Authentik**, **Keycloak**, **Okta / Entra**, **Pocket ID**), copy the **Redirect URI** (`https://<your-host>:8443/api/v1/auth/oidc/callback`), and register it inside your IdP with **PKCE (`S256`)** enabled.
+   - Enter **`OIDC_ISSUER_URL`**, **`OIDC_CLIENT_ID`**, and **`OIDC_CLIENT_SECRET`**, click **`🔍 Test OIDC Discovery`** to verify `.well-known/openid-configuration` & live JWKS keys, enable **`OIDC_ENABLED`**, and **Save & Apply Now**. The sign-in page immediately displays **🪪 Sign in with `<Provider>`**.
+   - Security defaults: **`OIDC_REQUIRE_VERIFIED_EMAIL=true`** and **`OIDC_AUTO_MERGE_EXISTING=false`** block email-based account pre-hijacking unless explicitly enabled by an administrator.
+2. **🗂️ LDAP / Active Directory:**
+   - Open **`Settings -> LDAP / Active Directory`**, enter your **`ldaps://`** or StartTLS **`ldap://`** endpoint (`LDAP_SERVER_URL`), bind service DN (`LDAP_BIND_DN` + encrypted `LDAP_BIND_PASSWORD`), search base (`LDAP_BASE_DN`), and filter (`LDAP_USER_FILTER`).
+   - Click **`🔌 Test LDAP Bind & Search`** (optionally entering a test username) to confirm DN lookup & group resolution before turning on **`LDAP_ENABLED`**. Users sign in on the **`🗂️ LDAP / AD`** login tab.
+3. **🎭 Role Mapping Rules & 🧪 Live Simulator (`Access & Roles -> Federation & SCIM` or `Settings -> SCIM, Role Mapping & Federation`):**
+   - Add rules mapping `OIDC`, `LDAP`, `SCIM`, or `ANY` claims (`groups`, `department`, nested paths) via `EXACT`, `PREFIX`, `CONTAINS`, or ReDoS-protected `REGEX` operators to Organization Roles (`USER`, `AUDITOR`, `ADMIN`, or `OWNER`), Custom Roles, and Project Roles.
+   - Use **Dry-Run Claim & Group Simulator** with sample groups/JSON claims to preview resulting roles before rolling out to users.
+4. **🔁 SCIM 2.0 Directory Provisioning:**
+   - In **`Federation & SCIM -> SCIM 2.0 Tokens`**, copy the SCIM Base URL (`https://<your-host>:8443/api/v1/scim/v2`) and issue a scoped Bearer token (`scim_...`) restricted to your IdP's source CIDR ranges.
+   - Deprovisioning a user via SCIM (`active: false` or `DELETE /Users/:id`) immediately revokes all active `UserSession`s, revokes active micro-shares (`OFFBOARD_SHARES_REVOKED`), and logs `SCIM_USER_DEPROVISION`.
+5. **🤖 Federated Workload Credentials (Secretless CI/CD & Kubernetes):**
+   - Open **`Federation & SCIM -> Federated Workloads`**, select a preset (**GitHub Actions**, **GitLab CI**, **Kubernetes**, or **Custom OIDC**), specify the target project, `sub` glob (`repo:org/app:environment:production`), optional `claimConditions`, allowed runner CIDRs, and granted environment scopes.
+   - Copy the generated `POST /api/v1/auth/federated-login` snippet into your pipeline to exchange short-lived OIDC ID tokens for scoped Vault Bearer JWTs without static API keys.

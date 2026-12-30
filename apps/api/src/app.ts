@@ -242,7 +242,11 @@ const LARGE_BODY_PATHS = new Set([
 ]);
 // Anybody can send these. Compressed ones are refused, because a kilobyte can contain a megabyte.
 const bodyLimits = { limit: '1mb', inflate: false };
-const jsonParser = express.json({ ...bodyLimits, verify: (_req, _res, body, charset) => assertFewValues(body, charset) });
+const jsonParser = express.json({
+  ...bodyLimits,
+  type: ['application/json', 'application/scim+json', 'application/*+json'],
+  verify: (_req, _res, body, charset) => assertFewValues(body, charset),
+});
 app.use((req, res, next) => (LARGE_BODY_PATHS.has(req.path) ? next() : jsonParser(req, res, next)));
 app.use(express.urlencoded({ ...bodyLimits, extended: false }));
 app.use((req, _res, next) => {

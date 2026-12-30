@@ -33,6 +33,7 @@ test/security/credential-import.test.ts
 test/security/data-protection.test.ts
 test/security/delegation.test.ts
 test/security/folder-boundaries.test.ts
+test/security/identity-federation-vapt.test.ts
 test/security/input-hardening.test.ts
 test/security/large-vaults.test.ts
 test/security/micro-sharing-and-audit.test.ts

@@ -211,6 +211,47 @@ export const authenticate = async (
 
     const machineClaims = verifyToken('machine', bearer);
     if (machineClaims) {
+      if (machineClaims.federatedPolicyId) {
+        const policy = await prisma.federatedCredentialPolicy.findFirst({
+          where: {
+            id: machineClaims.federatedPolicyId,
+            tenantId: machineClaims.tenantId,
+            isActive: true,
+            project: { isDeleted: false },
+          },
+          select: {
+            id: true,
+            tenantId: true,
+            projectId: true,
+            name: true,
+            scopes: true,
+            allowedIps: true,
+            createdAt: true,
+            lastExchangedAt: true,
+          },
+        });
+        if (!policy) {
+          await authenticateMachine(req, res, next, null);
+          return;
+        }
+        await authenticateMachine(req, res, next, {
+          id: policy.id,
+          tenantId: policy.tenantId,
+          projectId: policy.projectId,
+          name: `federated:${policy.name}`,
+          scopes: policy.scopes,
+          allowedIps: policy.allowedIps,
+          isActive: true,
+          createdAt: policy.createdAt,
+          revokedAt: null,
+          revokedBy: null,
+          expiresAt: null,
+          tokenHash: '',
+          lastUsedAt: policy.lastExchangedAt,
+        });
+        return;
+      }
+
       const identity = await prisma.machineIdentity.findUnique({ where: { id: machineClaims.sub } });
       const usable = identity?.tenantId === machineClaims.tenantId && MachineIdentityService.isUsable(identity);
       await authenticateMachine(req, res, next, usable ? identity : null);

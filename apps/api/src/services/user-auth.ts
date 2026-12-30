@@ -149,6 +149,7 @@ const LOGIN_USER_FIELDS = {
   totpEnabled: true,
   mustChangePassword: true,
   isPlatformAdmin: true,
+  scimActive: true,
 } as const;
 
 interface LoginUser {
@@ -166,6 +167,7 @@ interface LoginUser {
   totpEnabled: boolean;
   mustChangePassword: boolean;
   isPlatformAdmin: boolean;
+  scimActive: boolean;
 }
 
 class SetupRefusedError extends Error {}
@@ -574,6 +576,21 @@ export class AuthService {
       }
     }
 
+    // Enforce SCIM active suspension after credential check (prevents account-state enumeration)
+    if (user && firstFactor && user.scimActive === false) {
+      await safeLogAuditEvent({
+        ...auditTarget,
+        actorId: user.id,
+        action: 'LOGIN_BLOCKED_DEPROVISIONED',
+        metadata: { reason: 'scimActive=false' },
+      });
+      return {
+        success: false,
+        forbidden: true,
+        message: 'Account has been deactivated via directory provisioning (SCIM). Contact your administrator.',
+      };
+    }
+
     // An enrolled authenticator is always asked for. Only a recovery code can stand in for it.
     const needsTotp = Boolean(user?.totpEnabled) && !recoveryCodeHash;
     if (user && firstFactor && needsTotp && !creds.totpCode) {
@@ -651,6 +668,49 @@ export class AuthService {
     }
 
     return this.startSession(account, authMethod, creds);
+  }
+
+  /**
+   * Starts an authenticated session for a user who verified identity via an
+   * external IdP (OIDC / LDAP). Enforces SCIM active suspension and global 2FA policy.
+   */
+  async startExternalSession(
+    userId: string,
+    authMethod: string,
+    client: ClientInfo,
+    options?: { skipTotpPolicyCheck?: boolean; preferredTenantId?: string }
+  ) {
+    const account = await prisma.user.findUnique({
+      where: { id: userId },
+      select: LOGIN_USER_FIELDS,
+    });
+    if (!account) {
+      return { success: false, message: 'User account not found.' };
+    }
+    if (account.scimActive === false) {
+      return {
+        success: false,
+        forbidden: true,
+        message: 'Account has been deactivated via directory provisioning (SCIM). Contact your administrator.',
+      };
+    }
+    if (systemSettingsService.getBoolean('REQUIRE_TOTP_2FA') && !account.totpEnabled && !options?.skipTotpPolicyCheck) {
+      const firstMembership = await prisma.userTenant.findFirst({
+        where: { userId: account.id },
+        select: { tenantId: true },
+        orderBy: { createdAt: 'asc' },
+      });
+      const auditTenantId = options?.preferredTenantId || firstMembership?.tenantId || null;
+      const totpSetup = await this.startForcedEnrollment(account.id, auditTenantId);
+      return {
+        success: false,
+        requiresTotpSetup: true,
+        totpSetup,
+        message: 'Administrator policy requires 📱 Authenticator App 2FA. Scan the QR code and verify your 6-digit code to continue.',
+      };
+    }
+
+    return this.startSession(account, authMethod, client);
   }
 
   private async startSession(user: LoginUser, authMethod: string, client: ClientInfo) {

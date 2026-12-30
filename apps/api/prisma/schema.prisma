@@ -76,6 +76,9 @@ model Tenant {
   webhooks           WebhookEndpoint[]
   sessions           UserSession[]
   recycleBinEntries  RecycleBinEntry[]
+  roleMappingRules   RoleMappingRule[]
+  scimTokens         ScimToken[]
+  federatedPolicies  FederatedCredentialPolicy[]
 
   @@index([slug])
 }
@@ -110,6 +113,8 @@ model Project {
   externalShareLinks  ExternalShareLink[]
   accessRequests      AccessRequest[]
   auditLogs           AuditLog[]
+  roleMappingRules    RoleMappingRule[]
+  federatedPolicies   FederatedCredentialPolicy[]
 
   @@unique([tenantId, slug])
   @@index([tenantId])
@@ -196,6 +201,12 @@ model User {
   // The organization that created this account. Only it may reset the password on its own.
   homeTenantId               String?   @map("home_tenant_id")
   homeTenant                 Tenant?   @relation("HomeTenant", fields: [homeTenantId], references: [id], onDelete: SetNull)
+  externalSubject            String?   @map("external_subject")
+  externalProvider           String?   @map("external_provider")
+  authProviderId             String?   @map("auth_provider_id")
+  scimActive                 Boolean   @default(true) @map("scim_active")
+  externalGroups             String[]  @default([]) @map("external_groups")
+  lastSyncedAt               DateTime? @map("last_synced_at")
   createdAt           DateTime  @default(now())
   updatedAt          DateTime @updatedAt
 
@@ -212,6 +223,9 @@ model User {
   requestedAccess         AccessRequest[]     @relation("RequestedAccessUser")
   reviewedAccess          AccessRequest[]     @relation("ReviewedAccessUser")
   sessions                UserSession[]
+
+  @@index([externalProvider, externalSubject])
+  @@index([scimActive])
 }
 
 // ==========================================
@@ -283,7 +297,8 @@ model CustomRole {
   createdAt   DateTime     @default(now()) @map("created_at")
   updatedAt   DateTime     @updatedAt @map("updated_at")
 
-  memberships UserTenant[]
+  memberships      UserTenant[]
+  roleMappingRules RoleMappingRule[]
 
   @@unique([tenantId, slug])
   @@index([tenantId])
@@ -695,4 +710,86 @@ model RecycleBinEntry {
   @@index([tenantId, entityType, deletedAt])
   @@index([projectId])
   @@map("recycle_bin_entry")
+}
+
+// ==========================================
+// ROLE MAPPING RULES (OIDC / LDAP / SCIM)
+// ==========================================
+model RoleMappingRule {
+  id                 String       @id @default(uuid())
+  tenantId           String       @map("tenant_id")
+  tenant             Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  sourceType         String       @default("ANY") @map("source_type")
+  claimName          String       @default("groups") @map("claim_name")
+  matchType          String       @default("EXACT") @map("match_type")
+  claimValue         String       @map("claim_value")
+  targetRole         Role         @default(USER) @map("target_role")
+  targetCustomRoleId String?      @map("target_custom_role_id")
+  targetCustomRole   CustomRole?  @relation(fields: [targetCustomRoleId], references: [id], onDelete: SetNull)
+  targetProjectId    String?      @map("target_project_id")
+  targetProject      Project?     @relation(fields: [targetProjectId], references: [id], onDelete: Cascade)
+  targetProjectRole  ProjectRole? @map("target_project_role")
+  priority           Int          @default(100)
+  isActive           Boolean      @default(true) @map("is_active")
+  description        String?
+  createdAt          DateTime     @default(now()) @map("created_at")
+  updatedAt          DateTime     @updatedAt @map("updated_at")
+
+  @@index([tenantId, isActive, priority])
+  @@map("role_mapping_rule")
+}
+
+// ==========================================
+// SCIM 2.0 DIRECTORY PROVISIONING TOKENS
+// ==========================================
+model ScimToken {
+  id              String    @id @default(uuid())
+  tenantId        String    @map("tenant_id")
+  tenant          Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  name            String
+  tokenHash       String    @unique @map("token_hash")
+  tokenPrefix     String    @map("token_prefix")
+  allowedIps      String[]  @default([]) @map("allowed_ips")
+  isActive        Boolean   @default(true) @map("is_active")
+  expiresAt       DateTime? @map("expires_at")
+  lastUsedAt      DateTime? @map("last_used_at")
+  revokedAt       DateTime? @map("revoked_at")
+  createdByUserId String?   @map("created_by_user_id")
+  createdAt       DateTime  @default(now()) @map("created_at")
+
+  @@index([tenantId, isActive])
+  @@map("scim_token")
+}
+
+// ==========================================
+// FEDERATED WORKLOAD CREDENTIALS (OIDC JWT -> Vault Machine Access)
+// ==========================================
+model FederatedCredentialPolicy {
+  id              String    @id @default(uuid())
+  tenantId        String    @map("tenant_id")
+  tenant          Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  projectId       String    @map("project_id")
+  project         Project   @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  name            String
+  description     String?
+  providerPreset  String    @default("GITHUB_ACTIONS") @map("provider_preset")
+  issuerUrl       String    @map("issuer_url")
+  jwksUri         String?   @map("jwks_uri")
+  audience        String
+  subjectPattern  String    @map("subject_pattern")
+  claimConditions Json?     @map("claim_conditions")
+  scopes          String[]  @default([])
+  allowedIps      String[]  @default([]) @map("allowed_ips")
+  maxTokenTtl     String    @default("15m") @map("max_token_ttl")
+  isActive        Boolean   @default(true) @map("is_active")
+  lastExchangedAt DateTime? @map("last_exchanged_at")
+  exchangeCount   Int       @default(0) @map("exchange_count")
+  createdByUserId String?   @map("created_by_user_id")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+
+  @@unique([tenantId, name])
+  @@index([issuerUrl, audience, isActive])
+  @@index([tenantId, projectId, isActive])
+  @@map("federated_credential_policy")
 }

@@ -2340,7 +2340,7 @@ export interface SystemSettingItem {
   baseline?: string | null;
   exception?: BaselineException | null;
   key: string;
-  category: 'general' | 'swagger' | 'smtp' | 'security' | 'sessions' | 'network' | string;
+  category: 'general' | 'swagger' | 'smtp' | 'security' | 'sessions' | 'network' | 'oidc' | 'ldap' | 'federation' | string;
   label: string;
   description?: string | null;
   valueType: 'string' | 'number' | 'boolean' | 'secret' | 'select' | string;
@@ -2373,6 +2373,11 @@ export async function getPublicSystemSettings(explicitToken?: string) {
     clipboardClearSeconds?: number;
     maxExternalShareHours?: number;
     allowExternalShareLinks?: boolean;
+    oidcEnabled?: boolean;
+    oidcProviderName?: string;
+    ldapEnabled?: boolean;
+    scimEnabled?: boolean;
+    federationEnabled?: boolean;
     requireExternalSharePin?: boolean;
     maxExternalShareViews?: number;
     minPasswordLength?: number;
@@ -2902,4 +2907,259 @@ export async function bulkPurgeRecycleBinItems(
 
 export async function healthCheck() {
   return apiFetch<{ status: string }>('/health');
+}
+
+// ─── Enterprise Identity Federation (OIDC / LDAP / SCIM / Role Mapping / Workloads) ─
+
+export type ExternalLoginResponse = Awaited<ReturnType<typeof login>>;
+
+export async function exchangeOidcCode(ssoCode: string) {
+  return apiFetch<ExternalLoginResponse>('/api/v1/auth/oidc/exchange', {
+    method: 'POST',
+    body: { ssoCode },
+  });
+}
+
+export async function ldapLogin(username: string, password: string) {
+  return apiFetch<ExternalLoginResponse>('/api/v1/auth/ldap/login', {
+    method: 'POST',
+    body: { username, password },
+  });
+}
+
+export type FederatedPreset = 'GITHUB_ACTIONS' | 'GITLAB_CI' | 'KUBERNETES' | 'CUSTOM_OIDC';
+
+export interface FederationPresetsResponse {
+  federatedPresets: Record<
+    FederatedPreset,
+    { label: string; issuerUrl: string; audience: string; subjectHint: string; sampleClaims: Record<string, string> }
+  >;
+  oidcPresets: Array<{ id: string; label: string; scopes: string; groupsClaim: string }>;
+}
+
+export interface RoleMappingRuleItem {
+  id: string;
+  tenantId: string;
+  sourceType: 'ANY' | 'OIDC' | 'LDAP' | 'SCIM';
+  claimName: string;
+  matchType: 'EXACT' | 'PREFIX' | 'CONTAINS' | 'REGEX';
+  claimValue: string;
+  targetRole: 'USER' | 'AUDITOR' | 'ADMIN' | 'OWNER';
+  targetCustomRoleId: string | null;
+  targetProjectId: string | null;
+  targetProjectRole: 'VIEWER' | 'EDITOR' | 'ADMIN' | null;
+  priority: number;
+  isActive: boolean;
+  description: string | null;
+  createdAt: string;
+  targetCustomRole?: { id: string; name: string; baseRole: string; color: string } | null;
+  targetProject?: { id: string; name: string; slug: string } | null;
+}
+
+export interface ScimTokenItem {
+  id: string;
+  tenantId: string;
+  name: string;
+  tokenPrefix: string;
+  allowedIps: string[];
+  isActive: boolean;
+  expiresAt: string | null;
+  lastUsedAt: string | null;
+  revokedAt: string | null;
+  createdAt: string;
+}
+
+export interface FederatedPolicyItem {
+  id: string;
+  tenantId: string;
+  projectId: string;
+  name: string;
+  description: string | null;
+  providerPreset: FederatedPreset;
+  issuerUrl: string;
+  jwksUri: string | null;
+  audience: string;
+  subjectPattern: string;
+  claimConditions: Record<string, string> | null;
+  scopes: string[];
+  allowedIps: string[];
+  maxTokenTtl: string;
+  isActive: boolean;
+  lastExchangedAt: string | null;
+  exchangeCount: number;
+  createdAt: string;
+  project?: { id: string; name: string; slug: string };
+}
+
+export async function getFederationPresets(token: string) {
+  return apiFetch<FederationPresetsResponse>('/api/v1/federation/presets', { token });
+}
+
+export async function testOidcDiscovery(token: string, input?: { issuerUrl?: string; allowInternal?: boolean }) {
+  return apiFetch<{
+    ok: boolean;
+    issuer: string;
+    authorizationEndpoint: string;
+    tokenEndpoint: string;
+    jwksUri: string;
+    userinfoEndpoint: string | null;
+    jwksKeyCount: number;
+    scopesSupported: string[];
+  }>('/api/v1/federation/oidc/test', { method: 'POST', body: input || {}, token });
+}
+
+export async function testLdapConnection(token: string, username?: string) {
+  return apiFetch<{
+    ok: boolean;
+    bindDn: string;
+    baseDn: string;
+    sampleUser: { dn: string; email?: string; displayName?: string; groups: string[] } | null;
+  }>('/api/v1/federation/ldap/test', { method: 'POST', body: username ? { username } : {}, token });
+}
+
+export async function listRoleMappings(token: string, tenantId: string) {
+  return apiFetch<{ rules: RoleMappingRuleItem[] }>(`/api/v1/federation/${tenantId}/role-mappings`, { token });
+}
+
+export async function createRoleMapping(
+  token: string,
+  tenantId: string,
+  input: {
+    sourceType: 'ANY' | 'OIDC' | 'LDAP' | 'SCIM';
+    claimName: string;
+    matchType: 'EXACT' | 'PREFIX' | 'CONTAINS' | 'REGEX';
+    claimValue: string;
+    targetRole: 'USER' | 'AUDITOR' | 'ADMIN' | 'OWNER';
+    targetCustomRoleId?: string | null;
+    targetProjectId?: string | null;
+    targetProjectRole?: 'VIEWER' | 'EDITOR' | 'ADMIN' | null;
+    priority?: number;
+    isActive?: boolean;
+    description?: string;
+  },
+) {
+  return apiFetch<{ rule: RoleMappingRuleItem }>(`/api/v1/federation/${tenantId}/role-mappings`, {
+    method: 'POST',
+    body: input,
+    token,
+  });
+}
+
+export async function updateRoleMapping(
+  token: string,
+  tenantId: string,
+  ruleId: string,
+  patch: Partial<{ isActive: boolean; priority: number; targetRole: 'USER' | 'AUDITOR' | 'ADMIN' | 'OWNER'; claimValue: string }>,
+) {
+  return apiFetch<{ rule: RoleMappingRuleItem }>(`/api/v1/federation/${tenantId}/role-mappings/${ruleId}`, {
+    method: 'PATCH',
+    body: patch,
+    token,
+  });
+}
+
+export async function deleteRoleMapping(token: string, tenantId: string, ruleId: string) {
+  return apiFetch<{ success: boolean }>(`/api/v1/federation/${tenantId}/role-mappings/${ruleId}`, {
+    method: 'DELETE',
+    token,
+  });
+}
+
+export async function simulateRoleMapping(
+  token: string,
+  tenantId: string,
+  input: { sourceType: 'ANY' | 'OIDC' | 'LDAP' | 'SCIM'; claims: Record<string, unknown>; groups: string[] },
+) {
+  return apiFetch<{
+    matchedRules: Array<{
+      id: string;
+      claimName: string;
+      matchType: string;
+      claimValue: string;
+      targetRole: string;
+      targetProjectId: string | null;
+      targetProjectRole: string | null;
+    }>;
+    resolvedOrgRole: string;
+    resolvedCustomRoleId: string | null;
+    resolvedProjects: Array<{ projectId: string; role: string }>;
+  }>(`/api/v1/federation/${tenantId}/role-mappings/simulate`, {
+    method: 'POST',
+    body: input,
+    token,
+  });
+}
+
+export async function listScimTokens(token: string, tenantId: string) {
+  return apiFetch<{ tokens: ScimTokenItem[] }>(`/api/v1/federation/${tenantId}/scim-tokens`, { token });
+}
+
+export async function createScimToken(
+  token: string,
+  tenantId: string,
+  input: { name: string; allowedIps?: string; expiresInDays?: number },
+) {
+  return apiFetch<{ token: string; record: ScimTokenItem }>(`/api/v1/federation/${tenantId}/scim-tokens`, {
+    method: 'POST',
+    body: input,
+    token,
+  });
+}
+
+export async function revokeScimToken(token: string, tenantId: string, tokenId: string) {
+  return apiFetch<{ success: boolean }>(`/api/v1/federation/${tenantId}/scim-tokens/${tokenId}`, {
+    method: 'DELETE',
+    token,
+  });
+}
+
+export async function listFederatedPolicies(token: string, tenantId: string, projectId?: string) {
+  const qs = projectId ? `?projectId=${encodeURIComponent(projectId)}` : '';
+  return apiFetch<{ policies: FederatedPolicyItem[] }>(`/api/v1/federation/${tenantId}/policies${qs}`, { token });
+}
+
+export async function createFederatedPolicy(
+  token: string,
+  tenantId: string,
+  input: {
+    projectId: string;
+    name: string;
+    description?: string;
+    providerPreset: FederatedPreset;
+    issuerUrl: string;
+    jwksUri?: string | null;
+    audience: string;
+    subjectPattern: string;
+    claimConditions?: Record<string, string> | null;
+    scopes: string[];
+    allowedIps?: string;
+    maxTokenTtl?: string;
+    isActive?: boolean;
+  },
+) {
+  return apiFetch<{ policy: FederatedPolicyItem }>(`/api/v1/federation/${tenantId}/policies`, {
+    method: 'POST',
+    body: input,
+    token,
+  });
+}
+
+export async function updateFederatedPolicy(
+  token: string,
+  tenantId: string,
+  policyId: string,
+  patch: Partial<{ isActive: boolean; scopes: string[]; subjectPattern: string; allowedIps: string; maxTokenTtl: string }>,
+) {
+  return apiFetch<{ policy: FederatedPolicyItem }>(`/api/v1/federation/${tenantId}/policies/${policyId}`, {
+    method: 'PATCH',
+    body: patch,
+    token,
+  });
+}
+
+export async function deleteFederatedPolicy(token: string, tenantId: string, policyId: string) {
+  return apiFetch<{ success: boolean }>(`/api/v1/federation/${tenantId}/policies/${policyId}`, {
+    method: 'DELETE',
+    token,
+  });
 }

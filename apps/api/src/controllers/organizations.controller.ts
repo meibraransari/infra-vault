@@ -938,7 +938,11 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
         select: { id: true, permission: true, expiresAt: true, revokedAt: true, createdAt: true },
       }),
       prisma.scopeShare.findMany({
-        where: { tenantId: tid, ...(scopedProjectId ? { OR: [{ projectId: scopedProjectId }, { projectId: null }] } : {}) },
+        where: {
+          tenantId: tid,
+          // A share of the whole organization opens the selected project, too
+          ...(visible.all && scopedProjectId ? { OR: [{ projectId: scopedProjectId }, { projectId: null }] } : projectFilter),
+        },
         select: { id: true, scopeLevel: true, permission: true, expiresAt: true, revokedAt: true, createdAt: true },
       }),
       prisma.externalShareLink.findMany({

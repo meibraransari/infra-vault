@@ -120,6 +120,12 @@ function checkMachine(
  */
 type OrgDecision = 'granted' | Denial | { member: true; elevated: ProjectAccessLevel | null };
 
+/** Somebody's role in an organization. A custom role replaces the built-in one completely. */
+interface Membership {
+  role: string;
+  customRole: { permissions: string[] } | null;
+}
+
 const loadMembership = (authCtx: AuthContext) =>
   prisma.userTenant.findUnique({
     where: { userId_tenantId: { userId: authCtx.actorId, tenantId: authCtx.tenantId as string } },
@@ -129,21 +135,17 @@ const loadMembership = (authCtx: AuthContext) =>
 const reachesEveryProject = (permissions: string[]): boolean =>
   permissions.includes('access_all_projects') || permissions.includes('manage_projects');
 
-async function decideForOrganization(
-  authCtx: AuthContext,
+/** `permissions` are those of the role in this organization, which can change the built-in roles. */
+function decide(
+  membership: Membership,
+  permissions: string[],
   required: ProjectAccessLevel,
   requiredPermissions: string[],
-): Promise<OrgDecision> {
-  const tenantId = authCtx.tenantId as string;
-  const membership = await loadMembership(authCtx);
-  if (!membership) return denied(403, 'Forbidden: Not a member of this organization');
-
-  const holdsOne = (permissions: string[]) =>
-    requiredPermissions.length === 0 || requiredPermissions.some(p => permissions.includes(p));
+): OrgDecision {
+  const holdsOne = requiredPermissions.length === 0 || requiredPermissions.some(p => permissions.includes(p));
 
   if (membership.customRole) {
-    const permissions = membership.customRole.permissions;
-    if (!holdsOne(permissions)) {
+    if (!holdsOne) {
       return denied(403, `Forbidden: Custom role lacks '${requiredPermissions.join(' or ')}' permission`);
     }
     const level = customPermsToProjectLevel(permissions);
@@ -156,15 +158,13 @@ async function decideForOrganization(
   }
 
   if (membership.role === 'OWNER') return 'granted';
-
-  const permissions = await builtinRolesService.getEffectiveRolePermissions(tenantId, membership.role);
   if (membership.role === 'ADMIN') {
-    return holdsOne(permissions)
+    return holdsOne
       ? 'granted'
       : denied(403, `Forbidden: Role 'ADMIN' lacks '${requiredPermissions.join(' or ')}' permission`);
   }
   if (membership.role === 'AUDITOR') {
-    const allowed = requiredPermissions.length > 0 ? holdsOne(permissions) : required === 'VIEWER';
+    const allowed = requiredPermissions.length > 0 ? holdsOne : required === 'VIEWER';
     return allowed ? 'granted' : denied(403, 'Forbidden: Auditors have read-only metadata access');
   }
 
@@ -174,6 +174,29 @@ async function decideForOrganization(
     return denied(403, "Forbidden: Role 'USER' lacks 'read_secrets' permission");
   }
   return { member: true, elevated: null };
+}
+
+async function decideForOrganization(
+  authCtx: AuthContext,
+  required: ProjectAccessLevel,
+  requiredPermissions: string[],
+): Promise<OrgDecision> {
+  const membership = await loadMembership(authCtx);
+  if (!membership) return denied(403, 'Forbidden: Not a member of this organization');
+  const permissions =
+    membership.customRole?.permissions ??
+    // An owner may do everything, whatever the list says
+    (membership.role === 'OWNER'
+      ? []
+      : await builtinRolesService.getEffectiveRolePermissions(authCtx.tenantId as string, membership.role));
+  return decide(membership, permissions, required, requiredPermissions);
+}
+
+/** The project roles with which somebody has the right: null when it needs none, an empty list when none is enough. */
+function sufficientRoles(decision: OrgDecision, required: ProjectAccessLevel): ProjectAccessLevel[] | null {
+  if (decision === 'granted') return null;
+  if ('allowed' in decision) return [];
+  return isSufficient(required, decision.elevated) ? PROJECT_HIERARCHY.VIEWER : PROJECT_HIERARCHY[required];
 }
 
 /** A membership that ran out counts as none, and is cleaned up on the way. */
@@ -315,29 +338,43 @@ export async function listAccessibleProjectIds(
     return result.allowed ? [result.projectId] : [];
   }
 
-  const decision = await decideForOrganization(authCtx, required, requiredPermissions);
-  if (decision !== 'granted' && 'allowed' in decision) return [];
+  const roles = sufficientRoles(await decideForOrganization(authCtx, required, requiredPermissions), required);
+  if (roles?.length === 0) return [];
 
   const projects = await prisma.project.findMany({
     where: {
       tenantId: authCtx.tenantId,
       isDeleted: false,
-      ...(decision === 'granted'
-        ? {}
-        : {
-            memberships: {
-              some: {
-                userId: authCtx.actorId,
-                OR: [{ jitExpiresAt: null }, { jitExpiresAt: { gt: new Date() } }],
-                ...(isSufficient(required, decision.elevated) ? {} : { role: { in: PROJECT_HIERARCHY[required] } }),
-              },
-            },
-          }),
+      ...(roles && {
+        memberships: {
+          some: {
+            userId: authCtx.actorId,
+            OR: [{ jitExpiresAt: null }, { jitExpiresAt: { gt: new Date() } }],
+            role: { in: roles },
+          },
+        },
+      }),
     },
     orderBy: { createdAt: 'asc' },
     select: { id: true },
   });
   return projects.map(project => project.id);
+}
+
+// ─── Sharing ────────────────────────────────────────────────────────────────
+
+/** The project roles that include sharing for a member with these permissions, like listExportingRoles(). */
+export const listSharingRoles = (membership: Membership, permissions: string[]): ProjectAccessLevel[] | null =>
+  sufficientRoles(decide(membership, permissions, 'ADMIN', ['share_secrets']), 'ADMIN');
+
+/**
+ * The projects whose shares somebody may see, change and take back. Undefined stands for the whole
+ * organization, including the shares that open all of it.
+ */
+export async function findShareReach(authCtx: AuthContext): Promise<string[] | undefined> {
+  if (!authCtx.tenantId || authCtx.actorType !== 'USER') return [];
+  const decision = await decideForOrganization(authCtx, 'ADMIN', ['share_secrets']);
+  return decision === 'granted' ? undefined : listAccessibleProjectIds(authCtx, 'ADMIN', ['share_secrets']);
 }
 
 // ─── Export ─────────────────────────────────────────────────────────────────
@@ -346,10 +383,7 @@ export async function listAccessibleProjectIds(
  * The project roles that include exporting for a member with these permissions: null stands for
  * every project of the organization, an empty list for none.
  */
-export function listExportingRoles(
-  membership: { role: string; customRole: object | null },
-  permissions: string[],
-): ProjectAccessLevel[] | null {
+export function listExportingRoles(membership: Membership, permissions: string[]): ProjectAccessLevel[] | null {
   const mayExport = permissions.includes('read_secrets') && permissions.includes('export_secrets');
   if (membership.customRole) {
     if (!mayExport) return [];

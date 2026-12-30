@@ -14,6 +14,7 @@ Welcome to the official end-to-end **Infra Vault** operations manual (`https://g
    - [📤 Export credentials to a file](#e--export-credentials-to-a-file)
 5. [🔄 Credential Versioning, Diff Matrix & Vault Trash Bin](#-5-credential-versioning-diff-matrix--vault-trash-bin)
 6. [🔗 Multi-Level Time-Bound Sharing (6 Tiers) & Burn Links](#-6-multi-level-time-bound-sharing-6-tiers--burn-links)
+   - [👥 Who gives, changes and revokes shares](#c--who-gives-changes--revokes-shares)
 7. [🛡️ RBAC Role Manager, Users & JIT Temporary Elevation](#-7-rbac-role-manager-users--jit-temporary-elevation)
 8. [🤖 Machine Passports, IP Binding & Memory-Only Runtime CLI](#-8-machine-passports-ip-binding--memory-only-runtime-cli)
 9. [📜 Forensic Audit Logs & HMAC Chain Verification](#-9-forensic-audit-logs--hmac-chain-verification)
@@ -228,12 +229,33 @@ Open **`Shared With Me`** (`/shares`) to view and manage **all shared credential
 ### B. Managing, Filtering, Editing & Consuming Shares (`/shares`)
 - **Unified Search & Level Filter:** Filter shares by **`All Sharing Levels`** or any individual level, and search by credential name, shared-by/recipient email, organization, project, environment, or folder path (`server-9/db`).
 - **Inline `READ & WRITE` Editing:** When opening any credential via a `WRITE` Credential, Folder, Sub-Folder, Environment, Project, or Tenant share, you can edit plaintext values or structured JSON fields right inside the Reveal modal and click **Update / Save Structured Changes** — creating a new active `SecretVersion` and logging `SHARE_UPDATE` / `FOLDER_SHARE_WRITE` / `SCOPE_SHARE_WRITE`.
-- **Extend / Edit Outgoing Shares:** In **`📤 Granted by Organization`**, click **✏️ Extend / Edit** on any active Scope, Folder/Sub-Folder, or Single Credential share to update `READ`/`WRITE` permission, extend `expiresAt` via `CalendarPicker`, or update the note — or click **Revoke** to cut access immediately.
-- **🔥 Burn-After-Reading External Drops (`/share/[token]`):** Create one-time (`Max Views = 1`, Burn After Read) or multi-view (`maxViews`-limited) external URLs (with optional bcrypt-hashed **PIN protection**) from any credential's **Share** modal, and inspect/revoke all org-wide links under `/shares` → **🔥 External Burn Links**. On the recipient viewing page:
+- **Extend / Edit Outgoing Shares:** In **`📤 Granted by Organization`** (for project admins **`📤 Granted in My Projects`**), click **✏️ Extend / Edit** on any active Scope, Folder/Sub-Folder, or Single Credential share to update `READ`/`WRITE` permission, extend `expiresAt` via `CalendarPicker`, or update the note — or click **Revoke** to cut access immediately.
+- **🔥 Burn-After-Reading External Drops (`/share/[token]`):** Create one-time (`Max Views = 1`, Burn After Read) or multi-view (`maxViews`-limited) external URLs (with optional bcrypt-hashed **PIN protection**) from any credential's **Share** modal, and inspect/revoke the links of the organization or of your projects under `/shares` → **🔥 External Burn Links**. On the recipient viewing page:
   - Live real-time counter polling (`5s` + tab focus + `🔄 Sync` with `no-store` caching) shows exact database **`Viewed X of Y · Z pending view(s) remaining`** counts and immediately switches to **Share Link Unavailable** when burned, expired, or revoked (`EXTERNAL_LINK_BLOCKED` audited on replay attempts).
   - Toggle **Show / Mask Secret**, copy fields with automatic 30-second clipboard wipe (or click **Clear Clipboard** immediately).
   - Tick the mandatory confirmation checkbox **`I confirm I have copied and saved this credential securely`** and click **`✅ Done & Close Credential View`** (logged as `EXTERNAL_LINK_ACKNOWLEDGED`).
   - Displays a clean **Thank You — Credential Session Closed** receipt indicating either **`Link Burned (0 Pending Views Remaining)`** when `Max Views` is exhausted or **`Pending Views Remaining: X of Y`** (e.g. `4 of 5` remaining after 1 view) with an option to reopen remaining views or close the window.
+
+### C. 👥 Who Gives, Changes & Revokes Shares
+
+| You are | You manage |
+| :--- | :--- |
+| 🏢 `OWNER` or `ADMIN` of the organization | Every share and external link, on all six levels |
+| 📁 `ADMIN` of a project | Every share and external link **of your projects**, no matter who created it: levels 2 to 6 in the table above |
+| ⏳ Temporary `ADMIN` of a project | The same, until your access ends |
+| 🎭 Someone with a custom role | Needs **Manage Credential & Folder Shares** in the role. If the role reaches only some projects, the shares of these projects. |
+| 👀 Anyone else | Nothing. You see only what was shared with you. |
+
+**🚪 To take back everything a person received in your project:**
+
+1. Open `/shares` → **📤 Granted in My Projects** and enter the person's email address in the search field.
+2. Click **Revoke** on every active share. It takes effect immediately.
+3. Look under **🔥 External Burn Links** for links this person may know, and revoke them.
+4. Ask an admin of the organization about shares of the **whole organization**. They open your project too, but only admins of the organization can see and revoke them.
+
+> 🙋 **Shares given to you:** Somebody else has to change or extend them, so nobody can keep access for the time after losing a role. You can give them up with **Revoke**.
+>
+> 📜 **Everything is recorded:** The audit log names who gave, changed or revoked which share, and every refused attempt (`RBAC_DENIED`).
 
 ---
 

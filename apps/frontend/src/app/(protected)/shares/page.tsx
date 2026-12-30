@@ -96,7 +96,7 @@ function fetchGrantedLists(token: string): Promise<GrantedLists> {
 }
 
 export default function SharesPage() {
-  const { accessToken, activeOrganization, projects, user, hasPermission } = useAuth();
+  const { accessToken, activeOrganization, projects, user } = useAuth();
   const { addToast } = useToast();
   const now = useNow();
 
@@ -167,9 +167,11 @@ export default function SharesPage() {
   const [editPayload, setEditPayload] = useState<Record<string, string>>({});
   const [updating, setUpdating] = useState(false);
 
-  const isOrgAdmin =
-    (activeOrganization?.role === 'OWNER' && !user?.customRoleId) ||
-    hasPermission('share_secrets');
+  // The API says what somebody may share: the whole organization, or only some of its projects
+  const canShareOrganization = Boolean(activeOrganization?.canShare);
+  const shareableProjects = projects.filter(project => project.canShare);
+  const canShare = canShareOrganization || shareableProjects.length > 0;
+  const sharingArea = canShareOrganization ? activeOrganization?.name || 'this organization' : 'your projects';
 
   const startRequest = useLatestRequest();
 
@@ -183,7 +185,7 @@ export default function SharesPage() {
       setReceivedScopes(lists.scopes);
     });
     if (!isLatest()) return;
-    await (isOrgAdmin ? fetchGrantedLists(accessToken) : Promise.resolve(NOTHING_GRANTED)).then(lists => {
+    await (canShare ? fetchGrantedLists(accessToken) : Promise.resolve(NOTHING_GRANTED)).then(lists => {
       if (!isLatest()) return;
       setGranted(lists.credentials);
       setGrantedFolders(lists.folders);
@@ -191,7 +193,7 @@ export default function SharesPage() {
       setGrantedExternal(lists.external);
       setLoading(false);
     });
-  }, [accessToken, isOrgAdmin, startRequest]);
+  }, [accessToken, canShare, startRequest]);
 
   async function loadShares() {
     if (!accessToken) return;
@@ -199,7 +201,7 @@ export default function SharesPage() {
     await fetchShares();
   }
 
-  useResetOnChange(JSON.stringify([accessToken, activeOrganization?.id, isOrgAdmin]), () => {
+  useResetOnChange(JSON.stringify([accessToken, activeOrganization?.id, canShare]), () => {
     if (accessToken) setLoading(true);
   });
 
@@ -207,11 +209,13 @@ export default function SharesPage() {
     void fetchShares();
   }, [fetchShares, activeOrganization?.id]);
 
-  if (!isOrgAdmin && (tab === 'granted' || tab === 'external')) setTab('received');
+  if (!canShare && (tab === 'granted' || tab === 'external')) setTab('received');
+  if (!canShareOrganization && grantLevel === 'TENANT') setGrantLevel('PROJECT');
 
   // The Grant modal starts with the first project.
-  const firstProjectId = projects[0]?.id;
-  if (grantModalOpen && accessToken && !grantProjectId && firstProjectId) setGrantProjectId(firstProjectId);
+  const firstProjectId = shareableProjects[0]?.id;
+  const projectChosen = shareableProjects.some(project => project.id === grantProjectId);
+  if (grantModalOpen && accessToken && !projectChosen && firstProjectId) setGrantProjectId(firstProjectId);
 
   // Load Vault summary when Grant modal project changes
   useEffect(() => {
@@ -390,6 +394,12 @@ export default function SharesPage() {
       addToast((err as Error).message, 'error');
     }
   }
+
+  /** The API refuses to change a share for the person who received it. */
+  const ownShareProps = (share: { sharedWithUser: { id: string } }) =>
+    share.sharedWithUser.id === user?.id
+      ? { disabled: true, title: 'This share was given to you, so somebody else has to change it' }
+      : {};
 
   function openEditModal(target: {
     kind: 'CREDENTIAL' | 'FOLDER' | 'SCOPE';
@@ -593,7 +603,7 @@ export default function SharesPage() {
         rightSlot={
           pageMode === 'workspace' ? (
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-              {isOrgAdmin && (
+              {canShare && (
                 <button
                   type="button"
                   className="btn btn-primary"
@@ -638,14 +648,14 @@ export default function SharesPage() {
             >
               🌐 Scopes &amp; Folders ({receivedScopes.length + receivedFolders.length})
             </button>
-            {isOrgAdmin && (
+            {canShare && (
               <>
                 <button
                   type="button"
                   className={`btn ${tab === 'granted' ? 'btn-primary' : 'btn-ghost'}`}
                   onClick={() => setTab('granted')}
                 >
-                  📤 Granted by Organization ({totalGrantedCount})
+                  📤 {canShareOrganization ? 'Granted by Organization' : 'Granted in My Projects'} ({totalGrantedCount})
                 </button>
                 <button
                   type="button"
@@ -1012,7 +1022,7 @@ export default function SharesPage() {
                 </div>
                 {filteredGrantedScopes.length === 0 ? (
                   <div style={{ padding: 'var(--space-lg)', color: 'var(--outline)', fontSize: '0.84rem' }}>
-                    No tenant, project, or environment scope shares granted in {activeOrganization?.name || 'this organization'}.
+                    No tenant, project, or environment scope shares granted in {sharingArea}.
                   </div>
                 ) : (
                   <div style={{ overflowX: 'auto' }}>
@@ -1060,6 +1070,7 @@ export default function SharesPage() {
                                     <button
                                       type="button"
                                       className="vault-scope-btn"
+                                      {...ownShareProps(ss)}
                                       onClick={() =>
                                         openEditModal({
                                           kind: 'SCOPE',
@@ -1096,7 +1107,7 @@ export default function SharesPage() {
                 </div>
                 {filteredGranted.length === 0 ? (
                   <div style={{ padding: 'var(--space-lg)', color: 'var(--outline)', fontSize: '0.84rem' }}>
-                    No individual credential shares granted in {activeOrganization?.name || 'this organization'}.
+                    No individual credential shares granted in {sharingArea}.
                   </div>
                 ) : sharesViewMode === 'card' ? (
                   <div className="entity-cards-grid" style={{ padding: 'var(--space-lg)' }}>
@@ -1127,6 +1138,7 @@ export default function SharesPage() {
                                 <button
                                   type="button"
                                   className="vault-scope-btn"
+                                  {...ownShareProps(s)}
                                   onClick={() =>
                                     openEditModal({
                                       kind: 'CREDENTIAL',
@@ -1193,6 +1205,7 @@ export default function SharesPage() {
                                     <button
                                       type="button"
                                       className="vault-scope-btn"
+                                      {...ownShareProps(s)}
                                       onClick={() =>
                                         openEditModal({
                                           kind: 'CREDENTIAL',
@@ -1229,7 +1242,7 @@ export default function SharesPage() {
                 </div>
                 {filteredGrantedFolders.length === 0 ? (
                   <div style={{ padding: 'var(--space-lg)', color: 'var(--outline)', fontSize: '0.84rem' }}>
-                    No folder or sub-folder shares granted in {activeOrganization?.name || 'this organization'}.
+                    No folder or sub-folder shares granted in {sharingArea}.
                   </div>
                 ) : (
                   <div style={{ overflowX: 'auto' }}>
@@ -1266,6 +1279,7 @@ export default function SharesPage() {
                                     <button
                                       type="button"
                                       className="vault-scope-btn"
+                                      {...ownShareProps(fs)}
                                       onClick={() =>
                                         openEditModal({
                                           kind: 'FOLDER',
@@ -1304,7 +1318,7 @@ export default function SharesPage() {
               </div>
               {grantedExternal.length === 0 ? (
                 <div style={{ padding: 'var(--space-lg)', color: 'var(--outline)', fontSize: '0.84rem' }}>
-                  No external burn-after-reading links generated in {activeOrganization?.name || 'this organization'}. Create one from any secret&apos;s Share modal in Vault Explorer.
+                  No external burn-after-reading links generated in {sharingArea}. Create one from any secret&apos;s Share modal in Vault Explorer.
                 </div>
               ) : sharesViewMode === 'card' ? (
                 <div className="entity-cards-grid" style={{ padding: 'var(--space-lg)' }}>
@@ -1401,7 +1415,9 @@ export default function SharesPage() {
                       value={grantLevel}
                       onChange={v => setGrantLevel(v as GrantLevel)}
                       options={[
-                        { value: 'TENANT', label: '🏢 Tenant / Organization (All Projects & Secrets)' },
+                        ...(canShareOrganization
+                          ? [{ value: 'TENANT', label: '🏢 Tenant / Organization (All Projects & Secrets)' }]
+                          : []),
                         {
                           value: 'PROJECT',
                           label: 'Project Level (All Environments & Folders)',
@@ -1441,7 +1457,7 @@ export default function SharesPage() {
                       <SmoothSelect
                         value={grantProjectId}
                         onChange={setGrantProjectId}
-                        options={projects.map(p => ({
+                        options={shareableProjects.map(p => ({
                           value: p.id,
                           label: p.name,
                           icon: (
@@ -1524,7 +1540,6 @@ export default function SharesPage() {
                       <label className="form-label" htmlFor="unified-grant-recipient">Recipient User *</label>
                       <RecipientSelect
                         id="unified-grant-recipient"
-                        projectId={grantLevel !== 'TENANT' ? grantProjectId : undefined}
                         value={grantEmail}
                         onChange={setGrantEmail}
                       />
@@ -1549,7 +1564,7 @@ export default function SharesPage() {
 
                   <div>
                     <label className="form-label">Note (Optional)</label>
-                    <input className="form-input" placeholder="Audit or maintenance window context" value={grantNote} onChange={e => setGrantNote(e.target.value)} />
+                    <input className="form-input" maxLength={300} placeholder="Audit or maintenance window context" value={grantNote} onChange={e => setGrantNote(e.target.value)} />
                   </div>
 
                   {/* Live Effective Scope Preview */}
@@ -1629,7 +1644,7 @@ export default function SharesPage() {
                   </div>
                   <div>
                     <label className="form-label">Note (Optional)</label>
-                    <input className="form-input" value={editShareNote} onChange={e => setEditShareNote(e.target.value)} />
+                    <input className="form-input" maxLength={300} value={editShareNote} onChange={e => setEditShareNote(e.target.value)} />
                   </div>
                   <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', marginTop: 'var(--space-sm)' }}>
                     <button type="button" className="btn btn-ghost" onClick={() => setEditTarget(null)}>Cancel</button>

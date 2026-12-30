@@ -38,6 +38,7 @@ test/security/large-vaults.test.ts
 test/security/micro-sharing-and-audit.test.ts
 test/security/rate-limit-ddos.test.ts
 test/security/session-manager.test.ts
+test/security/share-management.test.ts
 test/security/share-recipients.test.ts
 test/security/sign-in.test.ts
 test/security/tenant-isolation.test.ts

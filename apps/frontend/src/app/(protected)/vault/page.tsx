@@ -300,13 +300,7 @@ function VaultExplorer() {
       : isCustomOrOrgAdmin
         ? hasPermission('delete_secrets')
         : projRole === 'ADMIN';
-  const canShareCreds = isUnrestrictedOwner
-    ? true
-    : isAuditorRole
-      ? false
-      : isCustomOrOrgAdmin
-        ? hasPermission('share_secrets')
-        : projRole === 'ADMIN';
+  const canShareCreds = Boolean(activeProject?.canShare);
   const canManageEnvs = isUnrestrictedOwner
     ? true
     : isAuditorRole
@@ -4077,7 +4071,6 @@ function VaultExplorer() {
                       <label className="form-label" htmlFor="vault-share-recipient">Recipient User *</label>
                       <RecipientSelect
                         id="vault-share-recipient"
-                        projectId={activeProject?.id}
                         value={shareEmail}
                         onChange={setShareEmail}
                       />
@@ -4258,7 +4251,6 @@ function VaultExplorer() {
                 <label className="form-label" htmlFor="vault-folder-share-recipient">Recipient User *</label>
                 <RecipientSelect
                   id="vault-folder-share-recipient"
-                  projectId={activeProject?.id}
                   value={folderShareEmail}
                   onChange={setFolderShareEmail}
                 />

@@ -4,8 +4,31 @@ Read this before you update an existing installation. New installations can skip
 
 | You are updating from | Read |
 | :--- | :--- |
-| A version that already runs behind the HTTPS gateway on port 8443 | [📥📤 Import and export of credentials](#-import-and-export-of-credentials) |
+| A version with **📥 Import** in the vault | [🔗 Shares managed by project admins](#-shares-managed-by-project-admins) |
+| An older version that already runs behind the HTTPS gateway on port 8443 | The above, and [📥📤 Import and export of credentials](#-import-and-export-of-credentials) |
 | An older version, with the web app on port 8081 | Everything on this page, starting with the [🔒 security-hardened release](#-security-hardened-release-nodejs-24-lts) |
+
+## 🔗 Shares managed by project admins
+
+```bash
+git pull
+docker compose up -d --build
+```
+
+There is no migration, and nothing to set in `.env`.
+
+**Afterwards, check one thing:** People with the project role `ADMIN` could already give shares, but not take them back. They now manage **all** shares of their projects, also those that others gave. Look at who has this role under **Access & Roles**.
+
+| Area | Change |
+| :--- | :--- |
+| **📁 Project admins** | See, extend, change and revoke every share of their projects under **Shared With Me**, and see and revoke the external links. **🔗 Share Project**, which was shown to them but refused, now works. |
+| **🏢 Shares of the whole organization** | As before, only for people who may share in all projects. |
+| **🔎 Shares outside your projects** | The API answers `404`, as for shares that do not exist. Trying to change one used to answer `403`. |
+| **🙋 Shares given to yourself** | Somebody else has to change or extend them. Until now, organization admins could do it on their own. |
+| **📜 Audit log** | Also records refused attempts to share something (`RBAC_DENIED`). Alert channels that watch this event report them. |
+| **📊 Dashboard** | The number of shares of whole projects and environments covers only projects that the person can see. It used to cover the entire organization. |
+| **⏱️ Sharing a project, an environment or the organization** | At most 30 times per minute, like single credentials. |
+| **📏 Notes on shares** | Up to 300 characters, also when you change the share of a single credential. |
 
 ## 📥📤 Import and export of credentials
 

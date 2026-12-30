@@ -31,7 +31,7 @@ export default function DashboardPage() {
 
   const isUnrestrictedOwner =
     (user?.role === 'owner' || activeOrganization?.role === 'OWNER') && !user?.customRoleId;
-  const canViewGrantedShares = isUnrestrictedOwner || hasPermission('share_secrets');
+  const canViewGrantedShares = Boolean(activeOrganization?.canShare) || projects.some(project => project.canShare);
   const canViewOrgAudit = isUnrestrictedOwner || hasPermission('read_audit');
   const canViewWebhooks = isUnrestrictedOwner || hasPermission('manage_webhooks');
 

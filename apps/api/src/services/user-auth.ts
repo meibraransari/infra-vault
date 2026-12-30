@@ -37,7 +37,7 @@ import {
   generateTotpSecret,
   matchTotpStep,
 } from '../utils/totp';
-import { listExportingRoles } from '../utils/project-access';
+import { listExportingRoles, listSharingRoles } from '../utils/project-access';
 import { signToken, verifyToken } from '../utils/tokens';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
@@ -453,6 +453,7 @@ export class AuthService {
         effectivePerms.includes('access_all_projects') ||
         effectivePerms.includes('manage_projects');
       const exportingRoles = exportsAllowed ? listExportingRoles(m, effectivePerms) : [];
+      const sharingRoles = listSharingRoles(m, effectivePerms);
       const visibleProjects = m.tenant.projects
         .filter(p => isOrgAdmin || p.memberships.length > 0)
         .map(p => ({
@@ -471,6 +472,7 @@ export class AuthService {
           canExport:
             exportingRoles === null ||
             p.memberships.some(member => !member.jitExpiresAt && exportingRoles.includes(member.role)),
+          canShare: sharingRoles === null || p.memberships.some(member => sharingRoles.includes(member.role)),
           createdAt: p.createdAt,
           updatedAt: p.updatedAt,
         }));
@@ -486,6 +488,8 @@ export class AuthService {
         customRoleId: m.customRole?.id || null,
         customRoleName: m.customRole?.name || null,
         permissions: effectivePerms,
+        // The whole organization at once; the projects below say it for themselves
+        canShare: sharingRoles === null,
         createdAt: m.tenant.createdAt,
         updatedAt: m.tenant.updatedAt,
         projects: visibleProjects,

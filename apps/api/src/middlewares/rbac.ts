@@ -9,6 +9,7 @@ import { Request, Response, NextFunction } from 'express';
 import { PermissionKey } from '../config/permissions';
 import { safeLogAuditEvent } from '../services/audit.service';
 import { safeRequestPath } from '../utils/redact';
+import { listAccessibleProjectIds } from '../utils/project-access';
 import { getAuthContext } from '../utils/request';
 import { AuthContext } from './auth';
 
@@ -71,8 +72,15 @@ export const requireUser = async (req: Request, res: Response, next: NextFunctio
 /**
  * Requires a role in the active organization or, when `requiredPermission` is given, exactly that
  * permission. The organization in the URL must be the active one.
+ *
+ * `orAsProjectAdmin` also lets in people who hold the permission in one of their projects only. The
+ * function behind it then has to keep to these projects itself.
  */
-export const rbacMiddleware = (requiredRole: Role, requiredPermission?: PermissionKey) => {
+export const rbacMiddleware = (
+  requiredRole: Role,
+  requiredPermission?: PermissionKey,
+  { orAsProjectAdmin = false } = {},
+) => {
   return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     if (!hasIdentity(req)) {
       res.status(401).json({ error: 'Unauthorized' });
@@ -103,6 +111,9 @@ export const rbacMiddleware = (requiredRole: Role, requiredPermission?: Permissi
     // A custom role is defined by its permissions, so its base role alone opens nothing beyond reading.
     else isAllowed = hasCoarseRole && (requiredRole === 'viewer' || !authCtx.customRoleId);
 
+    if (!isAllowed && orAsProjectAdmin && requiredPermission) {
+      isAllowed = (await listAccessibleProjectIds(authCtx, 'ADMIN', [requiredPermission])).length > 0;
+    }
     if (!isAllowed) {
       await auditDenial(req, authCtx, {
         requiredRole,

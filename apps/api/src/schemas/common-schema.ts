@@ -316,14 +316,15 @@ export const createScopeShareSchema = z.object({
   note: z.string().trim().max(300).optional(),
 });
 
-export const updateScopeShareSchema = z.object({
+/** For shares of every kind. An empty note removes it. */
+export const updateShareSchema = z.object({
   permission: z.enum(['READ', 'WRITE']).optional(),
   expiresAt: z
     .string()
     .datetime({ message: 'expiresAt must be a valid ISO datetime' })
     .refine(v => new Date(v).getTime() > Date.now(), 'expiresAt must be in the future')
     .optional(),
-  note: z.string().trim().max(300).nullable().optional(),
+  note: z.string().trim().max(300).transform(note => note || null).nullable().optional(),
 });
 
 export const createExternalLinkSchema = z.object({

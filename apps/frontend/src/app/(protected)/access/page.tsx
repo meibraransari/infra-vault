@@ -1112,6 +1112,7 @@ function AccessManagement() {
                 })}
               </div>
             ) : (
+            <div style={{ overflowX: 'auto' }}>
             <table className="data-table">
               <thead>
                 <tr>
@@ -1227,6 +1228,7 @@ function AccessManagement() {
                 })}
               </tbody>
             </table>
+            </div>
             )}
           </div>
         </div>
@@ -1731,6 +1733,7 @@ function AccessManagement() {
                 ))}
               </div>
             ) : (
+            <div style={{ overflowX: 'auto' }}>
             <table className="data-table">
               <thead>
                 <tr>
@@ -1797,6 +1800,7 @@ function AccessManagement() {
                 ))}
               </tbody>
             </table>
+            </div>
             )}
           </div>
         </div>

@@ -102,22 +102,28 @@ router.put(
   updateScopeShareSecretValue as any,
 );
 
-// Admin / Project-Admin share recipient directory search (supports keyword filtering & audit logging)
-router.get('/recipients', authenticate, requireUser, rateLimitMiddleware(60, '60s') as any, listShareRecipients as any);
+// Giving shares and taking them back: with the permission in the organization, or as ADMIN of a
+// project. The controllers keep everybody to the projects in which they may share.
+const mayShare = rbacMiddleware('admin', 'share_secrets', { orAsProjectAdmin: true }) as any;
+const writable = requireWritableControlPlane as any;
 
-// Admin share management within active organization
-router.get('/granted', authenticate, rbacMiddleware('admin', 'share_secrets') as any, listGrantedShares as any);
-router.get('/folders/granted', authenticate, rbacMiddleware('admin', 'share_secrets') as any, listGrantedFolderShares as any);
-router.patch('/folders/:folderShareId', authenticate, requireUser, requireWritableControlPlane as any, rbacMiddleware('admin', 'share_secrets') as any, updateFolderShare as any);
-router.post('/scopes', authenticate, requireUser, requireWritableControlPlane as any, rbacMiddleware('admin', 'share_secrets') as any, createScopeShare as any);
-router.post('/revoke-user', authenticate, rbacMiddleware('admin', 'share_secrets') as any, revokeAllSharesForUser as any);
-router.get('/scopes/granted', authenticate, rbacMiddleware('admin', 'share_secrets') as any, listGrantedScopeShares as any);
-router.patch('/scopes/:scopeShareId', authenticate, requireUser, requireWritableControlPlane as any, rbacMiddleware('admin', 'share_secrets') as any, updateScopeShare as any);
-router.delete('/scopes/:scopeShareId', authenticate, rbacMiddleware('admin', 'share_secrets') as any, revokeScopeShare as any);
-router.get('/external/granted', authenticate, rbacMiddleware('admin', 'share_secrets') as any, listGrantedExternalLinks as any);
-router.delete('/folders/:folderShareId', authenticate, rbacMiddleware('admin', 'share_secrets') as any, revokeFolderShare as any);
-router.delete('/external/:linkId', authenticate, rbacMiddleware('admin', 'share_secrets') as any, revokeExternalLink as any);
-router.patch('/:shareId', authenticate, requireUser, requireWritableControlPlane as any, rbacMiddleware('admin', 'share_secrets') as any, updateCredentialShare as any);
-router.delete('/:shareId', authenticate, rbacMiddleware('admin', 'share_secrets') as any, revokeCredentialShare as any);
+router.get('/recipients', authenticate, mayShare, rateLimitMiddleware(60, '60s') as any, listShareRecipients as any);
+router.post('/scopes', authenticate, mayShare, writable, rateLimitMiddleware(30, '60s') as any, createScopeShare as any);
+
+router.get('/granted', authenticate, mayShare, listGrantedShares as any);
+router.get('/folders/granted', authenticate, mayShare, listGrantedFolderShares as any);
+router.get('/scopes/granted', authenticate, mayShare, listGrantedScopeShares as any);
+router.get('/external/granted', authenticate, mayShare, listGrantedExternalLinks as any);
+
+router.patch('/folders/:folderShareId', authenticate, mayShare, writable, updateFolderShare as any);
+router.patch('/scopes/:scopeShareId', authenticate, mayShare, writable, updateScopeShare as any);
+router.patch('/:shareId', authenticate, mayShare, writable, updateCredentialShare as any);
+
+// Taking access away stays possible while the vault is frozen
+router.post('/revoke-user', authenticate, mayShare, revokeAllSharesForUser as any);
+router.delete('/folders/:folderShareId', authenticate, mayShare, revokeFolderShare as any);
+router.delete('/scopes/:scopeShareId', authenticate, mayShare, revokeScopeShare as any);
+router.delete('/external/:linkId', authenticate, mayShare, revokeExternalLink as any);
+router.delete('/:shareId', authenticate, mayShare, revokeCredentialShare as any);
 
 export default router;

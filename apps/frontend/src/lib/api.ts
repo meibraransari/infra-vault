@@ -213,6 +213,8 @@ export interface ProjectSummary {
   role: string;
   /** Whether the user may take the credentials of this project out as a file */
   canExport?: boolean;
+  /** Whether the user may give, change and take back shares in this project */
+  canShare?: boolean;
   secretCount?: number;
   memberCount?: number;
   shareCount?: number;
@@ -232,6 +234,8 @@ export interface OrganizationSummary {
   customRoleId?: string | null;
   customRoleName?: string | null;
   permissions?: string[];
+  /** Whether the user may share the whole organization and manage the shares of all its projects */
+  canShare?: boolean;
   createdAt?: string;
   updatedAt?: string;
   counts?: {
@@ -1962,11 +1966,10 @@ export interface ShareRecipientOption {
 
 export async function listShareRecipients(
   token: string,
-  options?: { q?: string; projectId?: string; limit?: number },
+  options?: { q?: string; limit?: number },
 ) {
   const params = new URLSearchParams();
   if (options?.q?.trim()) params.set('q', options.q.trim());
-  if (options?.projectId) params.set('projectId', options.projectId);
   if (options?.limit) params.set('limit', String(options.limit));
   const qs = params.toString();
   return apiFetch<{ data: ShareRecipientOption[] }>(

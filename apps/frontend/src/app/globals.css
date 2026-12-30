@@ -522,6 +522,8 @@ a:hover {
   width: 100%;
   border-collapse: separate;
   border-spacing: 0;
+  /* Cards break words anywhere. In a table that leaves columns one letter wide, so it scrolls instead */
+  overflow-wrap: break-word;
 }
 
 .data-table thead th {
@@ -612,7 +614,8 @@ a:hover {
   border-color: rgba(45, 212, 191, 0.55);
 }
 
-.btn:disabled {
+.btn:disabled,
+.vault-scope-btn:disabled {
   opacity: 0.48;
   cursor: not-allowed;
   transform: none;

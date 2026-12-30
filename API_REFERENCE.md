@@ -287,15 +287,33 @@ Only for signed-in people; Machine Passports get `403 MACHINE_NOT_ALLOWED`. Prog
 
 ## 🔗 6. Micro-Level Sharing, Folder Sharing & Burn-After-Reading Links
 
+### 👥 Who May Share
+
+In the tables of this section, **may share** stands for:
+
+| Person | Gives, lists, changes and revokes |
+| :--- | :--- |
+| `OWNER`, `ADMIN`, or another role with `share_secrets` that reaches every project | Every share of the organization, including those of the level `TENANT` |
+| Custom role with `share_secrets` that reaches only its own projects | The shares of the projects this person is a member of |
+| `USER` with the project role `ADMIN` | The shares of these projects |
+| Everyone else, roles without `share_secrets`, and machine passports | Nothing (`403`) |
+
+- **🔎 Limited to some projects:** The lists contain only the shares of these projects. For any other share the answer is `404`, as for one that does not exist.
+- **⏳ Temporary project `ADMIN`:** Has the same rights until the access ends. No share can last longer than that.
+- **⚖️ Nobody gives more than they have:** Giving or changing a share also needs the right to read the credentials, and for `WRITE` the right to change them. Nobody can share with themselves, or extend a share they received or raise its permission (`403`).
+- **❄️ Freeze mode:** Stops giving and changing shares (`423`). Listing and revoking keep working.
+- **📜 Audit log:** Records every share that is given, changed or revoked, and refused attempts as `RBAC_DENIED`.
+- **🖥️ For your own client:** `GET /api/v1/auth/me` and `GET /api/v1/organizations` contain `canShare` for each organization (the whole of it at once) and for each project.
+
 ### Granting & Managing Shares (`/api/v1/vault/:projectId`)
 
 | Method | Path | Auth / Rate Limit | Description |
 | :--- | :--- | :--- | :--- |
-| `GET` | `/api/v1/vault/:projectId/secrets/:secretId/shares` | Bearer (`VIEWER`) | Lists micro-shares granted for a specific credential |
-| `POST` | `/api/v1/vault/:projectId/secrets/:secretId/shares` | Bearer (`EDITOR` + `share_secrets`, 30/60s) | Shares single credential with user `{ email, permission: 'READ' \| 'WRITE', expiresAt, note? }` without exposing org/project |
-| `POST` | `/api/v1/vault/:projectId/folders/shares` | Bearer (`EDITOR` + `share_secrets`, 20/60s) | Grants time-bound folder share `{ environment, folderPath, email, permission, expiresAt, note? }` |
-| `GET` | `/api/v1/vault/:projectId/secrets/:secretId/external-links` | Bearer (`VIEWER`) | Lists active/revoked external burn-after-reading links for a credential |
-| `POST` | `/api/v1/vault/:projectId/secrets/:secretId/external-links` | Bearer (`EDITOR` + `share_secrets`, 20/60s) | Creates one-time/view-capped public link `{ maxViews, expiresAt, pin?, note? }` (PIN hashed via bcrypt) |
+| `GET` | `/api/v1/vault/:projectId/secrets/:secretId/shares` | Bearer (may share) | Lists micro-shares granted for a specific credential |
+| `POST` | `/api/v1/vault/:projectId/secrets/:secretId/shares` | Bearer (may share, 30/60s) | Shares single credential with user `{ email, permission: 'READ' \| 'WRITE', expiresAt, note? }` without exposing org/project |
+| `POST` | `/api/v1/vault/:projectId/folders/shares` | Bearer (may share, 20/60s) | Grants time-bound folder share `{ environment, folderPath, email, permission, expiresAt, note? }` |
+| `GET` | `/api/v1/vault/:projectId/secrets/:secretId/external-links` | Bearer (may share) | Lists active/revoked external burn-after-reading links for a credential |
+| `POST` | `/api/v1/vault/:projectId/secrets/:secretId/external-links` | Bearer (may share, 20/60s) | Creates one-time/view-capped public link `{ maxViews, expiresAt, pin?, note? }` (PIN hashed via bcrypt) |
 
 ### Recipient & Multi-Level Share Endpoints (`/api/v1/shares`)
 
@@ -303,29 +321,29 @@ Covers **Tenant (`TENANT`)**, **Project (`PROJECT`)**, **Environment (`ENVIRONME
 
 | Method | Path | Auth / Rate Limit | Description |
 | :--- | :--- | :--- | :--- |
-| `GET` | `/api/v1/shares/recipients` | Bearer (`ADMIN` / `share_secrets` / Project `ADMIN`, 60/60s) | Keyword-searchable user directory (`?q=<keyword>&projectId=<optional>&limit=150`) sorted with active organization members first and cross-org users below (excludes caller, logs `SHARE_RECIPIENTS_QUERY`) |
+| `GET` | `/api/v1/shares/recipients` | Bearer (may share, 60/60s) | Keyword-searchable user directory (`?q=<keyword>&limit=150`) sorted with active organization members first and cross-org users below (excludes caller, logs `SHARE_RECIPIENTS_QUERY`) |
 | `GET` | `/api/v1/shares/received` | Bearer (any authenticated user) | Lists active, unexpired individual credentials shared with caller (no org/project membership required) |
 | `GET` | `/api/v1/shares/received/:shareId/value` | Bearer (60/60s) | Decrypts shared credential value (`lastAccessedAt` updated, audit logged `SHARE_ACCESS`) |
 | `PUT` | `/api/v1/shares/received/:shareId/value` | Bearer (30/60s) | Updates shared credential value/payload if share permission is `WRITE` (creates new active version, audit logged `SHARE_UPDATE`) |
 | `GET` | `/api/v1/shares/folders/received` | Bearer | Lists active folder & nested sub-folder shares granted to caller along with contained credential metadata |
 | `GET` | `/api/v1/shares/folders/received/:folderShareId/secrets/:secretId/value` | Bearer (60/60s) | Decrypts a credential inside a shared folder/sub-folder (`FOLDER_SHARE_ACCESS`) |
 | `PUT` | `/api/v1/shares/folders/received/:folderShareId/secrets/:secretId/value` | Bearer (30/60s) | Updates a credential inside a `WRITE` folder/sub-folder share (creates active version, logs `FOLDER_SHARE_WRITE`) |
-| `POST` | `/api/v1/shares/scopes` | Bearer (`ADMIN` / `share_secrets`) | Grants time-bound `TENANT`, `PROJECT`, or `ENVIRONMENT` scope share `{ scopeLevel, projectId?, environment?, email, permission, expiresAt, note? }` (`SCOPE_SHARE_CREATE`) |
+| `POST` | `/api/v1/shares/scopes` | Bearer (may share, 30/60s) | Grants time-bound `TENANT`, `PROJECT`, or `ENVIRONMENT` scope share `{ scopeLevel, projectId?, environment?, email, permission, expiresAt, note? }` (`SCOPE_SHARE_CREATE`). `TENANT` needs the right for the whole organization |
 | `GET` | `/api/v1/shares/scopes/received` | Bearer | Lists active Tenant, Project & Environment scope shares received by caller along with scoped credentials |
 | `GET` | `/api/v1/shares/scopes/received/:scopeShareId/secrets/:secretId/value` | Bearer (60/60s) | Decrypts a credential inside a received scope share (`SCOPE_SHARE_ACCESS`) |
 | `PUT` | `/api/v1/shares/scopes/received/:scopeShareId/secrets/:secretId/value` | Bearer (30/60s) | Updates a credential inside a `WRITE` scope share (creates active version, logs `SCOPE_SHARE_WRITE`) |
-| `GET` | `/api/v1/shares/granted` | Bearer (`ADMIN` / `share_secrets`) | Lists single credential micro-shares granted in active organization |
-| `PATCH` | `/api/v1/shares/:shareId` | Bearer (`ADMIN` / `share_secrets`) | Updates active micro-share (`permission`, `expiresAt`, `note`) and logs `SHARE_UPDATE` |
-| `GET` | `/api/v1/shares/folders/granted` | Bearer (`ADMIN` / `share_secrets`) | Lists folder & sub-folder shares granted in active organization |
-| `PATCH` | `/api/v1/shares/folders/:folderShareId` | Bearer (`ADMIN` / `share_secrets`) | Updates active folder/sub-folder share (`permission`, `expiresAt`, `note`) (`FOLDER_SHARE_UPDATE`) |
-| `GET` | `/api/v1/shares/scopes/granted` | Bearer (`ADMIN` / `share_secrets`) | Lists Tenant, Project & Environment scope shares granted in active organization |
-| `PATCH` | `/api/v1/shares/scopes/:scopeShareId` | Bearer (`ADMIN` / `share_secrets`) | Updates active scope share (`permission`, `expiresAt`, `note`) (`SCOPE_SHARE_UPDATE`) |
-| `GET` | `/api/v1/shares/external/granted` | Bearer (`ADMIN` / `share_secrets`) | Lists all organization external burn-after-reading links (`viewCount`, `maxViews`, `pinProtected`, `expiresAt`, `revokedAt`) |
-| `DELETE` | `/api/v1/shares/:shareId` | Bearer (`ADMIN` / `share_secrets`) | Revokes individual micro-share |
-| `DELETE` | `/api/v1/shares/folders/:folderShareId` | Bearer (`ADMIN` / `share_secrets`) | Revokes folder / sub-folder share |
-| `DELETE` | `/api/v1/shares/scopes/:scopeShareId` | Bearer (`ADMIN` / `share_secrets`) | Revokes Tenant / Project / Environment scope share |
-| `DELETE` | `/api/v1/shares/external/:linkId` | Bearer (`ADMIN` / `share_secrets`) | Revokes external burn-after-reading share link |
-| `POST` | `/api/v1/shares/revoke-user` | Bearer (`ADMIN` / `share_secrets`) | Offboarding kill-switch revoking all Credential, Folder, and Scope shares for `{ userId \| email, reason? }` (`OFFBOARD_SHARES_REVOKED`) |
+| `GET` | `/api/v1/shares/granted` | Bearer (may share) | Lists single credential micro-shares granted in the organization or in your projects (`?projectId=<optional>`) |
+| `PATCH` | `/api/v1/shares/:shareId` | Bearer (may share) | Updates active micro-share (`permission`, `expiresAt`, `note`) and logs `SHARE_UPDATE` |
+| `GET` | `/api/v1/shares/folders/granted` | Bearer (may share) | Lists folder & sub-folder shares granted in the organization or in your projects (`?projectId=<optional>`) |
+| `PATCH` | `/api/v1/shares/folders/:folderShareId` | Bearer (may share) | Updates active folder/sub-folder share (`permission`, `expiresAt`, `note`) (`FOLDER_SHARE_UPDATE`) |
+| `GET` | `/api/v1/shares/scopes/granted` | Bearer (may share) | Lists Tenant, Project & Environment scope shares granted in the organization, or the Project & Environment shares of your projects (`?projectId=<optional>`) |
+| `PATCH` | `/api/v1/shares/scopes/:scopeShareId` | Bearer (may share) | Updates active scope share (`permission`, `expiresAt`, `note`) (`SCOPE_SHARE_UPDATE`) |
+| `GET` | `/api/v1/shares/external/granted` | Bearer (may share) | Lists the external burn-after-reading links of the organization or of your projects (`?projectId=<optional>`) with `viewCount`, `maxViews`, `pinProtected`, `expiresAt` and `revokedAt` |
+| `DELETE` | `/api/v1/shares/:shareId` | Bearer (may share) | Revokes individual micro-share |
+| `DELETE` | `/api/v1/shares/folders/:folderShareId` | Bearer (may share) | Revokes folder / sub-folder share |
+| `DELETE` | `/api/v1/shares/scopes/:scopeShareId` | Bearer (may share) | Revokes Tenant / Project / Environment scope share |
+| `DELETE` | `/api/v1/shares/external/:linkId` | Bearer (may share) | Revokes external burn-after-reading share link |
+| `POST` | `/api/v1/shares/revoke-user` | Bearer (may share) | Offboarding kill-switch revoking all Credential, Folder, and Scope shares for `{ userId \| email, reason? }` (`OFFBOARD_SHARES_REVOKED`). For somebody limited to some projects, it revokes only the shares there, and the audit entry names these projects as `onlyInProjects` |
 
 ### Public External Burn-After-Reading Drops (`/api/v1/public`)
 

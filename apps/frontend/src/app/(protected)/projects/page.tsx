@@ -36,7 +36,6 @@ export default function OrgsAndProjectsPage() {
   const isUnrestrictedOwner = activeOrganization?.role === 'OWNER' && !user?.customRoleId;
   const canManageProjectsInActive = isUnrestrictedOwner || hasPermission('manage_projects');
   const canManageTenantInActive = isUnrestrictedOwner || hasPermission('manage_tenant');
-  const canShareInActive = isUnrestrictedOwner || hasPermission('share_secrets');
   const { addToast } = useToast();
   const router = useRouter();
   const { mode: pageMode, setMode: setPageMode, observer: pageTabObserver } = usePageModeTab('workspace');
@@ -419,7 +418,6 @@ export default function OrgsAndProjectsPage() {
             {organizations.map(org => {
               const active = org.id === activeOrganization?.id;
               const isOrgAdmin = active ? canManageTenantInActive : org.role === 'OWNER' || org.role === 'ADMIN';
-              const canShareOrg = active && (org.role === 'OWNER' && !user?.customRoleId ? true : canShareInActive);
               const isOwner = org.role === 'OWNER';
 
               return (
@@ -466,7 +464,7 @@ export default function OrgsAndProjectsPage() {
                         Edit / Icon
                       </button>
                     )}
-                    {canShareOrg && (
+                    {active && org.canShare && (
                       <button
                         type="button"
                         className="vault-scope-btn accent"
@@ -555,7 +553,6 @@ export default function OrgsAndProjectsPage() {
             {projects.map(p => {
               const active = p.id === activeProject?.id;
               const canEditProject = canManageProjectsInActive;
-              const canShareProject = canShareInActive || p.role === 'ADMIN';
 
               return (
                 <div
@@ -614,7 +611,7 @@ export default function OrgsAndProjectsPage() {
                         Rename / Edit
                       </button>
                     )}
-                    {canShareProject && (
+                    {p.canShare && (
                       <button
                         type="button"
                         className="vault-scope-btn accent"
@@ -929,7 +926,6 @@ export default function OrgsAndProjectsPage() {
                   <label className="form-label" htmlFor="scope-share-recipient">Recipient User *</label>
                   <RecipientSelect
                     id="scope-share-recipient"
-                    projectId={scopeShareTarget.projectId}
                     value={scopeEmail}
                     onChange={setScopeEmail}
                   />

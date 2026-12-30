@@ -45,7 +45,7 @@ export function assertInternalShareExpiryWithinLimit(expiresAt: Date): void {
  */
 export type ShareReach = string[] | undefined;
 
-const withinReach = (reach: ShareReach) => (reach ? { projectId: { in: reach } } : {});
+export const withinReach = (reach: ShareReach) => (reach ? { projectId: { in: reach } } : {});
 
 /** Wrong PINs after which an external link stops working for good. */
 export const MAX_PIN_ATTEMPTS = 5;
@@ -1964,6 +1964,8 @@ export class ShareService {
           folderSharesRevoked: folderRes.count,
           scopeSharesRevoked: scopeRes.count,
           totalRevoked,
+          // Without it, the entry would read as if the person had no shares left at all
+          ...(reach && { onlyInProjects: reach }),
         },
       });
     }

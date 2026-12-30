@@ -177,22 +177,19 @@ describe('Nobody gives or takes over access they do not have', () => {
       ['/api/v1/shares/scopes', { ...project, scopeLevel: 'ENVIRONMENT', environment: 'dev' }, '/api/v1/shares/scopes'],
       [`${vault}/secrets/${secret.id}/external-links`, { pin: '482915' }],
     ];
-    for (const [path, body, existing] of kinds) {
-      expect([path, (await send(person, 'post', path, { ...body, expiresAt: inAWeek() })).status]).toEqual([path, 403]);
-      const created = await send(person, 'post', path, { ...body, expiresAt: until });
-      expect([path, created.status]).toEqual([path, 201]);
-      if (!existing) continue;
-      const item = `${existing}/${created.body.share.id}`;
-      expect((await send(person, 'patch', item, { expiresAt: inAWeek() })).status).toBe(403);
-      expect((await send(person, 'patch', item, { permission: 'WRITE' })).status).toBe(200);
-      // More rights in a share that somebody else gave for longer
-      expect((await send(world.owner, 'patch', item, { permission: 'READ', expiresAt: inAWeek() })).status).toBe(200);
-      expect((await send(person, 'patch', item, { permission: 'WRITE' })).status).toBe(403);
-    }
-
-    const [path, body] = kinds[0];
-    for (const [expiresAt, status] of [[inAWeek(), 403], [until, 201]]) {
-      expect((await send(member, 'post', path, { ...body, expiresAt })).status).toBe(status);
+    for (const sharer of [person, member]) {
+      for (const [path, body, existing] of kinds) {
+        expect([path, (await send(sharer, 'post', path, { ...body, expiresAt: inAWeek() })).status]).toEqual([path, 403]);
+        const created = await send(sharer, 'post', path, { ...body, expiresAt: until });
+        expect([path, created.status]).toEqual([path, 201]);
+        if (!existing) continue;
+        const item = `${existing}/${created.body.share.id}`;
+        expect((await send(sharer, 'patch', item, { expiresAt: inAWeek() })).status).toBe(403);
+        expect((await send(sharer, 'patch', item, { permission: 'WRITE' })).status).toBe(200);
+        // More rights in a share that somebody else gave for longer
+        expect((await send(world.owner, 'patch', item, { permission: 'READ', expiresAt: inAWeek() })).status).toBe(200);
+        expect((await send(sharer, 'patch', item, { permission: 'WRITE' })).status).toBe(403);
+      }
     }
 
     const operator = await personWith(['manage_identities', 'read_secrets']);

@@ -53,6 +53,7 @@ Before opening a Pull Request, verify that your changes respect all core Infra V
 - Every protected API route uses `authenticate` (`jti` revocation check + live DB user/role check) and `rbacMiddleware(...)` / `assertProjectAccess(...)`.
 - Never return decrypted secret plaintext or KEKs/DEKs in list endpoints, error logs, or browser-cacheable responses (`Cache-Control: no-store`).
 - Cross-tenant and non-member boundaries must remain airtight; micro-level shares (`TENANT`, `PROJECT`, `ENVIRONMENT`, `FOLDER`, `SUBFOLDER`, `CREDENTIAL`) must never escalate into Organization or Project memberships.
+- Functions that list, change or revoke shares must keep to `findShareReach(...)`: project admins manage the shares of their projects, not those of others. The same holds for every route opened with `orAsProjectAdmin`. Answer `404` for shares out of reach, like for ones that do not exist.
 - Files with decrypted values are made only by the server, after `assertExportAccess(...)`. Never collect values in the browser to build a file. Shares, temporary access and passports never include exporting.
 - Compare folder paths with the helpers in `utils/folder-path.ts`. In database filters, `_` stands for any character, so a plain `startsWith` reaches into other folders.
 - Outbound HTTP requests (such as alert webhooks) must preserve the checks in `webhook-transport.ts` (address checked at every delivery, connection pinned to it, no redirects).

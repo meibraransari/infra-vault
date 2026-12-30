@@ -77,9 +77,9 @@ Welcome to the official end-to-end **Infra Vault** operations manual (`https://g
 ## 🏢 3. Organizations, Workspaces & Projects
 
 ### A. Guided Workspace Selector (`/workspace`)
-Follow the numbered **① ② ③** step workflow:
+Follow the numbered **① ② ③** step workflow (with all organizations and projects listed **ascending `A → Z`** everywhere):
 1. **① Select Organization** using the single-line dropdown or directory cards/rows.
-2. **② Select Project** scoped inside that organization *(every project & folder selector across Workspace, TopBar, Dashboard, Manage Orgs, Shares, Access, and Vault Explorer renders the unified framed SVG **Vault Folder Icon**)* .
+2. **② Select Project** scoped inside that organization *(every project & folder selector across Workspace, TopBar, Dashboard, Manage Orgs, Shares, Access, Federation, and Vault Explorer renders the unified framed SVG **Vault Folder Icon** sorted `A → Z`)*.
 3. **③ Open Vault** to jump directly into encrypted secrets for that workspace.
 
 ### B. Organization & Project Lifecycle (`/projects`)

@@ -16,6 +16,7 @@ import {
   clearRateLimits,
   createPassport,
   createPerson,
+  createProject,
   createSecret,
   createWorld,
   newClient,
@@ -289,5 +290,59 @@ describe('IV-RBAC-03: VAPT Anti-Escalation, Self-Tampering & Cross-Tenant Guards
       .set(bearer(world.owner.token))
       .send({ grantedPermissions: ['read_audit'], revokedPermissions: [] });
     expect(crossTenant.status).toBe(403);
+  });
+
+  it('returns organizations and projects sorted ascending A-to-Z across auth/me, orgs, projects & analytics', async () => {
+    const sortOwner = await createPerson(world.tenant.id, 'OWNER');
+    await request(app)
+      .post('/api/v1/organizations')
+      .set({ ...bearer(sortOwner.token), ...newClient() })
+      .send({ name: 'Zebra Cloud', defaultProjectName: 'Wisebric' })
+      .expect(201);
+    const alphaOrgRes = await request(app)
+      .post('/api/v1/organizations')
+      .set({ ...bearer(sortOwner.token), ...newClient() })
+      .send({ name: 'Alpha Org', defaultProjectName: 'Lapso' })
+      .expect(201);
+    const alphaOrgId = alphaOrgRes.body.organization.id as string;
+
+    await createProject(alphaOrgId, 'Autosense');
+    await createProject(alphaOrgId, 'Telluridehub');
+    await createProject(alphaOrgId, 'EAMS');
+
+    const [meRes, orgsRes, projRes, analyticsRes] = await Promise.all([
+      request(app).get('/api/v1/auth/me').set(bearer(sortOwner.token)),
+      request(app).get('/api/v1/organizations').set(bearer(sortOwner.token)),
+      request(app).post('/api/v1/auth/switch-tenant').set({ ...bearer(sortOwner.token), ...newClient() }).send({ tenantId: alphaOrgId }),
+      Promise.resolve(null),
+    ]);
+    expect(meRes.status).toBe(200);
+    expect(orgsRes.status).toBe(200);
+    expect(projRes.status).toBe(200);
+    void analyticsRes;
+
+    const meOrgNames = (meRes.body.organizations as Array<{ name: string }>).map(o => o.name);
+    expect(meOrgNames).toEqual([...meOrgNames].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base', numeric: true })));
+    const listOrgNames = (orgsRes.body.data as Array<{ name: string }>).map(o => o.name);
+    expect(listOrgNames).toEqual(meOrgNames);
+
+    const switchedToken = projRes.body.accessToken as string;
+    const [alphaProjectsRes, alphaAnalyticsRes] = await Promise.all([
+      request(app).get(`/api/v1/organizations/${alphaOrgId}/projects`).set(bearer(switchedToken)),
+      request(app).get(`/api/v1/organizations/${alphaOrgId}/analytics`).set(bearer(switchedToken)),
+    ]);
+    expect(alphaProjectsRes.status).toBe(200);
+    expect((alphaProjectsRes.body.data as Array<{ name: string }>).map(p => p.name)).toEqual([
+      'Autosense',
+      'EAMS',
+      'Lapso',
+      'Telluridehub',
+    ]);
+    expect((alphaAnalyticsRes.body.vault.byProject as Array<{ name: string }>).map(p => p.name)).toEqual([
+      'Autosense',
+      'EAMS',
+      'Lapso',
+      'Telluridehub',
+    ]);
   });
 });

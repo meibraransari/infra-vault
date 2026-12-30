@@ -1399,17 +1399,19 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
       }
     }
 
-    const portfolioOrgs = callerOrgs.map(m => ({
-      id: m.tenant.id,
-      name: m.tenant.name,
-      slug: m.tenant.slug,
-      icon: m.tenant.icon,
-      role: m.customRole?.name || m.role,
-      projectsCount: m.tenant._count.projects,
-      secretsCount: m.tenant._count.secrets,
-      membersCount: m.tenant._count.memberships,
-      sharesCount: m.tenant._count.credentialShares,
-    }));
+    const portfolioOrgs = callerOrgs
+      .map(m => ({
+        id: m.tenant.id,
+        name: m.tenant.name,
+        slug: m.tenant.slug,
+        icon: m.tenant.icon,
+        role: m.customRole?.name || m.role,
+        projectsCount: m.tenant._count.projects,
+        secretsCount: m.tenant._count.secrets,
+        membersCount: m.tenant._count.memberships,
+        sharesCount: m.tenant._count.credentialShares,
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true }));
 
     res.json({
       generatedAt: now.toISOString(),
@@ -1448,18 +1450,20 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
         byCredentialType: Array.from(typeCountMap.entries())
           .map(([type, count]) => ({ type, count }))
           .sort((a, b) => b.count - a.count),
-        byProject: projects.map(p => ({
-          id: p.id,
-          name: p.name,
-          slug: p.slug,
-          secretCount: p._count.secrets,
-          envCount: p._count.vaultEnvironments,
-          folderCount: p._count.vaultFolders,
-          memberCount: p._count.memberships,
-          shareCount: p._count.credentialShares + p._count.folderShares + p._count.scopeShares,
-          metadata: (p.metadata as Record<string, unknown> | null) || null,
-          updatedAt: p.updatedAt,
-        })),
+        byProject: projects
+          .map(p => ({
+            id: p.id,
+            name: p.name,
+            slug: p.slug,
+            secretCount: p._count.secrets,
+            envCount: p._count.vaultEnvironments,
+            folderCount: p._count.vaultFolders,
+            memberCount: p._count.memberships,
+            shareCount: p._count.credentialShares + p._count.folderShares + p._count.scopeShares,
+            metadata: (p.metadata as Record<string, unknown> | null) || null,
+            updatedAt: p.updatedAt,
+          }))
+          .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true })),
       },
       shares: {
         receivedCredCount,

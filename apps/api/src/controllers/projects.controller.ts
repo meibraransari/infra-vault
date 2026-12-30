@@ -42,7 +42,7 @@ export async function listOrgProjects(req: Request, res: Response): Promise<void
 
     const projects = await prisma.project.findMany({
       where: { tenantId: orgCheck.data, id: { in: visible.ids } },
-      orderBy: { createdAt: 'asc' },
+      orderBy: { name: 'asc' },
       include: {
         _count: {
           select: {
@@ -52,6 +52,8 @@ export async function listOrgProjects(req: Request, res: Response): Promise<void
         },
       },
     });
+
+    projects.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true }));
 
     res.json({
       data: projects.map(p => ({
@@ -663,14 +665,16 @@ export async function listProjects(req: Request, res: Response): Promise<void> {
     });
 
     res.json({
-      data: memberships.map(m => ({
-        id: m.tenant.id,
-        name: m.tenant.name,
-        slug: m.tenant.slug,
-        role: m.role,
-        createdAt: m.tenant.createdAt,
-        updatedAt: m.tenant.updatedAt,
-      })),
+      data: memberships
+        .map(m => ({
+          id: m.tenant.id,
+          name: m.tenant.name,
+          slug: m.tenant.slug,
+          role: m.role,
+          createdAt: m.tenant.createdAt,
+          updatedAt: m.tenant.updatedAt,
+        }))
+        .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true })),
     });
   } catch {
     res.status(500).json({ error: 'Failed to list projects' });

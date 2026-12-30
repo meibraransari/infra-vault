@@ -425,13 +425,16 @@ export class AuthService {
                   select: { role: true, jitExpiresAt: true },
                 },
               },
-              orderBy: { createdAt: 'asc' },
+              orderBy: { name: 'asc' },
             },
           },
         },
       },
       orderBy: { createdAt: 'asc' },
     });
+
+    const compareNamesAsc = (a: string, b: string) =>
+      a.localeCompare(b, undefined, { sensitivity: 'base', numeric: true });
 
     const overrideMap = await prisma.builtinRoleOverride
       .findMany({
@@ -483,7 +486,8 @@ export class AuthService {
           canShare: sharingRoles === null || p.memberships.some(member => sharingRoles.includes(member.role)),
           createdAt: p.createdAt,
           updatedAt: p.updatedAt,
-        }));
+        }))
+        .sort((a, b) => compareNamesAsc(a.name, b.name));
 
       return {
         id: m.tenant.id,
@@ -502,7 +506,7 @@ export class AuthService {
         updatedAt: m.tenant.updatedAt,
         projects: visibleProjects,
       };
-    });
+    }).sort((a, b) => compareNamesAsc(a.name, b.name));
   }
 
   // ─── Sign-in ───────────────────────────────────────────────────────────────
@@ -734,7 +738,13 @@ export class AuthService {
       orgs = await this.getUserOrganizations(user.id);
     }
 
-    const primaryOrg = orgs[0];
+    const oldestMembership = await prisma.userTenant.findFirst({
+      where: { userId: user.id },
+      orderBy: { createdAt: 'asc' },
+      select: { tenantId: true },
+    });
+    const primaryOrg =
+      (oldestMembership && orgs.find(o => o.id === oldestMembership.tenantId)) || orgs[0];
     const { session, refreshJti } = await sessionManagerService.createSession({
       userId: user.id,
       tenantId: primaryOrg.id,

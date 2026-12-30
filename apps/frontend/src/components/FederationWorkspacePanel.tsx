@@ -98,7 +98,9 @@ export default function FederationWorkspacePanel({ compact = false }: Props) {
         api.listOrgRoles(accessToken, effectiveOrgId).catch(() => ({ customRoles: [], builtinRoles: [], permissionCatalog: [] })),
       ]);
       setPresets(presetRes);
-      const projs = projRes.data || [];
+      const projs = [...(projRes.data || [])].sort((a, b) =>
+        a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true }),
+      );
       setOrgProjects(projs);
       if (projs.length > 0 && !fedProjectId) setFedProjectId(projs[0].id);
       setCustomRoles(rolesRes.customRoles || []);

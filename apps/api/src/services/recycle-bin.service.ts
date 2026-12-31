@@ -124,7 +124,7 @@ async function resolveActorCapabilities(authCtx: AuthContext, tenantId: string):
   const isOwner = membership.role === 'OWNER' && !membership.customRole;
   const isAuditor = !membership.customRole && membership.role === 'AUDITOR' && membership.grantedPermissions.length === 0;
 
-  let basePerms: string[] = [];
+  let basePerms: string[];
   if (isOwner) {
     basePerms = [...BUILTIN_ROLE_PERMISSIONS.OWNER];
   } else if (membership.customRole) {

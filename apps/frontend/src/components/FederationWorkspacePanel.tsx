@@ -26,12 +26,7 @@ export default function FederationWorkspacePanel({ compact = false }: Props) {
   const { accessToken, organizations, activeOrganization, user, hasPermission } = useAuth();
   const { addToast } = useToast();
 
-  const [selectedOrgId, setSelectedOrgId] = useState<string>(activeOrganization?.id || '');
-  useEffect(() => {
-    if (activeOrganization?.id && !selectedOrgId) {
-      setSelectedOrgId(activeOrganization.id);
-    }
-  }, [activeOrganization?.id, selectedOrgId]);
+  const [selectedOrgId, setSelectedOrgId] = useState<string>('');
 
   const effectiveOrgId = selectedOrgId || activeOrganization?.id || organizations[0]?.id || '';
   const canManageRoles = Boolean(user?.isPlatformAdmin || hasPermission('manage_roles'));
@@ -90,6 +85,7 @@ export default function FederationWorkspacePanel({ compact = false }: Props) {
 
   const loadAll = useCallback(async () => {
     if (!accessToken || !effectiveOrgId) return;
+    await Promise.resolve();
     setLoading(true);
     try {
       const [presetRes, projRes, rolesRes] = await Promise.all([
@@ -126,7 +122,13 @@ export default function FederationWorkspacePanel({ compact = false }: Props) {
   }, [accessToken, effectiveOrgId, canManageRoles, canManageIdentities, fedProjectId, addToast]);
 
   useEffect(() => {
-    void loadAll();
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) void loadAll();
+    });
+    return () => {
+      active = false;
+    };
   }, [loadAll]);
 
   function applyFederatedPreset(preset: api.FederatedPreset) {

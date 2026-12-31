@@ -215,6 +215,7 @@ Only bootstrap infrastructure and cryptographic keys live in `.env`. All 49 runt
 | `TLS_CERT_DIR` | No | Folder with your custom/managed certificate files (default `./deploy/certs`), mounted read-only as `/certs` |
 | `LETSENCRYPT_*` | If `letsencrypt` | `LETSENCRYPT_EMAIL`, `LETSENCRYPT_CHALLENGE` (`http` or `dns`), `LETSENCRYPT_DNS_PROVIDER`, optional `LETSENCRYPT_CA_SERVER` |
 | `TRAEFIK_DASHBOARD_*` | No | Local-IP Traefik Dashboard (`TRAEFIK_DASHBOARD_BIND=127.0.0.1`, `TRAEFIK_DASHBOARD_PORT=8088`, optional `TRAEFIK_DASHBOARD_USERS` / `ALLOW_IPS`) |
+| `*_MEMORY_LIMIT` / `*_PIDS_LIMIT` | No | Container RAM & PID ceilings (`API_MEMORY_LIMIT=1g`, `WEB_MEMORY_LIMIT=512m`, `DB_MEMORY_LIMIT=1g`, `TRAEFIK_MEMORY_LIMIT=256m`, `TRAEFIK_PIDS_LIMIT=256`, `REDIS_MEMORY_LIMIT=256m`, `REDIS_PIDS_LIMIT=64`) |
 | `GATEWAY_BIND` | No | Address of this computer that Traefik HTTPS listens on (default `0.0.0.0`, all) |
 | `EDGE_SUBNET`, `EDGE_DYNAMIC_RANGE`, `GATEWAY_IP` | No | Private network between Traefik, web app and API. Change all three if it overlaps with yours |
 | `PRINT_OTP_IN_LOG` | No | Default `false`. Prints sign-in codes in API logs, only with `NODE_ENV=development` |

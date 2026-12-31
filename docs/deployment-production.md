@@ -162,7 +162,7 @@ docker compose logs --no-log-prefix traefik | grep '"DownstreamStatus":5'
 docker stats --no-stream
 docker inspect -f '{{.Name}} restarts={{.RestartCount}} out-of-memory={{.State.OOMKilled}}' $(docker compose ps -q)
 ```
-Raise `API_MEMORY_LIMIT`, `WEB_MEMORY_LIMIT`, or `DB_MEMORY_LIMIT` in `.env` if any container nears 80% memory usage.
+Raise `API_MEMORY_LIMIT`, `WEB_MEMORY_LIMIT`, `DB_MEMORY_LIMIT`, `TRAEFIK_MEMORY_LIMIT`, `REDIS_MEMORY_LIMIT` (or `TRAEFIK_PIDS_LIMIT` / `REDIS_PIDS_LIMIT`) in `.env` if any container nears 80% memory or process usage.
 
 ---
 

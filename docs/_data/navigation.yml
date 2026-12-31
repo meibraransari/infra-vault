@@ -2,7 +2,7 @@
   items:
     - title: "🏠 Overview & Home"
       url: "/"
-    - title: "✨ Complete Features Reference"
+    - title: "✨ Features Matrix & Guide Index"
       url: "/features-reference.html"
     - title: "📋 Prerequisites & System Requirements"
       url: "/prerequisites.html"

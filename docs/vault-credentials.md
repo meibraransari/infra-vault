@@ -2,62 +2,88 @@
 layout: default
 title: Credentials, Versioning & Recycle Bin
 section: Core Vault & Sharing
-description: Complete reference to all 35 typed infrastructure credentials, AES-256-GCM envelope encryption, sequential versioning, Ed25519 SSH keygen, env diffing, and Recycle Bin recovery.
+description: Deep dive into all 35 typed credentials, AES-256-GCM envelope encryption, sequential versioning, Ed25519 SSH keygen, env diffing, and unified Recycle Bin recovery.
 ---
 
 # 🔑 Vault Explorer: 35 Typed Credentials, Versioning & Recycle Bin
 
-**Vault Explorer (`/vault`)** provides a guided **① Select Environment → ② Select or Create Folder → ③ Add or Manage Credentials** workflow.
+**Vault Explorer (`/vault`)** guides teams through a predictable **① Select Environment → ② Select or Create Folder → ③ Add or Manage Credentials** flow, pairing zero-trust RAM encryption with structured DevOps templates.
 
 ---
 
-## 🗂️ 1. All 35 Typed Credential Templates
+## 🛡️ 1. How Secrets Are Encrypted (Envelope KMS)
 
-Instead of stuffing every secret into flat plain strings, choose structured schemas across **5 categories**:
+Plaintext values never touch PostgreSQL or application logs:
 
-| Category | Count | Supported Credential Templates |
-| :--- | :---: | :--- |
-| **☁️ Cloud** | 6 | AWS IAM, Google Cloud (GCP), Microsoft Azure, Cloudflare DNS/Workers, DigitalOcean, HashiCorp Vault / KMS |
-| **🗄️ Database & Storage** | 10 | PostgreSQL, MySQL / MariaDB, MongoDB, Redis, SQL Server, Oracle DB, Elasticsearch / OpenSearch, Apache Kafka, RabbitMQ, MinIO / S3 |
-| **⚙️ DevOps & Infra** | 9 | Grafana, Kubernetes Cluster / Kubeconfig, Container Registry, TLS / SSL Cert, GitHub PAT / App, GitLab Token / Runner, Terraform Cloud / State, Jenkins / CI, Generic Infra Secret |
-| **🔑 Access & Network** | 4 | SSH / Server Keypair *(includes RAM-only Ed25519 generator)*, Login / Password, VPN / WireGuard Tunnel, Network Device / SNMPv3 |
-| **🧩 Application** | 6 | Environment Variable *(multi-row `KEY=VALUE` batch editor + inline `.env` tools)*, API Key / Token, SMTP Mail Relay, Slack / Webhook, OAuth 2.0 / OIDC, Software License |
+```text
+User / CLI Secret Plaintext + Structured Fields
+   │
+   ▼  (In API RAM only)
+Generate fresh 256-bit Data Encryption Key (DEK)
+   ├── Encrypt secret payload with DEK using AES-256-GCM (+ random 96-bit IV + AAD binding)
+   └── Wrap (encrypt) DEK with ENCRYPTION_MASTER_KEY (KEK) using AES-256-GCM
+   │
+   ▼  (Persisted in PostgreSQL)
+SecretVersion stores: encryptedPayload + wrappedDek + iv + authTag + keyVersion
+```
 
-### Built-In Vault Security Utilities
-- **🗝️ Server-Side Ed25519 SSH Keypair Generator:** Generates 256-bit Ed25519 keypairs strictly in API RAM without temporary files.
-- **🎲 CSPRNG Password Generator & Auto-Clearing Clipboard:** Generates cryptographically random passwords and automatically wipes clipboard contents after `CLIPBOARD_CLEAR_SECONDS`.
-- **🔗 Dynamic `${KEY}` Secret Reference Resolution:** Append `?resolve=true` (or use `scripts/iv-run.sh`) to interpolate values referencing sibling credentials (`DATABASE_URL=postgres://...@${DB_HOST}`). Referenced credentials are recorded individually in the Audit Log.
-- **⏳ Rotation Cadence Warnings (`rotationDays`):** Tracks credential age (`v1 Active`) and surfaces overdue rotation alerts on the Dashboard and Security Digest.
-- **⚖️ Compare Envs (`Diff Matrix`):** Side-by-side comparison of credential presence and values across environments (e.g. `Staging` vs `Production`) with one-click promotion.
-- **📊 Non-Secret Inventory CSV Export:** Exports metadata-only inventory tables (names, types, folders, owners, rotation ages — **zero secret values**) audited as `VAULT_INVENTORY_EXPORT`.
+- When `REQUIRE_BOUND_CIPHERTEXT=true` is enabled, Additional Authenticated Data (AAD) cryptographically binds every ciphertext to its exact `secretId` and `version`, defeating database row-swap attacks.
 
 ---
 
-## 🔄 2. Sequential Versioning & One-Click Reactivate
+## 🗂️ 2. All 35 Typed Credential Templates
 
-Every credential update encrypts a new immutable snapshot **`v1 → v2 → v3`** with an optional **Change Note** and automatically promotes the newest version:
+Instead of stuffing multi-field credentials into unstructured strings, choose from **35 strongly typed schemas across 5 categories**:
 
-1. Click **History** (or the `vN Active` badge) on any credential.
-2. Inspect decrypted historical versions in RAM side-by-side (or compare fields).
-3. Click **Reactivate** on any previous version (`VERSION_ACTIVATE` audit event) to roll back cleanly without losing newer audit history.
+| Category | Count | Credential Types | Key Structured Fields Captured |
+| :--- | :---: | :--- | :--- |
+| **☁️ Cloud** | 6 | `AWS_IAM`, `GCP`, `AZURE`, `CLOUDFLARE`, `DIGITALOCEAN`, `VAULT_KMS` | Access Key / Secret Key, Role ARN, Account / Project / Tenant ID, Zone ID, Token, Vault Namespace |
+| **🗄️ Database & Storage** | 10 | `POSTGRES`, `MYSQL`, `MONGODB`, `REDIS`, `MSSQL`, `ORACLE`, `ELASTICSEARCH`, `KAFKA`, `RABBITMQ`, `MINIO_S3` | Host, Port, Database / Bucket, Username, Password, SSL Mode, Replica Set / Brokers, Region |
+| **⚙️ DevOps & Infra** | 9 | `GRAFANA`, `KUBERNETES`, `DOCKER_REGISTRY`, `TLS_CERT`, `GITHUB`, `GITLAB`, `TERRAFORM`, `JENKINS`, `GENERIC` | Endpoint / Cluster URL, Kubeconfig / PEM Chain & Private Key, Personal Access Token, Organization / Workspace |
+| **🔑 Access & Network** | 4 | `SSH_KEY`, `LOGIN`, `VPN`, `NETWORK_DEVICE` | Host/Port, Username, Password, Private/Public Keypair *(Ed25519 keygen)*, Passphrase, Enable Secret / SNMPv3 |
+| **🧩 Application** | 6 | `ENV_VAR`, `API_KEY`, `SMTP`, `WEBHOOK`, `OAUTH`, `LICENSE` | Multi-row `KEY=VALUE` `.env` editor, Client ID & Secret, Header Name, SMTP Host/Port, Webhook Signing Secret, License Key |
+
+### Built-In Security & Productivity Utilities
+- **🗝️ Server-Side Ed25519 SSH Keypair Generator:** Generates 256-bit Ed25519 public/private keys directly inside API RAM without spawning temporary disk files.
+- **🎲 CSPRNG Password Generator & Auto-Clearing Clipboard:** Creates high-entropy passwords client-side and wipes clipboard history automatically after `CLIPBOARD_CLEAR_SECONDS` (default `30s`).
+- **🔗 Dynamic `${KEY}` Secret Reference Resolution:** Reference sibling keys safely (e.g. `DATABASE_URL=postgresql://admin:${DB_PASS}@${DB_HOST}:5432/prod`). Passing `?resolve=true` (or running `iv-run.sh`) resolves references in RAM and writes an `ACCESS_VALUE` audit log entry for **each referenced secret**.
+- **⏳ Rotation Cadence Tracking (`rotationDays`):** Set expected rotation windows per secret; overdue credentials automatically appear on the **Executive Dashboard**, **Vault Dashboard**, and **Security Digest** alerts.
+- **⚖️ Compare Envs (`Diff Matrix`):** Inspect side-by-side diffs across any two environments (e.g. `Staging` vs `Production`) to spot missing keys or drifted values, and promote secrets cleanly with one click.
+- **☑️ Bulk Multi-Select Actions:** Select multiple credentials across a page or folder to **Move Folder**, **Export** (encrypted or controlled plaintext), or **Move to Trash** in a single audited action.
+- **📊 Metadata-Only Inventory CSV (`📊 Export Inventory CSV`):** Downloads credential names, types, folder paths, owners, version numbers, and rotation status with **zero plaintext secrets**, audited as `VAULT_INVENTORY_EXPORT`.
+- **❄️ Incident Freeze Awareness:** When `VAULT_READ_ONLY_MODE` is enabled under Settings, a top red banner warns operators across Vault Explorer while all write/rotate/import/export/share mutations return `423 Locked`.
 
 ---
 
-## ♻️ 3. Unified Sidebar Recycle Bin (`/recycle-bin`)
+## 🔄 3. Sequential Versioning & Instant Rollback
 
-Deleted items never vanish immediately without an admin recovery window — open **🗑️ Recycle Bin** directly from the left sidebar (with live badge counts) to inspect, restore, or permanently purge:
+Every edit encrypts a brand-new immutable **`SecretVersion`** (`v1 → v2 → v3`) alongside an optional **Change Note** and automatically promotes it as active:
 
-- **🔐 Credentials** (with encrypted version history & folder path preserved)
-- **📁 Projects** *(hiding active secrets/shares cleanly until restored)*
-- **🌿 Environments**
-- **📂 Folders / Sub-Folders** *(preventing name conflicts cleanly on restore)*
-- **👤 Deleted Organization Members** *(restores org role, custom role, per-user micro-permissions & active project bindings while keeping revoked micro-shares revoked)*
-- **🎭 Custom RBAC Roles**
-- **🔔 Alert Channels / Webhooks**
+1. Click **`History`** (or the **`vN Active`** badge) on any credential row.
+2. Inspect decrypted snapshots (`v1`, `v2`, ...) directly inside RAM to verify what changed, when, and by whom.
+3. Click **`Reactivate`** on any historical snapshot to immediately restore it as the active secret (`VERSION_ACTIVATE` audit event). Historical versions are never overwritten.
 
-### Recycle Bin Controls & Safeguards
-- Toggle **Card View** & **Row View**, filter by category or project, or open **👁️ Snapshot Inspector** to audit metadata safely.
-- **Multi-Select Batch Actions:** Batch **♻️ Restore** (`RECYCLE_BIN_BULK_RESTORE`) or **🗑️ Purge Permanently** (`RECYCLE_BIN_BULK_PURGE`).
-- **Owner/Admin Empty Recycle Bin:** Protected by an irreversible **`EMPTY RECYCLE BIN`** typed confirmation safeguard (`RECYCLE_BIN_EMPTY`).
-- **Automated Expiration Cleanup:** Background worker enforces **`TRASH_RETENTION_DAYS`** (default `30` days), automatically purging expired trash entries (`SECRET_TRASH_AUTO_PURGE`) and orphan user records.
-- **Zero-Leak RBAC:** Micro-share recipients and unauthorized `USER` roles never see or restore organization Recycle Bin records.
+---
+
+## ♻️ 4. Unified Sidebar Recycle Bin (`/recycle-bin`)
+
+Whenever a protected item is deleted, Infra Vault **soft-deletes** it cleanly into the unified **🗑️ Recycle Bin** in the left sidebar (with live badge counts) instead of permanently destroying history immediately.
+
+### Supported Resource Categories (7 Types)
+
+| Item Kind | What Is Preserved Until Purge | Restore Behavior |
+| :--- | :--- | :--- |
+| **🔐 Credentials** | Encrypted version chain (`v1..vN`), metadata & notes | Restores back to original project/environment/folder (appends `_restored_...` cleanly on bulk name collision). |
+| **📁 Projects** | All child environments, folders, secrets, versions & shares *(completely hidden from active lists & micro-shares while in trash)* | Reactivates the entire project hierarchy intact. |
+| **🌿 Environments** | Environment slug, icon, lock setting & child structure | Restores environment slot (or flags conflict if slug was recreated). |
+| **📂 Folders / Sub-Folders** | Folder metadata (`serverHost`, `serviceType`, `notes`) & hierarchy path | Restores folder cleanly into parent environment without clobbering existing credentials. |
+| **👤 Deleted Org Members** | Original org role, custom role link, per-user micro-permissions & active project bindings *(keeps revoked micro-shares revoked)* | Restores membership without forcing user re-creation; permanently purging an account with zero remaining org memberships deletes the orphan user cleanly. |
+| **🎭 Custom RBAC Roles** | Role name, color, base tier & permission array | Restores custom role cleanly into `Access & Roles → Role Manager`. |
+| **🔔 Alert Channels** | Provider type, event subscriptions & webhook endpoint *(requires `manage_webhooks`)* | Restores channel ready for dispatch/testing. |
+
+### Safeguards & Retention Cleanup
+- **👁️ Snapshot Inspector Modal:** Inspect deleted item metadata safely before deciding to restore or purge.
+- **☑️ Batch Operations:** Multi-select up to 5,000 credentials (and up to 100 structural resources) for **♻️ Bulk Restore** (`RECYCLE_BIN_BULK_RESTORE`) or **🗑️ Bulk Purge** (`RECYCLE_BIN_BULK_PURGE`).
+- **💥 Empty Recycle Bin:** Owner/Admin wipe requires typing **`EMPTY RECYCLE BIN`** (`RECYCLE_BIN_EMPTY`).
+- **🕒 Automatic Purge Scheduler:** Background job honors **`TRASH_RETENTION_DAYS`** (default `30` days), emitting `SECRET_TRASH_AUTO_PURGE` logs as expired items are permanently erased.
+- **🛡️ Strict RBAC Enforcement:** Unauthorized `USER` roles and external micro-share recipients never see or access organization Recycle Bin items (`403` blocked).

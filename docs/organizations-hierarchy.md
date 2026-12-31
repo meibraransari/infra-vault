@@ -2,60 +2,97 @@
 layout: default
 title: Organizations, Projects & Folders
 section: Core Vault & Sharing
-description: Master Infra Vault's 5-layer tree (Organization -> Project -> Environment -> Nested Folders -> Credentials), A-to-Z sorting, protection locks, and Folder Best Practices.
+description: Complete guide to Infra Vault's 5-layer tree (Organization -> Project -> Environment -> Nested Folders -> Credentials), A-to-Z sorting, protection locks, and Folder Best Practices.
 ---
 
 # 🏢 Organizations, Projects, Environments & Nested Folders
 
-Infra Vault organizes infrastructure secrets into a clean **5-layer hierarchical tree** so teams, servers, databases, and cloud accounts never mix:
+Infra Vault organizes infrastructure secrets into a structured **5-layer hierarchical tree** so teams, client accounts, servers, databases, and cloud platforms stay cleanly isolated:
 
 ```text
-Organization (Tenant)
+Organization (Tenant — e.g. Acme FinTech)
  └── Project (e.g. Payment Gateway Core)
       └── Environment (Development / Quality / Staging / Production / Custom)
            └── Nested Folder / Sub-Folder (e.g. database/postgres, servers/bastion)
                 └── Typed Credential (v1 → vN)
 ```
 
-All organization and project lists across the **TopBar**, **Org & Project Workspace**, **Manage Orgs**, **Access & Roles**, **Shares**, and **Dashboard Analytics** are sorted automatically in ascending **`A → Z`** natural alphabetical order.
+Every organization and project list across the **TopBar**, **Org & Project Workspace**, **Manage Orgs**, **Access & Roles**, **Shares**, and **Analytics Dashboards** is automatically sorted in ascending **`A → Z`** natural alphabetical order.
 
 ---
 
-## 🧭 1. Switching Workspaces (`TopBar`, `Org & Project` & `Ctrl+K`)
+## 🧭 1. Navigating Workspaces (`TopBar`, `/workspace` & `Ctrl+K`)
 
-1. **TopBar Switcher:** Dynamically expands/shrinks cleanly to show full organization and project names at a glance from any protected page.
-2. **Org & Project Workspace (`/workspace`):** Guided **① Select Organization → ② Select Project → ③ Open Vault** strip plus a searchable multi-org directory with both **Card View** and **Row View**.
-3. **Command Palette (`Ctrl+K` / `Cmd+K`):** Jump instantly between organizations, projects, credentials, and pages permitted by your effective role.
+1. **Dynamic TopBar Workspace Switcher:**
+   - Sits across the top of every protected page with **auto-sizing Organization and Project dropdowns** that smoothly expand or shrink to display full workspace names without clipping.
+   - Switching organization automatically selects the first permitted project (sorted `A → Z`) and refreshes RBAC permissions immediately.
+2. **Guided 1-2-3 Org & Project Hub (`/workspace`):**
+   - Visual step bar (**① Select Organization** → **② Select Project** → **③ Open Vault**) paired with an interactive multi-organization directory supporting both **Card View** and **Row View**.
+   - Click any organization card or project pill to jump straight into its vault, shares, or settings.
+3. **Command Palette (`Ctrl+K` / `Cmd+K`) & Sidebar `ℹ️ Info` Quick Guide:**
+   - Press `Ctrl+K` (or click **Quick Jump** in the TopBar) from anywhere to search permitted organizations, projects, credentials, and pages.
+   - Click the **`Info`** button at the bottom of the left sidebar anytime to open the interactive **6-Step Onboarding Walkthrough (`AppUsageInfoModal`)** for new team members.
 
 ---
 
 ## 🏛️ 2. Managing Organizations & Projects (`/projects`)
 
-Authorized operators (`manage_tenant` / `manage_projects`) can:
-- Create unlimited **Organizations** (e.g. *Acme FinTech*, *Client Alpha*, *Internal Platform*) with custom emoji or uploaded raster icons (`OrgAvatar`), and transfer/delete organizations safely.
-- Create unlimited **Projects** with rich operational metadata (`ownerTeam`, `stack`, `region`, `criticality`, `repoUrl`), inline sharing (`🔗 Share Org` / `🔗 Share Project`), or deletion into the Recycle Bin.
+Authorized operators (`manage_tenant` / `manage_projects`) can manage multi-tenant boundaries cleanly from **Manage Orgs (`/projects`)**:
+
+- **Organizations (Tenants):**
+  - Create dedicated tenants (e.g., *Acme FinTech*, *Client Alpha*, *Internal Platform*) with custom emojis or uploaded raster brand badges (`OrgAvatar`).
+  - Rename, inspect live statistics, or launch tenant-wide micro-shares (**🔗 Share Org**).
+- **Projects & Operational Metadata:**
+  - Create projects inside any organization and tag operational metadata (**`ownerTeam`**, **`stack`**, **`region`**, **`criticality`**, **`repoUrl`**).
+  - Switch between **Card View** and **Row View**, filter by keyword, share a project directly (**🔗 Share Project**), or soft-delete a project safely into the **♻️ Recycle Bin** (preserving its encrypted secrets until restored or permanently purged).
 
 ---
 
 ## 🌿 3. Environments & Production Protection Locks (`/vault`)
 
-Every project automatically includes four standard lifecycle environments plus support for unlimited custom environments (`+ Add Env`):
+Every newly created project comes pre-configured with four lifecycle environments, and administrators can add unlimited custom environments (`+ Add Env`, e.g. `sandbox`, `dr-eu-west`, `edge-prod`):
 
-| Environment | Default Slug | Lock Guard | Recommended Purpose |
-| :--- | :--- | :--- | :--- |
-| **Development** | `development` | Unlocked | Local sandbox & test credentials only |
-| **Quality (QA)** | `quality` | Unlocked | Automated CI/E2E suites & synthetic test credentials |
-| **Staging** | `staging` | Review Recommended | Pre-production parity checks (`Compare Envs` against Production) |
-| **Production** | `production` | **`🔒 Protected Lock ON`** | Live customer secrets requiring confirmation guardrails |
+| Environment | Default Slug | Lock Guard | Recommended Security Policy |
+| :--- | :--- | :---: | :--- |
+| **Development** | `development` | Unlocked | Local sandbox & non-sensitive test keys only; never mirror live customer secrets here. |
+| **Quality (QA)** | `quality` | Unlocked | Automated E2E CI suites & synthetic service accounts rotated on CI schedules. |
+| **Staging** | `staging` | Review Recommended | Mirror exact Production folder trees (`api`, `database/postgres`, `kubernetes/ingress`) for zero-drift **Compare Envs** checks. |
+| **Production** | `production` | **`🔒 Protected Lock ON`** | Strict least-privilege RBAC, **Environment Role** isolation, Dual-Control JIT, IP-bound Passports & `rotationDays <= 90`. |
 
-- Customize environment icons/emojis, colors, protection lock status, rename slugs cleanly (cascading across secrets, folders, and folder/scope shares), or soft-delete empty/non-critical environments.
+### Managing Environments Safely
+- **Protection Locks:** Toggle **`🔒 Protected Lock ON`** on sensitive environments so bulk imports, deletions, and destructive edits require explicit confirmation ticks (`protectedEnvAck`).
+- **Cascading Slug Renames:** Renaming an environment automatically updates every child credential, folder record, Folder Share, and Scope Share referencing it — preventing orphaned permissions.
+- **Environment Role Isolation:** Combine environments with **Per-Project Environment Roles** under **Access & Roles** so developers see only `development` and QA sees only `quality` ([learn more](./rbac-users-jit.html)).
 
 ---
 
-## 📂 4. Nested Folders & Best Practices Blueprint (`/vault`)
+## 📂 4. Nested Folders, Infrastructure Metadata & Best Practices Blueprint (`/vault`)
 
-Create Linux/Windows-style nested paths (`api`, `database/postgres`, `database/redis`, `cloud/aws`, `kubernetes/ingress`, `servers/server-9`) displayed in a unified resizable vector tree (`<VaultFolderIcon />` + vertical hierarchy guide rails):
+Create Linux/Windows-style nested paths (`server-9`, `server-9/db`, `aws/prod/rds`) displayed in a unified, resizable hierarchical vector tree (`<VaultFolderIcon />` + vertical hierarchy guide rails):
 
-- Attach infrastructure context to any folder: **`serverHost`**, **`serviceType`**, **`ownerTeam`**, and **`notes`**.
-- **Rename or Move Folders:** Updates all child folders, credentials, and active folder/subfolder shares consistently (preventing partial wildcard bugs with `_` in folder names).
-- **📘 Environments & Folder Hierarchy Best Practices Button:** Inside **Vault Explorer**, click **📘 Folder Best Practices** to view the multi-service architecture blueprint and use **1-click folder templates** (`api`, `database/postgres`, `database/redis`, `cloud/aws`, `cloud/cloudflare`, `kubernetes/ingress`, `monitoring/observability`, `servers/bastion`, `ci-cd/pipelines`) to scaffold your environment instantly.
+- **Attach Infrastructure Metadata:** Tag any folder with:
+  - **`serverHost`** *(e.g. `10.20.4.18` or `pg-primary.internal`)*
+  - **`serviceType`** *(e.g. `PostgreSQL 18`, `Redis Cluster`, `NGINX Ingress`)*
+  - **`ownerTeam`** *(e.g. `Platform SRE`)*
+  - **`notes`** *(e.g. maintenance window or firewall notes)*
+- **Folder Rename / Move Integrity:** Moving or renaming `server-9` automatically updates every child subfolder, credential, and active Folder/Sub-Folder share atomically.
+- **Strict Prefix Separation:** Matching checks exact `/` path segments (`utils/folder-path.ts`), guaranteeing `web_app` never overlaps `web-app`.
+
+### 📘 Environments & Folder Hierarchy Best Practices Button
+For beginners or teams standardizing a new project, click **`📘 Folder Best Practices`** inside **Vault Explorer**:
+1. View the copyable multi-service blueprint showing recommended trees across every environment:
+   ```text
+   Organization (e.g. Acme FinTech)
+    └── Project (e.g. Payment Gateway Core)
+         └── development / quality / staging / production
+              ├── api                     -> JWT_SECRET, STRIPE_API_KEY
+              ├── database/postgres       -> PG_PRIMARY_RW, PG_REPLICA_RO
+              ├── database/redis          -> REDIS_SESSION, REDIS_QUEUE
+              ├── cloud/aws               -> AWS_S3_MEDIA, AWS_SES_SMTP
+              ├── cloud/cloudflare        -> CF_DNS_TOKEN, CF_R2_KEY
+              ├── kubernetes/ingress      -> K8S_KUBECONFIG, TLS_CERT
+              ├── monitoring/observability-> GRAFANA_ADMIN, DATADOG_KEY
+              ├── servers/bastion         -> SSH_ED25519_ROOT, WIREGUARD_VPN
+              └── ci-cd/pipelines         -> GITHUB_DEPLOY_PAT, TERRAFORM_TOKEN
+   ```
+2. Use the **1-Click Folder Templates** at the bottom of the modal to create `api`, `database/postgres`, `database/redis`, `cloud/aws`, and sibling folders directly inside your active environment!

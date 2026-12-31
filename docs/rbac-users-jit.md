@@ -2,74 +2,98 @@
 layout: default
 title: Users, Micro-RBAC, Env Roles & JIT
 section: Access, Identity & Workloads
-description: Complete guide to 16-permission Role Matrix, Custom Roles, Per-User Micro-Permission Overrides, Permission-Driven GUI, Environment Roles, JIT approvals, and Sessions.
+description: Complete guide to 16-permission Role Matrix, Built-In Role Overrides, Custom Roles, Per-User Micro-Permission Overrides, Permission-Driven GUI, Environment Roles, JIT Elevation, and Session Management.
 ---
 
 # 🛡️ Users, Micro-RBAC, Environment Roles & JIT Elevation
 
-**Access & Roles (`/access`)** gives administrators surgical control over **what every user sees in the UI** and **every endpoint they can call**.
+**Access & Roles (`/access`)** enforces zero-trust authorization down to individual permissions, environments, UI sidebar items, and live browser sessions.
 
 ---
 
 ## 👥 1. Organization Members & Searchable Provisioning (`/access?tab=org`)
 
-- **Searchable `User Email *` Dropdown (`member-candidates`):** Select existing users from organizations you manage (`invite_users`, sorted `A → Z`) or type a new email to provision an account on the fly (enforcing `mustChangePassword=true` for temporary passwords).
-- **One-Click Member Offboarding (`OFFBOARD_SHARES_REVOKED`):** Removing an org member (or resetting their password) immediately revokes all active Credential, Folder, and Scope shares held by them and terminates active sessions (`Soft-deleted` members can be restored via **Recycle Bin**, keeping revoked micro-shares revoked).
+- **Searchable `User Email *` Combobox (`member-candidates`):** Select existing accounts managed across your organizations (`invite_users`, sorted `A → Z`) or enter any new email to provision an operator directly *(temporary passwords enforce `mustChangePassword=true` on first login)*.
+- **Instant Offboarding Kill-Switch (`OFFBOARD_SHARES_REVOKED`):** Removing an org member or forcing a password reset immediately terminates active sessions and revokes **every** Credential, Folder, and Scope share held by that user. *(Removed org members sit in **♻️ Recycle Bin**, allowing restoration of org role, custom role, per-user micro-permissions & active project bindings while keeping revoked micro-shares permanently revoked.)*
 
 ---
 
-## 🎭 2. 16 Granular Permissions, Role Matrix & Custom Roles (`/access?tab=roles`)
+## 🎭 2. 16 Granular Permissions, Built-In Overrides & Custom Roles (`/access?tab=roles`)
 
-Infra Vault models authorization across **16 fine-grained permissions** organized in 5 domains:
+Infra Vault evaluates authorization using **16 permissions grouped across 5 domains**:
 
-| Domain | Permissions |
-| :--- | :--- |
-| **Projects** | `access_all_projects`, `manage_projects` |
-| **Vault** | `read_secrets`, `manage_secrets`, `rotate_secrets`, `export_secrets` *(requires `read_secrets`)*, `delete_secrets` |
-| **Sharing** | `share_secrets` |
-| **Audit** | `read_audit`, `verify_audit` |
-| **Administration** | `manage_identities`, `invite_users`, `manage_roles`, `manage_webhooks`, `manage_tenant`, `manage_system_settings` *(Platform Admin only)* |
+| Domain | Permission Key | Controls & Unlocks |
+| :--- | :--- | :--- |
+| **Projects** | `access_all_projects` | Access every project inside the organization without explicit per-project binding |
+| | `manage_projects` | Create, edit, and soft-delete projects in Manage Orgs (`DELETE` restores via Recycle Bin) |
+| **Vault** | `read_secrets` | Browse Vault Explorer and decrypt secret payloads |
+| | `manage_secrets` | Create/update secrets, manage environments/folders, and run credential imports |
+| | `rotate_secrets` | Execute secret rotation & reactivate historical versions |
+| | `export_secrets` | Export credential files (`.ivexport` / authorized CSV/JSON/`.env`; requires `read_secrets`) |
+| | `delete_secrets` | Soft-delete secrets into Recycle Bin |
+| **Sharing** | `share_secrets` | Grant, manage, extend, and revoke org/project/folder/credential shares & burn links |
+| **Audit** | `read_audit` | View **Audit Logs (`/audit`)** for accessible scopes |
+| | `verify_audit` | Run cryptographic **HMAC Chain Verification** & global `All Orgs` audit exports |
+| **Administration** | `manage_identities` | Create & manage IP-bound Machine Passports, SCIM tokens & Workload policies |
+| | `invite_users` | Invite or provision organization members |
+| | `manage_roles` | Create Custom Roles, edit Built-In overrides, configure Role Mapping & Session kicks |
+| | `manage_webhooks` | Configure **Alert Channels & Webhooks (`/alerts`)** and trigger Security Digests |
+| | `manage_tenant` | Manage Organization metadata, avatars, settings & offboarding |
+| | `manage_system_settings` | Platform-wide **System Info** & **Settings** *(restricted strictly to Platform Administrators)* |
 
-- **Role Permission & GUI Access Matrix:** Compare `OWNER`, `ADMIN`, `AUDITOR`, `USER`, and Custom Roles side-by-side. Click **View** on any role to inspect both permissions and unlocked pages/tabs.
-- **Customize Built-In Roles (`builtin_role_override`) & Create Custom Roles (`custom_role`):** Rename, recolor, or tailor permissions per organization (or reset built-in overrides anytime).
+### Custom Roles & Built-In Role Overrides
+- Open **Access & Roles → Role Manager** to inspect the interactive **Micro-Level Role Permission & GUI Access Matrix** (`OWNER`, `ADMIN`, `AUDITOR`, `USER`, and all custom roles).
+- Customize built-in roles per organization (`builtin_role_override` — label, color, and permissions, with 1-click reset) or create bespoke **Custom Roles** inheriting from `USER`, `AUDITOR`, or `ADMIN`.
 
 ---
 
 ## 🛡️ 3. Per-User Micro-Permission Overrides & Permission-Driven GUI
 
-Need one developer to export backups or view audit logs **without** creating another custom role?
+Grant one specific user an extra capability (or revoke one inherited capability) **without** inventing dozens of one-off roles:
 
-1. Under **Organization Members**, click **🛡️ Micro Perms** on any non-`OWNER` member.
-2. Toggle individual **+ Grant** or **- Revoke** overrides across any permission (`PUT /api/v1/organizations/:tenantId/members/:userId/permissions`).
-3. Inspect the **live GUI Visibility Preview** showing the exact Sidebar items and Access tabs unlocked for that specific user.
-4. **Non-Escalation Guard:** Admins cannot grant permissions they lack or tamper with `OWNER` / higher-tier / self accounts (`403` / `400`).
+1. In **Organization Members**, click **`🛡️ Micro Perms`** beside any non-`OWNER` member.
+2. Toggle individual **`+ Grant`** or **`- Revoke`** pills across any of the 16 permissions (`PUT /api/v1/organizations/:tenantId/members/:userId/permissions`).
+3. Review the real-time **GUI Visibility Preview** showing the exact Sidebar items and Access tabs unlocked for that specific user.
+4. **Non-Escalation Safeguards:** Administrators cannot grant permissions they do not personally hold, nor override `OWNER` / higher-tier / their own accounts. Every change logs `MEMBER_PERMISSIONS_UPDATE` and survives Recycle Bin member restoration.
 
 ### 🎯 Strict Permission-Driven UI (`RoutePermissionGuard`)
-- Sidebar links, `Ctrl+K` Command Palette items, Dashboard action cards, Settings categories, and Access tabs appear **only** when the user holds the required effective permissions.
-- Plain `USER` (`VIEWER`) accounts never see **Settings**, **Manage Orgs**, **Access & Roles**, **Audit Logs**, **Alerts**, **Runtime CLI**, or unauthorized **Recycle Bin** controls. Direct URL entry shows **Access Restricted** without firing unauthorized API calls, backed by server-side `403` enforcement.
+- Sidebar links, `Ctrl+K` Command Palette commands, Dashboard quick-actions, Settings panels, and Access tabs render **exclusively** for permissions held by the active user.
+- Standard `USER` (`VIEWER`) accounts never see **Settings**, **Manage Orgs**, **Access & Roles**, **Audit Logs**, **Alerts**, **Runtime CLI**, or unauthorized **Recycle Bin** items. Direct URL access renders an isolated **Access Restricted** view without firing unauthorized API calls, paired with backend HTTP `403` enforcement across every endpoint.
 
 ---
 
-## 📁🌿 4. Per-Project Roles & Environment Roles (`/access?tab=project`)
+## 📁🌿 4. Per-Project & Per-Environment Roles (`/access?tab=project`)
 
-Pair a Project Role (`ADMIN`, `EDITOR`, `VIEWER`) with an **Environment Role** (`allowedEnvironments`):
+Give developers access **only to `development`**, QA engineers **only to `quality`**, and SREs **full access including `production`**:
 
-- Search and pick any org member from the **Searchable `User Email *` Dropdown**.
-- Leave **Environment Role** unset for **🌐 All Environments**, OR pick specific environments dynamically fetched from the project (e.g., give developers **`development`** only, and QA engineers **`quality`** only).
-- Server-side guards enforce environment boundaries across Vault Summary, Folders, Secrets CRUD, ID decryption, Compare Envs Diff, Runtime Bundles, Transfers Import/Export, Shares, and Recycle Bin (`ENV_SCOPE_DENIED`). Restricted Project Admins cannot create new environments or grant outside access.
+1. Open **Access & Roles → Project Roles**.
+2. Pick the target member from the **Searchable `User Email *` Dropdown** *(sorted `A → Z`, showing org members first)*.
+3. Choose their **Project Role**:
+   - **`VIEWER`** (read/decrypt within permitted environments)
+   - **`EDITOR`** (read, create, rotate, edit within permitted environments)
+   - **`ADMIN`** (full project governance including project-level shares & burn links within permitted environments)
+4. Under **Environment Role (`allowedEnvironments`)**:
+   - Leave unset for **🌐 All Environments**, OR select one or more specific environments dynamically fetched from the project (`development`, `quality`, etc.).
+5. **Enforced Everywhere:** Backend guards validate `allowedEnvironments` across Vault Explorer, Folders, Secrets CRUD, ID decryption, Compare Envs Diff Matrix, Runtime Bundles, Credential Exports/Imports, Shares, and Recycle Bin (`ENV_SCOPE_DENIED`). Restricted Project Admins cannot create new environments or delegate environments they do not possess.
 
 ---
 
 ## 🙋 5. Just-In-Time (JIT) Temporary Elevation (`/access?tab=jit`)
 
-Grant temporary elevated Project access without permanent privilege creep:
-1. **Request:** Member picks Project, Requested Role, Duration (`1`–`MAX_JIT_DURATION_HOURS`), and Reason → generates a shareable **JIT Review URL**.
-2. **Approve / Deny:** Admin reviews and approves (optionally enforcing dual control with `ALLOW_SELF_JIT_APPROVAL=false` so admins cannot approve their own requests).
-3. **Auto-Expiry:** Every API call validates `ProjectMember.jit_expires_at` live and downgrades expired grants (`JIT_EXPIRE` audit log). Temporary access never includes credential file exports.
+Avoid standing `ADMIN` privileges in production with time-limited **JIT Requests**:
+
+1. **Request:** Operator selects Project, Requested Role, Duration (`1` to `MAX_JIT_DURATION_HOURS` — excesses log `JIT_DURATION_EXCEEDED`), and Reason → receives a shareable **JIT Review URL**.
+2. **Approve / Deny:** Project/Org Admin reviews and approves. Enabling **`ALLOW_SELF_JIT_APPROVAL=false`** enforces Dual-Control (blocks admins from approving their own requests and audits `JIT_SELF_APPROVAL_DENIED`).
+3. **Live Auto-Expiry:** Every API call checks `ProjectMember.jit_expires_at` and automatically downgrades expired grants (`JIT_EXPIRE`). Temporary JIT grants never unlock credential file exports (`EXPORT_TEMPORARY_ACCESS`).
 
 ---
 
-## 🖥️ 6. Live Session Manager & Role-Hierarchy Kickout (`/access?tab=sessions`)
+## 🖥️ 6. Active Session Manager & Kickout Hierarchy (`/access?tab=sessions`)
 
-- Inspect logged-in operators across the organization with **Source IP**, **Device/Browser**, **Auth Method** (`PASSWORD`, `PASSWORD_TOTP`, `OIDC`, `LDAP`), and timestamps (**Row View** & **Card View**).
-- **Kickout Hierarchy:** `OWNER` can kick anyone; `ADMIN` can kick `USER`/`AUDITOR`/`ADMIN` *(never `OWNER`)* via confirmation modal (`SESSION_KICK` / `SESSION_KICK_USER_ALL`); `AUDITOR` has read-only view; `USER` sees only their own sessions and can sign out other devices.
+- Track every logged-in operator with **🌐 Source IP**, **Device / User-Agent**, **Auth Method** (`PASSWORD`, `PASSWORD_TOTP`, `OIDC`, `LDAP`), and last activity (**Card View** & **Row View**).
+- **Strict Kickout Hierarchy:**
+  - **`OWNER`** → Can kick out any operator or revoke all sessions for a user (`SESSION_KICK` / `SESSION_KICK_USER_ALL`).
+  - **`ADMIN`** → Can kick out `USER`, `AUDITOR`, and peer `ADMIN` sessions *(cannot kick `OWNER`)*.
+  - **`AUDITOR`** → Read-only visibility across org sessions.
+  - **`USER`** → Sees only their own sessions with self-service **🚪 Sign Out Other Devices**.
+- Confirmed via professional modal dialogs (`ConfirmActionModal`), immediately adding JWT `jti` entries to Redis revocation blocklists so kicked browsers drop back to Login within seconds.

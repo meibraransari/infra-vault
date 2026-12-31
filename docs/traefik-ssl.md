@@ -11,7 +11,7 @@ Infra Vault uses a single hardened **Traefik v3 (`traefik:v3.8.3`)** container (
 
 ---
 
-## 🛡️ Security Controls Built Into Traefik v3
+## 🛡️ 1. Security Controls Built Into Traefik v3
 
 | Control | Implementation in `deploy/traefik/` |
 | :--- | :--- |
@@ -25,7 +25,7 @@ Infra Vault uses a single hardened **Traefik v3 (`traefik:v3.8.3`)** container (
 
 ---
 
-## ⚙️ Choosing Your SSL Certificate Mode (`TLS_CONFIG`)
+## ⚙️ 2. Choosing Your SSL Certificate Mode (`TLS_CONFIG`)
 
 Set `TLS_CONFIG` in `.env` to one of the three supported modes below, then run `docker compose up -d --build`:
 
@@ -37,7 +37,7 @@ Set `TLS_CONFIG` in `.env` to one of the three supported modes below, then run `
 
 ---
 
-## 🔐 Way 1: Self-Signed SSL (`TLS_CONFIG=self-signed`)
+## 🔐 3. Way 1: Self-Signed SSL (`TLS_CONFIG=self-signed`)
 
 Creates a persistent **ECDSA P-256 Private Root CA** (`infra_vault_traefik_ca` volume) and signs a leaf SAN certificate containing every hostname and IP in `SITE_ORIGINS`. Auto-renews 90 days before expiration and hot-reloads zero-downtime.
 
@@ -46,7 +46,7 @@ Creates a persistent **ECDSA P-256 Private Root CA** (`infra_vault_traefik_ca` v
    ```ini
    HTTPS_PORT=8443
    PUBLIC_URL=https://192.168.1.11:8443
-   SITE_ORIGINS=https://localhost:8443, https://192.168.1.11:8443
+   SITE_ORIGINS=https://localhost:8443,https://192.168.1.11:8443
    TLS_CONFIG=self-signed
    ```
    *(Or run `bash scripts/start-lan.sh` to auto-populate LAN IP & export the CA.)*
@@ -68,7 +68,7 @@ Creates a persistent **ECDSA P-256 Private Root CA** (`infra_vault_traefik_ca` v
 
 ---
 
-## 🌐 Way 2: Let's Encrypt Automatic SSL (`TLS_CONFIG=letsencrypt`)
+## 🌐 4. Way 2: Let's Encrypt Automatic SSL (`TLS_CONFIG=letsencrypt`)
 
 Uses Traefik's native ACME client (`infra_vault_traefik_acme:/letsencrypt/acme.json`, mode `0600`) to automatically request and renew publicly trusted certificates.
 
@@ -111,7 +111,7 @@ Uses Traefik's native ACME client (`infra_vault_traefik_acme:/letsencrypt/acme.j
 
 ---
 
-## 📜 Way 3: Managed SSL or Custom SSL (`TLS_CONFIG=custom`)
+## 📜 5. Way 3: Managed SSL or Custom SSL (`TLS_CONFIG=custom`)
 
 Use this when certificates are provided by:
 - **Managed Cloud / CDN SSL:** Cloudflare Origin CA (`SSL/TLS: Full (Strict)`), AWS ACM Private / ALB origin re-encrypt certificates, Azure App Gateway / GCP Load Balancer origin certs.
@@ -136,7 +136,7 @@ Use this when certificates are provided by:
 
 ---
 
-## 🧭 Traefik Dashboard (Local IP Only)
+## 🧭 6. Traefik Dashboard (Local IP Only)
 
 Traefik's real-time dashboard shows routers, middlewares, TLS status, and backend service health on port **`8088`**:
 

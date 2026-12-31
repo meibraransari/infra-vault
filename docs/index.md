@@ -45,7 +45,9 @@ Built with **Traefik v3**, **TypeScript**, **Express**, **Prisma ORM**, **Postgr
 | **🛡️ Micro-RBAC & Federation** | Built-in + Custom 16-permission roles, **Per-User `+Grant / -Revoke` overrides**, **Permission-Driven UI**, **Per-Project Environment Roles** (`dev`-only / `qa`-only), **JIT Elevation**, **OIDC SSO (PKCE S256)**, **LDAP/AD**, **SCIM 2.0**, and **Federated Workloads**. |
 | **🤖 Runtime Injection CLI** | `bv_...` Machine Passports (with IP/CIDR binding & TTL limits) + Infisical-style `scripts/iv-run.sh` (`run`, `export`, `get`, `--watch` ETag reload, `.infravault.json`). |
 | **🚪 Traefik v3 Gateway** | TLS 1.2/1.3 + `X25519MLKEM768` post-quantum hybrid KEM, 3-way SSL (**Self-Signed CA**, **Let's Encrypt HTTP-01/DNS-01**, **Managed/Custom SSL**), rate/concurrency limits, body limits, redacted JSON logs, and local-IP Dashboard (`:8088`). |
-| **📜 Audit & 9 Alerts** | Tamper-evident HMAC-SHA256 audit chain with Source IP attribution, **9 alert providers** (Slack, Google Chat, Discord, MS Teams, PagerDuty, Datadog, Mattermost, Telegram, Custom HMAC SIEM), **88 PostgreSQL hot-reloaded Settings**, and `.ivbackup.json` snapshots. |
+| **📜 Audit & 9 Alerts** | Tamper-evident HMAC-SHA256 audit chain with Source IP attribution, **9 alert providers** (Slack, Google Chat, Discord, MS Teams, PagerDuty, Datadog, Mattermost, Telegram, Custom HMAC SIEM), **49 PostgreSQL hot-reloaded Settings**, and `.ivbackup.json` snapshots. |
+
+> 💡 **Browse by Topic:** Looking for step-by-step screenshots, formulas, or examples? Open the [**✨ Features Matrix & Guide Index**](./features-reference.html) to jump directly to any module's dedicated guide instead of reading one giant document.
 
 ---
 

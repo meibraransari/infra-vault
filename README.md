@@ -21,7 +21,7 @@ _Encrypt everything in RAM. Share at micro-level with expiry. Own every bit of y
 
 <br /><br />
 
-[**📖 Official Documentation (GitHub Pages)**](https://meibraransari.github.io/infra-vault/) · [**📂 Docs Source (`docs/`)**](./docs/index.md) · [**✨ Features**](./docs/features-reference.md) · [**⚡ Quick Start**](#-quick-start) · [**🔐 3-Way SSL**](./docs/traefik-ssl.md) · [**🏭 Production**](./docs/deployment-production.md) · [**🔌 API Reference**](./docs/api-reference.md) · [**🆚 Comparison**](#-comparison-infra-vault-vs-popular-alternatives)
+[**📖 Official Documentation (GitHub Pages)**](https://meibraransari.github.io/infra-vault/) · [**✨ Features Matrix**](./docs/features-reference.md) · [**⚡ Quick Start**](#-quick-start) · [**🔐 3-Way SSL**](./docs/traefik-ssl.md) · [**🏭 Production**](./docs/deployment-production.md) · [**🔌 API Reference**](./docs/api-reference.md) · [**🆚 Comparison**](#-comparison-infra-vault-vs-popular-alternatives)
 
 </div>
 
@@ -45,7 +45,7 @@ _Encrypt everything in RAM. Share at micro-level with expiry. Own every bit of y
 | **🔗 6-Tier Time-Bound Micro-Sharing** | Share **Tenant**, **Project**, **Environment**, **Folder**, **Sub-Folder**, or **Single Credential** (`READ` / `WRITE` + expiry) across teams **without** granting permanent org/project membership, plus PIN-protected Burn-After-Reading external drops. |
 | **🛡️ Zero-Trust Auth, SSO, LDAP, 2FA, Micro-RBAC & Sessions** | **OIDC SSO (PKCE S256)**, **LDAP / Active Directory (LDAPS/StartTLS)**, **SCIM 2.0 Provisioning**, **Granular Role Mapping**, Built-in + Custom 16-permission RBAC Matrix + **Per-User Micro-Permission Overrides & Permission-Driven GUI**, **Offline RFC 6238 TOTP 2FA** (`REQUIRE_TOTP_2FA`), **Active Session Manager**, and **JIT elevation**. |
 | **🤖 Machine Passports & Federated Workloads** | Secretless **Federated Workload Credentials** (GitHub Actions, GitLab CI, Kubernetes OIDC JWT exchange) + short-lived `bv_...` Machine Passports with **IP/CIDR binding**, **Infisical-style `iv-run.sh` (`run`, `export`, `get`, `--watch`)**, `.infravault.json` config, and single-call atomic `/runtime-bundle`. |
-| **📜 Audit Trail, Alerts & Live Control Plane** | Tamper-evident **HMAC-SHA256 audit logs** with Source IP attribution, **9 native Alert Providers** (**Slack, Google Chat, Discord, Microsoft Teams, PagerDuty, Datadog, Mattermost, Telegram & SIEM**) + **Security Digest**, **88 hot-reloaded PostgreSQL `system_setting` controls**, Encrypted `.ivbackup` Disaster Recovery & Master KEK Re-Wrap, Executive/per-page Analytics Dashboards, and live **`System Info`**. |
+| **📜 Audit Trail, Alerts & Live Control Plane** | Tamper-evident **HMAC-SHA256 audit logs** with Source IP attribution, **9 native Alert Providers** (**Slack, Google Chat, Discord, Microsoft Teams, PagerDuty, Datadog, Mattermost, Telegram & SIEM**) + **Security Digest**, **49 hot-reloaded PostgreSQL `system_setting` controls**, Encrypted `.ivbackup` Disaster Recovery & Master KEK Re-Wrap, Executive/per-page Analytics Dashboards, and live **`System Info`**. |
 
 ---
 
@@ -53,8 +53,8 @@ _Encrypt everything in RAM. Share at micro-level with expiry. Own every bit of y
 
 All documentation has been unified into the structured [**`docs/`**](./docs/index.md) portal (published on GitHub Pages at **[https://meibraransari.github.io/infra-vault/](https://meibraransari.github.io/infra-vault/)**):
 
-- **🌐 [Online Documentation Portal (`docs/`)](https://meibraransari.github.io/infra-vault/)** — Full beginner-to-enterprise documentation with categorized sidebar navigation, instant search, and Prev/Home/Next page navigation.
-- **✨ [Complete Features Reference](./docs/features-reference.md)** — Detailed breakdown of all dashboards, 35 credential types, 6-tier sharing, micro-RBAC, OIDC/LDAP/SCIM, session security, audit events, and settings.
+- **🌐 [Online Documentation Portal (`docs/`)](https://meibraransari.github.io/infra-vault/)** — Modular beginner-to-enterprise documentation with categorized sidebar navigation, instant search, and Prev/Home/Next page navigation.
+- **✨ [Features Matrix & Guide Index](./docs/features-reference.md)** — Clean module-by-module capability index linking directly to focused deep-dive guides across dashboards, vault, sharing, RBAC, SSO, CLI, and operations.
 - **📋 [Prerequisites](./docs/prerequisites.md) & [Quick Start](./docs/quick-start.md)** — System sizing, Docker/Linux requirements, LAN setup, and initial Owner registration.
 - **🔐 [Traefik v3 & 3-Way SSL](./docs/traefik-ssl.md) & [Production Deployment](./docs/deployment-production.md)** — Self-Signed CA, Let's Encrypt (HTTP-01/DNS-01), Managed/Custom SSL, Local-IP Dashboard, backups, monitoring, and key rotation.
 - **🔌 [Complete REST API Reference](./docs/api-reference.md)** & **[Upgrades / Troubleshooting](./docs/troubleshooting-upgrades.md)** — Full endpoints, schemas, rate limits, Machine Passports, `iv-run.sh`, and Admin CLI.

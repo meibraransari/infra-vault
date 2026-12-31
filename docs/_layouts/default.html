@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>{% if page.title %}{{ page.title }} — {% endif %}{{ site.title }}</title>
+  <meta name="description" content="{{ page.description | default: site.description }}" />
+  <link rel="icon" href="{{ '/assets/infra-vault-logo.svg' | relative_url }}" type="image/svg+xml" />
+  <link rel="stylesheet" href="{{ '/assets/css/docs.css' | relative_url }}" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-left">
+      <button type="button" id="menu-toggle" class="icon-btn mobile-only" aria-label="Toggle navigation menu" aria-expanded="false">☰</button>
+      <a class="brand" href="{{ '/' | relative_url }}">
+        <img src="{{ '/assets/infra-vault-logo.svg' | relative_url }}" alt="Infra Vault Logo" width="32" height="32" />
+        <div>
+          <span class="brand-name">Infra Vault</span>
+          <span class="brand-tag">DOCS · v2.0</span>
+        </div>
+      </a>
+    </div>
+    <div class="topbar-right">
+      <a class="top-link{% if page.url == '/' or page.url == '/index.html' %} active{% endif %}" href="{{ '/' | relative_url }}">🏠 Home</a>
+      <a class="top-link" href="{{ '/quick-start.html' | relative_url }}">⚡ Quick Start</a>
+      <a class="top-link" href="{{ '/traefik-ssl.html' | relative_url }}">🔐 3-Way SSL</a>
+      <a class="top-link" href="{{ '/api-reference.html' | relative_url }}">🔌 API</a>
+      <a class="top-link github-pill" href="https://github.com/meibraransari/infra-vault" target="_blank" rel="noopener noreferrer">🐙 GitHub</a>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside id="sidebar" class="sidebar" aria-label="Documentation Navigation">
+      <div class="sidebar-search">
+        <input id="nav-search" type="search" placeholder="Filter pages... (Press /)" aria-label="Filter documentation pages" />
+      </div>
+      <nav id="sidebar-nav">
+        {% assign current_url = page.url | replace: '/index.html', '/' %}
+        {% for group in site.data.navigation %}
+          <div class="nav-group">
+            <div class="nav-group-title">{{ group.section }}</div>
+            <ul>
+              {% for item in group.items %}
+                {% assign is_active = false %}
+                {% if current_url == item.url %}
+                  {% assign is_active = true %}
+                {% endif %}
+                <li>
+                  <a href="{{ item.url | relative_url }}" class="nav-link{% if is_active %} active{% endif %}" data-title="{{ item.title | downcase }}">
+                    {{ item.title }}
+                  </a>
+                </li>
+              {% endfor %}
+            </ul>
+          </div>
+        {% endfor %}
+      </nav>
+    </aside>
+
+    <div id="sidebar-backdrop" class="sidebar-backdrop"></div>
+
+    <main class="content-wrap">
+      <article class="doc-article">
+        <div class="breadcrumb">
+          <a href="{{ '/' | relative_url }}">🏠 Home</a>
+          {% if page.section %}
+            <span class="sep">/</span>
+            <span>{{ page.section }}</span>
+          {% endif %}
+          {% if page.title %}
+            <span class="sep">/</span>
+            <span class="crumb-current">{{ page.title }}</span>
+          {% endif %}
+        </div>
+
+        {{ content }}
+
+        {% assign prev_item = nil %}
+        {% assign next_item = nil %}
+        {% assign last_seen = nil %}
+        {% assign capture_next = false %}
+        {% for group in site.data.navigation %}
+          {% for item in group.items %}
+            {% if capture_next %}
+              {% assign next_item = item %}
+              {% assign capture_next = false %}
+            {% endif %}
+            {% if item.url == current_url %}
+              {% assign prev_item = last_seen %}
+              {% assign capture_next = true %}
+            {% endif %}
+            {% assign last_seen = item %}
+          {% endfor %}
+        {% endfor %}
+
+        <nav class="pager" aria-label="Page pagination">
+          <div class="pager-slot pager-prev">
+            {% if prev_item %}
+              <a class="pager-card" href="{{ prev_item.url | relative_url }}">
+                <span class="pager-dir">← Back / Previous Page</span>
+                <span class="pager-title">{{ prev_item.title }}</span>
+              </a>
+            {% else %}
+              <span class="pager-card disabled">
+                <span class="pager-dir">← Start of Guide</span>
+                <span class="pager-title">You are at the first page</span>
+              </span>
+            {% endif %}
+          </div>
+
+          <div class="pager-slot pager-home">
+            <a class="pager-card pager-home-btn" href="{{ '/' | relative_url }}">
+              <span class="pager-dir">Home</span>
+              <span class="pager-title">🏠 Docs Home</span>
+            </a>
+          </div>
+
+          <div class="pager-slot pager-next">
+            {% if next_item %}
+              <a class="pager-card" href="{{ next_item.url | relative_url }}">
+                <span class="pager-dir">Next Page →</span>
+                <span class="pager-title">{{ next_item.title }}</span>
+              </a>
+            {% else %}
+              <span class="pager-card disabled">
+                <span class="pager-dir">End of Guide →</span>
+                <span class="pager-title">All A-Z docs covered</span>
+              </span>
+            {% endif %}
+          </div>
+        </nav>
+
+        <footer class="doc-footer">
+          <span>🛡️ Infra Vault Documentation · Zero-Trust Secrets Control Plane</span>
+          <span>License: PolyForm Noncommercial 1.0.0 · <a href="https://github.com/meibraransari/infra-vault" target="_blank" rel="noopener noreferrer">github.com/meibraransari/infra-vault</a></span>
+        </footer>
+      </article>
+    </main>
+  </div>
+
+  <script src="{{ '/assets/js/docs.js' | relative_url }}"></script>
+</body>
+</html>

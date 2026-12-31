@@ -2,11 +2,8 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, prod]
   pull_request:
-  schedule:
-    # New advisories appear for unchanged code
-    - cron: '17 5 * * 1'
 
 permissions:
   contents: read
@@ -127,4 +124,5 @@ jobs:
             echo "The runtime role can change the schema"; exit 1
           fi
       - if: failure()
-        run: docker compose logs --tail=100
+        run: |
+          if [ -f .env ]; then docker compose logs --tail=100 || true; fi

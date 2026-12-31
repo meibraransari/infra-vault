@@ -102,7 +102,7 @@ if [[ "$TLS_CONFIG" == "internal" || "$TLS_CONFIG" == "self-signed" ]]; then
   [[ -s "$CA_FILE" ]] || err "Traefik has not created its self-signed root CA. See: docker compose logs traefik"
   CURL_TLS=(--cacert "$CA_FILE")
   # curl on Windows cannot look up revocation for a private authority
-  if curl --version 2>/dev/null | grep -qi schannel; then CURL_TLS+=(--ssl-no-revoke); fi
+  if grep -qi schannel <<< "$(curl --version 2>/dev/null)"; then CURL_TLS+=(--ssl-no-revoke); fi
 fi
 
 log "Checking ${PUBLIC_URL} ..."

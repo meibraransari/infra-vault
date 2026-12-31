@@ -1,0 +1,9 @@
+title: Infra Vault Documentation
+description: Complete A-to-Z documentation for Infra Vault — Zero-Trust, Air-Gapped Ready Infrastructure & DevOps Secrets Control Plane.
+markdown: kramdown
+highlighter: rouge
+kramdown:
+  input: GFM
+  hard_wrap: false
+exclude:
+  - README_DEV.md

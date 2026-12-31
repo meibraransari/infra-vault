@@ -21,7 +21,7 @@ _Encrypt everything in RAM. Share at micro-level with expiry. Own every bit of y
 
 <br /><br />
 
-[**✨ Complete Features**](./FEATURES.md) · [**📖 Usage Guide**](./USAGE_GUIDE.md) · [**🔌 API Reference**](./API_REFERENCE.md) · [**🏭 Production Setup**](./PRODUCTION.md) · [**⚡ Quick Start**](#-quick-start) · [**🆚 Comparison**](#-comparison-infra-vault-vs-popular-alternatives)
+[**📖 Online Docs (`docs/`)**](./docs/index.md) · [**✨ Complete Features**](./FEATURES.md) · [**📖 Usage Guide**](./USAGE_GUIDE.md) · [**🔌 API Reference**](./API_REFERENCE.md) · [**🏭 Production Setup**](./PRODUCTION.md) · [**⚡ Quick Start**](#-quick-start) · [**🆚 Comparison**](#-comparison-infra-vault-vs-popular-alternatives)
 
 </div>
 

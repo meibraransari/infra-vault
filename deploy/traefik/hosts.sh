@@ -1,3 +1,4 @@
+# shellcheck shell=sh
 # Used by certs.sh and start.sh. Prints the host names of SITE_ORIGINS, one per line.
 # Strict host validation keeps malformed origins out of Traefik dynamic router rules.
 fail() {

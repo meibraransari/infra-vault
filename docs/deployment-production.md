@@ -102,10 +102,16 @@ Run only **one** stack per PostgreSQL database.
 ## 4. Appoint Platform Administrators & Review Settings
 
 1. Register the initial **Owner**: `docker compose exec api npm run setup:token`, open `https://vault.company.com`, enroll Authenticator App 2FA, and store your 8 recovery codes off-server.
-2. Appoint a **second platform administrator** so a single lost phone never causes a lockout:
+2. Appoint (or remove) **platform administrators** so a single lost device never causes a lockout:
    ```bash
+   # Add a platform administrator (must be an existing user account)
    docker compose exec api npm run admin -- grant-admin colleague@company.com
+
+   # List all current platform administrators
    docker compose exec api npm run admin -- list-admins
+
+   # Revoke platform administrator access (cannot remove the last remaining platform admin; keeps regular Org/Project roles intact)
+   docker compose exec api npm run admin -- revoke-admin colleague@company.com
    ```
 3. Review these critical settings under **Settings (`/settings`)**:
 

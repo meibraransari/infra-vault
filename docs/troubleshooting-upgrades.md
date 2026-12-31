@@ -60,6 +60,7 @@ Run privileged maintenance commands directly on the Docker host:
 docker compose exec api npm run setup:token
 
 # List, grant, or revoke Platform Administrator privilege
+# (`revoke-admin` refuses to remove the last platform admin and keeps normal Org/Project memberships intact)
 docker compose exec api npm run admin -- list-admins
 docker compose exec api npm run admin -- grant-admin colleague@company.com
 docker compose exec api npm run admin -- revoke-admin colleague@company.com

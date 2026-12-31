@@ -94,13 +94,11 @@ Before opening a Pull Request, verify that your changes respect all core Infra V
    - `feat:` new feature (e.g., `feat: add SSH key passphrase rotation`)
    - `fix:` bug fix (e.g., `fix: handle root folder path scope filter`)
    - `security:` security hardening fix
-   - `docs:` updates to `README.md`, `USAGE_GUIDE.md`, `API_REFERENCE.md`
+   - `docs:` updates to `README.md` and `docs/` pages
    - `chore:` build, Dockerfile, or maintenance updates
 3. **Update Documentation:**
-   - Update [`README.md`](./README.md) for major features or architecture changes.
-   - Update [`USAGE_GUIDE.md`](./USAGE_GUIDE.md) for any new UI workflows or settings.
-   - Update [`PRODUCTION.md`](./PRODUCTION.md) for anything that changes how the stack is set up or operated.
-   - Update [`API_REFERENCE.md`](./API_REFERENCE.md) for any new/modified REST endpoints or parameters.
+   - Update [`README.md`](./README.md) for major top-level highlights or architecture changes.
+   - Update the matching guide inside [`docs/`](./docs/index.md) (e.g., features, UI workflows, deployment, SSL, or [`docs/api-reference.md`](./docs/api-reference.md) for REST endpoints).
 4. **Verify Before Submitting:**
    ```bash
    # Lint, types and tests (the API tests need a disposable PostgreSQL and Redis)

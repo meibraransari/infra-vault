@@ -2,42 +2,50 @@
 layout: default
 title: Production Deployment
 section: Deployment & SSL
-description: Complete Linux production server hardening, environment configuration, backups, image digest pinning, and go-live checklist.
+description: Complete Linux production server hardening, environment configuration, backups, monitoring, container limits, updates, emergency playbook, and go-live checklist.
 ---
 
 # 🏭 Production Deployment Guide
 
-This guide covers deploying Infra Vault on a dedicated **Linux** server for production teams.
+Everything needed to run Infra Vault for real users on a dedicated **Linux** server: from an empty host to monitoring, backups, updates, and emergency response.
 
-> ⚠️ **CRITICAL DATA RULE:** Never run `docker compose down -v` in production! The `-v` flag deletes `postgres_data` and all encrypted secrets, users, and audit logs. Stopping/recreating without `-v` (`docker compose down` or `docker compose up -d --build`) keeps all volumes intact.
+> ⚠️ **CRITICAL DATA RULE:** Never run `docker compose down -v` in production! The `-v` flag deletes `postgres_data` with all accounts, secrets, and audit logs. `docker compose down` without `-v` is safe.
+
+> 📜 **License:** Infra Vault is free for noncommercial use only (`PolyForm-Noncommercial-1.0.0`). Companies require written permission from the author before commercial or internal corporate use.
 
 ---
 
 ## 1. Prepare the Linux Host
 
 ```bash
-sudo systemctl enable --now docker
-timedatectl                              # Verify "System clock synchronized: yes"
+sudo systemctl enable --now docker      # start Docker with the host
+timedatectl                             # verify "System clock synchronized: yes"
 git clone https://github.com/meibraransari/infra-vault.git /opt/infra-vault
 cd /opt/infra-vault
 ```
 
-- Restrict membership in the Linux `docker` group strictly to trusted server administrators.
-- Enable full-disk encryption (LUKS) on the server volume.
-- Restrict inbound ports to **HTTPS (`443` or `8443`)** from authorized networks only (and port `80` only if using Let's Encrypt HTTP-01). Keep `TRAEFIK_DASHBOARD_BIND=127.0.0.1` so port `8088` is never exposed on public interfaces.
+- Whoever may use Docker on the server can inspect container memory/volumes — keep the Linux `docker` group minimal.
+- Enable full-disk encryption (LUKS) on the server disk.
+- **Firewall (`DOCKER-USER`):** Ports published by Docker **bypass `ufw` and `firewalld` rules**. Allow HTTPS (`443` / `8443`) only from authorized networks using your cloud Security Group, perimeter firewall, `DOCKER-USER` iptables rules, or `GATEWAY_BIND` in `.env`. Keep `TRAEFIK_DASHBOARD_BIND=127.0.0.1` so port `8088` is never exposed on public interfaces.
+- Allow outbound TCP connections for your SMTP mail server and alert webhooks (not needed in strictly air-gapped deployments).
 
 ---
 
 ## 2. Generate & Configure `.env`
 
-Generate `.env` with strong cryptographic random secrets:
+| Where | Command | What it does |
+| :--- | :--- | :--- |
+| **Production server** | `bash -c 'source scripts/lib.sh && ensure_env_file'` | Creates `.env` with strong random secrets while preserving existing values. |
+| **Testing / LAN** | `bash scripts/start-lan.sh` | Same secrets + overwrites `PUBLIC_URL`/`SITE_ORIGINS` with `localhost` & LAN IP when `TLS_CONFIG` is `self-signed`/`internal`. |
 
+> ⚠️ **Do not run `start-lan.sh` on a production server** with `self-signed` TLS, or your domain in `.env` will be overwritten with localhost/LAN IPs.
+
+Create `.env` on your production server:
 ```bash
 bash -c 'source scripts/lib.sh && ensure_env_file'
 ```
 
 Edit `.env` for your production domain:
-
 ```ini
 NODE_ENV=production
 PRINT_OTP_IN_LOG=false
@@ -50,99 +58,136 @@ TLS_CONFIG=letsencrypt
 LETSENCRYPT_EMAIL=security@company.com
 LETSENCRYPT_CHALLENGE=http
 
-# Keep Traefik Dashboard strictly on loopback (tunnel via SSH when needed)
+# Keep Traefik Dashboard strictly on loopback (access via SSH tunnel)
 TRAEFIK_DASHBOARD_BIND=127.0.0.1
 TRAEFIK_DASHBOARD_PORT=8088
 ```
 
-> 🔑 **Back Up Two Critical Keys Off-Server Immediately:** Copy `ENCRYPTION_MASTER_KEY` and `AUDIT_HMAC_SECRET` into a hardware vault or enterprise password manager outside the server. Losing `ENCRYPTION_MASTER_KEY` makes every stored secret unrecoverable; changing `AUDIT_HMAC_SECRET` breaks historical audit chain verification.
-
-Confirm restrictive permissions on `.env`:
-```bash
-chmod 600 .env
-```
+- `SITE_ORIGINS` lists every allowed hostname/address separated by commas; omit the port only when `HTTPS_PORT=443`.
+- **Set addresses before first boot** so `PUBLIC_URL` and `SITE_ORIGINS` seed initial `system_setting` rows (`APP_BASE_URL` & `CORS_ORIGINS`).
+- **🔑 Save two keys off-server immediately** (hardware vault / offline manager): **`ENCRYPTION_MASTER_KEY`** and **`AUDIT_HMAC_SECRET`**. Without the first, secrets cannot be decrypted even from database backups; without the second, historical HMAC audit chains cannot be verified.
+- Restrict permissions: `chmod 600 .env`.
 
 ---
 
 ## 3. Configure SSL & Launch Stack
 
-Configure your chosen TLS mode (`Self-Signed`, `Let's Encrypt`, or `Managed / Custom SSL`) following the [**Traefik v3 & 3-Way SSL Setup Guide**](./traefik-ssl.html), then start the stack:
+Configure your chosen TLS mode (**1. Self-Signed**, **2. Let's Encrypt**, or **3. Managed / Custom SSL**) in the [**Traefik v3 & 3-Way SSL Setup Guide**](./traefik-ssl.html), then launch:
 
 ```bash
-# Standard or DNS-01 / Custom / Self-Signed:
+# Standard, Self-Signed, Custom/Managed, or Let's Encrypt DNS-01:
 docker compose up -d --build --wait
 
-# Or with Let's Encrypt HTTP-01 (opens port 80 for ACME + HTTP->HTTPS redirect):
+# Or Let's Encrypt HTTP-01 (opens port 80 for ACME + HTTP->HTTPS redirect):
 docker compose -f docker-compose.yml -f deploy/traefik/docker-compose.letsencrypt.yml up -d --build --wait
 
 docker compose ps --all
 ```
 
-Verify:
-- `db-roles` and `migrate` show `Exited (0)`.
-- `postgres`, `redis`, `api`, `frontend`, and `traefik` all show `healthy`.
-- Test externally:
-  ```bash
-  curl -fsS https://vault.company.com/health          # {"status":"OK"}
-  curl -fsS -I https://vault.company.com/gateway-health  # 200 OK
-  ```
+Verify `db-roles` and `migrate` show `Exited (0)` and all other services report `healthy`. Test from another workstation:
+```bash
+curl -fsS https://vault.company.com/health          # {"status":"OK"}
+curl -fsS -I https://vault.company.com/gateway-health  # 200 OK
+```
+
+### Pre-Built Images & Deterministic Rollouts (No Build on Prod)
+Pin `API_IMAGE`, `WEB_IMAGE`, and `TRAEFIK_IMAGE` by `@sha256:<digest>` in `.env` (build `frontend` with `--build-arg NEXT_PUBLIC_API_URL=same-origin`):
+```bash
+docker compose pull && docker compose up -d --no-build
+```
+Run only **one** stack per PostgreSQL database.
 
 ---
 
-## 4. Appoint Platform Administrators & Secure Defaults
+## 4. Appoint Platform Administrators & Review Settings
 
-1. Generate your first setup token and register the first Owner account:
-   ```bash
-   docker compose exec api npm run setup:token
-   ```
-2. Appoint a **second platform administrator** so no single lost device causes an administrative lockout:
+1. Register the initial **Owner**: `docker compose exec api npm run setup:token`, open `https://vault.company.com`, enroll Authenticator App 2FA, and store your 8 recovery codes off-server.
+2. Appoint a **second platform administrator** so a single lost phone never causes a lockout:
    ```bash
    docker compose exec api npm run admin -- grant-admin colleague@company.com
    docker compose exec api npm run admin -- list-admins
    ```
-3. Review **Settings (`/settings`)**:
-   - Configure **Email Delivery (`SMTP_*`)** and send a test email.
-   - Verify `REQUIRE_TOTP_2FA=true`, `REQUIRE_PASSPORT_IP_ALLOWLIST=true`, and `CREDENTIAL_EXPORT_MODE=encrypted_only` (or `disabled`).
-   - Optionally enable **Global IP/CIDR Allowlist (`ENABLE_GLOBAL_IP_RESTRICTION`)** *(make sure your own admin IP is included first!)*.
-   - Configure at least one **Alert Channel** under **Alerts (`/alerts`)** + enable Daily Security Digest (`ENABLE_SCHEDULED_SECURITY_DIGEST`).
+3. Review these critical settings under **Settings (`/settings`)**:
+
+| Setting | Default | Production Recommendation |
+| :--- | :--- | :--- |
+| Email delivery (`SMTP_*`) | not set | Configure SMTP provider and verify with **Send Test Email**. |
+| `ENABLE_GLOBAL_IP_RESTRICTION`, `GLOBAL_ALLOWED_IPS` | off | Enable if users connect from known corporate/VPN CIDRs. Add your own IP first! |
+| `ENABLE_SWAGGER` | on | Disable if API docs are not needed in production. |
+| `REQUIRE_TOTP_2FA` | on | Keep enabled (`on`). |
+| `ALLOW_EXTERNAL_SHARE_LINKS` | off | Keep disabled unless sharing secrets externally. |
+| `CREDENTIAL_EXPORT_MODE` | encrypted files only | Keep `ENCRYPTED_ONLY` or switch to `DISABLED`. Allow plaintext only temporarily. |
+| `REQUIRE_PASSPORT_IP_ALLOWLIST` | on | Keep enabled (`on`). |
+| `SESSION_IDLE_TIMEOUT_MINUTES`, `SESSION_ABSOLUTE_TIMEOUT_HOURS` | 60, 12 | Tighten to match compliance policy. |
+| `AUDIT_RETENTION_DAYS`, `AUDIT_AUTO_PRUNE_ENABLED` | 365, off | Align retention days with legal policy before enabling auto-prune. |
+| `TRASH_RETENTION_DAYS` | 30 | Recycle Bin retention before automatic purge. |
+
+4. Configure at least one **Alert Channel** under **Alerts**, enable the **`Import & Export`** preset, send a test alert, and never load demo data in production.
+5. **Upgraded from an older database?** Run `docker compose exec api npm run crypto:upgrade`. Once it prints `"unreadable": 0`, set `REQUIRE_BOUND_CIPHERTEXT=true` in `.env` and run `docker compose up -d`.
+
+### 📥 Onboarding Existing Credentials Safely
+1. Invite colleagues and assign Project & Environment roles (`ADMIN`, `EDITOR`, `VIEWER`).
+2. Use **Vault Explorer → 📥 Import** (supports downloaded templates and `.env` files — see [Import & Export](./import-export.html)).
+3. **Delete plaintext import files everywhere** afterwards (including OS trash bins, cloud sync folders, and mail).
+4. Rotate any legacy passwords previously shared via spreadsheets or chat.
 
 ---
 
-## 5. Multi-Server / Prebuilt Registry Pinning
+## 5. Backups & Monitoring
 
-To build once in CI and deploy deterministically without compiling on production hosts:
+### Host Backups
+Back up PostgreSQL daily (`scripts/backup.sh`), `.env` (**stored separately from DB dumps**), and `deploy/certs` or `infra_vault_traefik_ca` / `infra_vault_traefik_acme` volumes. See [Settings, Backup & Key Rotation](./settings-operations.html) for cron & `pg_restore` instructions.
+
+### Health & Log Monitoring
+
+| Check | Expected Result |
+| :--- | :--- |
+| `https://vault.company.com/health` | `200`: Traefik and API healthy |
+| `https://vault.company.com/gateway-health` | `200`: Traefik `ping@internal` healthy |
+| `http://127.0.0.1:8088/dashboard/` | Local-IP Traefik Dashboard responds |
+| `docker compose ps` | Every running service is `healthy` |
+| Certificate expiry | At least 14 days remaining |
+| Latest `.dump` backup age | Less than 26 hours |
+| Free disk space | > 20% |
 
 ```bash
-# Inspect pinned digests across Dockerfiles and Compose
-node scripts/check-images.mjs --release .env
+docker compose logs -f --since 10m traefik api
+docker compose logs --no-log-prefix traefik | grep '"DownstreamStatus":5'
 ```
+- Docker rotates up to `5 x 20 MB` log files per service; ship to central logging if longer retention is required.
+- `"brokenOff":true` in API logs indicates a client closed early or a response took >10s due to server/disk overload.
 
-Pin `API_IMAGE`, `WEB_IMAGE`, and `TRAEFIK_IMAGE` by `@sha256:...` digest in `.env`, then deploy with:
+### Resource & OOM Diagnostics
 ```bash
-docker compose pull && docker compose up -d --no-build
+docker stats --no-stream
+docker inspect -f '{{.Name}} restarts={{.RestartCount}} out-of-memory={{.State.OOMKilled}}' $(docker compose ps -q)
 ```
+Raise `API_MEMORY_LIMIT`, `WEB_MEMORY_LIMIT`, or `DB_MEMORY_LIMIT` in `.env` if any container nears 80% memory usage.
 
 ---
 
-## 6. Automated Backups & Restore Drills
+## 6. Emergency Response Playbook
 
-Schedule daily PostgreSQL backups via cron (`scripts/backup.sh` keeps 30 days by default, or pass retention days as `$2`):
-
-```cron
-15 2 * * * cd /opt/infra-vault && bash scripts/backup.sh /srv/backup/infra-vault 90 || logger -t infra-vault "backup failed"
-```
-
-Store encrypted database dumps separately from your backed-up `.env`. Also back up `deploy/certs/` (if using custom certs) or `infra_vault_traefik_acme` / `infra_vault_traefik_ca` volumes.
+| Emergency | Immediate Action |
+| :--- | :--- |
+| **Suspected Breach** | Enable **`VAULT_READ_ONLY_MODE`** in Settings (stops writes/shares/exports), run **Emergency Purge All Globally** under Session Management, inspect **Audit Logs**, then rotate affected secrets. |
+| **Leaked Plaintext Export** | Filter **Audit Logs** by `CREDENTIAL_EXPORT` → locate matching `transferId` `ACCESS_VALUE` rows → rotate every listed credential. |
+| **Leaked Machine Passport** | Revoke passport immediately under **Access & Roles → Machine Passports** and rotate secrets in its scope. |
+| **Lost Authenticator + Recovery Codes** | Run `docker compose exec api npm run admin -- reset-mfa <email>`. |
+| **Departing Administrator** | Remove org membership + verify `docker compose exec api npm run admin -- revoke-admin <email>`. |
+| **Server Loss** | Provision new Linux host, restore saved `.env` + SSL, and run [PostgreSQL Restore](./settings-operations.html#full-database-restore-from-dump). |
+| **Take Offline Immediately** | `docker compose stop traefik` |
 
 ---
 
 ## ✅ Go-Live Checklist
 
-- [ ] Linux host with disk encryption, synchronized NTP (`timedatectl`), and restricted `docker` group
-- [ ] Firewall permits only HTTPS (`443`/`8443`), plus optional `80` if using Let's Encrypt HTTP-01
-- [ ] `NODE_ENV=production`, `PUBLIC_URL`, and `SITE_ORIGINS` match your production domain
-- [ ] Valid TLS certificate verified (`Self-Signed`, `Let's Encrypt`, or `Managed/Custom`)
-- [ ] `ENCRYPTION_MASTER_KEY` & `AUDIT_HMAC_SECRET` backed up safely off-server; `.env` is `-rw-------`
+- [ ] Dedicated Linux server, encrypted disk, synchronized NTP (`timedatectl`), restricted `docker` group
+- [ ] Only HTTPS (`443`/`8443`) reachable externally (plus optional `80` for Let's Encrypt HTTP-01); `TRAEFIK_DASHBOARD_BIND=127.0.0.1`
+- [ ] `NODE_ENV=production`, `PUBLIC_URL`, and `SITE_ORIGINS` set cleanly
+- [ ] TLS certificate trusted across all clients and renewal tested
+- [ ] `ENCRYPTION_MASTER_KEY` and `AUDIT_HMAC_SECRET` saved off-server; `.env` is `-rw-------`
 - [ ] Two platform administrators appointed with offline recovery codes stored securely
-- [ ] SMTP test email & Alert test delivery verified
-- [ ] Daily database backup scheduled and **tested with a restore** on staging
+- [ ] SMTP test email & Alert test delivery confirmed; demo data NOT loaded
+- [ ] Plaintext onboarding/import files permanently deleted
+- [ ] Daily off-server database backup running and **tested with a restore**

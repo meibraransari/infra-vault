@@ -66,4 +66,4 @@ Exchange external short-lived OIDC JWTs (**GitHub Actions**, **GitLab CI**, **Ku
    - **Issuer URL** (e.g., `https://token.actions.githubusercontent.com`) & **JWKS URI**
    - **Expected `sub` / Subject Pattern** (e.g., `repo:org/payment-service:ref:refs/heads/main`) & **Audience (`aud`)**
    - **Target Project, Allowed Environments, and Optional IP/CIDR Allowlist**
-2. In your pipeline, call `POST /api/v1/auth/workload-login` with the external OIDC JWT to receive a short-lived scoped runtime bearer token (`15m`–`MAX_PASSPORT_TOKEN_TTL`), then fetch `/api/v1/vault/:projectId/runtime-bundle`!
+2. In your pipeline, call `POST /api/v1/auth/federated-login` with `{ token: "<external OIDC JWT>", policyId: "<id>" }` (or `projectId`) to receive a short-lived scoped runtime bearer token (`15m`–`MAX_PASSPORT_TOKEN_TTL`), then fetch `POST /api/v1/projects/:projectId/environments/:environment/runtime-bundle`!

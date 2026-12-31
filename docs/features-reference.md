@@ -1,23 +1,17 @@
+---
+layout: default
+title: Complete Features Reference
+section: Getting Started
+description: Module-by-module breakdown of every implemented capability across Infra Vault UI, cryptography engine, 6-tier sharing matrix, micro-RBAC, federation, and CLI.
+---
+
 # ✨ Infra Vault — Complete Features Reference
 
-<div align="center">
-  <img src="apps/frontend/public/infra-vault-logo.svg" alt="Infra Vault Logo" width="76" height="76" />
-  <h3>Zero-Trust, Air-Gapped Ready Infrastructure &amp; DevOps Secrets Control Plane</h3>
-  <p>
-    <a href="./README.md">🏠 README</a> ·
-    <a href="./USAGE_GUIDE.md">📖 Usage Guide</a> ·
-    <a href="./API_REFERENCE.md">🔌 API Reference</a> ·
-    <a href="https://github.com/meibraransari/infra-vault">🐙 GitHub</a>
-  </p>
-</div>
+This page details **every implemented capability** across Infra Vault's UI console, zero-trust backend, cryptography engine, micro-level sharing matrix, enterprise identity federation, and machine runtime CLI.
 
 ---
 
-This document details **every implemented capability** across Infra Vault's UI console, zero-trust backend, cryptography engine, micro-level sharing matrix, and machine runtime CLI. For high-level architecture, comparison against alternatives, and quick setup, see [**`README.md`**](./README.md).
-
----
-
-## 📊 0. Enterprise Executive Dashboard, In-Page Dashboards & Card/Row Views (`/dashboard`, `?tab=dashboard`)
+## 📊 0. Executive Dashboard, In-Page Dashboards & Card/Row Views (`/dashboard`, `?tab=dashboard`)
 
 - **📈 Executive Security & Operations Dashboard (`/dashboard`):** Control-plane overview spanning all accessible organizations — live KPI sparklines (including **live sessions**, **TOTP 2FA adoption**, **credential rotation overdue warnings**, and **Scope Shares**), a **🛡️ Control Plane Security & Governance Posture** matrix with live **Readiness Score (%)**, **⚡ Action Needed** alert pills (overdue rotations, failing alert webhooks, pending JIT approvals, expiring `<48h` shares, expiring `<7d` passports), external burn-link rules, Machine Passport IP/TTL caps, JIT duration ceilings, Vault Trash auto-purge cadence, scheduled security digests, offline 2FA enforcement, and Incident Read-Only Freeze telemetry, **14-day Multi-Series Activity Trend Chart** (writes, decrypted reads, shares granted, security alerts), **Interactive Pie & Donut Charts** (credential categories, alert channels, audit actor origins, live sessions by auth method, TOTP enrollment), **Bar Charts** (lifecycle environments, top audited actions, **🌐 Top Source IPs**), and quick-action jump cards.
 - **📊 Dedicated In-Page Dashboard Tabs (`?tab=dashboard`):** Every core page (**Org & Project**, **Vault Explorer**, **Shared With Me**, **Recycle Bin**, **Manage Orgs**, **Access & Roles**, **Audit Logs**, **Alerts**, **Runtime CLI**, and **Profile**) includes an interactive header tab switcher (**📊 Dashboard** vs the **Workspace** view) *(excluded cleanly on **System Info** and **Settings**, while the left sidebar retains a single top-level **Dashboard** entry)* — enriched with **Vault Trash & Rotation Cadence** telemetry, **Expiring `<48h` Shares Watchlist**, **Dual-Control JIT & Passport Guardrail Strips**, **Failed Webhook Delivery Diagnostics**, and **Expiring `<7d` Machine Passports**.
@@ -74,7 +68,7 @@ This document details **every implemented capability** across Infra Vault's UI c
   6. **🔑 Single Credential Level (`CREDENTIAL`):** Exact single-secret access (`Org A → Project A → Production → server-9/db → DB_READONLY`).
 - **🔍 Searchable Recipient Dropdown (`RecipientSelect` & `/shares/recipients`):** Every share modal across **Vault Explorer** (Credential & Folder shares), **Manage Orgs** (Tenant & Project shares), and **Shared With Me** (`+ Grant Share`) replaces manual email typing with an instant **keyword-searchable user dropdown** (filtering by email, display name, job title, department, or org role), grouping **🏢 Active Organization Members** above **🌐 Other Platform Users (Micro-Share)** while enforcing RBAC & auditing `SHARE_RECIPIENTS_QUERY`.
 - **✏️ Inline `WRITE` Editing, Expiry Extension, Max TTL & Effective Scope Preview:** Recipients with `WRITE` access at Credential, Folder, Sub-Folder, Project, Environment, or Tenant level can update plaintext or structured JSON payloads directly inside `/shares` (creating an audited, active `SecretVersion`), admins can extend expiry/permissions inline (`PATCH /api/v1/shares/...`) subject to `MAX_INTERNAL_SHARE_DAYS`, the `+ Grant Share` modal displays a live **Effective Access Preview**, and every covered credential shows a `🔗` shared indicator in Vault Explorer.
-- **👥 Project Admins Manage Their Own Shares:** People with the project role `ADMIN` list, extend, change and revoke every share of their projects, see and revoke the external links, and share whole projects and environments, without a role in the organization. Shares of other projects and of the whole organization stay hidden from them, temporary admins keep these rights only while their access lasts, and refused attempts are recorded. See [who manages which shares](./USAGE_GUIDE.md#c--who-gives-changes--revokes-shares).
+- **👥 Project Admins Manage Their Own Shares:** People with the project role `ADMIN` list, extend, change and revoke every share of their projects, see and revoke the external links, and share whole projects and environments, without a role in the organization. Shares of other projects and of the whole organization stay hidden from them, temporary admins keep these rights only while their access lasts, and refused attempts are recorded. See [who manages which shares](./sharing-burn-links.html#who-manages-shares-findsharereach).
 - **🔥 Burn-After-Reading External Drops (`/shares?tab=external`, `/share/[token]`):** Generate view-capped (`maxViews`), expiring external URLs with optional bcrypt-hashed **PIN protection**, managed and revocable for the organization or your projects in the **External Burn Links** tab. On the recipient viewing page (`/share/[token]`), real-time `usedViews`/`remainingViews` polling (`5s` + tab focus + no-store headers) immediately hides exhausted/revoked links cleanly, logs replay attempts as `EXTERNAL_LINK_BLOCKED`, includes Show/Mask secret toggle, 30s auto-clear clipboard buttons, a mandatory **`I confirm I have copied and saved this credential securely`** checkbox, a professional **Close (`✅ Done & Close Credential View` + top-right close button)** workflow auditing `EXTERNAL_LINK_ACKNOWLEDGED`, and a post-close **Thank You** confirmation screen dynamically reporting live remaining **Pending Views (`X of Y`)** or `0` burned status.
 
 ---
@@ -115,7 +109,6 @@ This document details **every implemented capability** across Infra Vault's UI c
 - **🎭 Demo Seeder & ☢️ 2-Step Danger Wipe (`/settings` — platform administrators only):** Confirmation-guarded (`LOAD DEMO DATA`) seed of **5 Organizations, 15 Projects, custom environments, nested folders, and 210+ typed credentials** with active shares/JIT/passports/alerts, paired with a 2-step confirmed wipe tool (`DELETE ALL DATA`).
 - **🖥️ Live System Info (`/system-info`):** Live API uptime/memory, **🌐 Web Frontend (`infra_vault_web`) container probe & `ENABLE_CONSOLE_LOG` / `LOG_LEVEL` status**, PostgreSQL 18 latency & 8 live entity counts (including **Active Sessions** and **TOTP 2FA Users**), Redis 8 latency, encryption/KMS status, and **📱 2FA (`REQUIRE_TOTP_2FA`), Session & Global IP Guardrails** telemetry.
 
-
 ---
 
 ## 🪪 6. Enterprise Identity Federation: OIDC SSO, LDAP / AD, SCIM 2.0, Role Mapping & Workload Federation (`/settings`, `/access?tab=federation`, `/login`)
@@ -130,5 +123,5 @@ This document details **every implemented capability** across Infra Vault's UI c
 - **🔁 SCIM 2.0 Automated Directory Provisioning (`/api/v1/scim/v2/*`):**
   - Multi-tenant SCIM 2.0 (`application/scim+json`) endpoints (`/ServiceProviderConfig`, `/Users`, `/Groups`) authenticated via SHA-256 hashed Bearer tokens (`scim_...`) with optional CIDR IP allowlists and expiration dates.
   - Strictly tenant-scoped (`Zero-BOLA` cross-org isolation, Platform Admin takeover protection, mass-assignment filtering), supporting Okta/Entra Push Groups -> `RoleMappingRule` re-evaluation, and instant deprovisioning (`active: false` / `DELETE` -> `SUSPEND` or `DELETE` mode) that immediately revokes active `UserSession`s and all `OFFBOARD_SHARES_REVOKED` micro-shares.
-- **🤖 Secretless Federated Workload Credentials (`/api/v1/auth/federated-login`, `/access?tab=federation`):**
-  - Exchange signed OIDC ID tokens from **GitHub Actions**, **GitLab CI**, **Kubernetes ServiceAccounts**, or custom workload issuers for short-lived project-scoped Vault Bearer JWTs without storing static secrets in CI. Enforces JWKS verification, non-wildcard `sub` glob patterns, secondary `claimConditions`, runner CIDR allowlists, delegation checks (JIT members cannot mint persistent policies), and instant revocation when a policy is disabled (`FEDERATED_TOKEN_EXCHANGE` / `FEDERATED_TOKEN_DENIED` audit trails).
+- **🤖 Secretless Federated Workload Credentials (`POST /api/v1/auth/federated-login`):**
+  - Exchange signed OIDC ID tokens from **GitHub Actions**, **GitLab CI**, **Kubernetes ServiceAccounts**, or custom OIDC workloads for short-lived, project- & environment-scoped Vault JWTs verified via live JWKS, `sub` glob patterns, custom `claimConditions`, and CIDR allowlists — eliminating static secrets in CI/CD pipelines.

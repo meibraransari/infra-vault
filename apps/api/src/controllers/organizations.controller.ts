@@ -391,6 +391,100 @@ export async function listOrgMembers(req: Request, res: Response): Promise<void>
   }
 }
 
+/** GET /api/v1/organizations/:tenantId/member-candidates */
+export async function listOrgMemberCandidates(req: Request, res: Response): Promise<void> {
+  const { tenantId } = req.params;
+  const authCtx = getAuthContext(req);
+  const tenantCheck = tenantIdSchema.safeParse(tenantId);
+
+  if (!tenantCheck.success) {
+    res.status(400).json({ error: 'Invalid organization ID' });
+    return;
+  }
+  if (!isActiveTenant(authCtx, tenantCheck.data)) {
+    res.status(403).json({ error: 'Cross-organization access blocked' });
+    return;
+  }
+
+  const q = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 120) : '';
+  const contains = q ? { contains: q, mode: 'insensitive' as const } : null;
+
+  try {
+    let allowedTenantIds: string[] | null = null;
+    if (!authCtx.isPlatformAdmin) {
+      const callerMemberships = await prisma.userTenant.findMany({
+        where: { userId: authCtx.actorId, tenantId: { not: tenantCheck.data } },
+        select: {
+          tenantId: true,
+          role: true,
+          grantedPermissions: true,
+          revokedPermissions: true,
+          customRole: { select: { permissions: true } },
+        },
+      });
+      const orgIds: string[] = [];
+      for (const m of callerMemberships) {
+        if (m.role === 'OWNER' && !m.customRole) {
+          orgIds.push(m.tenantId);
+          continue;
+        }
+        const base = m.customRole
+          ? m.customRole.permissions
+          : await builtinRolesService.getEffectiveRolePermissions(m.tenantId, m.role);
+        const eff = computeEffectivePermissions(base, m.grantedPermissions, m.revokedPermissions);
+        if (eff.includes('invite_users')) orgIds.push(m.tenantId);
+      }
+      allowedTenantIds = orgIds;
+      if (allowedTenantIds.length === 0) {
+        res.json({ data: [] });
+        return;
+      }
+    }
+
+    const candidates = await prisma.user.findMany({
+      where: {
+        memberships: {
+          none: { tenantId: tenantCheck.data },
+          ...(allowedTenantIds ? { some: { tenantId: { in: allowedTenantIds } } } : {}),
+        },
+        ...(contains
+          ? {
+              OR: [
+                { email: contains },
+                { displayName: contains },
+                { jobTitle: contains },
+                { department: contains },
+              ],
+            }
+          : {}),
+      },
+      orderBy: { email: 'asc' },
+      take: 200,
+      select: {
+        id: true,
+        email: true,
+        displayName: true,
+        jobTitle: true,
+        avatarIcon: true,
+        avatarUrl: true,
+      },
+    });
+
+    res.json({
+      data: candidates.map(u => ({
+        userId: u.id,
+        email: u.email,
+        displayName: u.displayName || null,
+        jobTitle: u.jobTitle || null,
+        avatarIcon: u.avatarIcon || null,
+        avatarUrl: u.avatarUrl || null,
+      })),
+    });
+  } catch {
+    res.status(500).json({ error: 'Failed to load member candidates' });
+  }
+}
+
 /** POST /api/v1/organizations/:tenantId/members */
 export async function addOrgMember(req: Request, res: Response): Promise<void> {
   const { tenantId } = req.params;

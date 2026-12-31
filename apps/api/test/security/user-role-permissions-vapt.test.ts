@@ -345,4 +345,48 @@ describe('IV-RBAC-03: VAPT Anti-Escalation, Self-Tampering & Cross-Tenant Guards
       'Telluridehub',
     ]);
   });
+
+  it('lists member-candidates strictly from caller-managed organizations without cross-tenant leaks', async () => {
+    const multiOrgOwner = await createPerson(world.tenant.id, 'OWNER');
+    const orgARes = await request(app)
+      .post('/api/v1/organizations')
+      .set({ ...bearer(multiOrgOwner.token), ...newClient() })
+      .send({ name: 'Org Alpha Managed', defaultProjectName: 'ProjA' })
+      .expect(201);
+    const orgBRes = await request(app)
+      .post('/api/v1/organizations')
+      .set({ ...bearer(multiOrgOwner.token), ...newClient() })
+      .send({ name: 'Org Beta Managed', defaultProjectName: 'ProjB' })
+      .expect(201);
+
+    const orgAId = orgARes.body.organization.id as string;
+    const orgBId = orgBRes.body.organization.id as string;
+
+    const swB = await request(app)
+      .post('/api/v1/auth/switch-tenant')
+      .set({ ...bearer(multiOrgOwner.token), ...newClient() })
+      .send({ tenantId: orgBId })
+      .expect(200);
+
+    await prisma.userTenant.deleteMany({ where: { userId: multiOrgOwner.id, tenantId: world.tenant.id } });
+
+    const devCandidate = await createPerson(orgAId, 'USER', { displayName: 'Alice Candidate' });
+    const strangerInOtherOrg = await createPerson(other.tenant.id, 'USER', { displayName: 'Stranger User' });
+
+    const candRes = await request(app)
+      .get(`/api/v1/organizations/${orgBId}/member-candidates`)
+      .set(bearer(swB.body.accessToken));
+    expect(candRes.status).toBe(200);
+    const emails = (candRes.body.data as Array<{ email: string }>).map(u => u.email);
+    expect(emails).toContain(devCandidate.email);
+    expect(emails).not.toContain(strangerInOtherOrg.email);
+    expect(emails).not.toContain(multiOrgOwner.email);
+
+    // Non-inviter USER in orgB gets 403
+    const orgBViewer = await createPerson(orgBId, 'USER');
+    const denied = await request(app)
+      .get(`/api/v1/organizations/${orgBId}/member-candidates`)
+      .set(bearer(orgBViewer.token));
+    expect(denied.status).toBe(403);
+  });
 });

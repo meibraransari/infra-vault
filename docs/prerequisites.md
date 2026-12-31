@@ -25,13 +25,13 @@ Building the Docker images compiles Next.js 16 and TypeScript — most peak memo
 
 Infra Vault configures strict Docker memory (`mem_limit`), swap-disabled (`memswap_limit == mem_limit` so secrets never swap to disk), and `pids_limit` quotas:
 
-| Container | Default RAM Limit | PIDs Limit | Override Variable in `.env` |
+| Container | Default RAM Limit | PIDs Limit | Override Variable(s) in `.env` |
 | :--- | :---: | :---: | :--- |
-| `infra_vault_traefik` | 256 MB | 256 | — |
+| `infra_vault_traefik` | 256 MB | 256 | `TRAEFIK_MEMORY_LIMIT`, `TRAEFIK_PIDS_LIMIT` |
 | `infra_vault_web` | 512 MB | 128 | `WEB_MEMORY_LIMIT` |
 | `infra_vault_api` | 1 GB | 256 | `API_MEMORY_LIMIT` |
 | `infra_vault_db` (PostgreSQL 18) | 1 GB | 256 | `DB_MEMORY_LIMIT` |
-| `infra_vault_redis` (Redis 8.12) | 256 MB | 64 | — |
+| `infra_vault_redis` (Redis 8.12) | 256 MB | 64 | `REDIS_MEMORY_LIMIT`, `REDIS_PIDS_LIMIT` |
 
 ---
 

@@ -61,15 +61,5 @@ Built with **Traefik v3**, **TypeScript**, **Express**, **Prisma ORM**, **Postgr
 | **Typed Infra + SSH Keygen** | **35 Templates + CSV/JSON/`.env` Import + Encrypted Export + Ed25519 RAM Keygen** | Generic KV | Login/Card/SSH | Separate Secret Engines | KV + `.env` |
 | **6-Tier Micro-Sharing + Burn Links** | **Tenant / Project / Env / Folder / Sub-Folder / Secret + PIN Burn Drops** | Single-level / Limited | Collection / Send | Complex Policy + TTL | Env-wide |
 | **Per-User Micro-RBAC + Env Roles** | **16 Permissions + Per-User `+Grant/-Revoke` + `dev`/`qa` Env Isolation** | Paid Custom Roles | Fixed roles | HCL Policies | Paid |
-| **Zero-Restart DB Control Plane** | **Yes (88 `system_setting` controls + 7 SMTP providers + `.ivbackup`)** | Env/Restart required | Admin panel | HCL reload | SaaS UI |
+| **Zero-Restart DB Control Plane** | **Yes (49 `system_setting` controls + 7 SMTP providers + `.ivbackup`)** | Env/Restart required | Admin panel | HCL reload | SaaS UI |
 | **Secret Injection CLI** | **Yes (`iv-run.sh run \| export \| get --watch`, memory-only)** | `infisical` CLI | `bw` CLI | `vault` Agent | `doppler` CLI |
-
----
-
-## 🌐 Enabling GitHub Pages for This Documentation
-
-Repository maintainers can publish this exact `docs/` folder as a full documentation website on GitHub Pages in 3 clicks:
-
-1. Open your repository on GitHub → **Settings** → **Pages**.
-2. Under **Build and deployment → Source**, choose **Deploy from a branch**.
-3. Select branch **`prod`** (or **`main`**) and folder **`/docs`**, then click **Save**.

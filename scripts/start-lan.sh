@@ -47,7 +47,9 @@ ensure_env_file
 HTTPS_PORT="$(get_env_var .env HTTPS_PORT)"
 HTTPS_PORT="${HTTPS_PORT:-8443}"
 TLS_CONFIG="$(get_env_var .env TLS_CONFIG)"
-TLS_CONFIG="${TLS_CONFIG:-internal}"
+TLS_CONFIG="${TLS_CONFIG:-self-signed}"
+DASHBOARD_PORT="$(get_env_var .env TRAEFIK_DASHBOARD_PORT)"
+DASHBOARD_PORT="${DASHBOARD_PORT:-8088}"
 
 ORIGINS="https://localhost:${HTTPS_PORT}"
 PUBLIC_URL="$ORIGINS"
@@ -58,9 +60,15 @@ fi
 
 set_env_var .env NODE_ENV "production"
 set_env_var .env PRINT_OTP_IN_LOG "false"
-if [[ "$TLS_CONFIG" == "internal" ]]; then
+if [[ "$TLS_CONFIG" == "internal" || "$TLS_CONFIG" == "self-signed" ]]; then
   set_env_var .env PUBLIC_URL "$PUBLIC_URL"
   set_env_var .env SITE_ORIGINS "$ORIGINS"
+  # Enable local-IP Traefik Dashboard access across localhost and RFC1918 LAN IP (protected by Traefik ipAllowList)
+  if [[ -n "$LAN_IP" && "$LAN_IP" != "127.0.0.1" ]]; then
+    set_env_var .env TRAEFIK_DASHBOARD_BIND "0.0.0.0"
+  else
+    set_env_var .env TRAEFIK_DASHBOARD_BIND "127.0.0.1"
+  fi
 else
   # Your own certificate or domain: the addresses in .env belong to it
   PUBLIC_URL="$(get_env_var .env PUBLIC_URL)"
@@ -78,20 +86,20 @@ else
 fi
 if [[ "$STARTED" -ne 1 ]]; then
   docker compose ps --all
-  docker compose logs --tail=50 db-roles migrate api gateway-certs gateway
+  docker compose logs --tail=50 db-roles migrate api traefik
   err "The stack did not start. See the messages above."
 fi
 
 # ─── Health Verification ────────────────────────────────────
 CURL_TLS=()
 CA_FILE="deploy/certs/infra-vault-ca.crt"
-if [[ "$TLS_CONFIG" == "internal" ]]; then
+if [[ "$TLS_CONFIG" == "internal" || "$TLS_CONFIG" == "self-signed" ]]; then
   for _ in $(seq 1 30); do
     # In one argument with cat: Git Bash on Windows would turn a path of its own into C:/...
-    if docker compose exec -T gateway sh -c 'cat /tls/ca.crt' > "$CA_FILE" 2>/dev/null; then break; fi
+    if docker compose exec -T traefik sh -c 'cat /tls/ca.crt' > "$CA_FILE" 2>/dev/null; then break; fi
     sleep 1
   done
-  [[ -s "$CA_FILE" ]] || err "The gateway has not created its certificate authority. See: docker compose logs gateway-certs"
+  [[ -s "$CA_FILE" ]] || err "Traefik has not created its self-signed root CA. See: docker compose logs traefik"
   CURL_TLS=(--cacert "$CA_FILE")
   # curl on Windows cannot look up revocation for a private authority
   if curl --version 2>/dev/null | grep -qi schannel; then CURL_TLS+=(--ssl-no-revoke); fi
@@ -106,23 +114,25 @@ for target in /health /login; do
   done
   if [[ "$OK" -ne 1 ]]; then
     docker compose ps --all
-    docker compose logs --tail=50 gateway api frontend
+    docker compose logs --tail=50 traefik api frontend
     err "${PUBLIC_URL}${target} does not answer."
   fi
 done
 log "API and web app answer over HTTPS ✓"
 
+DASHBOARD_HOST="${LAN_IP:-127.0.0.1}"
 echo ""
 echo "-----------------------------------------------------------"
-echo "Infra Vault is running!"
+echo "Infra Vault is running behind Traefik v3 HTTPS Gateway!"
 echo ""
-echo "  Web app:         ${PUBLIC_URL}"
-echo "  API:             ${PUBLIC_URL}/api/v1"
-echo "  Health check:    ${PUBLIC_URL}/health"
-if [[ "$TLS_CONFIG" == "internal" ]]; then
+echo "  Web app:            ${PUBLIC_URL}"
+echo "  API:                ${PUBLIC_URL}/api/v1"
+echo "  Health check:       ${PUBLIC_URL}/health"
+echo "  Traefik Dashboard:  http://${DASHBOARD_HOST}:${DASHBOARD_PORT}/dashboard/ (local IP only)"
+if [[ "$TLS_CONFIG" == "internal" || "$TLS_CONFIG" == "self-signed" ]]; then
   echo ""
-  echo "The gateway uses its own certificate authority. Import this file as a trusted root"
-  echo "certificate on every device that opens the web app. Do not click through a warning:"
+  echo "Traefik uses its self-signed certificate authority. Import this file as a trusted"
+  echo "root certificate on every device that opens the web app. Do not click through a warning:"
   echo "  ${ROOT_DIR}/${CA_FILE}"
   echo "  Command line:  bash scripts/iv-run.sh ... --ca-file ${CA_FILE}"
 fi

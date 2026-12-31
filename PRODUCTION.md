@@ -2,7 +2,7 @@
 
 Everything needed to run Infra Vault for real users: from an empty Linux server to backups, updates and key rotation. To try it out on your own computer, use the [Quick Start](./README.md#-quick-start). To update an older installation, read [`UPGRADING.md`](./UPGRADING.md) first.
 
-**Contents:** [1. What you need](#1-what-you-need) · [2. Prepare the server](#2-prepare-the-server) · [3. Configure](#3-configure) · [4. Certificate](#4-certificate) · [5. Start](#5-start) · [6. First administrator](#6-first-administrator) · [7. Settings to review](#7-settings-to-review) · [8. Backups](#8-backups) · [9. Monitoring](#9-monitoring) · [10. Updates](#10-updates) · [11. Changing keys and passwords](#11-changing-keys-and-passwords) · [12. Machines and CI](#12-machines-and-ci) · [13. Emergencies](#13-emergencies) · [14. Go-live checklist](#14-go-live-checklist) · [15. The containers explained](#15-the-containers-explained)
+**Contents:** [1. What you need](#1-what-you-need) · [2. Prepare the server](#2-prepare-the-server) · [3. Configure](#3-configure) · [4. Certificate & SSL Setup (3 Methods)](#4-certificate--ssl-setup-3-methods) · [5. Start](#5-start) · [6. First administrator](#6-first-administrator) · [7. Settings to review](#7-settings-to-review) · [8. Backups](#8-backups) · [9. Monitoring](#9-monitoring) · [10. Updates](#10-updates) · [11. Changing keys and passwords](#11-changing-keys-and-passwords) · [12. Machines and CI](#12-machines-and-ci) · [13. Emergencies](#13-emergencies) · [14. Go-live checklist](#14-go-live-checklist) · [15. The containers explained](#15-the-containers-explained)
 
 > ⚠️ **Never run `docker compose down -v` in production.** `-v` deletes the database with all accounts and secrets. `docker compose down` without `-v` is safe.
 
@@ -20,11 +20,11 @@ The examples use `vault.company.com`. Run all commands in the project folder.
 | **Size** | 2 CPU cores, 4 GB memory and 20 GB disk are a reasonable start for a small team. Building the images on the server needs most of the memory. |
 | **Software** | Docker Engine with the Compose plugin, Git and Bash. Node.js is not needed. |
 | **Name** | A DNS entry for the server, for example `vault.company.com`. |
-| **Certificate** | For that name, from a public authority or your company's. See [section 4](#4-certificate). |
+| **Certificate** | Choose one of **3 SSL modes** (`Self-Signed CA`, `Let's Encrypt`, or `Managed / Custom SSL`). See [section 4](#4-certificate--ssl-setup-3-methods). |
 | **Mail server** | SMTP access, for sign-in codes and security digests. |
 | **Correct time** | NTP switched on. Authenticator codes depend on it. |
 
-Only the gateway (nginx) is reachable from outside, and only over HTTPS. The web app, API, PostgreSQL and Redis have no open ports.
+Only the **Traefik v3 HTTPS gateway (`infra_vault_traefik`)** is reachable from outside, and only over HTTPS (plus the optional local-IP-only Traefik Dashboard bound to `127.0.0.1:8088`). The web app, API, PostgreSQL and Redis have no open ports.
 
 ## 2. Prepare the server
 
@@ -51,7 +51,7 @@ Use one of these, not both:
 | **Production server** | `bash -c 'source scripts/lib.sh && ensure_env_file'` | Only creates `.env` with strong random secrets. You set the domain and certificate and start the stack yourself, as described here. |
 | Your computer or a local network, for testing | `bash scripts/start-lan.sh` | Creates the same secrets, sets `localhost` and the LAN IP as addresses, builds and starts the stack, and exports the root certificate. |
 
-> ⚠️ **Do not run `start-lan.sh` on a production server.** While `TLS_CONFIG=internal` is set (the default), every run replaces `PUBLIC_URL` and `SITE_ORIGINS` with `localhost` and the LAN IP. Your domain is then refused with `421`.
+> ⚠️ **Do not run `start-lan.sh` on a production server.** While `TLS_CONFIG=self-signed` (or `internal`) is set, every run replaces `PUBLIC_URL` and `SITE_ORIGINS` with `localhost` and the LAN IP. Your domain is then refused with `404` by Traefik.
 
 Neither command replaces secrets that are already set. If you already have a working `.env`, you need neither.
 
@@ -61,7 +61,7 @@ Neither command replaces secrets that are already set. If you already have a wor
 bash -c 'source scripts/lib.sh && ensure_env_file'
 ```
 
-Then set the addresses in `.env`:
+Then set the addresses and chosen SSL mode in `.env`:
 
 ```ini
 NODE_ENV=production
@@ -69,61 +69,152 @@ PRINT_OTP_IN_LOG=false
 HTTPS_PORT=443
 PUBLIC_URL=https://vault.company.com
 SITE_ORIGINS=https://vault.company.com
-TLS_CONFIG=/certs/cert.pem /certs/key.pem
+
+# Pick one of: self-signed | letsencrypt | custom
+TLS_CONFIG=custom
 ```
 
-- `SITE_ORIGINS` lists every address people may use, separated by commas. All others are refused with `421`. Leave the port out only if it is 443.
+- `SITE_ORIGINS` lists every address people may use, separated by commas. Unknown `Host` headers are rejected by Traefik before reaching the backend. Leave the port out only if it is `443`.
 - **Set the addresses before the first start.** `PUBLIC_URL` and `SITE_ORIGINS` are also copied to the system settings then. If you change them later, change `APP_BASE_URL` and `CORS_ORIGINS` under **Settings → General** as well.
 
 **Now save two values from `.env` in a safe place outside this server**, for example your company's password manager or an offline copy: `ENCRYPTION_MASTER_KEY` and `AUDIT_HMAC_SECRET`. Without the first, no stored secret can be recovered, not even from a backup. Without the second, the audit log can no longer be verified.
 
 All variables are described in [`.env.example`](./.env.example).
 
-## 4. Certificate
+## 4. Certificate & SSL Setup (3 Methods)
 
-### Option A: a certificate your devices already trust (recommended)
+Traefik v3 handles TLS termination cleanly with TLS 1.2/1.3, AEAD ECDHE cipher suites, and `X25519MLKEM768` post-quantum hybrid key exchange across three supported certificate modes:
 
-Copy the certificate **with its full chain** and the key to `deploy/certs`. Use real files; links to other folders do not work inside the container. Git ignores this folder.
+| Mode | `.env` `TLS_CONFIG` | Best For | Auto-Renewal |
+| :--- | :--- | :--- | :--- |
+| **1. Self-Signed SSL** | `self-signed` *(or `internal`)* | Air-gapped networks, LAN testing, internal servers without public DNS | ✅ Built-in Private Root CA (auto-renews 90 days before expiry) |
+| **2. Let's Encrypt SSL** | `letsencrypt` | Publicly reachable domains (`HTTP-01`) or private/wildcard domains via DNS provider API (`DNS-01`) | ✅ Native Traefik ACME resolver (`acme.json`) |
+| **3. Managed / Custom SSL** | `custom` *(or `/certs/<cert>.pem /certs/<key>.pem`)* | Cloudflare Origin CA, AWS ACM / ALB Origin Certs, DigiCert, Sectigo, Corporate PKI / ADCS, Certbot | ✅ Hot-reloaded via `deploy/certs/` + `docker compose restart traefik` |
 
-```bash
-sudo install -m 644 fullchain.pem deploy/certs/cert.pem
-sudo install -m 600 privkey.pem   deploy/certs/key.pem
-```
+---
 
-With Let's Encrypt, `certbot` can do this after every renewal. Its standalone mode needs port 80 to be reachable from the internet; for an internal server use a DNS challenge.
+### Method 1: Self-Signed SSL (`TLS_CONFIG=self-signed`)
 
+Ideal for offline/air-gapped deployments, localhost, or private LAN servers (`https://192.168.1.11:8443`) where a public Certificate Authority cannot reach your host.
+
+1. Set in `.env`:
+   ```ini
+   HTTPS_PORT=8443
+   PUBLIC_URL=https://192.168.1.11:8443
+   SITE_ORIGINS=https://localhost:8443, https://192.168.1.11:8443
+   TLS_CONFIG=self-signed
+   ```
+   *(Or run `bash scripts/start-lan.sh` for automatic LAN IP detection & Root CA export.)*
+2. Start the stack (`docker compose up -d --build`). Traefik automatically creates a private ECDSA P-256 Root CA (`traefik_ca:/ca`) and signs a leaf SAN certificate covering every hostname and IP in `SITE_ORIGINS`. Certificates renew automatically 90 days prior to expiry with zero-downtime hot reload.
+3. Export the public Root CA certificate (`ca.crt` contains no private key) and install it as a Trusted Root CA on every operator workstation and CI runner:
+   ```bash
+   docker compose exec -T traefik cat /tls/ca.crt > deploy/certs/infra-vault-ca.crt
+   ```
+
+| System | Command |
+| :--- | :--- |
+| Windows (Administrator) | `Import-Certificate -FilePath deploy\certs\infra-vault-ca.crt -CertStoreLocation Cert:\LocalMachine\Root` |
+| macOS | `sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain deploy/certs/infra-vault-ca.crt` |
+| Debian / Ubuntu | `sudo cp deploy/certs/infra-vault-ca.crt /usr/local/share/ca-certificates/ && sudo update-ca-certificates` |
+| RHEL / Fedora | `sudo cp deploy/certs/infra-vault-ca.crt /etc/pki/ca-trust/source/anchors/ && sudo update-ca-trust` |
+
+> Firefox may require importing `infra-vault-ca.crt` in its own Certificate Manager (`security.enterprise_roots.enabled = true`). The CA private key lives inside volume `infra_vault_traefik_ca`; deleting volumes (`down -v`) creates a new Root CA.
+
+---
+
+### Method 2: Let's Encrypt Automatic SSL (`TLS_CONFIG=letsencrypt`)
+
+Traefik v3 includes a built-in ACME client (`acme.json` persisted in `infra_vault_traefik_acme`) supporting both **HTTP-01** (port 80 open) and **DNS-01** (works on firewalled/private servers without opening port 80).
+
+> ⚠️ Let's Encrypt **only issues certificates for valid DNS domain names** (e.g., `vault.company.com`), never raw IP addresses or `localhost`. Always test first with Let's Encrypt Staging (`LETSENCRYPT_CA_SERVER=https://acme-staging-v02.api.letsencrypt.org/directory`) to avoid hitting production rate limits.
+
+#### Option 2A: HTTP-01 Challenge (Public Domain with Port 80 & 443)
+
+1. Point your domain's DNS `A`/`AAAA` record (`vault.company.com`) to this server's public IP, and allow inbound TCP ports **80** and **443**.
+2. Configure `.env`:
+   ```ini
+   HTTPS_PORT=443
+   PUBLIC_URL=https://vault.company.com
+   SITE_ORIGINS=https://vault.company.com
+   TLS_CONFIG=letsencrypt
+   LETSENCRYPT_EMAIL=ops@company.com
+   LETSENCRYPT_CHALLENGE=http
+   ```
+3. Launch using the included HTTP-01 overlay so port `80` redirects HTTP -> HTTPS and answers `/.well-known/acme-challenge/`:
+   ```bash
+   docker compose -f docker-compose.yml -f deploy/traefik/docker-compose.letsencrypt.yml up -d --build
+   ```
+
+#### Option 2B: DNS-01 Challenge (No Port 80 Required / Private Networks)
+
+1. Configure `.env` with your DNS provider (`cloudflare`, `route53`, `digitalocean`, `gcloud`, etc.) and API token:
+   ```ini
+   HTTPS_PORT=443
+   PUBLIC_URL=https://vault.company.com
+   SITE_ORIGINS=https://vault.company.com
+   TLS_CONFIG=letsencrypt
+   LETSENCRYPT_EMAIL=ops@company.com
+   LETSENCRYPT_CHALLENGE=dns
+   LETSENCRYPT_DNS_PROVIDER=cloudflare
+   LETSENCRYPT_DNS_DELAY=10
+   LETSENCRYPT_DNS_RESOLVERS=1.1.1.1:53,8.8.8.8:53
+   CF_DNS_API_TOKEN=your_cloudflare_zone_dns_edit_token
+   ```
+2. Start standard Compose (only HTTPS `:443` or `:8443` is exposed):
+   ```bash
+   docker compose up -d --build
+   ```
+
+Verify certificate issuance in `docker compose logs -f traefik`.
+
+---
+
+### Method 3: Managed SSL or Custom SSL (`TLS_CONFIG=custom`)
+
+Use this method when TLS certificates are issued or managed outside Traefik:
+- **Cloud / CDN Managed Origin SSL:** Cloudflare Origin CA certificate (`Full (Strict)` SSL mode), AWS ALB / ACM re-encrypt origin certificate, Azure App Gateway backend cert, or GCP Load Balancer managed origin cert.
+- **Commercial or Enterprise CA:** DigiCert, Sectigo, GlobalSign, HashiCorp Vault PKI, Smallstep (`step-ca`), Microsoft ADCS, or external `certbot`.
+
+1. Configure `.env`:
+   ```ini
+   HTTPS_PORT=443
+   PUBLIC_URL=https://vault.company.com
+   SITE_ORIGINS=https://vault.company.com
+   TLS_CONFIG=custom
+   # Or specify custom filenames inside deploy/certs:
+   # TLS_CONFIG=/certs/fullchain.pem /certs/privkey.pem
+   ```
+2. Copy the **full certificate chain** (leaf + intermediates) and private key as real files into `deploy/certs/` (never commit private keys to git; `deploy/certs/` is git-ignored):
+   ```bash
+   sudo install -m 644 fullchain.pem deploy/certs/cert.pem
+   sudo install -m 600 privkey.pem   deploy/certs/key.pem
+   ```
+3. Start or reload Traefik (`docker compose up -d --build`, or `docker compose restart traefik` after rotating certificates). Traefik validates that the certificate matches the key and is unexpired before starting; warnings appear if expiry is within 14 days.
+
+**Optional Certbot auto-renewal deploy hook:**
 ```bash
 sudo tee /etc/letsencrypt/renewal-hooks/deploy/infra-vault.sh > /dev/null <<'EOF'
 #!/bin/sh
 set -e
 install -m 644 "$RENEWED_LINEAGE/fullchain.pem" /opt/infra-vault/deploy/certs/cert.pem
 install -m 600 "$RENEWED_LINEAGE/privkey.pem"   /opt/infra-vault/deploy/certs/key.pem
-cd /opt/infra-vault && docker compose restart gateway-certs || true
+cd /opt/infra-vault && docker compose restart traefik || true
 EOF
 sudo chmod +x /etc/letsencrypt/renewal-hooks/deploy/infra-vault.sh
-sudo certbot certonly --standalone -d vault.company.com
 ```
 
-New files are checked twice a day and loaded without a restart, or within five minutes after `docker compose restart gateway-certs`. If they are broken, the gateway keeps the working certificate and `gateway-certs` becomes unhealthy.
+---
 
-### Option B: the built-in certificate authority
+### Traefik Dashboard (Local IP Only)
 
-For closed networks without an authority of their own. Set `TLS_CONFIG=internal`. The certificate is renewed automatically, but every device has to trust the authority first. After the start, export its root certificate:
+The Traefik v3 status & routing dashboard is enabled by default on port **`8088`**, strictly protected by **both** bind-address isolation (`TRAEFIK_DASHBOARD_BIND=127.0.0.1`) and Traefik's `ipAllowList` middleware (`127.0.0.1/32`, `::1/128`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`):
 
-```bash
-docker compose exec -T gateway cat /tls/ca.crt > deploy/certs/infra-vault-ca.crt
-```
-
-`infra-vault-ca.crt` is public and contains no key. Give it to your devices through your device management, or import it by hand:
-
-| System | Command |
-| :--- | :--- |
-| Windows (as administrator) | `Import-Certificate -FilePath infra-vault-ca.crt -CertStoreLocation Cert:\LocalMachine\Root` |
-| macOS | `sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain infra-vault-ca.crt` |
-| Debian, Ubuntu | `sudo cp infra-vault-ca.crt /usr/local/share/ca-certificates/ && sudo update-ca-certificates` |
-| RHEL, Fedora | `sudo cp infra-vault-ca.crt /etc/pki/ca-trust/source/anchors/ && sudo update-ca-trust` |
-
-Firefox may need the import in its own settings. The private key of the authority stays in the volume `infra_vault_gateway_ca`. If you lose that volume, all devices need the new root certificate.
+- **Production Server (Recommended Loopback Only):** Keep `TRAEFIK_DASHBOARD_BIND=127.0.0.1` in `.env` and inspect via local SSH tunnel:
+  ```bash
+  ssh -L 8088:127.0.0.1:8088 user@vault.company.com
+  # Open http://127.0.0.1:8088/dashboard/
+  ```
+- **Trusted Private LAN Access:** Set `TRAEFIK_DASHBOARD_BIND=<PRIVATE_LAN_IP>` (or `0.0.0.0` behind your private firewall; public non-RFC1918 IPs are still blocked `403` by `ipAllowList`), optionally add `TRAEFIK_DASHBOARD_USERS` (`htpasswd -nbB admin 'password'`), and run `docker compose up -d traefik`. Open `http://<LAN_IP>:8088/dashboard/`.
 
 ## 5. Start
 
@@ -138,7 +229,7 @@ docker compose ps --all
 curl https://vault.company.com/health      # {"status":"OK"}
 ```
 
-If something does not start: `docker compose logs gateway-certs gateway migrate api`. The API refuses to start with weak or missing keys and names the variable.
+If something does not start: `docker compose logs traefik migrate api`. The API refuses to start with weak or missing keys and names the variable.
 
 ### Several servers or no build on the server
 
@@ -204,7 +295,7 @@ If the database existed before this release, or you restored an old backup, run 
 | :--- | :--- | :--- |
 | Database | Everything people enter | `scripts/backup.sh`, every day |
 | `.env` | Keys and passwords | A copy in a safe place, **separate from the database dumps** |
-| `deploy/certs` or volume `infra_vault_gateway_ca` | Certificates | After changes |
+| `deploy/certs` or volumes `infra_vault_traefik_ca` / `infra_vault_traefik_acme` | Certificates & Let's Encrypt ACME state | After changes |
 
 ```bash
 bash scripts/backup.sh                                   # to backups/, keeps 30 days
@@ -226,7 +317,7 @@ A file from **📤 Export** is **not** a backup: it has no accounts, roles, shar
 This **replaces the whole database** with the dump. `.env` must contain the `ENCRYPTION_MASTER_KEY` and `AUDIT_HMAC_SECRET` from the time of the backup.
 
 ```bash
-docker compose stop gateway frontend api
+docker compose stop traefik frontend api
 docker compose up -d --wait postgres
 docker compose exec -T postgres sh -c 'dropdb -U "$POSTGRES_USER" --if-exists --force "$POSTGRES_DB" && createdb -U "$POSTGRES_USER" "$POSTGRES_DB"'
 docker compose exec -T postgres sh -c 'pg_restore -U "$POSTGRES_USER" --no-owner --no-privileges --exit-on-error -d "$POSTGRES_DB"' < backups/infravault-<time>.dump
@@ -241,16 +332,17 @@ The last command also sets the database roles again and applies missing migratio
 
 | Check | Expected |
 | :--- | :--- |
-| `https://vault.company.com/health` | `200`: gateway and API work |
-| `https://vault.company.com/gateway-health` | `204`: the gateway itself runs |
+| `https://vault.company.com/health` | `200`: Traefik and API work |
+| `https://vault.company.com/gateway-health` | `200`: Traefik itself runs (`ping@internal`) |
+| `http://127.0.0.1:8088/dashboard/` | Local-IP Traefik Dashboard responds |
 | `docker compose ps` | Every running service is `healthy` |
 | Certificate expiry | At least 14 days left |
 | Age of the newest dump | Less than 26 hours |
 | Free disk space | More than 20 % |
 
 ```bash
-docker compose logs -f --since 10m gateway api
-docker compose logs --no-log-prefix gateway | grep '"status":5'      # failed requests
+docker compose logs -f --since 10m traefik api
+docker compose logs --no-log-prefix traefik | grep '"DownstreamStatus":5'   # failed requests
 ```
 
 Docker keeps at most 5 files of 20 MB per service. Send the logs to a central system if you need them longer. Requests have the same `requestId` in the logs of the gateway, web app and API. `"brokenOff":true` in the API log means that the connection ended before the answer was complete: the browser was closed, or the answer took longer than 10 seconds because the server or its disk is overloaded. Page addresses and tokens are never logged.
@@ -264,9 +356,8 @@ Every service has a limit, so that a fault in one cannot take down the whole ser
 | API | 1 GB | 256 | `API_MEMORY_LIMIT` |
 | PostgreSQL | 1 GB | 256 | `DB_MEMORY_LIMIT` |
 | Web app | 512 MB | 128 | `WEB_MEMORY_LIMIT` |
-| Gateway | 256 MB | 256 | |
+| Traefik | 256 MB | 256 | |
 | Redis | 256 MB | 64 | |
-| Certificate service | 128 MB | 64 | |
 
 ```bash
 docker stats --no-stream      # use and limit of every service
@@ -291,7 +382,7 @@ Users see a short "not available" page and sign in again afterwards. If a migrat
 
 **Going back:** check out the previous version (or set the previous `API_IMAGE` and `WEB_IMAGE`) and restore the dump from before the update. The older version may not understand a newer database.
 
-Base images (nginx, PostgreSQL, Redis, Node.js) are pinned and change only with a new version of this repository, so update regularly. **Do not change the major version of PostgreSQL** without a dump and restore. Install security updates of the operating system and Docker as well.
+Base images (Traefik v3.8.3, PostgreSQL, Redis, Node.js) are pinned by SHA-256 digest and change only with a new version of this repository, so update regularly. **Do not change the major version of PostgreSQL** without a dump and restore. Install security updates of the operating system and Docker as well.
 
 ## 11. Changing keys and passwords
 
@@ -352,7 +443,7 @@ bash scripts/iv-run.sh run --url https://vault.company.com \
 | **Authenticator and recovery codes lost** | `docker compose exec api npm run admin -- reset-mfa <email>` |
 | **An administrator left** | Remove the account, then `docker compose exec api npm run admin -- revoke-admin <email>` if it is still listed. |
 | **Server lost** | New server, sections 2 to 4 with the saved `.env`, then [restore](#restore). |
-| **Take it offline at once** | `docker compose stop gateway` |
+| **Take it offline at once** | `docker compose stop traefik` |
 
 More symptoms and causes are listed in the [Usage Guide](./USAGE_GUIDE.md#common-troubleshooting).
 
@@ -374,27 +465,24 @@ More symptoms and causes are listed in the [Usage Guide](./USAGE_GUIDE.md#common
 
 ## 15. The containers explained
 
-The stack has eight containers. Six run all the time, and two do one job at every start and then stop.
+The stack has **seven containers**. Five run continuously, and two perform one-time initialization on every startup and exit `0`.
 
 ```text
 Browser, iv-run, CI
-      │  HTTPS, port 8443
-      ▼
-infra_vault_gateway ◄── certificate ── infra_vault_gateway_certs
       │
-      ├── pages ─────────► infra_vault_web
-      │
-      └── /api, /health ─► infra_vault_api ──► infra_vault_db
-                                          └──► infra_vault_redis
+      ├── HTTPS :8443 / :443 ──► infra_vault_traefik (Traefik v3 + TLS/ACME)
+      │                              ├── pages ─────────► infra_vault_web
+      │                              └── /api, /health ─► infra_vault_api ──► infra_vault_db
+      │                                                                   └──► infra_vault_redis
+      └── Local IP :8088 ──────► Traefik Dashboard (ipAllowList: local/LAN only)
 ```
 
 ### Always running
 
 | Container | Service name | What it does | If it stops |
 | :--- | :--- | :--- | :--- |
-| `infra_vault_gateway` | `gateway` | nginx. The only container with an open port. Handles HTTPS, limits requests and passes them to the web app or API. | Nobody can reach Infra Vault. |
-| `infra_vault_gateway_certs` | `gateway-certs` | Creates the certificate or picks up yours. Checks it every 12 hours and renews the built-in one 90 days before it expires. Has no network, because it holds the private key of the built-in certificate authority. | The site keeps working, but the certificate is no longer renewed or replaced. |
-| `infra_vault_web` | `frontend` | The web pages (Next.js). Stores nothing. | The pages show "not available". The API and `iv-run.sh` still work. |
+| `infra_vault_traefik` | `traefik` | Traefik v3 HTTPS gateway. Handles TLS 1.2/1.3 (Self-Signed CA, Let's Encrypt ACME, or Custom/Managed PEM), rate limits, body limits, local-IP dashboard (`:8088`), and reverse proxying with zero Docker socket access. | Nobody can reach Infra Vault. |
+| `infra_vault_web` | `frontend` | The web pages (Next.js). Stores nothing. | Users get `502`/`503`. The API and `iv-run.sh` still work. |
 | `infra_vault_api` | `api` | The application itself: sign-in, permissions, encryption, audit log, emails and alerts. The only container in normal operation that uses the master key. | Nobody can sign in or read secrets. |
 | `infra_vault_db` | `postgres` | PostgreSQL. Holds all accounts, settings, audit records and the encrypted secrets. | Nothing works until it is back. |
 | `infra_vault_redis` | `redis` | Counts requests and failed sign-ins for the limits. Holds no secrets of your users. | The API keeps counting in its own memory. |
@@ -410,15 +498,16 @@ infra_vault_gateway ◄── certificate ── infra_vault_gateway_certs
 
 ### Start order
 
-`postgres` → `db-roles` → `migrate` → `api` → `frontend` → `gateway`. Redis must be ready before the API, and the certificate before the gateway. If one step fails, the following ones do not start.
+`postgres` → `db-roles` → `migrate` → `api` → `frontend` → `traefik`. Redis must be ready before the API. If one step fails, the following ones do not start.
 
 ### Where the data is
 
 | Volume | Content | If it is deleted |
 | :--- | :--- | :--- |
 | `infra_vault_postgres_data` | The whole database | **Everything is lost**, unless you have a [backup](#8-backups) |
-| `infra_vault_gateway_ca` | Built-in certificate authority | All devices need a new root certificate |
-| `infra_vault_gateway_tls` | Certificate the gateway uses now | Created again |
+| `infra_vault_traefik_ca` | Self-signed Root Certificate Authority (`ca.key` + `ca.crt`) | All devices using `self-signed` need the new Root CA |
+| `infra_vault_traefik_tls` | Active leaf TLS certificate used by Traefik (`self-signed`/`custom`) | Created or copied again |
+| `infra_vault_traefik_acme` | Let's Encrypt ACME account & certificates (`acme.json`) | Traefik re-issues Let's Encrypt certs on next start |
 | `infra_vault_redis_data` | Counters for the limits | The counters start again at zero |
 
 Containers can be removed and created again without losing data. Volumes cannot, which is why `docker compose down -v` is forbidden in production.

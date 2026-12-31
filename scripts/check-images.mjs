@@ -13,7 +13,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
-const DOCKERFILES = ['apps/api/Dockerfile', 'apps/frontend/Dockerfile'];
+const DOCKERFILES = ['apps/api/Dockerfile', 'apps/frontend/Dockerfile', 'deploy/traefik/Dockerfile'];
 const COMPOSE_FILES = ['docker-compose.yml', 'docker-compose.dev.yml'];
 const PINNED = /^[^\s@]+:[^\s@:]+@sha256:[0-9a-f]{64}$/;
 
@@ -32,11 +32,11 @@ export function imagesInDockerfile(text) {
   return images;
 }
 
-/** Images of a compose file. The two images built from this repository are variables. */
+/** Images of a compose file. The images built from this repository are variables. */
 export function imagesInCompose(text) {
   return [...text.matchAll(/^\s*image:\s*['"]?([^\s'"]+)/gm)]
     .map(match => match[1])
-    .filter(image => !/^\$\{(API|WEB)_IMAGE:-/.test(image));
+    .filter(image => !/^\$\{(API|WEB|TRAEFIK)_IMAGE:-/.test(image));
 }
 
 export function imagesInRelease(text) {

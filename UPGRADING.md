@@ -59,7 +59,7 @@ Nothing has to be set in `.env`. The migration `20261230000000_credential_transf
 | **📏 Requests to the API** | Have to be uncompressed UTF-8 with up to 20,000 values. A credential holds up to 16,384 characters as its value, 10,000 details as fields, and 8,192 characters with 200 details as metadata. See [Size & Format of Requests](./API_REFERENCE.md#-size--format-of-requests). |
 | **🗑️ Many credentials at once** | Up to 5,000 can be moved, deleted, restored or purged together. The audit log gets one `DELETE` for each deleted credential in addition to `BULK_DELETE`. |
 | **❄️ Freeze mode** | Also stops imports and exports. |
-| **🌐 Gateway** | Accepts 12 MB for imports, and 64 MB for restoring a backup under **Settings**, which failed for backups above 2 MB. A proxy of your own in front of the gateway has to allow the same for `/api/v1/transfers/import`, `/api/v1/transfers/import/preview` and `/api/v1/system-settings/backup/restore`. |
+| **🌐 Gateway** | Accepts 12 MB for imports, and 64 MB for restoring a backup under **Settings**, which failed for backups above 2 MB. An upstream proxy in front of Infra Vault's **Traefik gateway** must allow the same for `/api/v1/transfers/import`, `/api/v1/transfers/import/preview`, and `/api/v1/system-settings/backup/restore`. |
 
 ## 🔒 Security-hardened release (Node.js 24 LTS)
 
@@ -86,7 +86,7 @@ If a migration fails, the API does not start and says so in its log. Fix the cau
 
 | Area | Change |
 | :--- | :--- |
-| **Address** | The stack is reached through one HTTPS gateway: `https://<host>:8443` for the web app, `/api/v1/...` for the API. Ports 8081, 8082, 5432 and 6379 are no longer open. Import the gateway's root certificate on every device, or use your own certificate (`TLS_CONFIG`). |
+| **Address** | The stack is reached through **Traefik v3** over HTTPS: `https://<host>:8443` for the web app, `/api/v1/...` for the API, plus the local-IP-only Traefik Dashboard at `http://127.0.0.1:8088/dashboard/`. Ports 8081, 8082, 5432 and 6379 are not published externally. Select **Self-Signed** (`self-signed` / `internal`), **Let's Encrypt** (`letsencrypt`), or **Managed / Custom SSL** (`custom`) via `TLS_CONFIG` — see [`PRODUCTION.md`](./PRODUCTION.md#4-certificate--ssl-setup-3-methods). |
 | **Container logs** | Docker keeps at most 5 files of 20 MB per service. Collect them elsewhere if you need them for longer. |
 | **Sign-in** | Everyone signs in again once. Authenticator codes are mandatory by default. An email code no longer replaces the authenticator. |
 | **First administrator** | A new installation needs a setup token: `docker compose exec api npm run setup:token`. |

@@ -1,7 +1,7 @@
 # Used by certs.sh and start.sh. Prints the host names of SITE_ORIGINS, one per line.
-# Only plain names and addresses get through, because they end up in the nginx configuration.
+# Strict host validation keeps malformed origins out of Traefik dynamic router rules.
 fail() {
-  echo "[gateway] $*" >&2
+  echo "[traefik] $*" >&2
   exit 1
 }
 

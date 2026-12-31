@@ -50,17 +50,17 @@ One credential holds a `value` of up to 16,384 characters, a `payload` with up t
 
 Long lists of credentials arrive in pieces and without `Content-Length`. If the connection ends early, the JSON is incomplete: request the list again.
 
-### 🚪 Answers of the HTTPS Gateway
-The gateway can answer before a request reaches the API, also as `{"error": "..."}`:
+### 🚪 Answers of the Traefik HTTPS Gateway
+Traefik can answer before a request reaches the API (or when limits trigger):
 
 | Status | Meaning |
 | :---: | :--- |
-| `413` | The request is larger than 2 MB (the API itself allows 1 MB). Exceptions: 12 MB for `/transfers/import` and `/transfers/import/preview`, 64 MB for `/system-settings/backup/restore` |
-| `421` | The address is not listed in `SITE_ORIGINS` (HTML answer) |
-| `429` | More than 100 requests per second or 300 at the same time from one client. Wait for `Retry-After` |
-| `503` | The API is starting or not reachable. Try again after `Retry-After` |
+| `413` | The request is larger than 2 MB (`limit-body-2m`; the API itself allows 1 MB JSON). Exceptions: 12 MB (`limit-body-12m`) for `/api/v1/transfers/import` and `/api/v1/transfers/import/preview`, 64 MB (`limit-body-64m`) for `/api/v1/system-settings/backup/restore` |
+| `404` | The `Host` header is not listed in `SITE_ORIGINS` (rejected by Traefik router rules before touching the API or web app) |
+| `429` | More than 100 requests per second (`burst: 500`) or 300 concurrent in-flight requests from one client |
+| `502` / `503` / `504` | The upstream API or web server is starting or temporarily unreachable |
 
-Every request gets an `X-Request-Id`, which is the same in the logs of the gateway and the API. `GET /gateway-health` answers `204` while the gateway runs, without checking the API.
+The API and web server assign a unique `X-Request-Id` UUID to every request and response for trace correlation, while Traefik's JSON access logs drop `RequestPath`, query strings, and headers so share and session tokens are never logged. `GET /gateway-health` answers `200 OK` (`ping@internal`) while Traefik runs, without checking the API.
 
 ---
 

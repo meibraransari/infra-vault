@@ -262,17 +262,26 @@ http:
         sourceRange:
           - "127.0.0.1/32"
           - "::1/128"
-          - "10.0.0.0/8"
-          - "172.16.0.0/12"
-          - "192.168.0.0/16"
-          - "fc00::/7"
 EOF
 
 if [ -n "${TRAEFIK_DASHBOARD_ALLOW_IPS:-}" ]; then
   for cidr in $(printf '%s' "$TRAEFIK_DASHBOARD_ALLOW_IPS" | tr ',' ' '); do
     cidr="${cidr#\"}"; cidr="${cidr%\"}"; cidr="${cidr#\'}"; cidr="${cidr%\'}"
-    [ -n "$cidr" ] && echo "          - \"${cidr}\"" >> /tmp/dynamic/routes.yml
+    [ -n "$cidr" ] || continue
+    case "$cidr" in
+      */*) ;;
+      *:*) cidr="${cidr}/128" ;;
+      *)   cidr="${cidr}/32" ;;
+    esac
+    echo "          - \"${cidr}\"" >> /tmp/dynamic/routes.yml
   done
+else
+  cat >> /tmp/dynamic/routes.yml <<EOF
+          - "10.0.0.0/8"
+          - "172.16.0.0/12"
+          - "192.168.0.0/16"
+          - "fc00::/7"
+EOF
 fi
 
 DASHBOARD_MIDDLEWARES="dashboard-local-ip"

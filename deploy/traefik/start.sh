@@ -255,6 +255,16 @@ http:
           - "172.16.0.0/12"
           - "192.168.0.0/16"
           - "fc00::/7"
+    dashboard-redirect:
+      redirectRegex:
+        regex: "^(https?://[^/]+)/?$"
+        replacement: "\${1}/dashboard/"
+        permanent: false
+    redirect-to-https-port:
+      redirectScheme:
+        scheme: https
+        port: "${HTTPS_PORT:-8443}"
+        permanent: false
 EOF
 
 if [ -n "${TRAEFIK_DASHBOARD_ALLOW_IPS:-}" ]; then
@@ -298,6 +308,14 @@ cat >> /tmp/dynamic/routes.yml <<EOF
         - gateway-health-path
       service: ping@internal
       tls: {}
+
+    dashboard-root:
+      entryPoints:
+        - dashboard
+      rule: "Path(\`/\`)"
+      priority: 250
+      middlewares: [${DASHBOARD_MIDDLEWARES}, dashboard-redirect]
+      service: api@internal
 
     dashboard-ui:
       entryPoints:
@@ -359,6 +377,14 @@ ${tls_block}
       middlewares: [rate-limit, in-flight, limit-body-2m, security-headers${extra_mw}]
       service: web-svc
 ${tls_block}
+
+    http-upgrade-${suffix}:
+      entryPoints:
+        - websecure
+      rule: "${host_rule}"
+      priority: 50
+      middlewares: [rate-limit, redirect-to-https-port]
+      service: noop@internal
 EOF
 }
 

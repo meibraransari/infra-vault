@@ -108,7 +108,7 @@ Ideal for offline/air-gapped deployments, localhost, or private LAN servers (`ht
 2. Start the stack (`docker compose up -d --build`). Traefik automatically creates a private ECDSA P-256 Root CA (`traefik_ca:/ca`) and signs a leaf SAN certificate covering every hostname and IP in `SITE_ORIGINS`. Certificates renew automatically 90 days prior to expiry with zero-downtime hot reload.
 3. Export the public Root CA certificate (`ca.crt` contains no private key) and install it as a Trusted Root CA on every operator workstation and CI runner:
    ```bash
-   docker compose exec -T traefik cat /tls/ca.crt > deploy/certs/infra-vault-ca.crt
+   docker compose cp traefik:/tls/ca.crt deploy/certs/infra-vault-ca.crt
    ```
 
 | System | Command |

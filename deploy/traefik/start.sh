@@ -44,7 +44,7 @@ if [ "$TLS_MODE" = "letsencrypt" ]; then
 elif [ "$TLS_MODE" = "internal" ] || [ "$TLS_MODE" = "self-signed" ]; then
   su-exec traefik sh /traefik/certs.sh init
 else
-  /traefik/certs.sh init
+  sh /traefik/certs.sh init
 fi
 
 # ─── Partition SITE_ORIGINS hosts (localhost omits HSTS) ────────────────────
@@ -152,7 +152,8 @@ EOF
     if [ -n "${LETSENCRYPT_DNS_RESOLVERS:-}" ]; then
       echo "        resolvers:" >> /tmp/traefik-static.yml
       for r in $(printf '%s' "$LETSENCRYPT_DNS_RESOLVERS" | tr ',' ' '); do
-        echo "          - \"${r}\"" >> /tmp/traefik-static.yml
+        r="${r#\"}"; r="${r%\"}"; r="${r#\'}"; r="${r%\'}"
+        [ -n "$r" ] && echo "          - \"${r}\"" >> /tmp/traefik-static.yml
       done
     fi
   else
@@ -246,15 +247,6 @@ http:
     gateway-health-path:
       replacePath:
         path: /ping
-    dashboard-local-ip:
-      ipAllowList:
-        sourceRange:
-          - "127.0.0.1/32"
-          - "::1/128"
-          - "10.0.0.0/8"
-          - "172.16.0.0/12"
-          - "192.168.0.0/16"
-          - "fc00::/7"
     dashboard-redirect:
       redirectRegex:
         regex: "^(https?://[^/]+)/?$"
@@ -265,12 +257,31 @@ http:
         scheme: https
         port: "${HTTPS_PORT:-8443}"
         permanent: false
+    dashboard-local-ip:
+      ipAllowList:
+        sourceRange:
+          - "127.0.0.1/32"
+          - "::1/128"
 EOF
 
 if [ -n "${TRAEFIK_DASHBOARD_ALLOW_IPS:-}" ]; then
   for cidr in $(printf '%s' "$TRAEFIK_DASHBOARD_ALLOW_IPS" | tr ',' ' '); do
+    cidr="${cidr#\"}"; cidr="${cidr%\"}"; cidr="${cidr#\'}"; cidr="${cidr%\'}"
+    [ -n "$cidr" ] || continue
+    case "$cidr" in
+      */*) ;;
+      *:*) cidr="${cidr}/128" ;;
+      *)   cidr="${cidr}/32" ;;
+    esac
     echo "          - \"${cidr}\"" >> /tmp/dynamic/routes.yml
   done
+else
+  cat >> /tmp/dynamic/routes.yml <<EOF
+          - "10.0.0.0/8"
+          - "172.16.0.0/12"
+          - "192.168.0.0/16"
+          - "fc00::/7"
+EOF
 fi
 
 DASHBOARD_MIDDLEWARES="dashboard-local-ip"

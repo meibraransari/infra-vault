@@ -44,7 +44,7 @@ if [ "$TLS_MODE" = "letsencrypt" ]; then
 elif [ "$TLS_MODE" = "internal" ] || [ "$TLS_MODE" = "self-signed" ]; then
   su-exec traefik sh /traefik/certs.sh init
 else
-  /traefik/certs.sh init
+  sh /traefik/certs.sh init
 fi
 
 # ─── Partition SITE_ORIGINS hosts (localhost omits HSTS) ────────────────────

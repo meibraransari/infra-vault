@@ -144,5 +144,5 @@ Traefik's real-time dashboard shows routers, middlewares, TLS status, and backen
 - **Private LAN Access:** When using `bash scripts/start-lan.sh` or setting `TRAEFIK_DASHBOARD_BIND=0.0.0.0` (or your LAN IP) in `.env`, open `http://<LAN_IP>:8088/dashboard/`.
 - **Defense-in-Depth IP & Auth Protection:**
   - By default (when `TRAEFIK_DASHBOARD_ALLOW_IPS` is empty), Traefik attaches `ipAllowList` permitting **only** loopback & private RFC1918 local subnets (`127.0.0.1/32`, `::1/128`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`).
-  - **Strict Single-IP / Admin Allowlist:** Set `TRAEFIK_DASHBOARD_ALLOW_IPS=192.168.192.222` (or comma-separated IPs/CIDRs) in `.env` and restart Traefik — wide LAN subnets are replaced so **only** loopback + your listed IP(s) can open the dashboard. Any other LAN or public IP receives **`403 Forbidden`**.
+  - **Strict Single-IP / Admin Allowlist:** Set `TRAEFIK_DASHBOARD_ALLOW_IPS=192.168.1.50` (or comma-separated IPs/CIDRs) in `.env` and restart Traefik — wide LAN subnets are replaced so **only** loopback + your listed IP(s) can open the dashboard. Any other LAN or public IP receives **`403 Forbidden`**.
   - Optional BasicAuth: generate a bcrypt pair (`htpasswd -nbB admin 'strong-pass'`) and set `TRAEFIK_DASHBOARD_USERS` in `.env`.

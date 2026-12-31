@@ -415,6 +415,14 @@ function SystemInfo() {
                 value={info.services.security.allowOtpLogin === false ? 'Disabled' : 'Enabled'}
               />
               <MetricRow
+                label="OIDC Single Sign-On"
+                value={info.services.security.oidcEnabled ? 'Enabled' : 'Disabled'}
+              />
+              <MetricRow
+                label="LDAP / Active Directory"
+                value={info.services.security.ldapEnabled ? 'Enabled' : 'Disabled'}
+              />
+              <MetricRow
                 label="Require Offline TOTP 2FA"
                 value={info.services.security.requireTotp2fa ? 'Enforced' : 'Optional'}
               />

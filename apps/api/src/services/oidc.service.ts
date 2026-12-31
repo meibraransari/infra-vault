@@ -171,7 +171,11 @@ export class OidcService {
   private getConfig() {
     const enabled = systemSettingsService.getBoolean('OIDC_ENABLED');
     const providerName = systemSettingsService.get('OIDC_PROVIDER_NAME') || 'Single Sign-On (OIDC)';
-    const issuerUrl = systemSettingsService.get('OIDC_ISSUER_URL').trim().replace(/\/+$/, '');
+    const issuerUrl = systemSettingsService
+      .get('OIDC_ISSUER_URL')
+      .trim()
+      .replace(/\/\.well-known\/openid-configuration\/?$/i, '')
+      .replace(/\/+$/, '');
     const clientId = systemSettingsService.get('OIDC_CLIENT_ID').trim();
     const clientSecret = systemSettingsService.get('OIDC_CLIENT_SECRET');
     const scopes = systemSettingsService.get('OIDC_SCOPES').trim() || 'openid email profile groups';
@@ -215,7 +219,10 @@ export class OidcService {
   }
 
   async discover(issuerUrl: string, allowInternal: boolean, force = false): Promise<OidcDiscoveryDocument> {
-    const cleanIssuer = issuerUrl.trim().replace(/\/+$/, '');
+    const cleanIssuer = issuerUrl
+      .trim()
+      .replace(/\/\.well-known\/openid-configuration\/?$/i, '')
+      .replace(/\/+$/, '');
     if (!cleanIssuer) throw new ExternalAuthError('OIDC_ISSUER_URL is not configured', 400);
 
     const cached = discoveryCache.get(cleanIssuer);
@@ -235,7 +242,10 @@ export class OidcService {
 
   async testConnection(issuerOverride?: string, allowInternalOverride?: boolean) {
     const cfg = this.getConfig();
-    const targetIssuer = (issuerOverride ?? cfg.issuerUrl).trim().replace(/\/+$/, '');
+    const targetIssuer = (issuerOverride ?? cfg.issuerUrl)
+      .trim()
+      .replace(/\/\.well-known\/openid-configuration\/?$/i, '')
+      .replace(/\/+$/, '');
     const allowInternal = allowInternalOverride ?? cfg.allowInternalIssuer;
     if (!targetIssuer) throw new ExternalAuthError('Enter OIDC Issuer Base URL first', 400);
 

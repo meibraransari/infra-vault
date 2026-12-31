@@ -562,12 +562,18 @@ export class AuthService {
         action: usesPassword ? 'PASSWORD_LOGIN_BLOCKED' : 'OTP_LOGIN_BLOCKED',
         metadata: { reason: `${methodSetting} is disabled` },
       });
+      const alternatives: string[] = [];
+      if (usesPassword && systemSettingsService.getBoolean('ALLOW_OTP_LOGIN')) alternatives.push('Email OTP login');
+      if (!usesPassword && systemSettingsService.getBoolean('ALLOW_PASSWORD_LOGIN')) alternatives.push('Password login');
+      if (systemSettingsService.getBoolean('OIDC_ENABLED')) alternatives.push('OIDC Single Sign-On');
+      if (systemSettingsService.getBoolean('LDAP_ENABLED')) alternatives.push('LDAP / AD');
+      const hint = alternatives.length > 0 ? ` Use ${alternatives.join(' or ')} instead.` : '';
       return {
         success: false,
         forbidden: true,
         message: usesPassword
-          ? 'Password login is disabled by System Settings. Use OTP login instead.'
-          : 'OTP / Code login is disabled by System Settings. Sign in with Password.',
+          ? `Password login is disabled by System Settings.${hint}`
+          : `OTP / Code login is disabled by System Settings.${hint}`,
       };
     }
 

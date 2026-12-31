@@ -1461,10 +1461,11 @@ export default function SettingsPage() {
                     </span>
                     <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
                       {[
-                        { label: 'Arcane / Authentik', scopes: 'openid email profile groups', groups: 'groups' },
-                        { label: 'Keycloak', scopes: 'openid email profile roles', groups: 'groups' },
-                        { label: 'Okta / Entra', scopes: 'openid email profile groups', groups: 'groups' },
-                        { label: 'Pocket ID', scopes: 'openid email profile groups', groups: 'groups' },
+                        { label: 'Arcane / Authentik', scopes: 'openid email profile groups', groups: 'groups', issuer: '' },
+                        { label: 'Google Workspace', scopes: 'openid email profile', groups: 'groups', issuer: 'https://accounts.google.com' },
+                        { label: 'Keycloak', scopes: 'openid email profile roles', groups: 'groups', issuer: '' },
+                        { label: 'Okta / Entra', scopes: 'openid email profile groups', groups: 'groups', issuer: '' },
+                        { label: 'Pocket ID', scopes: 'openid email profile groups', groups: 'groups', issuer: '' },
                       ].map(p => (
                         <button
                           key={p.label}
@@ -1475,6 +1476,7 @@ export default function SettingsPage() {
                             updateDraft('OIDC_PROVIDER_NAME', p.label);
                             updateDraft('OIDC_SCOPES', p.scopes);
                             updateDraft('OIDC_GROUPS_CLAIM', p.groups);
+                            if (p.issuer) updateDraft('OIDC_ISSUER_URL', p.issuer);
                             addToast(`Applied ${p.label} preset claims & scopes to draft`);
                           }}
                         >

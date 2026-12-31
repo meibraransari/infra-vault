@@ -760,7 +760,7 @@ export default function AuthSplitScreen() {
                       {loading ? 'Signing in…' : 'Sign In →'}
                     </button>
                   </form>
-                ) : (
+                ) : allowOtpLogin ? (
                   <form onSubmit={handleOtpLogin} className="space-y-4">
                     <div className="form-group" style={{ marginBottom: 0 }}>
                       <label className="form-label" htmlFor="otp-email">Work Email</label>
@@ -845,19 +845,36 @@ export default function AuthSplitScreen() {
                       {loading ? 'Verifying…' : 'Verify & Sign In →'}
                     </button>
                   </form>
+                ) : !oidcEnabled ? (
+                  <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-3 text-xs text-amber-200">
+                    Local password and OTP login are disabled and no OIDC/LDAP provider is active. Ask a server administrator to review System Settings.
+                  </div>
+                ) : (
+                  <div
+                    className="mb-3 rounded-xl border border-[var(--border-subtle)] px-3.5 py-2.5 text-xs text-[var(--on-surface-variant)]"
+                    style={{ background: 'var(--surface-container-lowest)' }}
+                  >
+                    🔒 <strong className="text-[var(--on-surface)]">SSO-Only Policy Active:</strong> Local password and OTP authentication are disabled. Use your identity provider below to sign in.
+                  </div>
                 )}
 
                 {oidcEnabled && (
-                  <div className="mt-5 pt-4 border-t border-[var(--border-subtle)] space-y-3">
+                  <div
+                    className={
+                      allowPasswordLogin || allowOtpLogin || ldapEnabled
+                        ? 'mt-5 pt-4 border-t border-[var(--border-subtle)] space-y-3'
+                        : 'mt-2 space-y-3'
+                    }
+                  >
                     <button
                       type="button"
-                      className="btn btn-ghost"
+                      className={allowPasswordLogin || allowOtpLogin || ldapEnabled ? 'btn btn-ghost' : 'btn btn-primary'}
                       style={{
                         width: '100%',
-                        padding: '0.7rem 1rem',
-                        borderColor: 'rgba(45, 212, 191, 0.35)',
-                        color: 'var(--primary)',
-                        fontWeight: 600,
+                        padding: '0.75rem 1rem',
+                        ...(allowPasswordLogin || allowOtpLogin || ldapEnabled
+                          ? { borderColor: 'rgba(45, 212, 191, 0.35)', color: 'var(--primary)', fontWeight: 600 }
+                          : { fontWeight: 600 }),
                       }}
                       onClick={() => {
                         window.location.href = `${api.getApiBase()}/api/v1/auth/oidc/login?redirect=%2Fdashboard`;

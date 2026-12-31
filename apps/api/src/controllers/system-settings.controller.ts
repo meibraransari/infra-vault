@@ -168,6 +168,8 @@ export async function getSystemInfo(_req: Request, res: Response): Promise<void>
         swaggerEnabled: systemSettingsService.getBoolean('ENABLE_SWAGGER'),
         allowPasswordLogin: systemSettingsService.getBoolean('ALLOW_PASSWORD_LOGIN'),
         allowOtpLogin: systemSettingsService.getBoolean('ALLOW_OTP_LOGIN'),
+        oidcEnabled: systemSettingsService.getBoolean('OIDC_ENABLED'),
+        ldapEnabled: systemSettingsService.getBoolean('LDAP_ENABLED'),
         requireTotp2fa: systemSettingsService.getBoolean('REQUIRE_TOTP_2FA'),
         requireStrongPassword: systemSettingsService.getBoolean('REQUIRE_STRONG_PASSWORD'),
         allowSelfJitApproval: systemSettingsService.getBoolean('ALLOW_SELF_JIT_APPROVAL'),

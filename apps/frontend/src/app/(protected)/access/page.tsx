@@ -9,7 +9,7 @@ import RoutePermissionGuard from '@/components/RoutePermissionGuard';
 import { AccessPageDashboard } from '@/components/dashboards/SecurityOpsDashboards';
 import { PageModeTabs, usePageModeTab, useViewMode, ViewModeToggle } from '@/components/PageViewChrome';
 import SmoothMultiSelect, { type SmoothMultiSelectOption } from '@/components/SmoothMultiSelect';
-import SmoothSelect from '@/components/SmoothSelect';
+import SmoothSelect, { type SmoothSelectOption } from '@/components/SmoothSelect';
 import SessionKickModal, { type SessionKickTarget } from '@/components/SessionKickModal';
 import UserAvatar from '@/components/UserAvatar';
 import {
@@ -104,6 +104,7 @@ function AccessManagement() {
 
   // Organization members
   const [orgMembers, setOrgMembers] = useState<api.OrgMember[]>([]);
+  const [orgMemberCandidates, setOrgMemberCandidates] = useState<api.OrgMemberCandidate[]>([]);
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteRoleSelection, setInviteRoleSelection] = useState('builtin:USER');
   const [invitePassword, setInvitePassword] = useState('');
@@ -212,11 +213,17 @@ function AccessManagement() {
     const ifLatest = (apply: () => void) => {
       if (isLatest()) apply();
     };
-    if (uiAccess.accessTabs.org || uiAccess.accessTabs.roles) {
+    if (uiAccess.accessTabs.org || uiAccess.accessTabs.roles || uiAccess.accessTabs.project) {
       api
         .listOrgMembers(accessToken, orgId)
         .then(r => ifLatest(() => setOrgMembers(r.data || [])))
         .catch(() => ifLatest(() => setOrgMembers([])));
+    }
+    if (uiAccess.accessTabs.org) {
+      api
+        .listOrgMemberCandidates(accessToken, orgId)
+        .then(r => ifLatest(() => setOrgMemberCandidates(r.data || [])))
+        .catch(() => ifLatest(() => setOrgMemberCandidates([])));
     }
     if (uiAccess.accessTabs.roles || uiAccess.accessTabs.org || uiAccess.accessTabs.federation) {
       api
@@ -312,6 +319,64 @@ function AccessManagement() {
     ],
     [projectEnvOptions],
   );
+
+  const orgInviteEmailOptions = useMemo<SmoothSelectOption[]>(() => {
+    const compare = (a: string, b: string) => a.localeCompare(b, undefined, { sensitivity: 'base', numeric: true });
+    const sortedCandidates = [...orgMemberCandidates].sort((a, b) =>
+      compare(a.displayName || a.email, b.displayName || b.email),
+    );
+    const sortedMembers = [...orgMembers].sort((a, b) =>
+      compare(a.displayName || a.email, b.displayName || b.email),
+    );
+    return [
+      ...sortedCandidates.map(c => ({
+        value: c.email,
+        label: c.displayName ? `${c.avatarIcon || '👤'} ${c.displayName} (${c.email})` : `${c.avatarIcon || '👤'} ${c.email}`,
+        description: c.jobTitle ? `Existing user · ${c.jobTitle}` : 'Existing platform/managed-org user (add to org)',
+        group: '➕ Available Users to Add',
+      })),
+      ...sortedMembers.map(m => ({
+        value: m.email,
+        label: m.displayName ? `🏢 ${m.displayName} (${m.email})` : `🏢 ${m.email}`,
+        description: `Already in ${activeOrganization?.name || 'organization'} · Role: ${m.customRoleName || m.role}`,
+        group: '🏢 Current Organization Members (Already Added)',
+        disabled: true,
+      })),
+    ];
+  }, [orgMemberCandidates, orgMembers, activeOrganization?.name]);
+
+  const projectMemberEmailOptions = useMemo<SmoothSelectOption[]>(() => {
+    const compare = (a: string, b: string) => a.localeCompare(b, undefined, { sensitivity: 'base', numeric: true });
+    const assignedMap = new Map(projMembers.map(pm => [pm.email.toLowerCase(), pm]));
+    const sortedMembers = [...orgMembers].sort((a, b) =>
+      compare(a.displayName || a.email, b.displayName || b.email),
+    );
+    const available: SmoothSelectOption[] = [];
+    const assigned: SmoothSelectOption[] = [];
+    for (const m of sortedMembers) {
+      const existing = assignedMap.get(m.email.toLowerCase());
+      const label = m.displayName ? `${m.avatarIcon || '👤'} ${m.displayName} (${m.email})` : `${m.avatarIcon || '👤'} ${m.email}`;
+      if (existing) {
+        const envText = existing.allowedEnvironments && existing.allowedEnvironments.length > 0
+          ? existing.allowedEnvironments.join(', ')
+          : 'All Envs';
+        assigned.push({
+          value: m.email,
+          label,
+          description: `Current: ${existing.role} · ${envText} (Org: ${m.customRoleName || m.role})`,
+          group: `📁 Already Assigned to ${activeProject?.name || 'Project'}`,
+        });
+      } else {
+        available.push({
+          value: m.email,
+          label,
+          description: `Org Role: ${m.customRoleName || m.role}${m.jobTitle ? ` · ${m.jobTitle}` : ''}`,
+          group: '👤 Organization Members',
+        });
+      }
+    }
+    return [...available, ...assigned];
+  }, [orgMembers, projMembers, activeProject?.name]);
 
   const passportScopeOptions = useMemo<SmoothMultiSelectOption[]>(() => {
     const opts: SmoothMultiSelectOption[] = [
@@ -1232,9 +1297,19 @@ function AccessManagement() {
               Add or Provision User into {activeOrganization?.name}
             </h3>
             <form onSubmit={handleInviteOrgMember} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 'var(--space-sm)', alignItems: 'end' }}>
-              <div>
+              <div style={{ minWidth: 240 }}>
                 <label className="form-label">User Email *</label>
-                <input className="form-input" type="email" placeholder="user9@company.com" value={inviteEmail} onChange={e => setInviteEmail(e.target.value)} required />
+                <SmoothSelect
+                  ariaLabel="Organization Member Email"
+                  value={inviteEmail}
+                  onChange={setInviteEmail}
+                  options={orgInviteEmailOptions}
+                  searchable
+                  allowCustomValue
+                  customValueLabel={q => `➕ Provision / Add "${q}"`}
+                  placeholder="Select user or type new email…"
+                  searchPlaceholder="Search existing users or type new email…"
+                />
               </div>
               <div>
                 <label className="form-label">Organization Role *</label>
@@ -1259,7 +1334,7 @@ function AccessManagement() {
                 <label className="form-label">Initial Password (if new user)</label>
                 <PasswordInput placeholder={`Min ${minPasswordLength} chars (optional)`} value={invitePassword} onChange={e => setInvitePassword(e.target.value)} />
               </div>
-              <button type="submit" className="btn btn-primary" disabled={inviting}>
+              <button type="submit" className="btn btn-primary" disabled={inviting || !inviteEmail.trim()}>
                 {inviting ? 'Adding…' : '+ Add / Create User'}
               </button>
             </form>
@@ -1544,9 +1619,19 @@ function AccessManagement() {
                     <span>{activeProject.name}</span>
                   </h3>
                   <form onSubmit={handleAssignProjectMember} style={{ display: 'flex', gap: 'var(--space-sm)', flexWrap: 'wrap', alignItems: 'flex-end' }}>
-                    <div style={{ flex: '1 1 220px' }}>
+                    <div style={{ flex: '1 1 260px', minWidth: 240 }}>
                       <label className="form-label">User Email *</label>
-                      <input className="form-input" type="email" placeholder="developer@company.com" value={projEmail} onChange={e => setProjEmail(e.target.value)} required />
+                      <SmoothSelect
+                        ariaLabel="Project Member Email"
+                        value={projEmail}
+                        onChange={setProjEmail}
+                        options={projectMemberEmailOptions}
+                        searchable
+                        allowCustomValue
+                        customValueLabel={q => `➕ Assign "${q}"`}
+                        placeholder="Select organization member or type email…"
+                        searchPlaceholder="Search user by email, name, or role…"
+                      />
                     </div>
                     <div style={{ minWidth: 195 }}>
                       <label className="form-label">Project Role</label>
@@ -1573,7 +1658,7 @@ function AccessManagement() {
                         noun="environment"
                       />
                     </div>
-                    <button type="submit" className="btn btn-primary" disabled={assigningProj}>
+                    <button type="submit" className="btn btn-primary" disabled={assigningProj || !projEmail.trim()}>
                       {assigningProj ? 'Saving…' : 'Assign Role'}
                     </button>
                   </form>

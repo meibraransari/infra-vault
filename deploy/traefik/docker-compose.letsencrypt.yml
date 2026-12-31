@@ -1,0 +1,9 @@
+# Optional Docker Compose overlay for Let's Encrypt HTTP-01 challenges.
+# Requires port 80 on the host to be reachable from the public internet.
+#
+# Usage:
+#   docker compose -f docker-compose.yml -f deploy/traefik/docker-compose.letsencrypt.yml up -d
+services:
+  traefik:
+    ports:
+      - '${GATEWAY_BIND:-0.0.0.0}:80:8000'

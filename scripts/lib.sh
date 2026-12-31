@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Shared helpers. Used by start-lan.sh, setup-dev.sh and generate-secrets.sh; not run on its own.
 
 GREEN='\033[0;32m'

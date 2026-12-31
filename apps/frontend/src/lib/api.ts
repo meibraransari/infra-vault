@@ -1153,6 +1153,22 @@ export async function listOrgMembers(token: string, orgId: string) {
   return apiFetch<{ data: OrgMember[] }>(`/api/v1/organizations/${orgId}/members`, { token });
 }
 
+export interface OrgMemberCandidate {
+  userId: string;
+  email: string;
+  displayName?: string | null;
+  jobTitle?: string | null;
+  avatarIcon?: string | null;
+  avatarUrl?: string | null;
+}
+
+export async function listOrgMemberCandidates(token: string, orgId: string, q?: string) {
+  const qs = q?.trim() ? `?q=${encodeURIComponent(q.trim())}` : '';
+  return apiFetch<{ data: OrgMemberCandidate[] }>(`/api/v1/organizations/${orgId}/member-candidates${qs}`, {
+    token,
+  });
+}
+
 export interface OrgActiveSession {
   id: string;
   userId: string;

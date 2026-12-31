@@ -13,6 +13,7 @@ import {
   getTenantSettings,
   kickOrgSession,
   kickOrgUserAllSessions,
+  listOrgMemberCandidates,
   listOrgMembers,
   listOrgSessions,
   listOrganizations,
@@ -88,6 +89,12 @@ router.get(
   authenticate,
   requireAnyPermission(['invite_users', 'manage_roles', 'manage_projects', 'manage_tenant']) as any,
   listOrgMembers as any,
+);
+router.get(
+  '/organizations/:tenantId/member-candidates',
+  authenticate,
+  rbacMiddleware('admin', 'invite_users') as any,
+  listOrgMemberCandidates as any,
 );
 router.post('/organizations/:tenantId/members', authenticate, rbacMiddleware('admin', 'invite_users') as any, addOrgMember as any);
 router.patch('/organizations/:tenantId/members/:userId', authenticate, rbacMiddleware('admin', 'invite_users') as any, updateOrgMemberRole as any);

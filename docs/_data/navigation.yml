@@ -1,0 +1,48 @@
+- section: "Getting Started"
+  items:
+    - title: "🏠 Overview & Home"
+      url: "/"
+    - title: "📋 Prerequisites & System Requirements"
+      url: "/prerequisites.html"
+    - title: "🏗️ Architecture & Security Design"
+      url: "/architecture.html"
+    - title: "⚡ Quick Start (Local & LAN)"
+      url: "/quick-start.html"
+
+- section: "Deployment & SSL"
+  items:
+    - title: "🏭 Production Deployment"
+      url: "/deployment-production.html"
+    - title: "🔐 Traefik v3 & 3-Way SSL Setup"
+      url: "/traefik-ssl.html"
+
+- section: "Core Vault & Sharing"
+  items:
+    - title: "🏢 Organizations, Projects & Folders"
+      url: "/organizations-hierarchy.html"
+    - title: "🔑 Credentials, Versioning & Recycle Bin"
+      url: "/vault-credentials.html"
+    - title: "📥📤 Import & Export Credentials"
+      url: "/import-export.html"
+    - title: "🔗 6-Tier Micro-Sharing & Burn Links"
+      url: "/sharing-burn-links.html"
+
+- section: "Access, Identity & Workloads"
+  items:
+    - title: "🛡️ Users, Micro-RBAC, Env Roles & JIT"
+      url: "/rbac-users-jit.html"
+    - title: "🪪 OIDC SSO, LDAP, SCIM & Workloads"
+      url: "/enterprise-identity.html"
+    - title: "🤖 Machine Passports & Runtime CLI"
+      url: "/machine-cli.html"
+
+- section: "Operations, Reference & Support"
+  items:
+    - title: "📜 Audit Logs, Dashboards & Alerts"
+      url: "/audit-alerts-dashboards.html"
+    - title: "⚙️ Settings, Backup & Key Rotation"
+      url: "/settings-operations.html"
+    - title: "🔌 Complete REST API Reference"
+      url: "/api-reference.html"
+    - title: "🛠️ Upgrades, Admin CLI & Troubleshooting"
+      url: "/troubleshooting-upgrades.html"

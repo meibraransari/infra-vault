@@ -62,12 +62,13 @@ Before opening a Pull Request, verify that your changes respect all core Infra V
 - **Every state-changing, read/reveal, export, verification, sharing, JIT, role, passport, and settings action must record an HMAC-chained audit entry** via `safeLogAuditEvent(...)` or `secretService.logAudit(...)`.
 - Add new audit action names to the filter & webhook subscription lists in [audit/page.tsx](./apps/frontend/src/app/(protected)/audit/page.tsx) and [alerts/page.tsx](./apps/frontend/src/app/(protected)/alerts/page.tsx).
 
-### ✅ HTTPS Gateway (`deploy/gateway/`)
-- Never add request addresses or headers to the nginx logs, including `error_log` below `emerg`: they contain share and session tokens.
-- Forwarded headers are set by the gateway and never taken from the client (`X-Forwarded-For $remote_addr`).
-- New API paths outside `/api/`, `/docs`, `/api-docs` and `/health` need a rule in `nginx.conf.template`.
-- Requests are limited to 2 MB. A route that needs more gets an exact `location` with its own limit and `proxy_request_buffering off`, and must check the sign-in before it reads the body, as `middlewares/file-transfer.ts` does.
-- Pin new images by digest (`npm run check:images`).
+### ✅ Traefik HTTPS Gateway (`deploy/traefik/`)
+- **Never** mount `/var/run/docker.sock` into Traefik or enable `api.insecure: true`; always route via the dynamic File Provider generated in `deploy/traefik/start.sh` and guard the local-IP dashboard (`:8088`) with `ipAllowList`.
+- Never log request paths (`RequestPath`), query parameters, or request headers in Traefik access logs (`defaultMode: drop`): share links and auth headers contain sensitive tokens.
+- Untrusted `forwardedHeaders.insecure` must remain `false` and `aliasHeadersStrategy: reject` must stay enabled so client headers cannot spoof `X-Forwarded-*`.
+- New API paths outside `/api/`, `/docs`, `/api-docs`, and `/health` need a matching rule in `deploy/traefik/start.sh`.
+- Requests default to `2 MB` (`limit-body-2m`). Routes needing larger uploads get an exact `Path(...)` router with `limit-body-12m` or `limit-body-64m`, and must authenticate before reading the body (`middlewares/file-transfer.ts`).
+- Pin new base images in `Dockerfile` and `docker-compose.yml` by SHA-256 digest (`npm run check:images`).
 
 ### ✅ Prisma Schema & From-Scratch Migrations
 - If you modify `apps/api/prisma/schema.prisma`, you **must** generate/add a tracked SQL migration folder inside `apps/api/prisma/migrations/<timestamp>_<name>/migration.sql`.

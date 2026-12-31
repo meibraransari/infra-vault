@@ -21,7 +21,7 @@ _Encrypt everything in RAM. Share at micro-level with expiry. Own every bit of y
 
 <br /><br />
 
-[**✨ Complete Features**](./FEATURES.md) · [**📖 Usage Guide**](./USAGE_GUIDE.md) · [**🔌 API Reference**](./API_REFERENCE.md) · [**🏭 Production Setup**](./PRODUCTION.md) · [**⚡ Quick Start**](#-quick-start) · [**🆚 Comparison**](#-comparison-infra-vault-vs-popular-alternatives)
+[**📖 Online Docs (`docs/`)**](./docs/index.md) · [**✨ Complete Features**](./FEATURES.md) · [**📖 Usage Guide**](./USAGE_GUIDE.md) · [**🔌 API Reference**](./API_REFERENCE.md) · [**🏭 Production Setup**](./PRODUCTION.md) · [**⚡ Quick Start**](#-quick-start) · [**🆚 Comparison**](#-comparison-infra-vault-vs-popular-alternatives)
 
 </div>
 
@@ -88,9 +88,10 @@ _Encrypt everything in RAM. Share at micro-level with expiry. Own every bit of y
 ```text
 Browser / Runtime CLI (scripts/iv-run.sh)
         │
-        ▼ HTTPS :8443 (the only published port)
-Gateway (nginx) ──► Next.js web app
-        │
+        ├── HTTPS :8443 / :443 ──► Traefik v3 Gateway (no Docker socket, TLS 1.2/1.3 + PQ KEM)
+        │                              ├── /api, /docs, /health ──► Express API
+        │                              └── / ─────────────────────► Next.js web app
+        └── Local IP :8088 ──────► Traefik Dashboard (ipAllowList: loopback / RFC1918 LAN only)
         ▼ private network: CORS + Helmet + Global IP Allowlist + Rate Limiters
 Express API
   ├── Authenticate Middleware (Live DB User + BuiltinRoleOverride + CustomRole + Redis jti + Passport IP)
@@ -98,16 +99,16 @@ Express API
   ├── Redis 8 Rate Limiter, Lockout Tracker, JWT Blocklist & Metadata Cache
   ├── AES-256-GCM Envelope Encryption (Unique DEK per credential wrapped by Master KEK)
   ├── SystemSettingsService (Hot-reloaded from PostgreSQL `system_setting`)
-  └── PostgreSQL 18 (15 tracked Prisma migrations, applied by a separate container and database role)
+  └── PostgreSQL 18 (16 tracked Prisma migrations, applied by a separate container and database role)
 ```
 
 ```text
-├── docker-compose.yml            # Full stack (HTTPS gateway, frontend, api, postgres 18, redis 8.12)
+├── docker-compose.yml            # Full stack (Traefik v3 HTTPS gateway, frontend, api, postgres 18, redis 8.12)
 ├── docker-compose.dev.yml        # Opens PostgreSQL and Redis to this computer for development
 ├── .env.example                  # Bootstrap environment template
 ├── README.md                     # Core overview, hero architecture, comparison & quick start
 ├── FEATURES.md                   # Complete module-by-module feature catalog
-├── PRODUCTION.md                 # Production setup, backups, monitoring, updates & key rotation
+├── PRODUCTION.md                 # Production setup, 3-way SSL/TLS, backups, monitoring, updates & key rotation
 ├── UPGRADING.md                  # What to do and what changes when you update an installation
 ├── USAGE_GUIDE.md                # Complete A-to-Z user, admin, security & CLI manual
 ├── API_REFERENCE.md              # Full REST API, schema & Runtime CLI specification
@@ -116,15 +117,15 @@ Express API
 ├── CODE_OF_CONDUCT.md            # Community standards & moderation guidelines
 ├── LICENSE                       # PolyForm Noncommercial 1.0.0 (free for noncommercial use)
 ├── deploy/
-│   ├── gateway/                  # nginx configuration, start script & certificate creation
-│   ├── certs/                    # Put your own certificate here (never committed)
+│   ├── traefik/                  # Traefik v3 Dockerfile, dynamic security config, cert/ACME manager & LE overlay
+│   ├── certs/                    # Put your custom/managed certificate here (never committed)
 │   └── db-roles.sh               # Creates the two database roles
 ├── apps/
 │   ├── api/
 │   │   ├── Dockerfile            # API multi-stage production container (Node.js 24)
 │   │   ├── prisma/
 │   │   │   ├── schema.prisma     # PostgreSQL 18 Prisma schema
-│   │   │   └── migrations/       # 15 tracked SQL migrations for zero-issue clean installs
+│   │   │   └── migrations/       # 16 tracked SQL migrations for zero-issue clean installs
 │   │   └── src/                  # Express routes, controllers, services, middlewares, schemas
 │   └── frontend/
 │       ├── Dockerfile            # Next.js 16 standalone container (Node.js 24)
@@ -185,11 +186,12 @@ Follow [**`PRODUCTION.md`**](./PRODUCTION.md) from the beginning. It covers the 
 | **🖥️ Web Console (Next.js)** | `https://localhost:8443` | `https://<LAN_IP>:8443` |
 | **⚡ Control Plane API** | `https://localhost:8443/api/v1` | `https://<LAN_IP>:8443/api/v1` |
 | **📘 Swagger OpenAPI UI** | `https://localhost:8443/api-docs/` *(auth-protected; launch via Settings)* | `https://<LAN_IP>:8443/api-docs/` |
+| **🧭 Traefik Dashboard (Local IP Only)** | `http://127.0.0.1:8088/dashboard/` | `http://<LAN_IP>:8088/dashboard/` *(when enabled by `start-lan.sh` / `TRAEFIK_DASHBOARD_BIND`)* |
 | **❤️ Health Endpoint** | `https://localhost:8443/health` | `https://<LAN_IP>:8443/health` |
 
-The gateway (nginx) is the only open port. It uses its own certificate authority unless you provide a certificate (`TLS_CONFIG`).
+The **Traefik v3** reverse proxy (`infra_vault_traefik`) is the sole external network entrypoint and supports **3 SSL certificate modes** (`TLS_CONFIG=self-signed`, `letsencrypt`, or `custom` — detailed in [`PRODUCTION.md`](./PRODUCTION.md#4-certificate--ssl-setup-3-methods)). The Traefik Dashboard (`:8088`) is protected by strict `ipAllowList` rules allowing only loopback and private RFC1918 local IPs (plus optional `TRAEFIK_DASHBOARD_USERS` BasicAuth).
 
-The gateway accepts TLS 1.2 and 1.3, up to 2 MB per request (12 MB for importing credentials, 64 MB for restoring a backup), and 100 requests per second (bursts of 500) and 300 at the same time per client. The API adds much stricter limits, for example for sign-in. Its log never contains addresses of pages, which can include share tokens.
+Traefik enforces TLS 1.2 and 1.3 (`X25519MLKEM768` post-quantum hybrid key exchange), up to 2 MB per request (12 MB for importing credentials, 64 MB for restoring a backup), 100 requests per second (`burst: 500`) and 300 concurrent requests per client, header-alias rejection (`aliasHeadersStrategy: reject`), and zero Docker daemon socket mounting. Access logs drop `RequestPath`, query strings, and headers so share tokens never reach disk logs.
 
 > ⬆️ **Updating an existing installation?** Read [**`UPGRADING.md`**](./UPGRADING.md) first.
 
@@ -209,10 +211,12 @@ Only bootstrap infrastructure and cryptographic keys live in `.env`. All 49 runt
 | `HTTPS_PORT` | No | Port of the HTTPS gateway (default `8443`) |
 | `PUBLIC_URL` | Yes | Address people use, for links in emails and CLI help |
 | `SITE_ORIGINS` | Yes | Every address the gateway answers on, separated by commas |
-| `TLS_CONFIG` | No | `internal` (own certificate authority) or your certificate files, for example `/certs/cert.pem /certs/key.pem` |
-| `TLS_CERT_DIR` | No | Folder with your certificate files (default `./deploy/certs`), visible in the container as `/certs` |
-| `GATEWAY_BIND` | No | Address of this computer that the gateway listens on (default `0.0.0.0`, all) |
-| `EDGE_SUBNET`, `EDGE_DYNAMIC_RANGE`, `GATEWAY_IP` | No | Private network of the stack. Change all three if it overlaps with yours |
+| `TLS_CONFIG` | No | `self-signed` / `internal` (own Root CA), `letsencrypt` (ACME HTTP-01/DNS-01), or `custom` (`/certs/cert.pem /certs/key.pem`) |
+| `TLS_CERT_DIR` | No | Folder with your custom/managed certificate files (default `./deploy/certs`), mounted read-only as `/certs` |
+| `LETSENCRYPT_*` | If `letsencrypt` | `LETSENCRYPT_EMAIL`, `LETSENCRYPT_CHALLENGE` (`http` or `dns`), `LETSENCRYPT_DNS_PROVIDER`, optional `LETSENCRYPT_CA_SERVER` |
+| `TRAEFIK_DASHBOARD_*` | No | Local-IP Traefik Dashboard (`TRAEFIK_DASHBOARD_BIND=127.0.0.1`, `TRAEFIK_DASHBOARD_PORT=8088`, optional `TRAEFIK_DASHBOARD_USERS` / `ALLOW_IPS`) |
+| `GATEWAY_BIND` | No | Address of this computer that Traefik HTTPS listens on (default `0.0.0.0`, all) |
+| `EDGE_SUBNET`, `EDGE_DYNAMIC_RANGE`, `GATEWAY_IP` | No | Private network between Traefik, web app and API. Change all three if it overlaps with yours |
 | `PRINT_OTP_IN_LOG` | No | Default `false`. Prints sign-in codes in API logs, only with `NODE_ENV=development` |
 | `POSTGRES_DB` | Yes | PostgreSQL database name (`infravault`) |
 | `POSTGRES_USER` | Yes | PostgreSQL administrator, used only to create the two roles below |
@@ -231,12 +235,12 @@ Only bootstrap infrastructure and cryptographic keys live in `.env`. All 49 runt
 ## 🛠️ Maintenance & Useful Commands
 
 ```bash
-# 🧹 Clean reset (deletes ALL data and the gateway's certificate authority, runs all 13 Prisma migrations fresh, and rebuilds)
+# 🧹 Clean reset (deletes ALL data and Traefik's local CA/ACME volumes, runs all 16 Prisma migrations fresh, and rebuilds)
 docker compose down -v && docker compose up -d --build
 
-# 🩺 Inspect container health & API/Web/DB logs
+# 🩺 Inspect container health & Traefik/API/Web/DB logs
 docker compose ps
-docker compose logs -f gateway gateway-certs api frontend postgres
+docker compose logs -f traefik api frontend postgres
 
 # 🔑 Generate fresh cryptographic secrets
 bash scripts/generate-secrets.sh

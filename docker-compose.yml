@@ -1,7 +1,7 @@
 name: infra_vault
 
-# Only the gateway is reachable from outside, and only over HTTPS. Start order:
-# postgres -> db-roles -> migrate -> api -> frontend -> gateway (needs gateway-certs). A failed step stops the rest.
+# Only the Traefik gateway is reachable from outside, and only over HTTPS (plus optional local-IP dashboard).
+# Start order: postgres -> db-roles -> migrate -> api -> frontend -> traefik. A failed step stops the rest.
 #
 # Local development with database and Redis on 127.0.0.1: add -f docker-compose.dev.yml
 
@@ -16,22 +16,40 @@ x-logging: &logging
 # memswap_limit equals mem_limit: no swap, which also keeps decrypted secrets off the disk.
 
 services:
-  # ─── HTTPS Gateway ───────────────────────────────────────────────────────
-  gateway:
-    image: nginx:1.30-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce
-    container_name: infra_vault_gateway
-    entrypoint: ["/bin/sh", "/gateway/start.sh"]
+  # ─── Traefik v3 HTTPS Gateway & Local-IP Dashboard ───────────────────────
+  traefik:
+    build:
+      context: ./deploy/traefik
+      dockerfile: Dockerfile
+    image: ${TRAEFIK_IMAGE:-ibraransaridocker/infra_vault_traefik:latest}
+    container_name: infra_vault_traefik
+    entrypoint: ["/bin/sh", "/traefik/start.sh"]
     ports:
-      - '${GATEWAY_BIND:-0.0.0.0}:${HTTPS_PORT:-8443}:${HTTPS_PORT:-8443}'
+      - '${GATEWAY_BIND:-0.0.0.0}:${HTTPS_PORT:-8443}:8443'
+      - '${TRAEFIK_DASHBOARD_BIND:-127.0.0.1}:${TRAEFIK_DASHBOARD_PORT:-8088}:${TRAEFIK_DASHBOARD_PORT:-8088}'
     environment:
       - HTTPS_PORT=${HTTPS_PORT:-8443}
       - SITE_ORIGINS=${SITE_ORIGINS:-https://localhost:8443}
+      - TLS_CONFIG=${TLS_CONFIG:-self-signed}
+      - LETSENCRYPT_EMAIL=${LETSENCRYPT_EMAIL:-}
+      - LETSENCRYPT_CHALLENGE=${LETSENCRYPT_CHALLENGE:-http}
+      - LETSENCRYPT_CA_SERVER=${LETSENCRYPT_CA_SERVER:-}
+      - LETSENCRYPT_DNS_PROVIDER=${LETSENCRYPT_DNS_PROVIDER:-}
+      - LETSENCRYPT_DNS_DELAY=${LETSENCRYPT_DNS_DELAY:-10}
+      - LETSENCRYPT_DNS_RESOLVERS=${LETSENCRYPT_DNS_RESOLVERS:-}
+      - CF_DNS_API_TOKEN=${CF_DNS_API_TOKEN:-}
+      - CF_ZONE_API_TOKEN=${CF_ZONE_API_TOKEN:-}
+      - TRAEFIK_DASHBOARD_PORT=${TRAEFIK_DASHBOARD_PORT:-8088}
+      - TRAEFIK_DASHBOARD_ALLOW_IPS=${TRAEFIK_DASHBOARD_ALLOW_IPS:-}
+      - TRAEFIK_DASHBOARD_USERS=${TRAEFIK_DASHBOARD_USERS:-}
+      - TRAEFIK_LOG_LEVEL=${TRAEFIK_LOG_LEVEL:-WARN}
     volumes:
-      - ./deploy/gateway:/gateway:ro
-      - gateway_tls:/tls:ro
+      - ./deploy/traefik:/traefik:ro
+      - ${TLS_CERT_DIR:-./deploy/certs}:/certs:ro
+      - traefik_ca:/ca
+      - traefik_tls:/tls
+      - traefik_acme:/letsencrypt
     depends_on:
-      gateway-certs:
-        condition: service_healthy
       api:
         condition: service_healthy
       frontend:
@@ -39,15 +57,21 @@ services:
     networks:
       edge:
         ipv4_address: ${GATEWAY_IP:-10.213.80.2}
-    user: nginx
     read_only: true
     tmpfs:
-      - /tmp:uid=101,gid=101,size=128m
+      - /tmp:size=64m
     cap_drop:
       - ALL
+    cap_add:
+      - CHOWN
+      - FOWNER
+      - DAC_OVERRIDE
+      - DAC_READ_SEARCH
+      - SETUID
+      - SETGID
     security_opt:
       - no-new-privileges:true
-    # Longer than worker_shutdown_timeout
+    # Longer than transport.lifecycle.graceTimeOut (30s)
     stop_grace_period: 35s
     restart: unless-stopped
     logging: *logging
@@ -55,54 +79,11 @@ services:
     memswap_limit: 256m
     pids_limit: 256
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsk -o /dev/null https://127.0.0.1:$$HTTPS_PORT/gateway-health"]
+      test: ["CMD-SHELL", "wget -qO- --spider http://127.0.0.1:$${TRAEFIK_DASHBOARD_PORT:-8088}/ping && wget --no-check-certificate -qO- --spider https://127.0.0.1:8443/gateway-health"]
       interval: 10s
       timeout: 5s
       retries: 6
       start_period: 5s
-
-  # ─── Gateway certificate (creates and renews it) ─────────────────────────
-  gateway-certs:
-    # The API image is part of the stack anyway and brings openssl
-    image: ${API_IMAGE:-ibraransaridocker/infra_vault_api:latest}
-    container_name: infra_vault_gateway_certs
-    build: &api_build
-      context: ./apps/api
-      dockerfile: Dockerfile
-      target: runner
-    entrypoint: ["/bin/sh", "/gateway/certs.sh", "watch"]
-    environment:
-      - HTTPS_PORT=${HTTPS_PORT:-8443}
-      - SITE_ORIGINS=${SITE_ORIGINS:-https://localhost:8443}
-      - TLS_CONFIG=${TLS_CONFIG:-internal}
-    volumes:
-      - ./deploy/gateway:/gateway:ro
-      - ${TLS_CERT_DIR:-./deploy/certs}:/certs:ro
-      - gateway_ca:/ca
-      - gateway_tls:/tls
-    network_mode: none
-    user: '0:0'
-    read_only: true
-    tmpfs:
-      - /tmp
-    cap_drop:
-      - ALL
-    cap_add:
-      - CHOWN
-      # Reads your key file also when it belongs to another user
-      - DAC_READ_SEARCH
-    security_opt:
-      - no-new-privileges:true
-    restart: unless-stopped
-    logging: *logging
-    mem_limit: 128m
-    memswap_limit: 128m
-    pids_limit: 64
-    healthcheck:
-      test: ["CMD", "test", "-f", "/tmp/ready"]
-      interval: 10s
-      timeout: 5s
-      retries: 3
 
   # ─── Frontend (Next.js) ──────────────────────────────────────────────────
   frontend:
@@ -145,7 +126,10 @@ services:
 
   # ─── API Service ──────────────────────────────────────────────────────────
   api:
-    build: *api_build
+    build: &api_build
+      context: ./apps/api
+      dockerfile: Dockerfile
+      target: runner
     image: ${API_IMAGE:-ibraransaridocker/infra_vault_api:latest}
     container_name: infra_vault_api
     environment:
@@ -325,12 +309,14 @@ services:
 volumes:
   postgres_data:
   redis_data:
-  # Private key of the gateway's certificate authority; only gateway-certs can read it
-  gateway_ca:
-  gateway_tls:
+  # Private key of the self-signed certificate authority
+  traefik_ca:
+  traefik_tls:
+  # Let's Encrypt ACME account and certificate store (acme.json, mode 0600)
+  traefik_acme:
 
 networks:
-  # Web app, API and gateway. The API also sends mail and webhooks from here.
+  # Web app, API and Traefik gateway. The API also sends mail and webhooks from here.
   edge:
     driver: bridge
     ipam:

@@ -25,6 +25,8 @@ interface SmoothSelectProps {
   searchable?: boolean;
   searchPlaceholder?: string;
   onSearchChange?: (query: string) => void;
+  allowCustomValue?: boolean;
+  customValueLabel?: (query: string) => string;
   minWidth?: number | string;
   compact?: boolean;
   className?: string;
@@ -42,6 +44,8 @@ export default function SmoothSelect({
   searchable,
   searchPlaceholder = 'Filter options…',
   onSearchChange,
+  allowCustomValue = false,
+  customValueLabel,
   compact = false,
   className = '',
   style,
@@ -53,23 +57,42 @@ export default function SmoothSelect({
   const menuRef = useRef<HTMLDivElement>(null);
   const listboxId = useId();
 
-  const selected = useMemo(
-    () => options.find(o => o.value === value) || null,
-    [options, value],
-  );
+  const selected = useMemo(() => {
+    const match = options.find(o => o.value === value);
+    if (match) return match;
+    if (allowCustomValue && value.trim()) {
+      return { value, label: value };
+    }
+    return null;
+  }, [options, value, allowCustomValue]);
 
   const showSearch = searchable ?? options.length > 9;
 
   const filteredOptions = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    if (!q) return options;
-    return options.filter(
-      o =>
-        o.label.toLowerCase().includes(q) ||
-        (o.description && o.description.toLowerCase().includes(q)) ||
-        (o.group && o.group.toLowerCase().includes(q)),
-    );
-  }, [options, search]);
+    const raw = search.trim();
+    const q = raw.toLowerCase();
+    const base = !q
+      ? options
+      : options.filter(
+          o =>
+            o.value.toLowerCase().includes(q) ||
+            o.label.toLowerCase().includes(q) ||
+            (o.description && o.description.toLowerCase().includes(q)) ||
+            (o.group && o.group.toLowerCase().includes(q)),
+        );
+    if (allowCustomValue && raw && !options.some(o => o.value.toLowerCase() === q)) {
+      return [
+        {
+          value: raw,
+          label: customValueLabel ? customValueLabel(raw) : `➕ Use "${raw}"`,
+          description: 'Use this email address',
+          group: 'Custom / New Email',
+        },
+        ...base,
+      ];
+    }
+    return base;
+  }, [options, search, allowCustomValue, customValueLabel]);
 
   const groupedSections = useMemo(() => {
     const groups: Array<{ group: string | null; items: SmoothSelectOption[] }> = [];

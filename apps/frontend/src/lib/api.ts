@@ -8,6 +8,7 @@ import {
   needsRenewal,
   renewAccessToken,
 } from './session-token.ts';
+import { saveFile } from './save-file';
 
 export function getApiBase(): string {
   const configured = process.env.NEXT_PUBLIC_API_URL?.trim();
@@ -210,6 +211,10 @@ export interface ProjectSummary {
   metadata?: ProjectMetadata | null;
   tenantId?: string;
   role: string;
+  /** Whether the user may take the credentials of this project out as a file */
+  canExport?: boolean;
+  /** Whether the user may give, change and take back shares in this project */
+  canShare?: boolean;
   secretCount?: number;
   memberCount?: number;
   shareCount?: number;
@@ -229,6 +234,8 @@ export interface OrganizationSummary {
   customRoleId?: string | null;
   customRoleName?: string | null;
   permissions?: string[];
+  /** Whether the user may share the whole organization and manage the shares of all its projects */
+  canShare?: boolean;
   createdAt?: string;
   updatedAt?: string;
   counts?: {
@@ -380,7 +387,11 @@ export interface OrgMember {
   customRoleId?: string | null;
   customRoleName?: string | null;
   customRoleColor?: string | null;
+  basePermissions?: string[] | null;
+  grantedPermissions?: string[] | null;
+  revokedPermissions?: string[] | null;
   permissions?: string[] | null;
+  effectivePermissions?: string[] | null;
   joinedAt: string;
 }
 
@@ -471,6 +482,7 @@ export interface SystemInfoResponse {
       allowExternalShareLinks?: boolean;
       requireExternalSharePin?: boolean;
       maxExternalShareViews?: number;
+      credentialExportMode?: ExportMode;
       maintenanceBannerActive?: boolean;
       defaultRotationDays?: number;
       accessTokenTtlMinutes?: number;
@@ -495,6 +507,7 @@ export interface ProjectMember {
   userId: string;
   email: string;
   role: 'ADMIN' | 'EDITOR' | 'VIEWER';
+  allowedEnvironments?: string[];
   jitExpiresAt?: string | null;
   createdAt?: string;
 }
@@ -1195,12 +1208,20 @@ export async function addOrgMember(
   role: string,
   password?: string,
   customRoleId?: string | null,
+  overrides?: { grantedPermissions?: string[]; revokedPermissions?: string[] },
 ) {
   return apiFetch<{ success: boolean; message: string; userId?: string }>(
     `/api/v1/organizations/${orgId}/members`,
     {
       method: 'POST',
-      body: { email, role, ...(password ? { password } : {}), ...(customRoleId ? { customRoleId } : {}) },
+      body: {
+        email,
+        role,
+        ...(password ? { password } : {}),
+        ...(customRoleId ? { customRoleId } : {}),
+        ...(overrides?.grantedPermissions?.length ? { grantedPermissions: overrides.grantedPermissions } : {}),
+        ...(overrides?.revokedPermissions?.length ? { revokedPermissions: overrides.revokedPermissions } : {}),
+      },
       token,
     },
   );
@@ -1212,11 +1233,41 @@ export async function updateOrgMemberRole(
   userId: string,
   role: string,
   customRoleId?: string | null,
+  clearPermissionOverrides?: boolean,
 ) {
   return apiFetch<{ success: boolean; role: string; customRoleId?: string | null }>(
     `/api/v1/organizations/${orgId}/members/${userId}`,
-    { method: 'PATCH', body: { role, customRoleId: customRoleId ?? null }, token },
+    {
+      method: 'PATCH',
+      body: {
+        role,
+        customRoleId: customRoleId ?? null,
+        ...(clearPermissionOverrides !== undefined ? { clearPermissionOverrides } : {}),
+      },
+      token,
+    },
   );
+}
+
+export async function updateOrgMemberPermissions(
+  token: string,
+  orgId: string,
+  userId: string,
+  input: { grantedPermissions: string[]; revokedPermissions: string[] },
+) {
+  return apiFetch<{
+    success: boolean;
+    role: string;
+    customRoleId?: string | null;
+    basePermissions: string[];
+    grantedPermissions: string[];
+    revokedPermissions: string[];
+    effectivePermissions: string[];
+  }>(`/api/v1/organizations/${orgId}/members/${userId}/permissions`, {
+    method: 'PUT',
+    body: input,
+    token,
+  });
 }
 
 export async function listOrgRoles(token: string, orgId: string) {
@@ -1298,11 +1349,16 @@ export async function updateProjectMemberRole(
   orgId: string,
   projectId: string,
   userId: string,
-  role: 'ADMIN' | 'EDITOR' | 'VIEWER',
+  roleOrPatch:
+    | 'ADMIN'
+    | 'EDITOR'
+    | 'VIEWER'
+    | { role?: 'ADMIN' | 'EDITOR' | 'VIEWER'; allowedEnvironments?: string[] },
 ) {
-  return apiFetch<{ success: boolean; role: string }>(
+  const body = typeof roleOrPatch === 'string' ? { role: roleOrPatch } : roleOrPatch;
+  return apiFetch<{ success: boolean; role: string; allowedEnvironments?: string[] }>(
     `/api/v1/organizations/${orgId}/projects/${projectId}/members/${userId}`,
-    { method: 'PATCH', body: { role }, token },
+    { method: 'PATCH', body, token },
   );
 }
 
@@ -1319,10 +1375,19 @@ export async function upsertProjectMember(
   projectId: string,
   email: string,
   role: 'ADMIN' | 'EDITOR' | 'VIEWER',
+  allowedEnvironments?: string[],
 ) {
   return apiFetch<{ member: ProjectMember }>(
     `/api/v1/organizations/${orgId}/projects/${projectId}/members`,
-    { method: 'POST', body: { email, role }, token },
+    {
+      method: 'POST',
+      body: {
+        email,
+        role,
+        ...(allowedEnvironments !== undefined ? { allowedEnvironments } : {}),
+      },
+      token,
+    },
   );
 }
 
@@ -1572,6 +1637,9 @@ export async function updateVaultCredential(
     token,
   });
 }
+
+/** As many credentials as one request can move, export, delete, restore or purge. */
+export const MAX_SELECTED = 5_000;
 
 export async function bulkMoveVaultCredentials(token: string, projectId: string, secretIds: string[], folderPath: string) {
   return apiFetch<{ success: boolean; movedCount: number; skipped: string[]; targetFolder: string }>(
@@ -1826,6 +1894,120 @@ export async function exportVaultInventory(
   return format === 'csv' ? res.blob() : res.json();
 }
 
+// ─── Import and export of credentials as files ─────────────────────────────
+
+export type TransferFormat = 'encrypted' | 'json' | 'csv' | 'env';
+export type ExportMode = 'ENCRYPTED_ONLY' | 'ALLOW_PLAINTEXT' | 'DISABLED';
+
+export type ExportScope =
+  | { kind: 'CREDENTIALS'; projectId: string; secretIds: string[] }
+  | { kind: 'FOLDER'; projectId: string; environment: string; folderPath: string; includeSubfolders: boolean }
+  | { kind: 'ENVIRONMENT'; projectId: string; environment: string }
+  | { kind: 'PROJECT'; projectId: string }
+  | { kind: 'ORGANIZATION' };
+
+export interface ExportPreview {
+  total: number;
+  /** The most credentials one file can hold */
+  limit: number;
+  projects: Array<{ id: string; name: string; count: number }>;
+  environments: Array<{ name: string; count: number }>;
+  types: Array<{ type: string; count: number }>;
+  /** Projects that the user sees but may not export */
+  leftOut: string[];
+  formats: Array<{ format: TransferFormat; allowed: boolean; reason: string | null }>;
+}
+
+export interface ImportOptions {
+  fileName: string;
+  content: string;
+  passphrase?: string;
+  /** FILE: each row goes where the file says. TARGET: everything goes to the place named here */
+  placement: 'FILE' | 'TARGET';
+  projectId?: string;
+  environment?: string;
+  folderPath: string;
+  /** What happens to credentials that exist already */
+  onConflict: 'SKIP' | 'UPDATE';
+}
+
+export type ImportAction = 'CREATE' | 'UPDATE' | 'UNCHANGED' | 'SKIP' | 'ERROR';
+
+export interface ImportPreviewRow {
+  position: number;
+  project: string;
+  environment: string;
+  folder: string;
+  name: string;
+  type: string;
+  action: ImportAction;
+  problems: string[];
+  hints: string[];
+}
+
+export interface ImportPreview {
+  format: TransferFormat;
+  totals: Record<ImportAction, number>;
+  newProjects: string[];
+  newEnvironments: Array<{ project: string; environment: string }>;
+  protectedEnvironments: Array<{ project: string; environment: string }>;
+  /** Other people who can read the new credentials at once, because the place is shared with them */
+  newReaders: number;
+  notes: string[];
+  rows: ImportPreviewRow[];
+  /** Stands for exactly this plan. The import is refused if anything has changed since */
+  planDigest: string;
+}
+
+export interface ImportConfirmation {
+  planDigest: string;
+  createProjects: boolean;
+  createEnvironments: boolean;
+  changeProtected: boolean;
+}
+
+export interface ImportResult {
+  transferId: string;
+  totals: Record<ImportAction, number>;
+  newProjects: number;
+  newEnvironments: number;
+}
+
+export interface DownloadedFile {
+  blob: Blob;
+  name: string;
+}
+
+async function fetchFile(path: string, opts: FetchOptions): Promise<DownloadedFile> {
+  const res = await request(path, opts);
+  const name = /filename="([^"]+)"/.exec(res.headers.get('Content-Disposition') ?? '')?.[1];
+  return { blob: await res.blob(), name: name ?? 'infra-vault-download' };
+}
+
+export async function downloadImportTemplate(token: string, format: 'csv' | 'json', types: string[]) {
+  const params = new URLSearchParams({ format, types: types.join(',') });
+  return fetchFile(`/api/v1/transfers/template?${params.toString()}`, { token });
+}
+
+export async function previewExport(token: string, scope: ExportScope) {
+  return apiFetch<ExportPreview>('/api/v1/transfers/export/preview', { method: 'POST', body: { scope }, token });
+}
+
+export async function exportCredentials(
+  token: string,
+  input: { scope: ExportScope; format: TransferFormat; passphrase?: string; reason?: string },
+) {
+  return fetchFile('/api/v1/transfers/export', { method: 'POST', body: input, token });
+}
+
+export async function previewImport(token: string, input: ImportOptions) {
+  return apiFetch<ImportPreview>('/api/v1/transfers/import/preview', { method: 'POST', body: input, token });
+}
+
+export async function importCredentials(token: string, input: ImportOptions & ImportConfirmation) {
+  return apiFetch<ImportResult>('/api/v1/transfers/import', { method: 'POST', body: input, token });
+}
+
 // ─── Share Recipient Directory (Searchable Dropdown) ───────────────────────
 
 export interface ShareRecipientOption {
@@ -1841,11 +2023,10 @@ export interface ShareRecipientOption {
 
 export async function listShareRecipients(
   token: string,
-  options?: { q?: string; projectId?: string; limit?: number },
+  options?: { q?: string; limit?: number },
 ) {
   const params = new URLSearchParams();
   if (options?.q?.trim()) params.set('q', options.q.trim());
-  if (options?.projectId) params.set('projectId', options.projectId);
   if (options?.limit) params.set('limit', String(options.limit));
   const qs = params.toString();
   return apiFetch<{ data: ShareRecipientOption[] }>(
@@ -2089,20 +2270,34 @@ export async function verifyOrgAuditChain(token: string, orgId: string) {
   );
 }
 
+export interface AuditFilters {
+  projectId?: string;
+  action?: string;
+  actorType?: string;
+  resourceType?: string;
+  from?: string;
+  to?: string;
+  scope?: 'org' | 'all';
+}
+
+function auditQuery(filters: AuditFilters & { page?: number; limit?: number; format?: 'csv' | 'json' }): string {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(filters)) {
+    if (value) params.set(key, String(value));
+  }
+  return params.toString();
+}
+
+/** Saves the entries that match the filters. Returns how many older ones did not fit into the file. */
 export async function downloadAuditExport(
   token: string,
   orgId: string,
   format: 'csv' | 'json',
-  scope: 'org' | 'all' = 'org',
-) {
-  const res = await request(`/api/v1/organizations/${orgId}/audit/export?format=${format}&scope=${scope}`, { token });
-  const blob = await res.blob();
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `infra-vault-audit.${format}`;
-  a.click();
-  URL.revokeObjectURL(url);
+  filters: AuditFilters,
+): Promise<number> {
+  const res = await request(`/api/v1/organizations/${orgId}/audit/export?${auditQuery({ ...filters, format })}`, { token });
+  saveFile(await res.blob(), `infra-vault-audit.${format}`);
+  return Number(res.headers.get('X-Left-Out')) || 0;
 }
 
 // ─── Machine Identities ───────────────────────────────────────────────────
@@ -2161,25 +2356,14 @@ export async function listOrgAudit(
   token: string,
   orgId: string,
   limit = 100,
-  filters?: { projectId?: string; action?: string; actorType?: string; resourceType?: string; from?: string; to?: string; page?: number; scope?: 'org' | 'all' },
+  filters?: AuditFilters & { page?: number },
 ) {
-  const params = new URLSearchParams();
-  params.set('limit', String(limit));
-  if (filters?.page) params.set('page', String(filters.page));
-  if (filters?.scope) params.set('scope', filters.scope);
-  if (filters?.projectId) params.set('projectId', filters.projectId);
-  if (filters?.action) params.set('action', filters.action);
-  if (filters?.actorType) params.set('actorType', filters.actorType);
-  if (filters?.resourceType) params.set('resourceType', filters.resourceType);
-  if (filters?.from) params.set('from', filters.from);
-  if (filters?.to) params.set('to', filters.to);
-
   return apiFetch<{
     data: AuditEntry[];
     pagination?: { page: number; limit: number; total: number; totalPages: number };
     chainStatus: 'present' | 'empty';
     scope?: 'org' | 'all';
-  }>(`/api/v1/organizations/${orgId}/audit?${params.toString()}`, { token });
+  }>(`/api/v1/organizations/${orgId}/audit?${auditQuery({ ...filters, limit })}`, { token });
 }
 
 export async function listOrgSecrets(token: string, orgId: string) {
@@ -2213,7 +2397,7 @@ export interface SystemSettingItem {
   baseline?: string | null;
   exception?: BaselineException | null;
   key: string;
-  category: 'general' | 'swagger' | 'smtp' | 'security' | 'sessions' | 'network' | string;
+  category: 'general' | 'swagger' | 'smtp' | 'security' | 'sessions' | 'network' | 'oidc' | 'ldap' | 'federation' | string;
   label: string;
   description?: string | null;
   valueType: 'string' | 'number' | 'boolean' | 'secret' | 'select' | string;
@@ -2246,6 +2430,11 @@ export async function getPublicSystemSettings(explicitToken?: string) {
     clipboardClearSeconds?: number;
     maxExternalShareHours?: number;
     allowExternalShareLinks?: boolean;
+    oidcEnabled?: boolean;
+    oidcProviderName?: string;
+    ldapEnabled?: boolean;
+    scimEnabled?: boolean;
+    federationEnabled?: boolean;
     requireExternalSharePin?: boolean;
     maxExternalShareViews?: number;
     minPasswordLength?: number;
@@ -2503,6 +2692,13 @@ export async function cleanAllData(
   });
 }
 
+export interface TransferFigures {
+  days: number;
+  exports: { files: number; credentials: number; readableFiles: number };
+  imports: { files: number; credentials: number };
+  refused: number;
+}
+
 export interface OrganizationAnalyticsResponse {
   generatedAt: string;
   scope: { tenantId: string; projectId: string | null };
@@ -2627,8 +2823,11 @@ export interface OrganizationAnalyticsResponse {
       securityAlerts: number;
     }>;
   };
+  /** Files with credentials that left or entered the vault. Null without the right to read the audit log */
+  transfers?: TransferFigures | null;
   governance?: {
     vaultReadOnlyMode: boolean;
+    credentialExportMode: ExportMode;
     maintenanceBannerActive: boolean;
     allowExternalShareLinks: boolean;
     requireExternalSharePin: boolean;
@@ -2765,4 +2964,259 @@ export async function bulkPurgeRecycleBinItems(
 
 export async function healthCheck() {
   return apiFetch<{ status: string }>('/health');
+}
+
+// ─── Enterprise Identity Federation (OIDC / LDAP / SCIM / Role Mapping / Workloads) ─
+
+export type ExternalLoginResponse = Awaited<ReturnType<typeof login>>;
+
+export async function exchangeOidcCode(ssoCode: string) {
+  return apiFetch<ExternalLoginResponse>('/api/v1/auth/oidc/exchange', {
+    method: 'POST',
+    body: { ssoCode },
+  });
+}
+
+export async function ldapLogin(username: string, password: string) {
+  return apiFetch<ExternalLoginResponse>('/api/v1/auth/ldap/login', {
+    method: 'POST',
+    body: { username, password },
+  });
+}
+
+export type FederatedPreset = 'GITHUB_ACTIONS' | 'GITLAB_CI' | 'KUBERNETES' | 'CUSTOM_OIDC';
+
+export interface FederationPresetsResponse {
+  federatedPresets: Record<
+    FederatedPreset,
+    { label: string; issuerUrl: string; audience: string; subjectHint: string; sampleClaims: Record<string, string> }
+  >;
+  oidcPresets: Array<{ id: string; label: string; scopes: string; groupsClaim: string }>;
+}
+
+export interface RoleMappingRuleItem {
+  id: string;
+  tenantId: string;
+  sourceType: 'ANY' | 'OIDC' | 'LDAP' | 'SCIM';
+  claimName: string;
+  matchType: 'EXACT' | 'PREFIX' | 'CONTAINS' | 'REGEX';
+  claimValue: string;
+  targetRole: 'USER' | 'AUDITOR' | 'ADMIN' | 'OWNER';
+  targetCustomRoleId: string | null;
+  targetProjectId: string | null;
+  targetProjectRole: 'VIEWER' | 'EDITOR' | 'ADMIN' | null;
+  priority: number;
+  isActive: boolean;
+  description: string | null;
+  createdAt: string;
+  targetCustomRole?: { id: string; name: string; baseRole: string; color: string } | null;
+  targetProject?: { id: string; name: string; slug: string } | null;
+}
+
+export interface ScimTokenItem {
+  id: string;
+  tenantId: string;
+  name: string;
+  tokenPrefix: string;
+  allowedIps: string[];
+  isActive: boolean;
+  expiresAt: string | null;
+  lastUsedAt: string | null;
+  revokedAt: string | null;
+  createdAt: string;
+}
+
+export interface FederatedPolicyItem {
+  id: string;
+  tenantId: string;
+  projectId: string;
+  name: string;
+  description: string | null;
+  providerPreset: FederatedPreset;
+  issuerUrl: string;
+  jwksUri: string | null;
+  audience: string;
+  subjectPattern: string;
+  claimConditions: Record<string, string> | null;
+  scopes: string[];
+  allowedIps: string[];
+  maxTokenTtl: string;
+  isActive: boolean;
+  lastExchangedAt: string | null;
+  exchangeCount: number;
+  createdAt: string;
+  project?: { id: string; name: string; slug: string };
+}
+
+export async function getFederationPresets(token: string) {
+  return apiFetch<FederationPresetsResponse>('/api/v1/federation/presets', { token });
+}
+
+export async function testOidcDiscovery(token: string, input?: { issuerUrl?: string; allowInternal?: boolean }) {
+  return apiFetch<{
+    ok: boolean;
+    issuer: string;
+    authorizationEndpoint: string;
+    tokenEndpoint: string;
+    jwksUri: string;
+    userinfoEndpoint: string | null;
+    jwksKeyCount: number;
+    scopesSupported: string[];
+  }>('/api/v1/federation/oidc/test', { method: 'POST', body: input || {}, token });
+}
+
+export async function testLdapConnection(token: string, username?: string) {
+  return apiFetch<{
+    ok: boolean;
+    bindDn: string;
+    baseDn: string;
+    sampleUser: { dn: string; email?: string; displayName?: string; groups: string[] } | null;
+  }>('/api/v1/federation/ldap/test', { method: 'POST', body: username ? { username } : {}, token });
+}
+
+export async function listRoleMappings(token: string, tenantId: string) {
+  return apiFetch<{ rules: RoleMappingRuleItem[] }>(`/api/v1/federation/${tenantId}/role-mappings`, { token });
+}
+
+export async function createRoleMapping(
+  token: string,
+  tenantId: string,
+  input: {
+    sourceType: 'ANY' | 'OIDC' | 'LDAP' | 'SCIM';
+    claimName: string;
+    matchType: 'EXACT' | 'PREFIX' | 'CONTAINS' | 'REGEX';
+    claimValue: string;
+    targetRole: 'USER' | 'AUDITOR' | 'ADMIN' | 'OWNER';
+    targetCustomRoleId?: string | null;
+    targetProjectId?: string | null;
+    targetProjectRole?: 'VIEWER' | 'EDITOR' | 'ADMIN' | null;
+    priority?: number;
+    isActive?: boolean;
+    description?: string;
+  },
+) {
+  return apiFetch<{ rule: RoleMappingRuleItem }>(`/api/v1/federation/${tenantId}/role-mappings`, {
+    method: 'POST',
+    body: input,
+    token,
+  });
+}
+
+export async function updateRoleMapping(
+  token: string,
+  tenantId: string,
+  ruleId: string,
+  patch: Partial<{ isActive: boolean; priority: number; targetRole: 'USER' | 'AUDITOR' | 'ADMIN' | 'OWNER'; claimValue: string }>,
+) {
+  return apiFetch<{ rule: RoleMappingRuleItem }>(`/api/v1/federation/${tenantId}/role-mappings/${ruleId}`, {
+    method: 'PATCH',
+    body: patch,
+    token,
+  });
+}
+
+export async function deleteRoleMapping(token: string, tenantId: string, ruleId: string) {
+  return apiFetch<{ success: boolean }>(`/api/v1/federation/${tenantId}/role-mappings/${ruleId}`, {
+    method: 'DELETE',
+    token,
+  });
+}
+
+export async function simulateRoleMapping(
+  token: string,
+  tenantId: string,
+  input: { sourceType: 'ANY' | 'OIDC' | 'LDAP' | 'SCIM'; claims: Record<string, unknown>; groups: string[] },
+) {
+  return apiFetch<{
+    matchedRules: Array<{
+      id: string;
+      claimName: string;
+      matchType: string;
+      claimValue: string;
+      targetRole: string;
+      targetProjectId: string | null;
+      targetProjectRole: string | null;
+    }>;
+    resolvedOrgRole: string;
+    resolvedCustomRoleId: string | null;
+    resolvedProjects: Array<{ projectId: string; role: string }>;
+  }>(`/api/v1/federation/${tenantId}/role-mappings/simulate`, {
+    method: 'POST',
+    body: input,
+    token,
+  });
+}
+
+export async function listScimTokens(token: string, tenantId: string) {
+  return apiFetch<{ tokens: ScimTokenItem[] }>(`/api/v1/federation/${tenantId}/scim-tokens`, { token });
+}
+
+export async function createScimToken(
+  token: string,
+  tenantId: string,
+  input: { name: string; allowedIps?: string; expiresInDays?: number },
+) {
+  return apiFetch<{ token: string; record: ScimTokenItem }>(`/api/v1/federation/${tenantId}/scim-tokens`, {
+    method: 'POST',
+    body: input,
+    token,
+  });
+}
+
+export async function revokeScimToken(token: string, tenantId: string, tokenId: string) {
+  return apiFetch<{ success: boolean }>(`/api/v1/federation/${tenantId}/scim-tokens/${tokenId}`, {
+    method: 'DELETE',
+    token,
+  });
+}
+
+export async function listFederatedPolicies(token: string, tenantId: string, projectId?: string) {
+  const qs = projectId ? `?projectId=${encodeURIComponent(projectId)}` : '';
+  return apiFetch<{ policies: FederatedPolicyItem[] }>(`/api/v1/federation/${tenantId}/policies${qs}`, { token });
+}
+
+export async function createFederatedPolicy(
+  token: string,
+  tenantId: string,
+  input: {
+    projectId: string;
+    name: string;
+    description?: string;
+    providerPreset: FederatedPreset;
+    issuerUrl: string;
+    jwksUri?: string | null;
+    audience: string;
+    subjectPattern: string;
+    claimConditions?: Record<string, string> | null;
+    scopes: string[];
+    allowedIps?: string;
+    maxTokenTtl?: string;
+    isActive?: boolean;
+  },
+) {
+  return apiFetch<{ policy: FederatedPolicyItem }>(`/api/v1/federation/${tenantId}/policies`, {
+    method: 'POST',
+    body: input,
+    token,
+  });
+}
+
+export async function updateFederatedPolicy(
+  token: string,
+  tenantId: string,
+  policyId: string,
+  patch: Partial<{ isActive: boolean; scopes: string[]; subjectPattern: string; allowedIps: string; maxTokenTtl: string }>,
+) {
+  return apiFetch<{ policy: FederatedPolicyItem }>(`/api/v1/federation/${tenantId}/policies/${policyId}`, {
+    method: 'PATCH',
+    body: patch,
+    token,
+  });
+}
+
+export async function deleteFederatedPolicy(token: string, tenantId: string, policyId: string) {
+  return apiFetch<{ success: boolean }>(`/api/v1/federation/${tenantId}/policies/${policyId}`, {
+    method: 'DELETE',
+    token,
+  });
 }

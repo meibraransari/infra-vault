@@ -1,6 +1,6 @@
 import { Request, Response } from 'express';
-import { coversEnvironment } from '../utils/project-access';
-import { vaultStructureService } from '../services/vault-structure.service';
+import { coversEnvironment, isEnvironmentAllowed } from '../utils/project-access';
+import { NameConflictError, vaultStructureService } from '../services/vault-structure.service';
 import {
   createVaultEnvironmentSchema,
   createVaultFolderSchema,
@@ -22,7 +22,13 @@ export async function listVaultEnvironments(req: Request, res: Response): Promis
 
   try {
     const data = await vaultStructureService.listEnvironments(access.tenantId, access.projectId);
-    res.json({ data: data.filter(environment => coversEnvironment(access.authCtx, environment.slug, 'read')) });
+    res.json({
+      data: data.filter(
+        environment =>
+          coversEnvironment(access.authCtx, environment.slug, 'read') &&
+          isEnvironmentAllowed(access.allowedEnvironments, environment.slug),
+      ),
+    });
   } catch {
     res.status(500).json({ error: 'Failed to list environments' });
   }
@@ -49,6 +55,13 @@ export async function getVaultEnvironmentDetails(req: Request, res: Response): P
 export async function createVaultEnvironment(req: Request, res: Response): Promise<void> {
   const access = await openProject(req, res, 'ADMIN', ['manage_projects', 'manage_secrets']);
   if (!access) return;
+  if (access.allowedEnvironments && access.allowedEnvironments.length > 0) {
+    res.status(403).json({
+      error: `Forbidden: Your project role is restricted to [${access.allowedEnvironments.join(', ')}]; creating new environments requires All Environments access`,
+      code: 'ENV_SCOPE_DENIED',
+    });
+    return;
+  }
 
   const parsed = createVaultEnvironmentSchema.safeParse(req.body);
   if (!parsed.success) {
@@ -270,6 +283,10 @@ export async function deleteVaultFolder(req: Request, res: Response): Promise<vo
   } catch (err: any) {
     if (err.message === 'Folder not found') {
       res.status(404).json({ error: err.message });
+      return;
+    }
+    if (err instanceof NameConflictError) {
+      res.status(409).json({ error: err.message, code: 'NAME_CONFLICT' });
       return;
     }
     res.status(500).json({ error: 'Failed to delete folder' });

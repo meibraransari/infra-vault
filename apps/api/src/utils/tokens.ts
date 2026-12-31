@@ -39,6 +39,7 @@ export interface RefreshTokenClaims extends BaseClaims {
 }
 export interface MachineTokenClaims extends BaseClaims {
   tenantId: string;
+  federatedPolicyId?: string;
 }
 export interface DocsTokenClaims extends BaseClaims {
   sid: string;

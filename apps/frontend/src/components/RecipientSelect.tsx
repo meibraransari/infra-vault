@@ -10,7 +10,6 @@ interface RecipientSelectProps {
   id?: string;
   value: string;
   onChange: (email: string) => void;
-  projectId?: string;
   placeholder?: string;
   disabled?: boolean;
 }
@@ -24,7 +23,6 @@ export default function RecipientSelect({
   id,
   value,
   onChange,
-  projectId,
   placeholder = 'Select or search user by email, name, or role…',
   disabled = false,
 }: RecipientSelectProps) {
@@ -47,7 +45,6 @@ export default function RecipientSelect({
       api
         .listShareRecipients(accessToken, {
           q: q || undefined,
-          projectId,
           limit: 200,
         })
         .then(res => {
@@ -68,7 +65,7 @@ export default function RecipientSelect({
     }, q ? 220 : 0);
 
     return () => clearTimeout(timer);
-  }, [accessToken, activeOrganization?.id, projectId, searchQuery]);
+  }, [accessToken, activeOrganization?.id, searchQuery]);
 
   const options = useMemo<SmoothSelectOption[]>(() => {
     const mapped: SmoothSelectOption[] = recipients.map(u => {

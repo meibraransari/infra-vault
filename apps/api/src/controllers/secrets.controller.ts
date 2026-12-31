@@ -12,9 +12,10 @@
 
 import { Request, Response } from 'express';
 import { generateKeyPairSync } from 'crypto';
-import { secretService } from '../services/secret-service';
+import { LOCATION_COLUMNS } from '../services/credential-moves';
+import { ReferencedCredential, secretService, StoredSecret, withMainValue } from '../services/secret-service';
 import { MachineAction } from '../services/machine-identity.service';
-import { safeLogAuditEvent } from '../services/audit.service';
+import { logAuditEvents, safeLogAuditEvent } from '../services/audit.service';
 import { vaultStructureService } from '../services/vault-structure.service';
 import { systemSettingsService } from '../services/system-settings.service';
 import { ZodSchema } from '../schemas/secret-schema';
@@ -23,13 +24,17 @@ import { getAuthContext, isActiveTenant } from '../utils/request';
 import {
   assertProjectAccess,
   coversEnvironment,
+  isEnvironmentAllowed,
   listAccessibleProjectIds,
   ProjectAccessLevel,
 } from '../utils/project-access';
 import { openCredential, openEnvironment, openProject, ProjectScope, refuse } from './project-scope';
 import { computeRuntimeBundleEtag, flattenCredentialToEnvVars } from '../utils/runtime-bundle';
 import { csvDocument } from '../utils/csv';
+import { inFolderTree, normalizeFolderPath } from '../utils/folder-path';
 import { logger } from '../utils/logger';
+import { createQueue } from '../utils/queue';
+import { sendList } from '../utils/send-list';
 import prisma from '../lib/prisma';
 
 function audit(
@@ -64,7 +69,8 @@ const queryText = (value: unknown): string | undefined => (typeof value === 'str
 export async function getVaultSummary(req: Request, res: Response): Promise<void> {
   const scope = await openProject(req, res, 'VIEWER', [], { action: 'read', environments: 'covered-only' });
   if (!scope) return;
-  const isVisible = (environment: string) => coversEnvironment(scope.authCtx, environment, 'read');
+  const isVisible = (environment: string) =>
+    coversEnvironment(scope.authCtx, environment, 'read') && isEnvironmentAllowed(scope.allowedEnvironments, environment);
 
   try {
     const project = await prisma.project.findUnique({
@@ -120,7 +126,7 @@ export async function listVaultCredentials(req: Request, res: Response): Promise
   if (!scope) return;
 
   try {
-    const items = await secretService.getSecrets(scope.tenantId, {
+    const { count, batches } = await secretService.listSecrets(scope.tenantId, {
       projectIds: [scope.projectId],
       environment: scope.environment,
       folderPath: queryText(req.query.folderPath),
@@ -128,9 +134,9 @@ export async function listVaultCredentials(req: Request, res: Response): Promise
     await audit(scope, 'LIST', 'BATCH', {
       environment: scope.environment,
       projectId: scope.projectId,
-      count: items.length,
+      count,
     });
-    res.json({ data: items });
+    await sendList(res, 'data', batches);
   } catch {
     res.status(500).json({ error: 'Failed to list credentials' });
   }
@@ -195,18 +201,39 @@ async function sendCredentialValue(
 ): Promise<void> {
   const detail = await secretService.getDecryptedSecretDetailById(scope.tenantId, scope.secretId, scope.projectId);
 
-  const value =
+  const { value, used } =
     req.query.resolve === 'true' && !detail.payload
       ? await secretService.resolveReferences(scope.tenantId, scope.projectId, detail.environment, detail.value)
-      : detail.value;
+      : { value: detail.value, used: [] };
 
-  await audit(scope, 'ACCESS_VALUE', detail.name, {
-    ...auditMetadata,
-    secretId: detail.id,
-    environment: detail.environment,
-    folderPath: detail.folderPath,
-    credentialType: detail.credentialType,
+  // The values of referenced credentials are given out too. One alert names all of them.
+  const referenced = used.filter(({ id }) => id !== detail.id);
+  const accessTo = (credential: ReferencedCredential, metadata: Record<string, unknown>) => ({
+    tenantId: scope.tenantId,
+    projectId: scope.projectId,
+    actorId: scope.authCtx.actorId,
+    actorType: scope.authCtx.actorType,
+    action: 'ACCESS_VALUE',
+    resourceType: 'SECRET',
+    resourceId: credential.name,
+    metadata: {
+      ...metadata,
+      secretId: credential.id,
+      environment: credential.environment,
+      folderPath: credential.folderPath,
+      credentialType: credential.credentialType,
+    },
   });
+  await logAuditEvents([
+    accessTo(detail, {
+      ...auditMetadata,
+      ...(referenced.length > 0 ? { referenced: referenced.map(({ name }) => name) } : {}),
+    }),
+    ...referenced.map(credential => ({
+      ...accessTo(credential, { via: 'REFERENCE', referencedBy: detail.id }),
+      silent: true,
+    })),
+  ]);
 
   noStore(res);
   res.json({ ...detail, value });
@@ -277,11 +304,17 @@ export async function updateVaultCredential(req: Request, res: Response): Promis
   try {
     const validated = ZodSchema.secret.update(req.body);
     // Moving a credential also writes to the environment it goes to.
-    if (validated.environment && !coversEnvironment(scope.authCtx, validated.environment, 'write')) {
+    if (
+      validated.environment &&
+      (!coversEnvironment(scope.authCtx, validated.environment, 'write') ||
+        !isEnvironmentAllowed(scope.allowedEnvironments, validated.environment))
+    ) {
       refuse(res, {
         status: 403,
-        error: `Forbidden: Passport lacks scope '${validated.environment}:write'`,
-        code: 'PASSPORT_SCOPE',
+        error: !isEnvironmentAllowed(scope.allowedEnvironments, validated.environment)
+          ? `Forbidden: Your project role is restricted to environment(s): ${(scope.allowedEnvironments || []).join(', ')}`
+          : `Forbidden: Passport lacks scope '${validated.environment}:write'`,
+        code: !isEnvironmentAllowed(scope.allowedEnvironments, validated.environment) ? 'ENV_SCOPE_DENIED' : 'PASSPORT_SCOPE',
       });
       return;
     }
@@ -338,7 +371,7 @@ export async function deleteVaultCredential(req: Request, res: Response): Promis
 
   try {
     const existing = await secretService.getSecretById(scope.tenantId, scope.secretId, scope.projectId);
-    await secretService.softDeleteSecrets(scope.tenantId, scope.projectId, [existing], scope.authCtx.actorId);
+    await secretService.softDeleteSecrets(scope.tenantId, scope.projectId, [existing.id], scope.authCtx.actorId);
 
     await audit(scope, 'DELETE', existing.name, {
       secretId: existing.id,
@@ -465,8 +498,13 @@ export async function getVaultDiffMatrix(req: Request, res: Response): Promise<v
   }
 
   try {
-    const diff = await secretService.getDiffMatrix(scope.tenantId, scope.projectId, requestedEnvs, environment =>
-      coversEnvironment(scope.authCtx, environment, 'read'),
+    const diff = await secretService.getDiffMatrix(
+      scope.tenantId,
+      scope.projectId,
+      requestedEnvs,
+      environment =>
+        coversEnvironment(scope.authCtx, environment, 'read') &&
+        isEnvironmentAllowed(scope.allowedEnvironments, environment),
     );
     await audit(scope, 'VAULT_DIFF', scope.projectId, { environments: diff.environments }, 'PROJECT');
     res.json(diff);
@@ -603,11 +641,14 @@ async function openNamedSecret(
         code: 'PASSPORT_UNBOUND',
       });
     }
-    const access = await assertProjectAccess(authCtx, target, level, permissions, machine);
+    const access = await assertProjectAccess(authCtx, target, level, permissions, machine, [envCheck.data]);
     if (!access.allowed) return refuse(res, access);
     projectIds = [access.projectId];
   } else {
-    projectIds = await listAccessibleProjectIds(authCtx, level, permissions);
+    projectIds = await listAccessibleProjectIds(authCtx, level, permissions, {
+      action: machineAction || 'read',
+      environments: [envCheck.data],
+    });
   }
 
   const matches = (
@@ -721,17 +762,17 @@ export async function listSecrets(req: Request, res: Response): Promise<void> {
       return;
     }
 
-    const secrets = await secretService.getSecrets(tenantCheck.data, { projectIds, environment: envCheck.data });
+    const { count, batches } = await secretService.listSecrets(tenantCheck.data, { projectIds, environment: envCheck.data });
     await secretService.logAudit(
       tenantCheck.data,
       authCtx.actorId,
       'LIST',
       'BATCH',
-      { environment: envCheck.data, count: secrets.length },
+      { environment: envCheck.data, count },
       authCtx.actorType,
     );
 
-    res.json({ data: secrets });
+    await sendList(res, 'data', batches);
   } catch (err: any) {
     logger.error('[Secrets:List] Error', { code: err.code || err.name || 'unknown' });
     res.status(500).json({ error: 'Internal Server Error' });
@@ -802,12 +843,7 @@ export async function deleteSecret(req: Request, res: Response): Promise<void> {
     const secret = await openNamedSecret(req, res, 'ADMIN', ['delete_secrets']);
     if (!secret) return;
 
-    await secretService.softDeleteSecrets(
-      secret.tenantId,
-      secret.projectId,
-      [{ id: secret.secretId, name: secret.name }],
-      secret.authCtx.actorId,
-    );
+    await secretService.softDeleteSecrets(secret.tenantId, secret.projectId, [secret.secretId], secret.authCtx.actorId);
     await audit(secret, 'DELETE', secret.name, {
       environment: secret.environment,
       secretId: secret.secretId,
@@ -829,7 +865,8 @@ export async function listVaultTrash(req: Request, res: Response): Promise<void>
   if (!scope) return;
 
   try {
-    const data = await secretService.listDeletedSecrets(scope.tenantId, scope.projectId);
+    const raw = await secretService.listDeletedSecrets(scope.tenantId, scope.projectId);
+    const data = raw.filter(s => isEnvironmentAllowed(scope.allowedEnvironments, s.environment));
     await audit(scope, 'VAULT_TRASH_LIST', scope.projectId, { count: data.length }, 'PROJECT');
     res.json({ data });
   } catch {
@@ -886,13 +923,54 @@ export async function purgeVaultCredential(req: Request, res: Response): Promise
   }
 }
 
+/** Of the answer, in which every field is up to four times. */
+const MAX_BUNDLE_LENGTH = 32 * 1024 * 1024;
+const MAX_REFERENCED_NAMES = 500;
+/** While it is made, a bundle takes several times as much memory. */
+const inBundleTurn = createQueue(2);
+
+/** All of these credentials with the variables that programs get from them, or null if that would be too much. */
+async function openBundle(
+  { tenantId, projectId, environment }: ProjectScope & { environment: string },
+  secretIds: string[],
+  shouldResolve: boolean,
+) {
+  const variables: Record<string, string> = {};
+  const credentials: Array<Record<'id' | 'name' | 'credentialType' | 'folderPath', string> & StoredSecret & { version: number }> = [];
+  /** Credentials of other folders whose values came in through a reference. */
+  const referenced = new Map<string, string>();
+  const chosen = new Set(secretIds);
+  let length = 0;
+
+  for await (const { id, row, secret } of secretService.openMany(tenantId, secretIds)) {
+    if (!secret) throw new Error('Decryption failed: invalid key or tampered data');
+    const { value: stored, payload } = withMainValue(secret);
+    const { value, used } =
+      shouldResolve && !payload
+        ? await secretService.resolveReferences(tenantId, projectId, environment, stored)
+        : { value: stored, used: [] };
+    for (const source of used) if (!chosen.has(source.id)) referenced.set(source.id, source.name);
+
+    const { name, credentialType, folderPath, version } = row;
+    const credential = { id, name, credentialType, folderPath, version, value, payload };
+    const own: Record<string, string> = {};
+    flattenCredentialToEnvVars(credential, own);
+    // Besides its text, each variable takes about 100 bytes
+    length += JSON.stringify([credential, own]).length + 100 * Object.keys(own).length;
+    if (length > MAX_BUNDLE_LENGTH) return null;
+    credentials.push(credential);
+    Object.assign(variables, own);
+  }
+  return { variables, credentials, referenced: [...referenced.values()] };
+}
+
 /** POST /api/v1/projects/:projectId/environments/:environment/runtime-bundle */
 export async function getProjectRuntimeBundle(req: Request, res: Response): Promise<void> {
   const scope = await openEnvironment(req, res, 'VIEWER', ['read_secrets'], 'read');
   if (!scope) return;
 
   const rawFolder = queryText(req.body?.folderPath) ?? queryText(req.query?.folderPath);
-  const folderPath = rawFolder ? rawFolder.replace(/^\/+|\/+$/g, '').replace(/\/+/g, '/') : undefined;
+  const folderPath = rawFolder ? normalizeFolderPath(rawFolder) : undefined;
   const shouldResolve = req.body?.resolve !== false && req.query?.resolve !== 'false';
 
   try {
@@ -902,16 +980,10 @@ export async function getProjectRuntimeBundle(req: Request, res: Response): Prom
         projectId: scope.projectId,
         environment: scope.environment,
         isDeleted: false,
-        ...(folderPath
-          ? {
-              OR: [
-                { folderPath },
-                { folderPath: { startsWith: `${folderPath}/` } },
-              ],
-            }
-          : {}),
+        ...(folderPath ? inFolderTree(folderPath) : {}),
       },
-      orderBy: { name: 'asc' },
+      // If two of them give the same variable, it is always the same one that programs get
+      orderBy: [{ name: 'asc' }, { folderPath: 'asc' }],
       select: { id: true, name: true, version: true, folderPath: true, updatedAt: true },
     });
 
@@ -931,53 +1003,39 @@ export async function getProjectRuntimeBundle(req: Request, res: Response): Prom
       return;
     }
 
-    const variables: Record<string, string> = {};
-    const credentials: Array<{
-      id: string;
-      name: string;
-      credentialType: string;
-      folderPath: string;
-      version: number;
-      value: string;
-      payload: Record<string, unknown> | null;
-    }> = [];
+    await inBundleTurn(async () => {
+      if (res.destroyed) return; // nobody is waiting for the result any more
+      const bundle = await openBundle(scope, secretsMeta.map(({ id }) => id), shouldResolve);
+      if (!bundle) {
+        res.removeHeader('ETag');
+        res.status(422).json({
+          error: 'These credentials are too large to be loaded at once. Load one folder at a time',
+          code: 'BUNDLE_TOO_LARGE',
+        });
+        return;
+      }
 
-    for (const meta of secretsMeta) {
-      const detail = await secretService.getDecryptedSecretDetailById(scope.tenantId, meta.id, scope.projectId);
-      const value =
-        shouldResolve && !detail.payload
-          ? await secretService.resolveReferences(scope.tenantId, scope.projectId, detail.environment, detail.value)
-          : detail.value;
+      const { variables, credentials, referenced } = bundle;
+      await audit(scope, 'RUNTIME_BUNDLE_FETCH', scope.environment, {
+        environment: scope.environment,
+        folderPath: folderPath || null,
+        credentialCount: credentials.length,
+        variableCount: Object.keys(variables).length,
+        ...(referenced.length > 0
+          ? { referencedCount: referenced.length, referenced: referenced.slice(0, MAX_REFERENCED_NAMES) }
+          : {}),
+        etag,
+      });
 
-      const credential = {
-        id: detail.id,
-        name: detail.name,
-        credentialType: detail.credentialType,
-        folderPath: detail.folderPath,
-        version: detail.version,
-        value,
-        payload: detail.payload,
-      };
-      credentials.push(credential);
-      flattenCredentialToEnvVars(credential, variables);
-    }
-
-    await audit(scope, 'RUNTIME_BUNDLE_FETCH', scope.environment, {
-      environment: scope.environment,
-      folderPath: folderPath || null,
-      credentialCount: credentials.length,
-      variableCount: Object.keys(variables).length,
-      etag,
-    });
-
-    res.json({
-      projectId: scope.projectId,
-      environment: scope.environment,
-      folderPath: folderPath || null,
-      etag,
-      count: credentials.length,
-      variables,
-      credentials,
+      res.json({
+        projectId: scope.projectId,
+        environment: scope.environment,
+        folderPath: folderPath || null,
+        etag,
+        count: credentials.length,
+        variables,
+        credentials,
+      });
     });
   } catch (err: any) {
     logger.error('[Vault:RuntimeBundle] Failed', { code: err?.code || 'unknown' });
@@ -987,17 +1045,25 @@ export async function getProjectRuntimeBundle(req: Request, res: Response): Prom
 
 // ─── Bulk operations ────────────────────────────────────────────────────────
 
+/** As many as one import can add, so that somebody can select and move or delete all of them. */
+const MAX_BATCH = 5_000;
+/** In answers and audit entries. */
+const MAX_LISTED_NAMES = 25;
+
 /** Every credential of the batch, or null after refusing it: one that is out of reach stops all of them. */
 async function openBatch(req: Request, res: Response, scope: ProjectScope) {
-  const parsed = uuidSchema.array().min(1).max(200).safeParse(req.body?.secretIds);
-  if (!parsed.success) return refuse(res, { status: 400, error: 'Provide 1 to 200 valid secretIds' });
+  const parsed = uuidSchema.array().min(1).max(MAX_BATCH).safeParse(req.body?.secretIds);
+  if (!parsed.success) return refuse(res, { status: 400, error: `Select 1 to ${MAX_BATCH} credentials` });
   const ids = Array.from(new Set(parsed.data));
 
   const targets = await prisma.secret.findMany({
     where: { id: { in: ids }, tenantId: scope.tenantId, projectId: scope.projectId, isDeleted: false },
-    select: { id: true, name: true, environment: true, folderPath: true },
+    orderBy: [{ environment: 'asc' }, { folderPath: 'asc' }, { name: 'asc' }],
+    select: LOCATION_COLUMNS,
   });
-  const covered = targets.filter(t => coversEnvironment(scope.authCtx, t.environment, 'write'));
+  const covered = targets.filter(
+    t => coversEnvironment(scope.authCtx, t.environment, 'write') && isEnvironmentAllowed(scope.allowedEnvironments, t.environment),
+  );
   if (covered.length === ids.length) return targets;
 
   if (covered.length < targets.length) {
@@ -1043,7 +1109,12 @@ export async function bulkMoveVaultCredentials(req: Request, res: Response): Pro
       targets,
       targetFolder,
     );
-    await audit(scope, 'BULK_MOVE', scope.projectId, { targetFolder, movedCount, skipped });
+    await audit(scope, 'BULK_MOVE', scope.projectId, {
+      targetFolder,
+      movedCount,
+      skippedCount: skipped.length,
+      skipped: skipped.slice(0, MAX_LISTED_NAMES),
+    });
 
     res.json({ success: true, movedCount, skipped, targetFolder });
   } catch {
@@ -1063,16 +1134,26 @@ export async function bulkDeleteVaultCredentials(req: Request, res: Response): P
     const targets = await openBatch(req, res, scope);
     if (!targets) return;
 
-    const deletedCount = await secretService.softDeleteSecrets(
-      scope.tenantId,
-      scope.projectId,
-      targets,
-      scope.authCtx.actorId,
-    );
-    await audit(scope, 'BULK_DELETE', scope.projectId, {
-      deletedCount,
-      secretNames: targets.map(t => t.name).slice(0, 25),
-    });
+    const { tenantId, projectId, authCtx } = scope;
+    const { actorId, actorType } = authCtx;
+    await secretService.softDeleteSecrets(tenantId, projectId, targets.map(target => target.id), actorId);
+    const deletedCount = targets.length;
+    const event = { tenantId, projectId, actorId, actorType, resourceType: 'SECRET' };
+    await logAuditEvents([
+      {
+        ...event,
+        action: 'BULK_DELETE',
+        resourceId: projectId,
+        metadata: { deletedCount, secretNames: targets.map(target => target.name).slice(0, MAX_LISTED_NAMES) },
+      },
+      ...targets.map(({ id, name, environment, folderPath }) => ({
+        ...event,
+        action: 'DELETE',
+        resourceId: name,
+        metadata: { secretId: id, environment, folderPath, via: 'BULK_DELETE' },
+        silent: true,
+      })),
+    ]);
 
     res.json({ success: true, deletedCount });
   } catch {
@@ -1098,8 +1179,10 @@ export async function exportVaultInventory(req: Request, res: Response): Promise
   try {
     const now = new Date();
     const defaultRot = systemSettingsService.getNumber('DEFAULT_ROTATION_DAYS');
-    const [project, rows] = await Promise.all([
+    const [project, rotationDays, shareCounts, rows] = await Promise.all([
       prisma.project.findUnique({ where: { id: scope.projectId }, select: { id: true, name: true, slug: true } }),
+      secretService.findRotationDays(scope.tenantId),
+      secretService.countShares(scope.tenantId),
       prisma.secret.findMany({
         where: {
           tenantId: scope.tenantId,
@@ -1115,24 +1198,18 @@ export async function exportVaultInventory(req: Request, res: Response): Promise
           environment: true,
           folderPath: true,
           version: true,
-          metadata: true,
           createdAt: true,
           updatedAt: true,
-          _count: {
-            select: {
-              shares: { where: { revokedAt: null, expiresAt: { gt: now } } },
-            },
-          },
         },
       }),
     ]);
 
     const inventory = rows
-      .filter(r => coversEnvironment(scope.authCtx, r.environment, 'read'))
+      .filter(
+        r => coversEnvironment(scope.authCtx, r.environment, 'read') && isEnvironmentAllowed(scope.allowedEnvironments, r.environment),
+      )
       .map(r => {
-        const meta = (r.metadata as Record<string, unknown> | null) || null;
-        const metaRot = Number(meta?.rotationDays);
-        const rotDays = Number.isFinite(metaRot) && metaRot > 0 ? metaRot : defaultRot;
+        const rotDays = rotationDays.get(r.id) ?? defaultRot;
         let rotationStatus = 'OK';
         let daysRemaining: number | null = null;
         if (Number.isFinite(rotDays) && rotDays > 0) {
@@ -1149,7 +1226,7 @@ export async function exportVaultInventory(req: Request, res: Response): Promise
           environment: r.environment,
           folderPath: r.folderPath || '',
           version: r.version,
-          activeSharesCount: r._count.shares,
+          activeSharesCount: shareCounts.get(r.id) ?? 0,
           rotationDays: Number.isFinite(rotDays) && rotDays > 0 ? rotDays : null,
           daysUntilRotation: daysRemaining,
           rotationStatus,

@@ -140,6 +140,8 @@ export const inviteUserRequestSchema = z.object({
   email: emailSchema,
   role: z.enum(['USER', 'ADMIN', 'OWNER', 'AUDITOR']).optional(),
   customRoleId: z.string().uuid().nullable().optional(),
+  grantedPermissions: z.array(z.string().trim().min(1)).max(32).optional(),
+  revokedPermissions: z.array(z.string().trim().min(1)).max(32).optional(),
   password: z.string().min(8).max(128).optional(),
   confirmExistingAccount: z.boolean().optional(),
 });
@@ -147,6 +149,12 @@ export const inviteUserRequestSchema = z.object({
 export const updateOrgMemberRoleSchema = z.object({
   role: z.enum(['USER', 'ADMIN', 'OWNER', 'AUDITOR']),
   customRoleId: z.string().uuid().nullable().optional(),
+  clearPermissionOverrides: z.boolean().optional(),
+});
+
+export const updateMemberPermissionsSchema = z.object({
+  grantedPermissions: z.array(z.string().trim().min(1)).max(32).default([]),
+  revokedPermissions: z.array(z.string().trim().min(1)).max(32).default([]),
 });
 
 export const createCustomRoleSchema = z.object({
@@ -268,15 +276,25 @@ export const updateVaultFolderSchema = z.object({
   metadata: folderMetadataSchema.optional(),
 });
 
+const allowedEnvironmentsSchema = z
+  .array(environmentSchema.transform(v => v.toLowerCase()))
+  .max(50, 'Select at most 50 environments')
+  .transform(v => Array.from(new Set(v)));
+
 export const projectMemberSchema = z.object({
   email: emailSchema,
   confirmExistingAccount: z.boolean().optional(),
   role: z.enum(['ADMIN', 'EDITOR', 'VIEWER']).default('VIEWER'),
+  allowedEnvironments: allowedEnvironmentsSchema.optional(),
 });
 
 export const updateProjectMemberRoleSchema = z.object({
-  role: z.enum(['ADMIN', 'EDITOR', 'VIEWER']),
-});
+  role: z.enum(['ADMIN', 'EDITOR', 'VIEWER']).optional(),
+  allowedEnvironments: allowedEnvironmentsSchema.optional(),
+}).refine(
+  data => data.role !== undefined || data.allowedEnvironments !== undefined,
+  'Provide role or allowedEnvironments to update',
+);
 
 export const createShareSchema = z.object({
   email: emailSchema,
@@ -316,14 +334,15 @@ export const createScopeShareSchema = z.object({
   note: z.string().trim().max(300).optional(),
 });
 
-export const updateScopeShareSchema = z.object({
+/** For shares of every kind. An empty note removes it. */
+export const updateShareSchema = z.object({
   permission: z.enum(['READ', 'WRITE']).optional(),
   expiresAt: z
     .string()
     .datetime({ message: 'expiresAt must be a valid ISO datetime' })
     .refine(v => new Date(v).getTime() > Date.now(), 'expiresAt must be in the future')
     .optional(),
-  note: z.string().trim().max(300).nullable().optional(),
+  note: z.string().trim().max(300).transform(note => note || null).nullable().optional(),
 });
 
 export const createExternalLinkSchema = z.object({

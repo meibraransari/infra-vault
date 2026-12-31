@@ -192,18 +192,17 @@ export async function reviewAccessRequest(req: Request, res: Response): Promise<
       return;
     }
 
-    if (parsed.data.decision === 'APPROVED') {
-      const grant = await assertCanGrantProjectRole(authCtx, existing.projectId, existing.requestedRole);
+    const expiresAt =
+      parsed.data.decision === 'APPROVED'
+        ? new Date(Date.now() + existing.durationHours * 3600 * 1000)
+        : null;
+    if (expiresAt) {
+      const grant = await assertCanGrantProjectRole(authCtx, existing.projectId, existing.requestedRole, expiresAt);
       if (!grant.allowed) {
         res.status(grant.status).json({ error: grant.error });
         return;
       }
     }
-
-    const expiresAt =
-      parsed.data.decision === 'APPROVED'
-        ? new Date(Date.now() + existing.durationHours * 3600 * 1000)
-        : null;
 
     // Taking the request out of PENDING decides who reviews it: of two reviewers only one gets through.
     const outcome = await prisma.$transaction(async tx => {

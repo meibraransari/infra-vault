@@ -39,6 +39,7 @@ Security fixes are made for the newest version only. There are no fixes for olde
 
 - Reading or changing secrets, projects or organizations without permission
 - Getting around sign-in, the authenticator, roles, IP allowlists or share link limits
+- Exporting credentials without the right to do so, or opening an encrypted export without its passphrase
 - Secrets, tokens or PINs in logs, error messages or addresses
 - Weaknesses in the encryption or the audit log
 - Requests from the server to internal systems (SSRF), script or SQL injection

@@ -38,7 +38,7 @@ export default function AppPageHeader({ kicker, title, description, actions, ico
         </div>
       </div>
       {actions ? (
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', flexShrink: 0 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', minWidth: 0 }}>
           {actions}
         </div>
       ) : null}

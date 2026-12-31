@@ -1,8 +1,9 @@
 import { asyncRouter } from '../utils/async-route';
 import { authenticate } from '../middlewares/auth';
-import { rbacMiddleware, requireUser } from '../middlewares/rbac';
+import { rbacMiddleware, requireAnyPermission, requireUser } from '../middlewares/rbac';
 import { rateLimitMiddleware } from '../middlewares/rate-limit';
 import { requireWritableControlPlane } from '../middlewares/read-only-mode';
+import { longTimeLimit } from '../middlewares/time-limit';
 import {
   addOrgMember,
   createOrganization,
@@ -18,6 +19,7 @@ import {
   listTenantSecrets,
   removeOrgMember,
   resetOrgMemberPassword,
+  updateOrgMemberPermissions,
   updateOrgMemberRole,
   updateOrganization,
   updateTenantSettings,
@@ -79,21 +81,43 @@ router.post('/organizations', authenticate, requireUser, rateLimitMiddleware(20,
 router.get('/organizations/:tenantId', authenticate, rbacMiddleware('viewer') as any, getOrganizationDetails as any);
 router.get('/organizations/:tenantId/analytics', authenticate, rbacMiddleware('viewer') as any, getOrganizationAnalytics as any);
 router.patch('/organizations/:tenantId', authenticate, requireWritableControlPlane as any, rbacMiddleware('admin', 'manage_tenant') as any, updateOrganization as any);
-router.delete('/organizations/:tenantId', authenticate, requireWritableControlPlane as any, rbacMiddleware('owner') as any, deleteOrganization as any);
+router.delete('/organizations/:tenantId', authenticate, requireWritableControlPlane as any, rbacMiddleware('owner') as any, longTimeLimit, deleteOrganization as any);
 
-router.get('/organizations/:tenantId/members', authenticate, rbacMiddleware('viewer') as any, listOrgMembers as any);
+router.get(
+  '/organizations/:tenantId/members',
+  authenticate,
+  requireAnyPermission(['invite_users', 'manage_roles', 'manage_projects', 'manage_tenant']) as any,
+  listOrgMembers as any,
+);
 router.post('/organizations/:tenantId/members', authenticate, rbacMiddleware('admin', 'invite_users') as any, addOrgMember as any);
 router.patch('/organizations/:tenantId/members/:userId', authenticate, rbacMiddleware('admin', 'invite_users') as any, updateOrgMemberRole as any);
+router.put(
+  '/organizations/:tenantId/members/:userId/permissions',
+  authenticate,
+  requireWritableControlPlane as any,
+  rbacMiddleware('admin', 'invite_users') as any,
+  updateOrgMemberPermissions as any,
+);
 router.post('/organizations/:tenantId/members/:userId/reset-password', authenticate, rbacMiddleware('admin', 'invite_users') as any, resetOrgMemberPassword as any);
 router.delete('/organizations/:tenantId/members/:userId', authenticate, rbacMiddleware('admin', 'invite_users') as any, removeOrgMember as any);
 
 // Active Session Manager (Role-Hierarchy Kickout & IP Visibility)
-router.get('/organizations/:tenantId/sessions', authenticate, rbacMiddleware('viewer') as any, listOrgSessions as any);
+router.get(
+  '/organizations/:tenantId/sessions',
+  authenticate,
+  requireAnyPermission(['invite_users', 'manage_tenant']) as any,
+  listOrgSessions as any,
+);
 router.delete('/organizations/:tenantId/sessions/:sessionId', authenticate, rbacMiddleware('admin', 'invite_users') as any, kickOrgSession as any);
 router.post('/organizations/:tenantId/sessions/user/:userId/kick-all', authenticate, rbacMiddleware('admin', 'invite_users') as any, kickOrgUserAllSessions as any);
 
 // Custom Role Manager
-router.get('/organizations/:tenantId/roles', authenticate, rbacMiddleware('viewer') as any, listOrgRoles as any);
+router.get(
+  '/organizations/:tenantId/roles',
+  authenticate,
+  requireAnyPermission(['manage_roles', 'invite_users', 'manage_tenant', 'manage_identities']) as any,
+  listOrgRoles as any,
+);
 router.post('/organizations/:tenantId/roles', authenticate, rbacMiddleware('admin', 'manage_roles') as any, createCustomRole as any);
 router.patch('/organizations/:tenantId/roles/:roleId', authenticate, rbacMiddleware('admin', 'manage_roles') as any, updateCustomRole as any);
 router.delete('/organizations/:tenantId/roles/:roleId', authenticate, rbacMiddleware('admin', 'manage_roles') as any, deleteCustomRole as any);
@@ -130,7 +154,12 @@ router.get('/organizations/:tenantId/projects/:projectId', authenticate, rbacMid
 router.patch('/organizations/:tenantId/projects/:projectId', authenticate, rbacMiddleware('admin', 'manage_projects') as any, updateOrgProject as any);
 router.delete('/organizations/:tenantId/projects/:projectId', authenticate, rbacMiddleware('admin', 'manage_projects') as any, deleteOrgProject as any);
 
-router.get('/organizations/:tenantId/projects/:projectId/members', authenticate, rbacMiddleware('viewer') as any, listProjectMembers as any);
+router.get(
+  '/organizations/:tenantId/projects/:projectId/members',
+  authenticate,
+  requireAnyPermission(['manage_projects', 'invite_users', 'manage_tenant'], { orAsProjectAdmin: true }) as any,
+  listProjectMembers as any,
+);
 router.post('/organizations/:tenantId/projects/:projectId/members', authenticate, rbacMiddleware('admin', 'manage_projects') as any, upsertProjectMember as any);
 router.patch('/organizations/:tenantId/projects/:projectId/members/:userId', authenticate, rbacMiddleware('admin', 'manage_projects') as any, updateProjectMemberRole as any);
 router.delete('/organizations/:tenantId/projects/:projectId/members/:userId', authenticate, rbacMiddleware('admin', 'manage_projects') as any, removeProjectMember as any);
@@ -181,10 +210,22 @@ router.get('/organizations/:tenantId/audit/verify', authenticate, rbacMiddleware
  *       - in: query
  *         name: format
  *         schema: { type: string, enum: ["csv", "json"] }
+ *       - in: query
+ *         name: limit
+ *         description: The newest entries up to this number. The header X-Left-Out says how many older ones are not in the file
+ *         schema: { type: integer, default: 100000, maximum: 100000 }
+ *     description: "Takes the filters of the list as well: scope, projectId, action, actorType, resourceType, from and to."
  *     responses:
  *       200: { description: Exported audit stream }
+ *       403: { description: "The right to export is missing here or, with scope=all, in another organization whose log the caller may read" }
  */
-router.get('/organizations/:tenantId/audit/export', authenticate, rbacMiddleware('auditor', 'verify_audit') as any, exportOrgAudit as any);
+router.get(
+  '/organizations/:tenantId/audit/export',
+  authenticate,
+  rbacMiddleware('auditor', 'verify_audit') as any,
+  rateLimitMiddleware(10, '60s') as any,
+  exportOrgAudit as any,
+);
 router.get('/organizations/:tenantId/settings', authenticate, rbacMiddleware('viewer') as any, getTenantSettings as any);
 router.put('/organizations/:tenantId/settings', authenticate, rbacMiddleware('admin', 'manage_tenant') as any, updateTenantSettings as any);
 

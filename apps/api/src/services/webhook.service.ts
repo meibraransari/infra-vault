@@ -116,6 +116,7 @@ function classifyAlertSeverity(event: string): {
     upper.includes('EXPIRE') ||
     upper.includes('JIT') ||
     upper.includes('SHARE') ||
+    upper.includes('EXPORT') ||
     upper.includes('DIGEST')
   ) {
     return {
@@ -139,17 +140,35 @@ function escapeHtml(raw: string): string {
   return raw.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
+/** Providers refuse messages that are too long, and then nobody would get the alert. */
+const shortenText = (text: string, length: number): string =>
+  text.length > length ? `${text.slice(0, length - 1).replace(/[\uD800-\uDBFF]$/, '')}…` : text;
+
 function summarizeMetadata(metadata: unknown): string {
   if (!metadata || typeof metadata !== 'object') return '—';
   const entries = Object.entries(metadata as Record<string, unknown>)
     .filter(([, v]) => v !== undefined && v !== null && v !== '')
-    .slice(0, 6)
+    .slice(0, 8)
     .map(([k, v]) => {
       const valStr = Array.isArray(v) ? v.join(', ') : typeof v === 'object' ? JSON.stringify(v) : String(v);
-      return `${k}: ${valStr}`;
+      return `${k}: ${shortenText(valStr, 240)}`;
     });
-  return entries.length > 0 ? entries.join(' · ') : '—';
+  return entries.length > 0 ? shortenText(entries.join(' · '), 1000) : '—';
 }
+
+const CHAT_CHANNELS = new Set(['SLACK', 'GOOGLE_CHAT', 'DISCORD', 'MICROSOFT_TEAMS', 'MATTERMOST']);
+
+/**
+ * Names, reasons and file names are written by users. In a chat message they could become a link
+ * with a false label, or call everybody in the channel, and all of it would seem to come from us.
+ */
+const asPlainText = (text: string): string =>
+  text
+    .replace(/[\p{Cc}\p{Zl}\p{Zp}\u202A-\u202E\u2066-\u2069]+/gu, ' ')
+    .replace(/</g, '‹')
+    .replace(/>/g, '›')
+    .replace(/\](?=[([])/g, '] ')
+    .replace(/@(?=(?:everyone|channel|here|all)\b)/gi, '@\u200B');
 
 export function buildChannelDispatch(
   channelType: string,
@@ -166,14 +185,16 @@ export function buildChannelDispatch(
     payload: Record<string, unknown>;
   },
 ): { targetUrl: string; body: string; extraHeaders: Record<string, string> } {
-  const orgLabel = params.organizationName || params.organizationId;
-  const resourceLabel = [params.resourceType, params.resourceId].filter(Boolean).join(': ') || 'Event';
-  const actor = params.actorLabel || String(params.payload.actorId || 'system');
-  const metaSummary = summarizeMetadata(
+  const show = (text: string) => shortenText(CHAT_CHANNELS.has(channelType) ? asPlainText(text) : text, 250);
+  const orgLabel = show(params.organizationName || params.organizationId);
+  const resourceLabel = show([params.resourceType, params.resourceId].filter(Boolean).join(': ') || 'Event');
+  const actor = show(params.actorLabel || String(params.payload.actorId || 'system'));
+  const summary = summarizeMetadata(
     params.payload.metadata && typeof params.payload.metadata === 'object'
       ? params.payload.metadata
       : params.payload,
   );
+  const metaSummary = CHAT_CHANNELS.has(channelType) ? asPlainText(summary) : summary;
   const sev = classifyAlertSeverity(params.event);
   const title = `🛡️ Infra Vault Alert · ${params.event}`;
   const textSummary = `[Infra Vault] ${params.event} on ${orgLabel} (${resourceLabel}) by ${actor} — ${metaSummary}`;
@@ -225,6 +246,7 @@ export function buildChannelDispatch(
       extraHeaders,
       body: JSON.stringify({
         username: 'Infra Vault Alerts',
+        allowed_mentions: { parse: [] },
         content: textSummary,
         embeds: [
           {

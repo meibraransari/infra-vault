@@ -9,18 +9,24 @@ import FolderTreePicker from '@/components/FolderTreePicker';
 import PasswordInput from '@/components/PasswordInput';
 import { VaultPageDashboard } from '@/components/dashboards/VaultOrgDashboards';
 import {
+  FolderInlineLabel,
   IconChevronDown,
   IconChevronRight,
+  IconDownload,
   IconFolder,
   IconFolderOpen,
   IconLock,
+  VaultFolderIcon,
 } from '@/components/kv-icons';
 import { PageModeTabs, usePageModeTab, useViewMode, ViewModeToggle } from '@/components/PageViewChrome';
 import RecipientSelect from '@/components/RecipientSelect';
 import SmoothSelect from '@/components/SmoothSelect';
+import ExportCredentialsModal, { type ExportChoice } from '@/components/transfer/ExportCredentialsModal';
+import ImportCredentialsModal, { type ImportPlace } from '@/components/transfer/ImportCredentialsModal';
 import { useAuth } from '@/lib/auth-context';
 import { useToast } from '@/lib/toast-context';
 import { CREDENTIAL_TYPE_CATALOG, getCredentialTypeDef } from '@/lib/credential-types';
+import { countOf } from '@/lib/transfer-file';
 import { useLatestRequest } from '@/lib/use-latest-request';
 import { useNow } from '@/lib/use-now';
 import { useResetOnChange } from '@/lib/use-reset-on-change';
@@ -296,13 +302,7 @@ function VaultExplorer() {
       : isCustomOrOrgAdmin
         ? hasPermission('delete_secrets')
         : projRole === 'ADMIN';
-  const canShareCreds = isUnrestrictedOwner
-    ? true
-    : isAuditorRole
-      ? false
-      : isCustomOrOrgAdmin
-        ? hasPermission('share_secrets')
-        : projRole === 'ADMIN';
+  const canShareCreds = Boolean(activeProject?.canShare);
   const canManageEnvs = isUnrestrictedOwner
     ? true
     : isAuditorRole
@@ -317,6 +317,7 @@ function VaultExplorer() {
       : isCustomOrOrgAdmin
         ? hasPermission('manage_projects') || hasPermission('delete_secrets')
         : projRole === 'ADMIN';
+  const canExportCreds = Boolean(activeProject?.canExport);
   const canManageFolders = canManageEnvs || canManageCreds;
   const canDeleteFolders = canDeleteEnvs || canManageCreds;
 
@@ -488,10 +489,17 @@ function VaultExplorer() {
   const [folderShareNote, setFolderShareNote] = useState('');
   const [sharingFolder, setSharingFolder] = useState(false);
 
-  // Inline .env Import / Export inside Credential Env section
+  // Inline .env import inside the Credential Env section
   const [showInlineEnvImport, setShowInlineEnvImport] = useState(false);
   const [importText, setImportText] = useState('');
-  const [exportingEnv, setExportingEnv] = useState(false);
+
+  // Import and export of credentials as files
+  const [importStart, setImportStart] = useState<ImportPlace | null>(null);
+  const [exportRequest, setExportRequest] = useState<{
+    choices: ExportChoice[];
+    initialChoice: string;
+    initialFormat?: api.TransferFormat;
+  } | null>(null);
 
   // Bulk multi-select state
   const [selectedSecretIds, setSelectedSecretIds] = useState<string[]>([]);
@@ -1008,7 +1016,7 @@ function VaultExplorer() {
     return filteredCredentials.slice(start, start + vaultPageSize);
   }, [filteredCredentials, safeVaultPage, vaultPageSize]);
 
-  useResetOnChange(JSON.stringify([activeEnv, activeFolder, typeFilter, searchQuery, vaultPageSize]), () => {
+  useResetOnChange(JSON.stringify([activeProjectId, activeEnv, activeFolder, typeFilter, searchQuery, vaultPageSize]), () => {
     setVaultPage(1);
     setSelectedSecretIds([]);
   });
@@ -1543,40 +1551,66 @@ function VaultExplorer() {
     addToast(`Loaded ${parsed.length} variable(s) into key-value pairs — click Encrypt & Save when ready.`);
   }
 
-  async function handleExportEnv(targetEnv = formEnv, targetFolder = resolvedFormFolder) {
-    if (!accessToken || !activeProject?.id) return;
-    setExportingEnv(true);
-    try {
-      const envRes = await api.listVaultCredentials(accessToken, activeProject.id, targetEnv);
-      const scoped = (envRes.data || []).filter(item =>
-        targetFolder ? (item.folderPath || '') === targetFolder : true,
-      );
-      if (scoped.length === 0) {
-        addToast(
-          `No stored credentials in ${targetEnv}${targetFolder ? ` / ${targetFolder}` : ''} to export`,
-          'error',
-        );
-        return;
-      }
-      const lines: string[] = [];
-      for (const item of scoped) {
-        const detail = await api.getVaultCredentialValue(accessToken, activeProject.id, item.id, true);
-        lines.push(`${detail.name}=${detail.value}`);
-      }
-      const blob = new Blob([lines.join('\n') + '\n'], { type: 'text/plain;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      const folderSuffix = targetFolder ? `.${targetFolder.replace(/\//g, '_')}` : '';
-      a.download = `${activeProject.slug || 'project'}.${targetEnv}${folderSuffix}.env`;
-      a.click();
-      URL.revokeObjectURL(url);
-      addToast(`Exported ${lines.length} credential(s) from ${targetEnv}${targetFolder ? ` / ${targetFolder}` : ''}`);
-    } catch (err: unknown) {
-      addToast((err as Error).message, 'error');
-    } finally {
-      setExportingEnv(false);
+  function openImport() {
+    setImportStart({
+      projectId: activeProjectId ?? '',
+      environment: activeProjectId ? activeEnv : '',
+      folderPath: activeFolder === '__ALL__' ? '' : activeFolder,
+    });
+  }
+
+  /** Offers everything that can be exported from here. The place the user clicked on is chosen already. */
+  function openExport(
+    initialChoice: api.ExportScope['kind'],
+    place: { environment?: string; folderPath?: string; includeSubfolders?: boolean } = {},
+    initialFormat?: api.TransferFormat,
+  ) {
+    if (!activeProject) return;
+    const projectId = activeProject.id;
+    const {
+      environment = activeEnv,
+      folderPath = activeFolder === '__ALL__' ? '' : activeFolder,
+      includeSubfolders = true,
+    } = place;
+    const environmentName = envDetails.find(e => e.slug === environment)?.name || environment;
+
+    const choices: ExportChoice[] = [
+      { id: 'ENVIRONMENT', label: `🌿 Environment: ${environmentName}`, scope: { kind: 'ENVIRONMENT', projectId, environment } },
+      { id: 'PROJECT', label: `Project: ${activeProject.name}`, scope: { kind: 'PROJECT', projectId } },
+      {
+        id: 'ORGANIZATION',
+        label: `🏢 Organization: ${activeOrganization?.name ?? ''} (every project you may export)`,
+        scope: { kind: 'ORGANIZATION' },
+      },
+    ];
+    if (folderPath) {
+      choices.unshift({
+        id: 'FOLDER',
+        label: `Folder: ${environmentName} / ${folderPath}`,
+        scope: { kind: 'FOLDER', projectId, environment, folderPath, includeSubfolders },
+      });
     }
+    if (selectedSecretIds.length > 0) {
+      choices.unshift({
+        id: 'CREDENTIALS',
+        label: `✓ Selection: ${countOf(selectedSecretIds.length, 'credential')}`,
+        scope: { kind: 'CREDENTIALS', projectId, secretIds: selectedSecretIds },
+      });
+    }
+    setExportRequest({ choices, initialChoice, initialFormat });
+  }
+
+  /** From the form for environment variables: the folder it is about, without subfolders. */
+  function openEnvFileExport() {
+    openExport(
+      resolvedFormFolder ? 'FOLDER' : 'ENVIRONMENT',
+      { environment: formEnv, folderPath: resolvedFormFolder, includeSubfolders: false },
+      'env',
+    );
+  }
+
+  function handleImported() {
+    void Promise.all([refreshStructure(), loadCredentials(), refreshOrganizations()]);
   }
 
   function copyWithAutoClear(text: string, label: string) {
@@ -1602,7 +1636,19 @@ function VaultExplorer() {
     }, 1000);
   }
 
+  const importDialog = importStart && (
+    <ImportCredentialsModal
+      projects={projects}
+      start={importStart}
+      onClose={() => setImportStart(null)}
+      onImported={handleImported}
+    />
+  );
+
   if (!activeProject) {
+    // An import can create the project, so a newcomer does not need one first
+    const canImport =
+      isUnrestrictedOwner || hasPermission('manage_projects') || projects.some(project => project.role !== 'VIEWER');
     return (
       <>
         <AppPageHeader
@@ -1636,11 +1682,19 @@ function VaultExplorer() {
                 Active Organization: <strong>{activeOrganization?.name || 'None'}</strong>
               </p>
             </div>
-            <Link href="/workspace" className="btn btn-primary">
-              Select Organization &amp; Project →
-            </Link>
+            <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+              {canImport && (
+                <button type="button" className="btn btn-ghost" disabled={vaultReadOnlyMode} onClick={openImport}>
+                  📥 Import from a File
+                </button>
+              )}
+              <Link href="/workspace" className="btn btn-primary">
+                Select Organization &amp; Project →
+              </Link>
+            </div>
           </div>
         )}
+        {importDialog}
       </>
     );
   }
@@ -1740,6 +1794,17 @@ function VaultExplorer() {
               >
                 <IconEye size={13} />
               </button>
+              {canExportCreds && (
+                <button
+                  type="button"
+                  className="vault-mini-btn"
+                  title={`Export folder ${node.path}`}
+                  disabled={vaultReadOnlyMode}
+                  onClick={() => openExport('FOLDER', { folderPath: node.path })}
+                >
+                  <IconDownload size={13} />
+                </button>
+              )}
               {canManageFolders && (
                 <button
                   type="button"
@@ -1870,6 +1935,16 @@ function VaultExplorer() {
                 <button type="button" className="vault-scope-btn" onClick={() => void handleViewFolder(node.path)}>
                   <IconEye size={12} /> View
                 </button>
+                {canExportCreds && (
+                  <button
+                    type="button"
+                    className="vault-scope-btn"
+                    disabled={vaultReadOnlyMode}
+                    onClick={() => openExport('FOLDER', { folderPath: node.path })}
+                  >
+                    <IconDownload size={12} /> Export
+                  </button>
+                )}
                 {canManageFolders && (
                   <button type="button" className="vault-scope-btn" onClick={() => openEditFolderModal(folderItem)}>
                     <IconPencil size={12} /> Rename / Move
@@ -1948,7 +2023,7 @@ function VaultExplorer() {
           }}
         >
           <div style={{ fontSize: '0.82rem', color: '#fde68a' }}>
-            <strong>🔒 Incident Read-Only Freeze Mode Active (`VAULT_READ_ONLY_MODE`):</strong> Credential reads &amp; exports remain online; writes, deletes, shares, and passport creation are paused until disabled in Settings.
+            <strong>🔒 Incident Read-Only Freeze Mode Active (`VAULT_READ_ONLY_MODE`):</strong> Reading credentials stays possible; writes, deletes, shares, imports, exports, and passport creation are paused until disabled in Settings.
           </div>
         </div>
       )}
@@ -1960,12 +2035,35 @@ function VaultExplorer() {
         description="Manage AWS, GCP, Azure, PostgreSQL, Grafana, SSH, API keys, and environment variables across environments and server folders."
         actions={
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+            {canManageCreds && (
+              <button
+                type="button"
+                className="btn btn-ghost"
+                disabled={vaultReadOnlyMode}
+                title={vaultReadOnlyMode ? 'Paused while the freeze mode is active' : 'Create or update many credentials from a file. A template is included'}
+                onClick={openImport}
+              >
+                📥 Import
+              </button>
+            )}
+            {canExportCreds && (
+              <button
+                type="button"
+                className="btn btn-ghost"
+                disabled={vaultReadOnlyMode}
+                title={vaultReadOnlyMode ? 'Paused while the freeze mode is active' : 'Save credentials of a folder, environment, project or the organization as a file'}
+                onClick={() => openExport(activeFolder === '__ALL__' ? 'ENVIRONMENT' : 'FOLDER')}
+              >
+                📤 Export
+              </button>
+            )}
             <button
               type="button"
               className={`btn ${viewMode === 'manage' ? 'btn-primary' : 'btn-ghost'}`}
               onClick={() => setViewMode(viewMode === 'manage' ? 'list' : 'manage')}
             >
-              🗂️ {viewMode === 'manage' ? 'Back to Credentials' : 'Manage Envs & Folders'}
+              <VaultFolderIcon size="xs" open={viewMode === 'manage'} active={viewMode === 'manage'} />
+              <span>{viewMode === 'manage' ? 'Back to Credentials' : 'Manage Envs & Folders'}</span>
             </button>
             <button
               type="button"
@@ -2012,7 +2110,7 @@ function VaultExplorer() {
                 }
               }}
             >
-              📊 Export Inventory CSV
+              📊 Inventory CSV (no secrets)
             </button>
             {canManageCreds && (
               <button type="button" className="btn btn-primary" onClick={openCreateModal}>
@@ -2275,6 +2373,16 @@ function VaultExplorer() {
                       <button type="button" className="vault-scope-btn" onClick={() => void handleViewEnvironment(env.slug)}>
                         <IconEye size={12} /> View
                       </button>
+                      {canExportCreds && (
+                        <button
+                          type="button"
+                          className="vault-scope-btn"
+                          disabled={vaultReadOnlyMode}
+                          onClick={() => openExport('ENVIRONMENT', { environment: env.slug, folderPath: '' })}
+                        >
+                          <IconDownload size={12} /> Export
+                        </button>
+                      )}
                       {canManageEnvs && (
                         <button type="button" className="vault-scope-btn" onClick={() => openEditEnvironment(env)}>
                           <IconPencil size={12} /> Rename / Edit
@@ -2305,8 +2413,9 @@ function VaultExplorer() {
           <div className="card">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 'var(--space-md)', gap: '0.5rem', flexWrap: 'wrap' }}>
               <div>
-                <h3 style={{ margin: 0, fontSize: '1rem' }}>
-                  📂 Folders in {getEnvIcon(activeEnv, envDetails.find(e => e.slug === activeEnv)?.icon)} {envDetails.find(e => e.slug === activeEnv)?.name || activeEnv} ({folderDetails.length})
+                <h3 style={{ margin: 0, fontSize: '1rem', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                  <VaultFolderIcon size="sm" open />
+                  <span>Folders in {getEnvIcon(activeEnv, envDetails.find(e => e.slug === activeEnv)?.icon)} {envDetails.find(e => e.slug === activeEnv)?.name || activeEnv} ({folderDetails.length})</span>
                 </h3>
                 <p style={{ margin: '0.15rem 0 0', fontSize: '0.76rem', color: 'var(--outline)' }}>
                   Create folders, inspect server metadata, rename paths across credentials/shares, or remove.
@@ -2403,7 +2512,7 @@ function VaultExplorer() {
                         className={`vault-scope-btn ${isSelectedProj ? 'accent' : ''}`}
                         style={{ padding: '0.24rem 0.62rem', fontSize: '0.76rem' }}
                       >
-                        <IconFolder size={14} />
+                        <VaultFolderIcon size="xs" open={isSelectedProj} active={isSelectedProj} />
                         <span>{proj.name}</span>
                       </button>
                     );
@@ -2747,6 +2856,16 @@ function VaultExplorer() {
                       <button type="button" className="vault-scope-btn" onClick={() => void handleViewEnvironment(activeEnv)}>
                         <IconEye size={13} /> Details
                       </button>
+                      {canExportCreds && (
+                        <button
+                          type="button"
+                          className="vault-scope-btn"
+                          disabled={vaultReadOnlyMode}
+                          onClick={() => openExport('ENVIRONMENT')}
+                        >
+                          <IconDownload size={13} /> Export
+                        </button>
+                      )}
                       {canManageEnvs && (
                         <button type="button" className="vault-scope-btn" onClick={() => void openEditEnvironmentBySlug(activeEnv)}>
                           <IconPencil size={13} /> Edit
@@ -2768,6 +2887,16 @@ function VaultExplorer() {
                       <button type="button" className="vault-scope-btn" onClick={() => void handleViewFolder(activeFolder)}>
                         <IconEye size={13} /> Details
                       </button>
+                      {canExportCreds && (
+                        <button
+                          type="button"
+                          className="vault-scope-btn"
+                          disabled={vaultReadOnlyMode}
+                          onClick={() => openExport('FOLDER')}
+                        >
+                          <IconDownload size={13} /> Export
+                        </button>
+                      )}
                       {canManageFolders && (
                         <button type="button" className="vault-scope-btn" onClick={() => void openEditFolderByPath(activeFolder)}>
                           <IconPencil size={13} /> Rename
@@ -2801,7 +2930,7 @@ function VaultExplorer() {
                         style={{ fontFamily: 'var(--font-mono)', fontSize: '0.74rem' }}
                         onClick={() => setActiveFolder(sub)}
                       >
-                        <IconFolder size={13} style={{ color: '#fbbf24' }} />
+                        <VaultFolderIcon size="xs" open />
                         <span>{seg}</span>
                       </button>
                     );
@@ -2826,6 +2955,16 @@ function VaultExplorer() {
                     ✓ {selectedSecretIds.length} credential(s) selected
                   </span>
                   <div style={{ display: 'inline-flex', gap: '0.45rem', flexWrap: 'wrap' }}>
+                    {selectedSecretIds.length < Math.min(filteredCredentials.length, api.MAX_SELECTED) && (
+                      <button
+                        type="button"
+                        className="vault-scope-btn"
+                        disabled={bulkBusy}
+                        onClick={() => setSelectedSecretIds(filteredCredentials.slice(0, api.MAX_SELECTED).map(c => c.id))}
+                      >
+                        Select {filteredCredentials.length > api.MAX_SELECTED ? `the first ${api.MAX_SELECTED}` : `all ${filteredCredentials.length}`}
+                      </button>
+                    )}
                     {canManageCreds && (
                       <button
                         type="button"
@@ -2836,7 +2975,18 @@ function VaultExplorer() {
                           setBulkMoveOpen(true);
                         }}
                       >
-                        📂 Move to Folder
+                        <VaultFolderIcon size="xs" open active />
+                        <span>Move to Folder</span>
+                      </button>
+                    )}
+                    {canExportCreds && (
+                      <button
+                        type="button"
+                        className="vault-scope-btn accent"
+                        disabled={bulkBusy || vaultReadOnlyMode}
+                        onClick={() => openExport('CREDENTIALS')}
+                      >
+                        📤 Export Selected
                       </button>
                     )}
                     {canDeleteCreds && (
@@ -2892,9 +3042,20 @@ function VaultExplorer() {
                   </p>
                   <div style={{ display: 'flex', gap: '0.55rem', marginTop: '1.15rem', flexWrap: 'wrap', justifyContent: 'center' }}>
                     {canManageCreds && (
-                      <button type="button" className="btn btn-primary" style={{ padding: '0.45rem 0.9rem', fontSize: '0.8rem' }} onClick={openCreateModal}>
-                        + Add Credential
-                      </button>
+                      <>
+                        <button type="button" className="btn btn-primary" style={{ padding: '0.45rem 0.9rem', fontSize: '0.8rem' }} onClick={openCreateModal}>
+                          + Add Credential
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-ghost"
+                          style={{ padding: '0.45rem 0.9rem', fontSize: '0.8rem' }}
+                          disabled={vaultReadOnlyMode}
+                          onClick={openImport}
+                        >
+                          📥 Import from a File
+                        </button>
+                      </>
                     )}
                     {canManageFolders && (
                       <button
@@ -2931,7 +3092,7 @@ function VaultExplorer() {
                                 {item.name}
                               </div>
                               <div style={{ fontSize: '0.72rem', color: 'var(--outline)', marginTop: 2 }}>
-                                {item.folderPath ? `📂 ${item.folderPath}` : `🌿 ${item.environment}`}
+                                {item.folderPath ? <FolderInlineLabel open>{item.folderPath}</FolderInlineLabel> : `🌿 ${item.environment}`}
                               </div>
                             </div>
                           </div>
@@ -3018,10 +3179,10 @@ function VaultExplorer() {
                             aria-label="Select all on page"
                           />
                         </th>
-                        <th>Credential</th>
+                        <th style={{ minWidth: 180 }}>Credential</th>
                         <th>Type</th>
                         <th>Folder / Server</th>
-                        <th>Sharing</th>
+                        <th style={{ whiteSpace: 'nowrap' }}>Sharing</th>
                         <th>Age / Ver</th>
                         <th style={{ textAlign: 'right' }}>Actions</th>
                       </tr>
@@ -3075,7 +3236,7 @@ function VaultExplorer() {
                               </span>
                             </td>
                             <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.76rem', color: 'var(--on-surface-variant)', whiteSpace: 'nowrap' }}>
-                              {item.folderPath ? `📂 ${item.folderPath}` : '—'}
+                              {item.folderPath ? <FolderInlineLabel open>{item.folderPath}</FolderInlineLabel> : '—'}
                             </td>
                             <td style={{ whiteSpace: 'nowrap' }}>
                               {item.isShared ? (
@@ -3397,15 +3558,16 @@ function VaultExplorer() {
                         >
                           📥 Import .env
                         </button>
-                        <button
-                          type="button"
-                          className="btn btn-ghost"
-                          style={{ padding: '0.32rem 0.65rem', fontSize: '0.74rem' }}
-                          disabled={exportingEnv}
-                          onClick={() => void handleExportEnv(formEnv, resolvedFormFolder)}
-                        >
-                          {exportingEnv ? 'Exporting…' : '📤 Export .env'}
-                        </button>
+                        {canExportCreds && (
+                          <button
+                            type="button"
+                            className="btn btn-ghost"
+                            style={{ padding: '0.32rem 0.65rem', fontSize: '0.74rem' }}
+                            onClick={openEnvFileExport}
+                          >
+                            📤 Export .env
+                          </button>
+                        )}
                         <button
                           type="button"
                           className="btn btn-ghost"
@@ -3423,8 +3585,9 @@ function VaultExplorer() {
                           <span style={{ fontSize: '0.75rem', color: 'var(--on-surface-variant)' }}>
                             Paste <code>KEY=VALUE</code> lines or load a <code>.env</code> file into pairs below:
                           </span>
-                          <label className="btn btn-ghost" style={{ padding: '0.22rem 0.55rem', fontSize: '0.72rem', cursor: 'pointer' }}>
-                            📂 Choose .env File
+                          <label className="btn btn-ghost" style={{ padding: '0.22rem 0.55rem', fontSize: '0.72rem', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                            <VaultFolderIcon size="xs" open />
+                            <span>Choose .env File</span>
                             <input
                               type="file"
                               accept=".env,.txt,text/plain"
@@ -3556,15 +3719,14 @@ function VaultExplorer() {
                         {activeTypeDef.emoji} {activeTypeDef.label} Fields
                       </div>
                       <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
-                        {formType === 'ENV_VAR' && (
+                        {formType === 'ENV_VAR' && canExportCreds && (
                           <button
                             type="button"
                             className="btn btn-ghost"
                             style={{ padding: '0.28rem 0.65rem', fontSize: '0.74rem' }}
-                            disabled={exportingEnv}
-                            onClick={() => void handleExportEnv(formEnv, resolvedFormFolder)}
+                            onClick={openEnvFileExport}
                           >
-                            {exportingEnv ? 'Exporting…' : '📤 Export .env'}
+                            📤 Export .env
                           </button>
                         )}
                         {formType === 'SSH_KEY' && (
@@ -3678,8 +3840,15 @@ function VaultExplorer() {
                 <h3 style={{ margin: 0 }}>
                   {getCredentialTypeDef(revealed.credentialType).emoji} {revealed.name}
                 </h3>
-                <div style={{ fontSize: '0.75rem', color: 'var(--outline)', fontFamily: 'var(--font-mono)', marginTop: 2 }}>
-                  🌿 {revealed.environment} {revealed.folderPath ? `› 📂 ${revealed.folderPath}` : ''} · v{revealed.version}
+                <div style={{ fontSize: '0.75rem', color: 'var(--outline)', fontFamily: 'var(--font-mono)', marginTop: 2, display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 5 }}>
+                  <span>🌿 {revealed.environment}</span>
+                  {revealed.folderPath && (
+                    <>
+                      <span>›</span>
+                      <FolderInlineLabel open>{revealed.folderPath}</FolderInlineLabel>
+                    </>
+                  )}
+                  <span>· v{revealed.version}</span>
                 </div>
               </div>
               <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
@@ -3882,9 +4051,17 @@ function VaultExplorer() {
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.75rem', marginBottom: 'var(--space-md)' }}>
               <div>
                 <h3 style={{ margin: 0, marginBottom: 4 }}>🔗 Share Credential</h3>
-                <p style={{ fontSize: '0.78rem', fontFamily: 'var(--font-mono)', color: 'var(--primary)', margin: 0 }}>
-                  🏢 {activeOrganization?.name} › 📁 {activeProject.name} › 🌿 {shareTarget.environment}
-                  {shareTarget.folderPath ? ` › 📂 ${shareTarget.folderPath}` : ''} › {shareTarget.name}
+                <p style={{ fontSize: '0.78rem', fontFamily: 'var(--font-mono)', color: 'var(--primary)', margin: 0, display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 5 }}>
+                  <span>🏢 {activeOrganization?.name} ›</span>
+                  <FolderInlineLabel open>{activeProject.name}</FolderInlineLabel>
+                  <span>› 🌿 {shareTarget.environment}</span>
+                  {shareTarget.folderPath && (
+                    <>
+                      <span>›</span>
+                      <FolderInlineLabel open>{shareTarget.folderPath}</FolderInlineLabel>
+                    </>
+                  )}
+                  <span>› {shareTarget.name}</span>
                 </p>
               </div>
               <CloseButton onClick={() => setShareTarget(null)} />
@@ -3915,7 +4092,6 @@ function VaultExplorer() {
                       <label className="form-label" htmlFor="vault-share-recipient">Recipient User *</label>
                       <RecipientSelect
                         id="vault-share-recipient"
-                        projectId={activeProject?.id}
                         value={shareEmail}
                         onChange={setShareEmail}
                       />
@@ -4085,8 +4261,11 @@ function VaultExplorer() {
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.75rem', marginBottom: 'var(--space-md)' }}>
               <div>
                 <h3 style={{ margin: 0, marginBottom: 4 }}>🔗 Share Entire Folder</h3>
-                <p style={{ fontSize: '0.78rem', fontFamily: 'var(--font-mono)', color: 'var(--primary)', margin: 0 }}>
-                  🏢 {activeOrganization?.name} › 📁 {activeProject.name} › 🌿 {activeEnv} › 📂 {`${activeFolder}/*`}
+                <p style={{ fontSize: '0.78rem', fontFamily: 'var(--font-mono)', color: 'var(--primary)', margin: 0, display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 5 }}>
+                  <span>🏢 {activeOrganization?.name} ›</span>
+                  <FolderInlineLabel open>{activeProject.name}</FolderInlineLabel>
+                  <span>› 🌿 {activeEnv} ›</span>
+                  <FolderInlineLabel open active>{`${activeFolder}/*`}</FolderInlineLabel>
                 </p>
               </div>
               <CloseButton onClick={() => setFolderShareOpen(false)} />
@@ -4096,7 +4275,6 @@ function VaultExplorer() {
                 <label className="form-label" htmlFor="vault-folder-share-recipient">Recipient User *</label>
                 <RecipientSelect
                   id="vault-folder-share-recipient"
-                  projectId={activeProject?.id}
                   value={folderShareEmail}
                   onChange={setFolderShareEmail}
                 />
@@ -4373,7 +4551,7 @@ function VaultExplorer() {
                 />
                 {computedFolderPath && (
                   <div style={{ fontSize: '0.74rem', fontFamily: 'var(--font-mono)', color: 'var(--primary)', marginTop: 6, display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
-                    <IconFolder size={13} />
+                    <VaultFolderIcon size="xs" open />
                     <span>Full path: {computedFolderPath}</span>
                   </div>
                 )}
@@ -4435,11 +4613,10 @@ function VaultExplorer() {
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
-                    fontSize: '1.1rem',
                     flexShrink: 0,
                   }}
                 >
-                  📂
+                  <VaultFolderIcon size="md" open style={{ background: 'transparent', borderColor: 'transparent', color: '#fda4af' }} />
                 </div>
                 <div style={{ minWidth: 0 }}>
                   <h3 style={{ margin: 0, fontSize: '1.02rem', color: '#fda4af' }}>
@@ -4699,6 +4876,8 @@ function VaultExplorer() {
       />
         </>
       )}
+      {importDialog}
+      {exportRequest && <ExportCredentialsModal {...exportRequest} onClose={() => setExportRequest(null)} />}
     </>
   );
 }

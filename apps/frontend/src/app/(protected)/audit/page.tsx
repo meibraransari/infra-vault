@@ -2,6 +2,7 @@
 
 import AppPageHeader from '@/components/AppPageHeader';
 import CalendarPicker from '@/components/CalendarPicker';
+import RoutePermissionGuard from '@/components/RoutePermissionGuard';
 import { AuditPageDashboard } from '@/components/dashboards/SecurityOpsDashboards';
 import { EmptyState, LoadingState } from '@/components/LoadingState';
 import { PageModeTabs, usePageModeTab, useViewMode, ViewModeToggle } from '@/components/PageViewChrome';
@@ -13,12 +14,13 @@ import {
   IconScroll,
   IconShield,
 } from '@/components/kv-icons';
+import { evaluateUiAccess } from '@/lib/access-control';
 import { useAuth } from '@/lib/auth-context';
 import { getAuditActionBadgeClass } from '@/lib/badge-styles';
 import { useToast } from '@/lib/toast-context';
 import { useResetOnChange } from '@/lib/use-reset-on-change';
 import * as api from '@/lib/api';
-import { Fragment, useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 
 const ACTION_OPTIONS = [
   'REGISTER',
@@ -79,6 +81,7 @@ const ACTION_OPTIONS = [
   'FOLDER_DELETE',
   'MEMBER_INVITE',
   'MEMBER_ROLE_UPDATE',
+  'MEMBER_PERMISSIONS_UPDATE',
   'ROLE_CREATE',
   'ROLE_UPDATE',
   'ROLE_DELETE',
@@ -104,6 +107,11 @@ const ACTION_OPTIONS = [
   'DELETE',
   'SECRET_RESTORE',
   'SECRET_PURGE',
+  'CREDENTIAL_EXPORT',
+  'CREDENTIAL_EXPORT_DENIED',
+  'CREDENTIAL_IMPORT',
+  'CREDENTIAL_IMPORT_PREVIEW',
+  'CREDENTIAL_IMPORT_DENIED',
   'BULK_IMPORT',
   'BULK_MOVE',
   'BULK_DELETE',
@@ -188,7 +196,11 @@ function formatMetadataSummary(metadata?: Record<string, unknown> | null): strin
 }
 
 export default function AuditPage() {
-  const { accessToken, activeOrganization, projects } = useAuth();
+  const { accessToken, user, activeOrganization, projects } = useAuth();
+  const uiAccess = useMemo(
+    () => evaluateUiAccess({ user, activeOrganization, projects }),
+    [user, activeOrganization, projects],
+  );
   const { addToast } = useToast();
   const { mode: pageMode, setMode: setPageMode, observer: pageTabObserver } = usePageModeTab('workspace');
   const [auditViewMode, setAuditViewMode] = useViewMode('infravault_view_audit_list', 'row');
@@ -290,27 +302,31 @@ export default function AuditPage() {
     addToast(`${label} copied`);
   }
 
-  const filterKey = JSON.stringify([
-    activeOrganization?.id, auditScope, projectFilter, action, actorType, fromDate, toDate, auditPageSize,
-  ]);
+  const filters = useMemo<api.AuditFilters>(
+    () => ({
+      scope: auditScope,
+      projectId: projectFilter,
+      action,
+      actorType,
+      from: fromDate && `${fromDate}T00:00:00.000Z`,
+      to: toDate && `${toDate}T23:59:59.999Z`,
+    }),
+    [auditScope, projectFilter, action, actorType, fromDate, toDate],
+  );
+  const filterKey = JSON.stringify([activeOrganization?.id, filters, auditPageSize]);
   useResetOnChange(filterKey, () => setAuditPage(1));
   useResetOnChange(JSON.stringify([filterKey, accessToken, auditPage]), () => {
     if (accessToken && activeOrganization?.id) setLoading(true);
   });
 
   useEffect(() => {
-    if (!accessToken || !activeOrganization?.id) return;
+    if (!accessToken || !activeOrganization?.id || !uiAccess.canAccessAudit) {
+      setLoading(false);
+      return;
+    }
     let cancelled = false;
     api
-      .listOrgAudit(accessToken, activeOrganization.id, auditPageSize, {
-        page: auditPage,
-        scope: auditScope,
-        projectId: projectFilter || undefined,
-        action: action || undefined,
-        actorType: actorType || undefined,
-        from: fromDate ? `${fromDate}T00:00:00.000Z` : undefined,
-        to: toDate ? `${toDate}T23:59:59.999Z` : undefined,
-      })
+      .listOrgAudit(accessToken, activeOrganization.id, auditPageSize, { ...filters, page: auditPage })
       .then(res => {
         if (cancelled) return;
         setLogs(res.data || []);
@@ -331,7 +347,7 @@ export default function AuditPage() {
     return () => {
       cancelled = true;
     };
-  }, [accessToken, activeOrganization?.id, auditScope, projectFilter, action, actorType, fromDate, toDate, auditPage, auditPageSize]);
+  }, [accessToken, activeOrganization?.id, filters, auditPage, auditPageSize, uiAccess.canAccessAudit]);
 
   async function handleVerifyChain() {
     if (!accessToken || !activeOrganization?.id) return;
@@ -350,51 +366,61 @@ export default function AuditPage() {
   async function handleExport(format: 'csv' | 'json') {
     if (!accessToken || !activeOrganization?.id) return;
     try {
-      await api.downloadAuditExport(accessToken, activeOrganization.id, format, auditScope);
-      addToast(`Exported audit logs (${format.toUpperCase()})`);
+      const leftOut = await api.downloadAuditExport(accessToken, activeOrganization.id, format, filters);
+      if (leftOut > 0) {
+        addToast(`Saved the newest entries. ${leftOut.toLocaleString()} older ones did not fit: narrow the dates to get them`, 'warning');
+      } else {
+        addToast(`Exported audit logs (${format.toUpperCase()})`);
+      }
     } catch (err: unknown) {
       addToast((err as Error).message, 'error');
     }
   }
 
   return (
-    <>
+    <RoutePermissionGuard
+      allowed={uiAccess.canAccessAudit}
+      pageTitle="Security Audit Logs"
+      requiredHint="read_audit or verify_audit"
+    >
       <AppPageHeader
         kicker={activeOrganization?.name || 'Compliance'}
         title="Security Audit Trail"
         icon={<IconScroll size={20} />}
         description="Immutable HMAC-chained audit log capturing every read, write, rollback, share, login, JIT request, and role event. Click any row to expand full event details."
         actions={
-          <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-            <button
-              type="button"
-              className="btn btn-primary"
-              onClick={handleVerifyChain}
-              disabled={verifying}
-              style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}
-            >
-              <IconShield size={15} />
-              <span>{verifying ? 'Verifying…' : 'Verify HMAC Chain'}</span>
-            </button>
-            <button
-              type="button"
-              className="vault-scope-btn"
-              onClick={() => handleExport('csv')}
-              style={{ border: '1px solid var(--border-subtle)', padding: '0.45rem 0.85rem', fontSize: '0.8rem' }}
-            >
-              <IconDownload size={14} />
-              <span>Export CSV</span>
-            </button>
-            <button
-              type="button"
-              className="vault-scope-btn"
-              onClick={() => handleExport('json')}
-              style={{ border: '1px solid var(--border-subtle)', padding: '0.45rem 0.85rem', fontSize: '0.8rem' }}
-            >
-              <IconDownload size={14} />
-              <span>Export JSON</span>
-            </button>
-          </div>
+          uiAccess.canVerifyAudit ? (
+            <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={handleVerifyChain}
+                disabled={verifying}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}
+              >
+                <IconShield size={15} />
+                <span>{verifying ? 'Verifying…' : 'Verify HMAC Chain'}</span>
+              </button>
+              <button
+                type="button"
+                className="vault-scope-btn"
+                onClick={() => handleExport('csv')}
+                style={{ border: '1px solid var(--border-subtle)', padding: '0.45rem 0.85rem', fontSize: '0.8rem' }}
+              >
+                <IconDownload size={14} />
+                <span>Export CSV</span>
+              </button>
+              <button
+                type="button"
+                className="vault-scope-btn"
+                onClick={() => handleExport('json')}
+                style={{ border: '1px solid var(--border-subtle)', padding: '0.45rem 0.85rem', fontSize: '0.8rem' }}
+              >
+                <IconDownload size={14} />
+                <span>Export JSON</span>
+              </button>
+            </div>
+          ) : undefined
         }
       />
 
@@ -1169,6 +1195,6 @@ export default function AuditPage() {
       </div>
         </>
       )}
-    </>
+    </RoutePermissionGuard>
   );
 }

@@ -14,7 +14,7 @@ import { Role, UserSession } from '@prisma/client';
 import prisma from '../lib/prisma';
 import { config } from '../config/env';
 import { getRedisClient } from '../config/redis';
-import { BUILTIN_ROLE_PERMISSIONS } from '../config/permissions';
+import { BUILTIN_ROLE_PERMISSIONS, computeEffectivePermissions } from '../config/permissions';
 import { logger } from '../utils/logger';
 import { safeLogAuditEvent } from './audit.service';
 import { systemSettingsService } from './system-settings.service';
@@ -37,6 +37,7 @@ import {
   generateTotpSecret,
   matchTotpStep,
 } from '../utils/totp';
+import { listExportingRoles, listSharingRoles } from '../utils/project-access';
 import { signToken, verifyToken } from '../utils/tokens';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
@@ -148,6 +149,7 @@ const LOGIN_USER_FIELDS = {
   totpEnabled: true,
   mustChangePassword: true,
   isPlatformAdmin: true,
+  scimActive: true,
 } as const;
 
 interface LoginUser {
@@ -165,6 +167,7 @@ interface LoginUser {
   totpEnabled: boolean;
   mustChangePassword: boolean;
   isPlatformAdmin: boolean;
+  scimActive: boolean;
 }
 
 class SetupRefusedError extends Error {}
@@ -382,6 +385,8 @@ export class AuthService {
       where: { userId },
       select: {
         role: true,
+        grantedPermissions: true,
+        revokedPermissions: true,
         customRole: {
           select: { id: true, name: true, baseRole: true, permissions: true },
         },
@@ -417,16 +422,19 @@ export class AuthService {
                     userId,
                     OR: [{ jitExpiresAt: null }, { jitExpiresAt: { gt: new Date() } }],
                   },
-                  select: { role: true },
+                  select: { role: true, jitExpiresAt: true },
                 },
               },
-              orderBy: { createdAt: 'asc' },
+              orderBy: { name: 'asc' },
             },
           },
         },
       },
       orderBy: { createdAt: 'asc' },
     });
+
+    const compareNamesAsc = (a: string, b: string) =>
+      a.localeCompare(b, undefined, { sensitivity: 'base', numeric: true });
 
     const overrideMap = await prisma.builtinRoleOverride
       .findMany({
@@ -435,6 +443,7 @@ export class AuthService {
       .then(rows => new Map(rows.map(r => [`${r.tenantId}:${r.roleKey}`, r.permissions])))
       .catch(() => new Map<string, string[]>());
 
+    const exportsAllowed = systemSettingsService.get('CREDENTIAL_EXPORT_MODE') !== 'DISABLED';
     return memberships.map(m => {
       const customPerms = m.customRole?.permissions || [];
       const builtinPerms = overrideMap.get(`${m.tenant.id}:${m.role}`);
@@ -442,7 +451,11 @@ export class AuthService {
         builtinPerms && builtinPerms.length > 0
           ? builtinPerms
           : ROLE_PERMISSIONS[m.role] || ROLE_PERMISSIONS.USER;
-      const effectivePerms = m.customRole ? customPerms : effectiveBuiltinPerms;
+      const basePerms = m.customRole ? customPerms : effectiveBuiltinPerms;
+      const isUnrestrictedOwner = m.role === 'OWNER' && !m.customRole;
+      const effectivePerms = isUnrestrictedOwner
+        ? basePerms
+        : computeEffectivePermissions(basePerms, m.grantedPermissions, m.revokedPermissions);
       const effectiveOrgRole = m.customRole ? m.customRole.baseRole : m.role;
       const isOrgAdmin =
         effectiveOrgRole === 'OWNER' ||
@@ -450,6 +463,8 @@ export class AuthService {
         effectiveOrgRole === 'AUDITOR' ||
         effectivePerms.includes('access_all_projects') ||
         effectivePerms.includes('manage_projects');
+      const exportingRoles = exportsAllowed ? listExportingRoles(m, effectivePerms) : [];
+      const sharingRoles = listSharingRoles(m, effectivePerms);
       const visibleProjects = m.tenant.projects
         .filter(p => isOrgAdmin || p.memberships.length > 0)
         .map(p => ({
@@ -465,9 +480,14 @@ export class AuthService {
             effectiveOrgRole === 'OWNER' || effectiveOrgRole === 'ADMIN' || effectivePerms.includes('manage_projects')
               ? 'ADMIN'
               : p.memberships[0]?.role || 'VIEWER',
+          canExport:
+            exportingRoles === null ||
+            p.memberships.some(member => !member.jitExpiresAt && exportingRoles.includes(member.role)),
+          canShare: sharingRoles === null || p.memberships.some(member => sharingRoles.includes(member.role)),
           createdAt: p.createdAt,
           updatedAt: p.updatedAt,
-        }));
+        }))
+        .sort((a, b) => compareNamesAsc(a.name, b.name));
 
       return {
         id: m.tenant.id,
@@ -480,11 +500,13 @@ export class AuthService {
         customRoleId: m.customRole?.id || null,
         customRoleName: m.customRole?.name || null,
         permissions: effectivePerms,
+        // The whole organization at once; the projects below say it for themselves
+        canShare: sharingRoles === null,
         createdAt: m.tenant.createdAt,
         updatedAt: m.tenant.updatedAt,
         projects: visibleProjects,
       };
-    });
+    }).sort((a, b) => compareNamesAsc(a.name, b.name));
   }
 
   // ─── Sign-in ───────────────────────────────────────────────────────────────
@@ -562,6 +584,21 @@ export class AuthService {
         firstFactor = recoveryCodeHash !== null;
         if (!firstFactor) this.otpStore.delete(emailLower);
       }
+    }
+
+    // Enforce SCIM active suspension after credential check (prevents account-state enumeration)
+    if (user && firstFactor && user.scimActive === false) {
+      await safeLogAuditEvent({
+        ...auditTarget,
+        actorId: user.id,
+        action: 'LOGIN_BLOCKED_DEPROVISIONED',
+        metadata: { reason: 'scimActive=false' },
+      });
+      return {
+        success: false,
+        forbidden: true,
+        message: 'Account has been deactivated via directory provisioning (SCIM). Contact your administrator.',
+      };
     }
 
     // An enrolled authenticator is always asked for. Only a recovery code can stand in for it.
@@ -643,6 +680,49 @@ export class AuthService {
     return this.startSession(account, authMethod, creds);
   }
 
+  /**
+   * Starts an authenticated session for a user who verified identity via an
+   * external IdP (OIDC / LDAP). Enforces SCIM active suspension and global 2FA policy.
+   */
+  async startExternalSession(
+    userId: string,
+    authMethod: string,
+    client: ClientInfo,
+    options?: { skipTotpPolicyCheck?: boolean; preferredTenantId?: string }
+  ) {
+    const account = await prisma.user.findUnique({
+      where: { id: userId },
+      select: LOGIN_USER_FIELDS,
+    });
+    if (!account) {
+      return { success: false, message: 'User account not found.' };
+    }
+    if (account.scimActive === false) {
+      return {
+        success: false,
+        forbidden: true,
+        message: 'Account has been deactivated via directory provisioning (SCIM). Contact your administrator.',
+      };
+    }
+    if (systemSettingsService.getBoolean('REQUIRE_TOTP_2FA') && !account.totpEnabled && !options?.skipTotpPolicyCheck) {
+      const firstMembership = await prisma.userTenant.findFirst({
+        where: { userId: account.id },
+        select: { tenantId: true },
+        orderBy: { createdAt: 'asc' },
+      });
+      const auditTenantId = options?.preferredTenantId || firstMembership?.tenantId || null;
+      const totpSetup = await this.startForcedEnrollment(account.id, auditTenantId);
+      return {
+        success: false,
+        requiresTotpSetup: true,
+        totpSetup,
+        message: 'Administrator policy requires 📱 Authenticator App 2FA. Scan the QR code and verify your 6-digit code to continue.',
+      };
+    }
+
+    return this.startSession(account, authMethod, client);
+  }
+
   private async startSession(user: LoginUser, authMethod: string, client: ClientInfo) {
     let orgs = await this.getUserOrganizations(user.id);
     if (orgs.length === 0) {
@@ -658,7 +738,13 @@ export class AuthService {
       orgs = await this.getUserOrganizations(user.id);
     }
 
-    const primaryOrg = orgs[0];
+    const oldestMembership = await prisma.userTenant.findFirst({
+      where: { userId: user.id },
+      orderBy: { createdAt: 'asc' },
+      select: { tenantId: true },
+    });
+    const primaryOrg =
+      (oldestMembership && orgs.find(o => o.id === oldestMembership.tenantId)) || orgs[0];
     const { session, refreshJti } = await sessionManagerService.createSession({
       userId: user.id,
       tenantId: primaryOrg.id,
@@ -986,6 +1072,8 @@ export class AuthService {
       email: string;
       role?: string;
       customRoleId?: string | null;
+      grantedPermissions?: string[];
+      revokedPermissions?: string[];
       password?: string;
       confirmExistingAccount?: boolean;
     },
@@ -1044,7 +1132,14 @@ export class AuthService {
           })
         ).id;
       await tx.userTenant.create({
-        data: { userId: id, tenantId, role: grant.role as Role, customRoleId: grant.customRoleId },
+        data: {
+          userId: id,
+          tenantId,
+          role: grant.role as Role,
+          customRoleId: grant.customRoleId,
+          grantedPermissions: grant.grantedPermissions,
+          revokedPermissions: grant.revokedPermissions,
+        },
       });
       return id;
     });
@@ -1060,6 +1155,8 @@ export class AuthService {
         email: emailLower,
         role: grant.role,
         ...(grant.customRoleName ? { customRoleName: grant.customRoleName } : {}),
+        ...(grant.grantedPermissions.length > 0 ? { grantedPermissions: grant.grantedPermissions } : {}),
+        ...(grant.revokedPermissions.length > 0 ? { revokedPermissions: grant.revokedPermissions } : {}),
       },
     });
     logger.audit('User invited to organization', {

@@ -182,6 +182,7 @@ export async function getSystemInfo(_req: Request, res: Response): Promise<void>
         allowExternalShareLinks: systemSettingsService.getBoolean('ALLOW_EXTERNAL_SHARE_LINKS'),
         requireExternalSharePin: systemSettingsService.getBoolean('REQUIRE_EXTERNAL_SHARE_PIN'),
         maxExternalShareViews: systemSettingsService.getNumber('MAX_EXTERNAL_SHARE_VIEWS'),
+        credentialExportMode: systemSettingsService.get('CREDENTIAL_EXPORT_MODE'),
         maintenanceBannerActive: systemSettingsService.get('MAINTENANCE_BANNER_TEXT').trim().length > 0,
         defaultRotationDays: systemSettingsService.getNumber('DEFAULT_ROTATION_DAYS'),
         accessTokenTtlMinutes: systemSettingsService.getNumber('ACCESS_TOKEN_TTL_MINUTES'),

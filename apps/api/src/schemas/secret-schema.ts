@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { countValues } from '../utils/json';
 import { environmentSchema, folderPathSchema } from './common-schema';
 
 export const CREDENTIAL_TYPES = [
@@ -45,6 +46,25 @@ const credentialTypeEnum = z.enum(CREDENTIAL_TYPES);
 
 export const credentialTypeSchema = credentialTypeEnum.default('ENV_VAR');
 
+export const MAX_VALUE_LENGTH = 16_384;
+/** Of the fields of one credential, the inner ones included. Its form has up to 20. */
+export const MAX_DETAILS = 10_000;
+export const MAX_METADATA_LENGTH = 8_192;
+/** Lists have the metadata of thousands of credentials in memory, where even an empty detail takes 60 bytes. */
+export const MAX_METADATA_DETAILS = 200;
+
+const valueSchema = z.string().max(MAX_VALUE_LENGTH, 'Secret value is too large');
+const payloadSchema = z
+  .record(z.string(), z.any())
+  .refine(fields => countValues(JSON.stringify(fields)) <= MAX_DETAILS, { message: 'Payload has too many details' });
+const metadataSchema = z.record(z.string(), z.any()).refine(
+  metadata => {
+    const text = JSON.stringify(metadata);
+    return text.length <= MAX_METADATA_LENGTH && countValues(text) <= MAX_METADATA_DETAILS;
+  },
+  { message: 'Metadata is too large' },
+);
+
 export const SecretSchema = z
   .object({
     name: z
@@ -53,17 +73,12 @@ export const SecretSchema = z
       .min(1)
       .max(128)
       .regex(/^[A-Z0-9._:-]+$/i, 'Secret name contains invalid characters'),
-    value: z.string().max(16384, 'Secret value is too large').optional(),
-    payload: z.record(z.string(), z.any()).optional(),
+    value: valueSchema.optional(),
+    payload: payloadSchema.optional(),
     credentialType: credentialTypeSchema,
     folderPath: folderPathSchema.optional().default(''),
     description: z.string().trim().max(500).optional(),
-    metadata: z
-      .record(z.string(), z.any())
-      .default({})
-      .refine(v => JSON.stringify(v).length <= 8192, {
-        message: 'Metadata is too large',
-      }),
+    metadata: metadataSchema.default({}),
   })
   .refine(
     data => {
@@ -76,8 +91,8 @@ export const SecretSchema = z
 
 export const UpdateSecretSchema = z
   .object({
-    value: z.string().max(16384, 'Secret value is too large').optional(),
-    payload: z.record(z.string(), z.any()).optional(),
+    value: valueSchema.optional(),
+    payload: payloadSchema.optional(),
     // No default here: zod 4 applies defaults inside optional fields, which would
     // silently reset an existing credential to ENV_VAR on every partial update.
     credentialType: credentialTypeEnum.optional(),
@@ -85,12 +100,7 @@ export const UpdateSecretSchema = z
     folderPath: folderPathSchema.optional(),
     description: z.string().trim().max(500).optional(),
     changeNote: z.string().trim().max(240).optional(),
-    metadata: z
-      .record(z.string(), z.any())
-      .optional()
-      .refine(v => !v || JSON.stringify(v).length <= 8192, {
-        message: 'Metadata is too large',
-      }),
+    metadata: metadataSchema.optional(),
   });
 
 export const ZodSchema = {

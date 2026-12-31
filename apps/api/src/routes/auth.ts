@@ -34,6 +34,11 @@ import {
   setupTotp,
   switchTenant,
   inviteUser,
+  oidcLogin,
+  oidcCallback,
+  oidcExchange,
+  ldapLogin,
+  federatedLogin,
 } from '../controllers/auth.controller';
 
 const router = asyncRouter();
@@ -156,6 +161,44 @@ router.post('/totp/enroll-complete', rateLimitMiddleware(15, '300s') as any, com
  *         description: Invalid, revoked, or expired passport
  */
 router.post('/passport-login', rateLimitMiddleware(20, '60s') as any, passportLogin);
+
+/**
+ * @openapi
+ * /api/v1/auth/oidc/login:
+ *   get:
+ *     tags: [Authentication]
+ *     summary: Start OIDC SSO Authorization Code + PKCE flow
+ *     security: []
+ *     responses:
+ *       302: { description: Redirect to external OpenID Connect identity provider }
+ */
+router.get('/oidc/login', rateLimitMiddleware(30, '60s') as any, oidcLogin);
+router.get('/oidc/callback', rateLimitMiddleware(30, '60s') as any, oidcCallback);
+router.post('/oidc/exchange', rateLimitMiddleware(30, '60s') as any, oidcExchange);
+
+/**
+ * @openapi
+ * /api/v1/auth/ldap/login:
+ *   post:
+ *     tags: [Authentication]
+ *     summary: Authenticate against enterprise LDAP / Active Directory
+ *     security: []
+ *     responses:
+ *       200: { description: Authenticated session tokens }
+ */
+router.post('/ldap/login', rateLimitMiddleware(15, '300s') as any, ldapLogin);
+
+/**
+ * @openapi
+ * /api/v1/auth/federated-login:
+ *   post:
+ *     tags: [Authentication]
+ *     summary: Exchange external OIDC workload JWT (GitHub Actions / GitLab / K8s) for scoped Vault Bearer token
+ *     security: []
+ *     responses:
+ *       200: { description: Scoped Vault Bearer JWT }
+ */
+router.post('/federated-login', rateLimitMiddleware(60, '60s') as any, federatedLogin);
 
 /**
  * @openapi

@@ -1,8 +1,10 @@
 'use client';
 
 import { BarChart, CHART_PALETTE, DonutPieChart, TrendAreaChart } from '@/components/Charts';
+import TransferStats from '@/components/dashboards/TransferStats';
 import OrgAvatar from '@/components/OrgAvatar';
 import { useViewMode, ViewModeToggle } from '@/components/PageViewChrome';
+import { FolderInlineLabel, VaultFolderIcon } from '@/components/kv-icons';
 import { getCredentialTypeDef } from '@/lib/credential-types';
 import * as api from '@/lib/api';
 import { useNow } from '@/lib/use-now';
@@ -112,7 +114,7 @@ export function WorkspacePageDashboard({
           <div className="stat-delta neutral">Your workspace memberships</div>
         </div>
         <div className="stat-card">
-          <div className="stat-label">📁 Total Projects</div>
+          <div className="stat-label"><FolderInlineLabel>Total Projects</FolderInlineLabel></div>
           <div className="stat-value">{portfolio?.totalProjects ?? projRows.length}</div>
           <div className="stat-delta neutral">{projRows.length} in active org</div>
         </div>
@@ -152,7 +154,9 @@ export function WorkspacePageDashboard({
 
       <div className="card">
         <div className="section-header" style={{ marginBottom: 'var(--space-md)' }}>
-          <h3 style={{ fontSize: '1rem', margin: 0 }}>📁 Projects in {activeOrganization?.name || 'Organization'}</h3>
+          <h3 style={{ fontSize: '1rem', margin: 0 }}>
+            <FolderInlineLabel size="sm" open>Projects in {activeOrganization?.name || 'Organization'}</FolderInlineLabel>
+          </h3>
           <span className="badge badge-primary">{projRows.length} projects</span>
         </div>
 
@@ -171,11 +175,15 @@ export function WorkspacePageDashboard({
                 }}
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
-                  <span style={{ fontWeight: 700, color: '#fff' }}>📁 {p.name}</span>
+                  <span style={{ fontWeight: 700, color: '#fff', display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                    <VaultFolderIcon size="xs" open={activeProject?.id === p.id} active={activeProject?.id === p.id} />
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{p.name}</span>
+                  </span>
                   <span className="badge badge-primary">{String(p.metadata?.criticality || 'MEDIUM')}</span>
                 </div>
-                <div style={{ fontSize: '0.75rem', fontFamily: 'var(--font-mono)', color: 'var(--on-surface-variant)' }}>
-                  🔑 {p.secretCount} keys · 🌿 {p.envCount} envs · 📂 {p.folderCount} folders
+                <div style={{ fontSize: '0.75rem', fontFamily: 'var(--font-mono)', color: 'var(--on-surface-variant)', display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '0.4rem' }}>
+                  <span>🔑 {p.secretCount} keys · 🌿 {p.envCount} envs ·</span>
+                  <FolderInlineLabel size="xs" open>{p.folderCount} folders</FolderInlineLabel>
                 </div>
                 <div style={{ display: 'flex', gap: '0.4rem', marginTop: 4 }}>
                   <button type="button" className="btn btn-ghost" style={{ flex: 1, padding: '0.3rem 0.5rem', fontSize: '0.74rem' }} onClick={() => onSelectProject(p.id)}>
@@ -205,7 +213,11 @@ export function WorkspacePageDashboard({
               <tbody>
                 {projRows.map(p => (
                   <tr key={p.id} style={{ cursor: 'default' }}>
-                    <td style={{ fontWeight: 600, color: '#fff' }}>📁 {p.name}</td>
+                    <td style={{ fontWeight: 600, color: '#fff' }}>
+                      <FolderInlineLabel size="xs" open={activeProject?.id === p.id} active={activeProject?.id === p.id}>
+                        {p.name}
+                      </FolderInlineLabel>
+                    </td>
                     <td><span className="badge badge-primary">{String(p.metadata?.criticality || 'MEDIUM')}</span></td>
                     <td style={{ fontFamily: 'var(--font-mono)', color: 'var(--primary)', fontWeight: 700 }}>{p.secretCount}</td>
                     <td style={{ fontFamily: 'var(--font-mono)' }}>{p.envCount}</td>
@@ -317,7 +329,13 @@ export function VaultPageDashboard({
           <div className="stat-delta neutral">{v?.multiVersionSecretsCount ?? 0} multi-version rotated keys</div>
         </div>
         <div className="stat-card">
-          <div className="stat-label">🌿 Envs &amp; 📂 Folders</div>
+          <div className="stat-label">
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+              <span>🌿 Envs &amp;</span>
+              <VaultFolderIcon size="xs" open />
+              <span>Folders</span>
+            </span>
+          </div>
           <div className="stat-value">{v?.environmentsCount ?? environments.length} / {v?.foldersCount ?? folders.length}</div>
           <div className="stat-delta neutral">{v?.protectedEnvSecretsCount ?? 0} keys in protected envs</div>
         </div>
@@ -342,6 +360,7 @@ export function VaultPageDashboard({
               : 'Auto-purge disabled'}
           </div>
         </div>
+        <TransferStats analytics={analytics} />
       </div>
 
       {analytics?.governance?.vaultReadOnlyMode && (
@@ -401,8 +420,14 @@ export function VaultPageDashboard({
                     </span>
                     <span className="badge badge-primary">v{sec.version}</span>
                   </div>
-                  <div style={{ fontSize: '0.74rem', color: 'var(--on-surface-variant)' }}>
-                    🌿 {sec.environment} {sec.folderPath ? `› 📂 ${sec.folderPath}` : ''}
+                  <div style={{ fontSize: '0.74rem', color: 'var(--on-surface-variant)', display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 5 }}>
+                    <span>🌿 {sec.environment}</span>
+                    {sec.folderPath && (
+                      <>
+                        <span>›</span>
+                        <FolderInlineLabel size="xs" open>{sec.folderPath}</FolderInlineLabel>
+                      </>
+                    )}
                   </div>
                   <div style={{ fontSize: '0.72rem', color: 'var(--outline)', display: 'flex', justifyContent: 'space-between' }}>
                     <span>{def.label}</span>
@@ -764,7 +789,7 @@ export function ManageOrgsPageDashboard({
           <div className="stat-delta positive">Strict tenant isolation</div>
         </div>
         <div className="stat-card">
-          <div className="stat-label">📁 Total Projects</div>
+          <div className="stat-label"><FolderInlineLabel>Total Projects</FolderInlineLabel></div>
           <div className="stat-value">{analytics?.portfolio.totalProjects ?? 0}</div>
           <div className="stat-delta neutral">Across all organizations</div>
         </div>
@@ -796,7 +821,7 @@ export function ManageOrgsPageDashboard({
           variant="pie"
         />
         <BarChart
-          title="📁 Projects per Organization"
+          title={<FolderInlineLabel size="sm" open>Projects per Organization</FolderInlineLabel>}
           subtitle="Number of managed infrastructure projects per tenant"
           data={orgProjectsBar}
           orientation="vertical"
@@ -832,8 +857,9 @@ export function ManageOrgsPageDashboard({
                   </div>
                   <span className="badge badge-primary">{org.role}</span>
                 </div>
-                <div style={{ fontSize: '0.75rem', fontFamily: 'var(--font-mono)', color: 'var(--on-surface-variant)' }}>
-                  📁 {org.projectsCount} projects · 🔑 {org.secretsCount} keys · 👥 {org.membersCount} members
+                <div style={{ fontSize: '0.75rem', fontFamily: 'var(--font-mono)', color: 'var(--on-surface-variant)', display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 5 }}>
+                  <FolderInlineLabel size="xs" open>{org.projectsCount} projects</FolderInlineLabel>
+                  <span>· 🔑 {org.secretsCount} keys · 👥 {org.membersCount} members</span>
                 </div>
                 <button type="button" className="btn btn-ghost" style={{ marginTop: 4, padding: '0.3rem 0.5rem', fontSize: '0.74rem' }} onClick={() => onSelectOrg(org.id)}>
                   {activeOrganization?.id === org.id ? '✓ Active Organization' : 'Switch to Org →'}

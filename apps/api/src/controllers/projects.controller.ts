@@ -1,11 +1,11 @@
 import { Request, Response } from 'express';
-import { randomBytes } from 'crypto';
 import prisma from '../lib/prisma';
 import { getAuthContext, isActiveTenant } from '../utils/request';
 import { assertCanGrantProjectRole, listAccessibleProjectIds, listVisibleProjects } from '../utils/project-access';
 import { logger } from '../utils/logger';
 import { canGrantAccess, loadMemberAuthority, resolveRoleGrant } from '../services/access-policy';
 import { safeLogAuditEvent } from '../services/audit.service';
+import { vaultStructureService } from '../services/vault-structure.service';
 import { authService } from '../services/user-auth';
 import {
   createProjectSchema,
@@ -15,17 +15,6 @@ import {
   updateProjectSchema,
   uuidSchema,
 } from '../schemas/common-schema';
-
-function slugifyName(name: string): string {
-  return (
-    name
-      .toLowerCase()
-      .trim()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '')
-      .slice(0, 48) || 'project'
-  );
-}
 
 // ─── Organization-Scoped Projects (Organization -> Project -> Env -> Creds) ─
 
@@ -53,7 +42,7 @@ export async function listOrgProjects(req: Request, res: Response): Promise<void
 
     const projects = await prisma.project.findMany({
       where: { tenantId: orgCheck.data, id: { in: visible.ids } },
-      orderBy: { createdAt: 'asc' },
+      orderBy: { name: 'asc' },
       include: {
         _count: {
           select: {
@@ -63,6 +52,8 @@ export async function listOrgProjects(req: Request, res: Response): Promise<void
         },
       },
     });
+
+    projects.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true }));
 
     res.json({
       data: projects.map(p => ({
@@ -107,24 +98,7 @@ export async function createOrgProject(req: Request, res: Response): Promise<voi
   }
 
   try {
-    const project = await prisma.project.create({
-      data: {
-        name: parsed.data.name,
-        slug: `${slugifyName(parsed.data.name)}-${randomBytes(2).toString('hex')}`,
-        description: parsed.data.description,
-        environmentDefaults: parsed.data.environmentDefaults || ['development', 'quality', 'staging', 'production'],
-        metadata: parsed.data.metadata ? (parsed.data.metadata as any) : undefined,
-        tenantId: orgCheck.data,
-      },
-    });
-
-    await prisma.projectMember.create({
-      data: {
-        userId: authCtx.actorId,
-        projectId: project.id,
-        role: 'ADMIN',
-      },
-    });
+    const project = await vaultStructureService.createProject(prisma, orgCheck.data, authCtx.actorId, parsed.data);
 
     await safeLogAuditEvent({
       tenantId: orgCheck.data,
@@ -224,6 +198,7 @@ export async function getOrgProjectDetails(req: Request, res: Response): Promise
           userId: m.user.id,
           email: m.user.email,
           role: m.role,
+          allowedEnvironments: m.allowedEnvironments,
         })),
       },
     });
@@ -392,6 +367,7 @@ export async function listProjectMembers(req: Request, res: Response): Promise<v
         userId: m.user.id,
         email: m.user.email,
         role: m.role,
+        allowedEnvironments: m.allowedEnvironments,
         jitExpiresAt: m.jitExpiresAt,
         createdAt: m.createdAt,
       })),
@@ -433,7 +409,14 @@ export async function upsertProjectMember(req: Request, res: Response): Promise<
       return;
     }
 
-    const roleGrant = await assertCanGrantProjectRole(authCtx, project.id, parsed.data.role);
+    const allowedEnvironments = parsed.data.allowedEnvironments || [];
+    const roleGrant = await assertCanGrantProjectRole(
+      authCtx,
+      project.id,
+      parsed.data.role,
+      null,
+      allowedEnvironments,
+    );
     if (!roleGrant.allowed) {
       res.status(roleGrant.status).json({ error: roleGrant.error });
       return;
@@ -474,8 +457,18 @@ export async function upsertProjectMember(req: Request, res: Response): Promise<
 
     const member = await prisma.projectMember.upsert({
       where: { userId_projectId: { userId: targetUser.id, projectId: project.id } },
-      create: { userId: targetUser.id, projectId: project.id, role: parsed.data.role, jitExpiresAt: null },
-      update: { role: parsed.data.role, jitExpiresAt: null },
+      create: {
+        userId: targetUser.id,
+        projectId: project.id,
+        role: parsed.data.role,
+        allowedEnvironments,
+        jitExpiresAt: null,
+      },
+      update: {
+        role: parsed.data.role,
+        allowedEnvironments,
+        jitExpiresAt: null,
+      },
     });
 
     await safeLogAuditEvent({
@@ -486,7 +479,12 @@ export async function upsertProjectMember(req: Request, res: Response): Promise<
       action: 'PROJECT_MEMBER_ADD',
       resourceType: 'PROJECT_MEMBER',
       resourceId: targetUser.id,
-      metadata: { email: targetUser.email, role: parsed.data.role, projectName: project.name },
+      metadata: {
+        email: targetUser.email,
+        role: parsed.data.role,
+        allowedEnvironments: allowedEnvironments.length > 0 ? allowedEnvironments : ['ALL'],
+        projectName: project.name,
+      },
     });
 
     res.status(201).json({
@@ -495,6 +493,7 @@ export async function upsertProjectMember(req: Request, res: Response): Promise<
         userId: targetUser.id,
         email: targetUser.email,
         role: member.role,
+        allowedEnvironments: member.allowedEnvironments,
       },
     });
   } catch {
@@ -535,7 +534,18 @@ export async function updateProjectMemberRole(req: Request, res: Response): Prom
       return;
     }
 
-    const roleGrant = await assertCanGrantProjectRole(authCtx, project.id, parsed.data.role);
+    const existingMember = await prisma.projectMember.findUnique({
+      where: { userId_projectId: { userId: userCheck.data, projectId: project.id } },
+      select: { role: true, allowedEnvironments: true },
+    });
+    if (!existingMember) {
+      res.status(404).json({ error: 'Project member not found' });
+      return;
+    }
+
+    const nextRole = parsed.data.role ?? existingMember.role;
+    const nextEnvs = parsed.data.allowedEnvironments ?? existingMember.allowedEnvironments;
+    const roleGrant = await assertCanGrantProjectRole(authCtx, project.id, nextRole, null, nextEnvs);
     if (!roleGrant.allowed) {
       res.status(roleGrant.status).json({ error: roleGrant.error });
       return;
@@ -543,7 +553,10 @@ export async function updateProjectMemberRole(req: Request, res: Response): Prom
 
     const updated = await prisma.projectMember.update({
       where: { userId_projectId: { userId: userCheck.data, projectId: project.id } },
-      data: { role: parsed.data.role },
+      data: {
+        role: nextRole,
+        allowedEnvironments: nextEnvs,
+      },
       include: { user: { select: { email: true } } },
     });
 
@@ -555,10 +568,14 @@ export async function updateProjectMemberRole(req: Request, res: Response): Prom
       action: 'PROJECT_MEMBER_UPDATE',
       resourceType: 'PROJECT_MEMBER',
       resourceId: userCheck.data,
-      metadata: { email: updated.user.email, role: updated.role },
+      metadata: {
+        email: updated.user.email,
+        role: updated.role,
+        allowedEnvironments: updated.allowedEnvironments.length > 0 ? updated.allowedEnvironments : ['ALL'],
+      },
     });
 
-    res.json({ success: true, role: updated.role });
+    res.json({ success: true, role: updated.role, allowedEnvironments: updated.allowedEnvironments });
   } catch (err: any) {
     if (err?.code === 'P2025') {
       res.status(404).json({ error: 'Project member not found' });
@@ -648,14 +665,16 @@ export async function listProjects(req: Request, res: Response): Promise<void> {
     });
 
     res.json({
-      data: memberships.map(m => ({
-        id: m.tenant.id,
-        name: m.tenant.name,
-        slug: m.tenant.slug,
-        role: m.role,
-        createdAt: m.tenant.createdAt,
-        updatedAt: m.tenant.updatedAt,
-      })),
+      data: memberships
+        .map(m => ({
+          id: m.tenant.id,
+          name: m.tenant.name,
+          slug: m.tenant.slug,
+          role: m.role,
+          createdAt: m.tenant.createdAt,
+          updatedAt: m.tenant.updatedAt,
+        }))
+        .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true })),
     });
   } catch {
     res.status(500).json({ error: 'Failed to list projects' });

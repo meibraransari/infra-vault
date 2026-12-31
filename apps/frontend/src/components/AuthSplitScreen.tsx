@@ -9,7 +9,7 @@ import * as api from '@/lib/api';
 import PasswordInput from '@/components/PasswordInput';
 import { IconEye, IconEyeOff, IconGitHub } from '@/components/kv-icons';
 
-type LoginTab = 'password' | 'otp';
+type LoginTab = 'password' | 'otp' | 'ldap';
 
 export default function AuthSplitScreen() {
   const [setupState, setSetupState] = useState<'loading' | 'uninitialized' | 'initialized'>('loading');
@@ -21,11 +21,17 @@ export default function AuthSplitScreen() {
   const [minPasswordLength, setMinPasswordLength] = useState(12);
   const [otp, setOtp] = useState('');
   const [otpSent, setOtpSent] = useState(false);
+  const [ldapUsername, setLdapUsername] = useState('');
+  const [ldapPassword, setLdapPassword] = useState('');
+  const [ssoError, setSsoError] = useState<string | null>(null);
   const [runtimeEnvInfo, setRuntimeEnvInfo] = useState<{
     isProduction: boolean;
     smtpConfigured: boolean;
     allowPasswordLogin: boolean;
     allowOtpLogin: boolean;
+    oidcEnabled: boolean;
+    oidcProviderName: string;
+    ldapEnabled: boolean;
   } | null>(null);
   const [recoveryCodes, setRecoveryCodes] = useState<string[] | null>(null);
   const [showPassword, setShowPassword] = useState(false);
@@ -65,20 +71,30 @@ export default function AuthSplitScreen() {
         if (!active) return;
         const allowPass = pub.allowPasswordLogin !== false;
         const allowOtp = pub.allowOtpLogin !== false;
+        const allowLdap = Boolean(pub.ldapEnabled);
         if (pub.minPasswordLength) setMinPasswordLength(pub.minPasswordLength);
         setRuntimeEnvInfo({
           isProduction: Boolean(pub.isProduction),
           smtpConfigured: Boolean(pub.smtpConfigured),
           allowPasswordLogin: allowPass,
           allowOtpLogin: allowOtp,
+          oidcEnabled: Boolean(pub.oidcEnabled),
+          oidcProviderName: pub.oidcProviderName || 'Single Sign-On (OIDC)',
+          ldapEnabled: allowLdap,
         });
-        if (!allowOtp && allowPass) {
-          setLoginTab('password');
-        } else if (!allowPass && allowOtp) {
+        if (!allowPass && allowOtp) {
           setLoginTab('otp');
+        } else if (!allowPass && !allowOtp && allowLdap) {
+          setLoginTab('ldap');
+        } else {
+          setLoginTab('password');
         }
       })
       .catch(() => {});
+    if (typeof window !== 'undefined') {
+      const errParam = new URLSearchParams(window.location.search).get('sso_error');
+      if (errParam) setSsoError(errParam);
+    }
     return () => {
       active = false;
     };
@@ -120,6 +136,39 @@ export default function AuthSplitScreen() {
 
   const allowPasswordLogin = runtimeEnvInfo?.allowPasswordLogin ?? true;
   const allowOtpLogin = runtimeEnvInfo?.allowOtpLogin ?? true;
+  const oidcEnabled = runtimeEnvInfo?.oidcEnabled ?? false;
+  const oidcProviderName = runtimeEnvInfo?.oidcProviderName ?? 'Single Sign-On (OIDC)';
+  const ldapEnabled = runtimeEnvInfo?.ldapEnabled ?? false;
+
+  async function handleLdapLogin(e: React.FormEvent) {
+    e.preventDefault();
+    if (!ldapEnabled) {
+      addToast('LDAP / Active Directory login is disabled by System Settings', 'error');
+      return;
+    }
+    if (!ldapUsername.trim() || !ldapPassword) return;
+    setLoading(true);
+    try {
+      const res = await api.ldapLogin(ldapUsername.trim(), ldapPassword);
+      if (res.requiresTotpSetup && res.totpSetup) {
+        setForcedTotpSetup(res.totpSetup);
+        setEnrollTotpCode('');
+        addToast(res.message || 'Complete Authenticator 2FA enrollment', 'error');
+        return;
+      }
+      if (res.success && res.accessToken) {
+        await applySession(res.accessToken);
+        addToast('Signed in via LDAP / Active Directory');
+        router.push('/dashboard');
+      } else {
+        addToast(res.message || 'Directory authentication failed', 'error');
+      }
+    } catch (err: unknown) {
+      addToast((err as Error).message, 'error');
+    } finally {
+      setLoading(false);
+    }
+  }
 
   async function handlePasswordLogin(e: React.FormEvent) {
     e.preventDefault();
@@ -556,45 +605,91 @@ export default function AuthSplitScreen() {
                   </p>
                 </div>
 
-                {/* Login-only Tabs (Password | OTP / Code — dynamically gated by System Settings) */}
-                {allowPasswordLogin && allowOtpLogin ? (
-                  <div
-                    className="mb-5 grid grid-cols-2 gap-1 rounded-xl border border-[var(--border-subtle)] p-1"
-                    style={{ background: 'var(--surface-container-lowest)' }}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => setLoginTab('password')}
-                      className={`rounded-lg px-3 py-2 text-xs font-medium transition ${
-                        loginTab === 'password'
-                          ? 'bg-[var(--primary-container)] text-[var(--on-primary-container)]'
-                          : 'text-[var(--on-surface-variant)] hover:text-white'
-                      }`}
-                    >
-                      🔑 Password
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setLoginTab('otp')}
-                      className={`rounded-lg px-3 py-2 text-xs font-medium transition ${
-                        loginTab === 'otp'
-                          ? 'bg-[var(--primary-container)] text-[var(--on-primary-container)]'
-                          : 'text-[var(--on-surface-variant)] hover:text-white'
-                      }`}
-                    >
-                      📲 OTP / Code
-                    </button>
-                  </div>
-                ) : (
-                  <div
-                    className="mb-5 rounded-xl border border-[var(--border-subtle)] px-3 py-2 text-center text-xs font-medium text-[var(--primary)]"
-                    style={{ background: 'var(--surface-container-lowest)' }}
-                  >
-                    {allowOtpLogin ? '📲 Email OTP / Recovery Code Sign-In' : '🔑 Password Sign-In (OTP Disabled by Policy)'}
+                {ssoError && (
+                  <div className="mb-4 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+                    ❌ {ssoError}
                   </div>
                 )}
 
-                {(loginTab === 'password' && allowPasswordLogin) || !allowOtpLogin ? (
+                {/* Dynamic Auth Tabs (Password | OTP / Code | Directory LDAP) */}
+                {(() => {
+                  const methods: Array<{ id: LoginTab; label: string }> = [
+                    ...(allowPasswordLogin ? [{ id: 'password' as const, label: '🔑 Password' }] : []),
+                    ...(allowOtpLogin ? [{ id: 'otp' as const, label: '📲 OTP / Code' }] : []),
+                    ...(ldapEnabled ? [{ id: 'ldap' as const, label: '🗂️ LDAP / AD' }] : []),
+                  ];
+                  if (methods.length > 1) {
+                    return (
+                      <div
+                        className={`mb-5 grid gap-1 rounded-xl border border-[var(--border-subtle)] p-1 ${
+                          methods.length >= 3 ? 'grid-cols-3' : 'grid-cols-2'
+                        }`}
+                        style={{ background: 'var(--surface-container-lowest)' }}
+                      >
+                        {methods.map(m => (
+                          <button
+                            key={m.id}
+                            type="button"
+                            onClick={() => setLoginTab(m.id)}
+                            className={`rounded-lg px-2 py-2 text-xs font-medium transition ${
+                              loginTab === m.id
+                                ? 'bg-[var(--primary-container)] text-[var(--on-primary-container)]'
+                                : 'text-[var(--on-surface-variant)] hover:text-white'
+                            }`}
+                          >
+                            {m.label}
+                          </button>
+                        ))}
+                      </div>
+                    );
+                  }
+                  if (methods.length === 1) {
+                    return (
+                      <div
+                        className="mb-5 rounded-xl border border-[var(--border-subtle)] px-3 py-2 text-center text-xs font-medium text-[var(--primary)]"
+                        style={{ background: 'var(--surface-container-lowest)' }}
+                      >
+                        {methods[0].label}
+                      </div>
+                    );
+                  }
+                  return null;
+                })()}
+
+                {loginTab === 'ldap' && ldapEnabled ? (
+                  <form onSubmit={handleLdapLogin} className="space-y-4">
+                    <div className="form-group" style={{ marginBottom: 0 }}>
+                      <label className="form-label" htmlFor="ldap-user">Directory Username / UPN / Email</label>
+                      <input
+                        id="ldap-user"
+                        type="text"
+                        className="form-input"
+                        placeholder="alice or alice@corp.local"
+                        value={ldapUsername}
+                        onChange={e => setLdapUsername(e.target.value)}
+                        required
+                      />
+                    </div>
+                    <div className="form-group" style={{ marginBottom: 0 }}>
+                      <label className="form-label" htmlFor="ldap-pass">Directory Password</label>
+                      <PasswordInput
+                        id="ldap-pass"
+                        placeholder="Active Directory / LDAP password"
+                        value={ldapPassword}
+                        onChange={e => setLdapPassword(e.target.value)}
+                        required
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      className="btn btn-primary"
+                      style={{ width: '100%', padding: '0.72rem 1rem' }}
+                      disabled={loading || !ldapUsername.trim() || !ldapPassword}
+                    >
+                      {loading ? 'Binding Directory…' : 'Sign In via LDAP / AD →'}
+                    </button>
+                  </form>
+                ) : (loginTab === 'password' && allowPasswordLogin) || (!allowOtpLogin && allowPasswordLogin) ? (
                   <form onSubmit={handlePasswordLogin} className="space-y-4">
                     <div className="form-group" style={{ marginBottom: 0 }}>
                       <label className="form-label" htmlFor="auth-email">Work Email</label>
@@ -746,6 +841,27 @@ export default function AuthSplitScreen() {
                       {loading ? 'Verifying…' : 'Verify & Sign In →'}
                     </button>
                   </form>
+                )}
+
+                {oidcEnabled && (
+                  <div className="mt-5 pt-4 border-t border-[var(--border-subtle)] space-y-3">
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      style={{
+                        width: '100%',
+                        padding: '0.7rem 1rem',
+                        borderColor: 'rgba(45, 212, 191, 0.35)',
+                        color: 'var(--primary)',
+                        fontWeight: 600,
+                      }}
+                      onClick={() => {
+                        window.location.href = `${api.getApiBase()}/api/v1/auth/oidc/login?redirect=%2Fdashboard`;
+                      }}
+                    >
+                      🪪 Sign in with {oidcProviderName}
+                    </button>
+                  </div>
                 )}
               </>
             )}

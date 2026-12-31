@@ -13,10 +13,14 @@
  */
 
 import { randomUUID } from 'crypto';
+import { setImmediate as letOthersIn } from 'timers/promises';
 import { Prisma } from '@prisma/client';
 import prisma from '../lib/prisma';
 import { encryptionContext, encryptionService, EncryptionResult, StoredCiphertext } from './encryption';
 import { logAuditEvent } from './audit.service';
+import { Located, LONG_TRANSACTION, moveToRecycleBin, originalName, relocate, restoreFromRecycleBin } from './credential-moves';
+import { vaultStructureService } from './vault-structure.service';
+import { normalizeFolderPath } from '../utils/folder-path';
 
 export interface CreateCredentialInput {
   name: string;
@@ -28,6 +32,30 @@ export interface CreateCredentialInput {
   metadata?: Record<string, any>;
   ownerId?: string;
   projectId: string;
+}
+
+/** A credential for insertMany(), already validated. */
+export interface NewCredential {
+  projectId: string;
+  environment: string;
+  folderPath: string;
+  name: string;
+  credentialType: string;
+  description?: string;
+  metadata: Prisma.InputJsonObject;
+  value?: string;
+  payload?: Record<string, unknown>;
+}
+
+/** The complete new content of an existing credential, made for the state it had at `plannedFor`. */
+export interface CredentialChange {
+  id: string;
+  plannedFor: Date;
+  credentialType: string;
+  description?: string;
+  metadata: Prisma.InputJsonObject;
+  value?: string;
+  payload?: Record<string, unknown>;
 }
 
 export interface UpdateCredentialInput {
@@ -42,6 +70,11 @@ export interface UpdateCredentialInput {
 }
 
 type Tx = Prisma.TransactionClient;
+
+interface VersionNote {
+  changeNote: string;
+  actorId?: string;
+}
 
 const CIPHER_COLUMNS = {
   encryptedData: true,
@@ -70,15 +103,29 @@ const CREDENTIAL_COLUMNS = {
 const FULL_COLUMNS = { ...CREDENTIAL_COLUMNS, ...CIPHER_COLUMNS } as const;
 type FullCredential = Prisma.SecretGetPayload<{ select: typeof FULL_COLUMNS }>;
 
-const TRANSACTION_LIMITS = { maxWait: 10_000, timeout: 30_000 };
+/** One credential can have more than a megabyte of ciphertext. */
+const READ_BATCH = { maxCount: 200, maxLength: 2 * 1024 * 1024 };
+/** Of ciphertext. To open that much takes some milliseconds, in which nobody else gets an answer. */
+const MAX_WITHOUT_PAUSE = 256 * 1024;
+/** For lists, where the length is that of the metadata. */
+const LIST_BATCH = { maxCount: 500, maxLength: 512 * 1024 };
+const WRITE_BATCH = { maxCount: 500, maxLength: 2 * 1024 * 1024 };
 
 const STRUCTURED_PREFIX = '__INFRA_VAULT_JSON__:';
 const REFERENCE = /\$\{([A-Za-z0-9._:-]+)\}/g;
+/** The names of the credentials that a value refers to. */
+export const findReferences = (value: string): string[] => [...new Set([...value.matchAll(REFERENCE)].map(([, name]) => name))];
 /** Values that reference each other can multiply; nothing legitimate gets near this size. */
 const MAX_RESOLVED_LENGTH = 1_000_000;
 
-export const normalizeFolderPath = (folderPath: string): string =>
-  folderPath.replace(/^\/+|\/+$/g, '').replace(/\/+/g, '/');
+/** A credential whose value took the place of a reference. */
+export interface ReferencedCredential {
+  id: string;
+  name: string;
+  environment: string;
+  folderPath: string;
+  credentialType: string;
+}
 
 const cipherOf = (row: StoredCiphertext | EncryptionResult) => ({
   encryptedData: row.encryptedData,
@@ -90,44 +137,95 @@ const cipherOf = (row: StoredCiphertext | EncryptionResult) => ({
   dekAuthTag: row.dekAuthTag,
 });
 
-export function encodeSecretPayload(value?: string, payload?: Record<string, unknown>): string {
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+export function encodeSecretPayload(value = '', payload?: Record<string, unknown> | null): string {
   if (payload && Object.keys(payload).length > 0) {
-    return `${STRUCTURED_PREFIX}${JSON.stringify({ value: value ?? '', payload })}`;
+    return `${STRUCTURED_PREFIX}${JSON.stringify({ value, payload })}`;
   }
-  return value ?? '';
+  // A text that looks like the structured form would come back as something else
+  return value.startsWith(STRUCTURED_PREFIX) ? `${STRUCTURED_PREFIX}${JSON.stringify({ value, payload: null })}` : value;
 }
 
-export function decodeSecretPayload(decrypted: string): {
+export interface StoredSecret {
   value: string;
   payload: Record<string, unknown> | null;
-} {
-  if (decrypted.startsWith(STRUCTURED_PREFIX)) {
-    try {
-      const parsed = JSON.parse(decrypted.slice(STRUCTURED_PREFIX.length)) as {
-        value?: string;
-        payload?: Record<string, unknown>;
-      };
-      const payload = parsed.payload && typeof parsed.payload === 'object' ? parsed.payload : null;
-      const fallbackValue =
-        parsed.value ||
-        (payload
-          ? String(
-              payload.password ??
-                payload.secretAccessKey ??
-                payload.apiKey ??
-                payload.token ??
-                payload.privateKey ??
-                payload.uri ??
-                JSON.stringify(payload),
-            )
-          : '');
-      return { value: fallbackValue, payload };
-    } catch {
-      return { value: decrypted, payload: null };
+}
+
+/** What is stored. The value of a structured credential can be empty, see withMainValue(). */
+function parseStoredSecret(decrypted: string): StoredSecret {
+  const asText = { value: decrypted, payload: null };
+  if (!decrypted.startsWith(STRUCTURED_PREFIX)) return asText;
+  try {
+    const { value, payload } = JSON.parse(decrypted.slice(STRUCTURED_PREFIX.length)) as Record<string, unknown>;
+    return typeof value === 'string' && (payload === null || isRecord(payload)) ? { value, payload } : asText;
+  } catch {
+    return asText;
+  }
+}
+
+export const MAIN_FIELDS = ['password', 'secretAccessKey', 'apiKey', 'token', 'privateKey', 'uri'];
+
+/** The field that represents a structured credential without a value of its own. */
+export const findMainField = (payload: Record<string, unknown>): string | undefined =>
+  MAIN_FIELDS.find(field => payload[field] !== null && payload[field] !== undefined);
+
+export function withMainValue({ value, payload }: StoredSecret): StoredSecret {
+  if (value || !payload) return { value, payload };
+  const field = findMainField(payload);
+  return { value: field ? String(payload[field]) : JSON.stringify(payload), payload };
+}
+
+export const decodeSecretPayload = (decrypted: string): StoredSecret => withMainValue(parseStoredSecret(decrypted));
+
+/** In the given order, without the ones that have no size. */
+function splitBySize(ids: string[], sizes: Map<string, number>, { maxCount, maxLength }: typeof READ_BATCH): string[][] {
+  const batches: string[][] = [];
+  let batchSize = 0;
+  for (const id of ids) {
+    const size = sizes.get(id);
+    if (size === undefined) continue;
+    const batch = batches[batches.length - 1];
+    if (batch && batch.length < maxCount && batchSize + size <= maxLength) {
+      batch.push(id);
+      batchSize += size;
+    } else {
+      batches.push([id]);
+      batchSize = size;
     }
   }
-  return { value: decrypted, payload: null };
+  return batches;
 }
+
+/** Encrypts credentials in groups, each only when the one before it is written. */
+function* encryptInGroups<Item, Row extends { encryptedData: string }>(
+  items: Item[],
+  encrypt: (item: Item, index: number) => Row,
+): Generator<Row[]> {
+  let group: Row[] = [];
+  let length = 0;
+  for (const [index, item] of items.entries()) {
+    const row = encrypt(item, index);
+    group.push(row);
+    length += row.encryptedData.length;
+    if (group.length < WRITE_BATCH.maxCount && length < WRITE_BATCH.maxLength) continue;
+    yield group;
+    group = [];
+    length = 0;
+  }
+  if (group.length > 0) yield group;
+}
+
+/** Copies credentials as they are now into their history. That can be many megabytes, so the database does it alone. */
+const copyToHistory = (secretIds: string[], changeNote: Prisma.Sql, actorId?: string) => Prisma.sql`
+  INSERT INTO "SecretVersion" (
+    "id", "secret_id", "version", "is_active", "credential_type", "change_note", "created_by_user_id", "createdAt",
+    "encryptedData", "encryptedDek", "algorithm", "iv", "authTag", "dekIv", "dekAuthTag"
+  )
+  SELECT gen_random_uuid(), "id", "version", true, "credential_type", ${changeNote}, ${actorId ?? null}::text, ${new Date()}::timestamp(3),
+    "encryptedData", "encryptedDek", "algorithm", "iv", "authTag", "dekIv", "dekAuthTag"
+  FROM "Secret" WHERE "id" = ANY(${secretIds}::text[])`;
 
 export class SecretService {
   /** The organization's oldest project. Callers that name no project work there; it is created on first use. */
@@ -191,56 +289,41 @@ export class SecretService {
       });
       if (!current) throw new Error('Secret not found');
       return change(tx, current);
-    }, TRANSACTION_LIMITS);
+    }, LONG_TRANSACTION);
   }
 
   /** Credentials from before versioning have no snapshot of their current version yet. */
-  private async ensureSnapshot(db: Tx, secret: FullCredential): Promise<void> {
-    await db.secretVersion.upsert({
-      where: { secretId_version: { secretId: secret.id, version: secret.version } },
-      create: {
-        secretId: secret.id,
-        version: secret.version,
-        isActive: true,
-        credentialType: secret.credentialType,
-        changeNote: secret.version === 1 ? 'Initial creation' : 'Snapshot of an earlier version',
-        ...cipherOf(secret),
-      },
-      update: {},
-    });
+  private async ensureSnapshots(db: Tx, secretIds: string[]): Promise<void> {
+    const note = Prisma.sql`CASE "version" WHEN 1 THEN 'Initial creation' ELSE 'Snapshot of an earlier version' END`;
+    await db.$executeRaw`${copyToHistory(secretIds, note)} ON CONFLICT DO NOTHING`;
   }
 
-  /** Saves the change as a new version and makes that version the active one. */
+  /** The number that the next version of each credential gets, by the id of the credential. */
+  private async prepareNextVersions(tx: Tx, secrets: Array<{ id: string; version: number }>): Promise<Map<string, number>> {
+    const ids = secrets.map(({ id }) => id);
+    await this.ensureSnapshots(tx, ids);
+    const secretId = { in: ids };
+    const highest = await tx.secretVersion.groupBy({ by: ['secretId'], where: { secretId }, _max: { version: true } });
+    const highestById = new Map(highest.map(row => [row.secretId, row._max.version ?? 0]));
+    return new Map(secrets.map(({ id, version }) => [id, Math.max(version, highestById.get(id) ?? 0) + 1]));
+  }
+
+  /** Keeps the new state of each credential as its active version. */
+  private async addVersions(tx: Tx, secretIds: string[], { changeNote, actorId }: VersionNote): Promise<void> {
+    await tx.secretVersion.updateMany({ where: { secretId: { in: secretIds }, isActive: true }, data: { isActive: false } });
+    await tx.$executeRaw(copyToHistory(secretIds, Prisma.sql`${changeNote}::text`, actorId));
+  }
+
+  /** Saves a change as a new version and makes that version the active one. */
   private async commitNextVersion(
     tx: Tx,
     current: FullCredential,
     change: Prisma.SecretUpdateInput,
-    note: { changeNote: string; actorId?: string },
+    note: VersionNote,
   ): Promise<FullCredential> {
-    await this.ensureSnapshot(tx, current);
-    const highest = await tx.secretVersion.aggregate({ where: { secretId: current.id }, _max: { version: true } });
-    const version = Math.max(current.version, highest._max.version ?? 0) + 1;
-
-    const updated = await tx.secret.update({
-      where: { id: current.id },
-      data: { ...change, version },
-      select: FULL_COLUMNS,
-    });
-    await tx.secretVersion.updateMany({
-      where: { secretId: current.id, isActive: true },
-      data: { isActive: false },
-    });
-    await tx.secretVersion.create({
-      data: {
-        secretId: updated.id,
-        version,
-        isActive: true,
-        credentialType: updated.credentialType,
-        createdByUserId: note.actorId,
-        changeNote: note.changeNote,
-        ...cipherOf(updated),
-      },
-    });
+    const version = (await this.prepareNextVersions(tx, [current])).get(current.id);
+    const updated = await tx.secret.update({ where: { id: current.id }, data: { ...change, version }, select: FULL_COLUMNS });
+    await this.addVersions(tx, [updated.id], note);
     return updated;
   }
 
@@ -282,7 +365,7 @@ export class SecretService {
 
   // ─── Read (Metadata Only) ─────────────────────────────────────────────────
 
-  /** Metadata of every credential with this name; the caller decides which of them it may use. */
+  /** Every credential with this name; the caller decides which of them it may use. */
   async findByName(
     tenantId: string,
     environment: string,
@@ -300,7 +383,7 @@ export class SecretService {
         ...(filter.folderPath !== undefined ? { folderPath: normalizeFolderPath(filter.folderPath) } : {}),
       },
       orderBy: { createdAt: 'asc' },
-      select: CREDENTIAL_COLUMNS,
+      select: { id: true, name: true, projectId: true },
     });
   }
 
@@ -314,36 +397,32 @@ export class SecretService {
   }
 
   /**
-   * List secrets — metadata only, with active share counts (never returns encrypted data).
+   * Lists credentials with their metadata and the number of active shares, but never encrypted data.
+   * They come in batches, because the metadata of thousands of them can be larger than the memory.
    */
-  async getSecrets(
+  async listSecrets(
     tenantId: string,
     filter: { projectIds: string[]; environment?: string; folderPath?: string },
   ) {
-    const now = new Date();
     const { projectIds, environment } = filter;
+    const folderPath = filter.folderPath === undefined ? undefined : normalizeFolderPath(filter.folderPath);
+    const sizes = await prisma.$queryRaw<Array<{ id: string; size: number }>>`
+      SELECT "id", coalesce(length("metadata"::text), 0) AS "size" FROM "Secret"
+      WHERE "tenant_id" = ${tenantId} AND "project_id" = ANY(${projectIds}::text[]) AND NOT "isDeleted"
+        ${environment ? Prisma.sql`AND "environment" = ${environment}` : Prisma.empty}
+        ${folderPath === undefined ? Prisma.empty : Prisma.sql`AND "folder_path" = ${folderPath}`}
+      ORDER BY "folder_path", "name"`;
+    return { count: sizes.length, batches: this.readList(tenantId, sizes, { projectIds, environment }) };
+  }
 
-    const [rows, activeFolderShares, activeScopeShares] = await Promise.all([
-      prisma.secret.findMany({
-        where: {
-          tenantId,
-          projectId: { in: projectIds },
-          isDeleted: false,
-          ...(environment ? { environment } : {}),
-          ...(filter.folderPath !== undefined ? { folderPath: normalizeFolderPath(filter.folderPath) } : {}),
-        },
-        orderBy: [{ folderPath: 'asc' }, { name: 'asc' }],
-        select: {
-          ...CREDENTIAL_COLUMNS,
-          shares: {
-            where: {
-              revokedAt: null,
-              expiresAt: { gt: now },
-            },
-            select: { id: true },
-          },
-        },
-      }),
+  private async *readList(
+    tenantId: string,
+    sizes: Array<{ id: string; size: number }>,
+    { projectIds, environment }: { projectIds: string[]; environment?: string },
+  ) {
+    const now = new Date();
+    const [shareCounts, activeFolderShares, activeScopeShares] = await Promise.all([
+      this.countShares(tenantId),
       prisma.folderShare.findMany({
         where: {
           tenantId,
@@ -364,27 +443,53 @@ export class SecretService {
       }),
     ]);
 
-    return rows.map(({ shares, ...row }) => {
-      const folderCount = activeFolderShares.filter(
-        fs =>
-          fs.projectId === row.projectId &&
-          fs.environment === row.environment &&
-          (fs.folderPath === '' ||
-            row.folderPath === fs.folderPath ||
-            row.folderPath.startsWith(`${fs.folderPath}/`)),
-      ).length;
-      const scopeCount = activeScopeShares.filter(
-        ss =>
-          ss.scopeLevel === 'TENANT' ||
-          (ss.scopeLevel === 'PROJECT' && ss.projectId === row.projectId) ||
-          (ss.scopeLevel === 'ENVIRONMENT' &&
-            ss.projectId === row.projectId &&
-            ss.environment === row.environment),
-      ).length;
-      const sharedCount = shares.length + folderCount + scopeCount;
+    const ids = sizes.map(({ id }) => id);
+    for (const batch of splitBySize(ids, new Map(sizes.map(({ id, size }) => [id, size])), LIST_BATCH)) {
+      const rows = await prisma.secret.findMany({
+        where: { id: { in: batch }, tenantId, isDeleted: false },
+        select: CREDENTIAL_COLUMNS,
+      });
+      const rowById = new Map(rows.map(row => [row.id, row]));
+      yield batch.flatMap(id => rowById.get(id) ?? []).map(row => {
+        const folderCount = activeFolderShares.filter(
+          fs =>
+            fs.projectId === row.projectId &&
+            fs.environment === row.environment &&
+            (fs.folderPath === '' ||
+              row.folderPath === fs.folderPath ||
+              row.folderPath.startsWith(`${fs.folderPath}/`)),
+        ).length;
+        const scopeCount = activeScopeShares.filter(
+          ss =>
+            ss.scopeLevel === 'TENANT' ||
+            (ss.scopeLevel === 'PROJECT' && ss.projectId === row.projectId) ||
+            (ss.scopeLevel === 'ENVIRONMENT' &&
+              ss.projectId === row.projectId &&
+              ss.environment === row.environment),
+        ).length;
+        const sharedCount = (shareCounts.get(row.id) ?? 0) + folderCount + scopeCount;
 
-      return { ...row, sharedCount, isShared: sharedCount > 0 };
+        return { ...row, sharedCount, isShared: sharedCount > 0 };
+      });
+    }
+  }
+
+  /** With how many people credentials are shared one by one at the moment, for those that are. */
+  async countShares(tenantId: string): Promise<Map<string, number>> {
+    const rows = await prisma.credentialShare.groupBy({
+      by: ['secretId'],
+      where: { tenantId, revokedAt: null, expiresAt: { gt: new Date() } },
+      _count: true,
     });
+    return new Map(rows.map(row => [row.secretId, row._count]));
+  }
+
+  /** After how many days credentials have to be changed, for those whose metadata says so. */
+  async findRotationDays(tenantId: string): Promise<Map<string, number>> {
+    const rows = await prisma.$queryRaw<Array<{ id: string; days: string }>>`
+      SELECT "id", left("metadata"->>'rotationDays', 20) AS "days" FROM "Secret"
+      WHERE "tenant_id" = ${tenantId} AND NOT "isDeleted" AND "metadata"->>'rotationDays' IS NOT NULL`;
+    return new Map(rows.map(({ id, days }) => [id, Number(days)] as const).filter(([, days]) => days > 0 && Number.isFinite(days)));
   }
 
   // ─── Decrypt (Memory-Only) ────────────────────────────────────────────────
@@ -480,7 +585,7 @@ export class SecretService {
       select: FULL_COLUMNS,
     });
     if (!secret) throw new Error('Secret not found');
-    await this.ensureSnapshot(prisma, secret);
+    await this.ensureSnapshots(prisma, [secret.id]);
     return secret;
   }
 
@@ -547,7 +652,7 @@ export class SecretService {
     actorId?: string,
   ) {
     return this.changeLocked(tenantId, secretId, projectId, async (tx, current) => {
-      await this.ensureSnapshot(tx, current);
+      await this.ensureSnapshots(tx, [current.id]);
       const target = await tx.secretVersion.findUnique({
         where: { secretId_version: { secretId: current.id, version: targetVersion } },
       });
@@ -659,22 +764,27 @@ export class SecretService {
   /**
    * Resolve `${KEY}` variable references inside the same project & environment. References to
    * unknown credentials, cycles and expansions beyond MAX_RESOLVED_LENGTH stay as they are.
+   * Whoever gets the result also gets the values of the `used` credentials, so these belong into
+   * the audit log as well.
    */
   async resolveReferences(
     tenantId: string,
     projectId: string,
     environment: string,
     rawValue: string,
-  ): Promise<string> {
+  ): Promise<{ value: string; used: ReferencedCredential[] }> {
     // null: unknown, or still being resolved further up, which makes the reference a cycle
     const known = new Map<string, string | null>();
+    const used: ReferencedCredential[] = [];
 
     const expand = async (text: string): Promise<string> => {
       for (const [, name] of text.matchAll(REFERENCE)) {
         if (known.has(name)) continue;
         known.set(name, null);
-        const value = await this.readReferencedValue(tenantId, projectId, environment, name);
-        if (value !== null) known.set(name, await expand(value));
+        const source = await this.readReferenced(tenantId, projectId, environment, name);
+        if (!source) continue;
+        used.push(source.credential);
+        known.set(name, await expand(source.value));
       }
       let length = text.length;
       return text.replace(REFERENCE, (placeholder, name: string) => {
@@ -685,26 +795,118 @@ export class SecretService {
       });
     };
 
-    return expand(rawValue);
+    return { value: await expand(rawValue), used };
   }
 
-  private async readReferencedValue(
+  private async readReferenced(
     tenantId: string,
     projectId: string,
     environment: string,
     name: string,
-  ): Promise<string | null> {
+  ): Promise<{ credential: ReferencedCredential; value: string } | null> {
     const secret = await prisma.secret.findFirst({
       where: { tenantId, projectId, environment, name, isDeleted: false },
       orderBy: { createdAt: 'asc' },
-      select: { id: true, ...CIPHER_COLUMNS },
+      select: { id: true, folderPath: true, credentialType: true, ...CIPHER_COLUMNS },
     });
     if (!secret) return null;
+    const { id, folderPath, credentialType } = secret;
     try {
-      return decodeSecretPayload(this.open(tenantId, secret.id, secret)).value;
+      const { value } = decodeSecretPayload(this.open(tenantId, id, secret));
+      return { credential: { id, name, environment, folderPath, credentialType }, value };
     } catch {
       return null;
     }
+  }
+
+  // ─── Many at once (import, export and runtime bundles) ────────────────────
+
+  /**
+   * Decrypts many credentials in steps, so that other requests are not kept waiting. `secret` is
+   * null when a credential cannot be decrypted. Ones that no longer exist are left out.
+   */
+  async *openMany(tenantId: string, secretIds: string[]) {
+    const sizes = await prisma.$queryRaw<Array<{ id: string; size: number }>>`
+      SELECT "id", length("encryptedData") AS "size" FROM "Secret"
+      WHERE "id" = ANY(${secretIds}) AND "tenant_id" = ${tenantId} AND "isDeleted" = false`;
+    const sizeById = new Map(sizes.map(({ id, size }) => [id, size]));
+    let sincePause = 0;
+    for (const batch of splitBySize(secretIds, sizeById, READ_BATCH)) {
+      const rows = await prisma.secret.findMany({
+        where: { id: { in: batch }, tenantId, isDeleted: false },
+        select: FULL_COLUMNS,
+      });
+      const rowById = new Map(rows.map(row => [row.id, row]));
+      for (const id of batch) {
+        const row = rowById.get(id);
+        if (!row) continue;
+        const { decryptedData, keyValid } = encryptionService.decrypt(row, encryptionContext.secret(tenantId, id));
+        yield { id, row, secret: keyValid ? parseStoredSecret(decryptedData) : null };
+        sincePause += row.encryptedData.length;
+        if (sincePause < MAX_WITHOUT_PAUSE) continue;
+        sincePause = 0;
+        await letOthersIn();
+      }
+    }
+  }
+
+  /** Creates credentials inside the caller's transaction, in the given order. Returns their ids. */
+  async insertMany(tx: Tx, tenantId: string, credentials: NewCredential[], note: VersionNote): Promise<string[]> {
+    const ids = credentials.map(() => randomUUID());
+    const groups = encryptInGroups(credentials, ({ value, payload, ...columns }, index) => {
+      const id = ids[index];
+      const cipher = this.seal(tenantId, id, encodeSecretPayload(value, payload));
+      return { ...columns, id, tenantId, version: 1, ownerId: note.actorId, ...cipher };
+    });
+    for (const data of groups) await tx.secret.createMany({ data });
+    await this.addVersions(tx, ids, note);
+    return ids;
+  }
+
+  /**
+   * Saves a new version of each credential inside the caller's transaction and returns the version
+   * numbers by id. Returns null when one of them is no longer in the state that the change was made
+   * for; the caller then has to roll back.
+   */
+  async updateMany(
+    tx: Tx,
+    tenantId: string,
+    changes: CredentialChange[],
+    note: VersionNote,
+  ): Promise<Map<string, number> | null> {
+    const ids = changes.map(({ id }) => id);
+    // Always in the same order, so that two imports cannot wait for each other
+    const present = await tx.$queryRaw<Array<{ id: string; version: number; description: string | null; updatedAt: Date }>>`
+      SELECT "id", "version", "description", "updatedAt" FROM "Secret"
+      WHERE "id" = ANY(${ids}::text[]) AND "tenant_id" = ${tenantId} AND NOT "isDeleted" ORDER BY "id" FOR UPDATE`;
+    const presentById = new Map(present.map(row => [row.id, row]));
+    if (changes.some(({ id, plannedFor }) => presentById.get(id)?.updatedAt.getTime() !== plannedFor.getTime())) return null;
+
+    const versions = await this.prepareNextVersions(tx, present);
+    const groups = encryptInGroups(changes, ({ id, credentialType, metadata, value, payload, ...change }) => ({
+      id,
+      version: versions.get(id),
+      credentialType,
+      description: change.description ?? presentById.get(id)?.description,
+      metadata,
+      ...this.seal(tenantId, id, encodeSecretPayload(value, payload)),
+    }));
+    // One statement for each credential would take longer than all the rest of an import
+    for (const group of groups) {
+      await tx.$executeRaw`
+        UPDATE "Secret" SET "version" = "new"."version", "credential_type" = "new"."credentialType",
+          "description" = "new"."description", "metadata" = "new"."metadata", "encryptedData" = "new"."encryptedData",
+          "encryptedDek" = "new"."encryptedDek", "algorithm" = coalesce("new"."algorithm", "Secret"."algorithm"),
+          "iv" = "new"."iv", "authTag" = "new"."authTag", "dekIv" = "new"."dekIv", "dekAuthTag" = "new"."dekAuthTag",
+          "updatedAt" = ${new Date()}
+        FROM jsonb_to_recordset(${JSON.stringify(group)}::jsonb) AS "new"(
+          "id" text, "version" integer, "credentialType" text, "description" text, "metadata" jsonb, "encryptedData" text,
+          "encryptedDek" text, "algorithm" text, "iv" text, "authTag" text, "dekIv" text, "dekAuthTag" text
+        )
+        WHERE "Secret"."id" = "new"."id"`;
+    }
+    await this.addVersions(tx, ids, note);
+    return versions;
   }
 
   // ─── Move & Delete ────────────────────────────────────────────────────────
@@ -716,7 +918,7 @@ export class SecretService {
   async moveSecrets(
     tenantId: string,
     projectId: string,
-    targets: Array<{ id: string; name: string; environment: string; folderPath: string }>,
+    targets: Located[],
     targetFolder: string,
   ): Promise<{ movedCount: number; skipped: string[] }> {
     return prisma.$transaction(async tx => {
@@ -732,55 +934,18 @@ export class SecretService {
         });
       }
 
-      let movedCount = 0;
-      const skipped: string[] = [];
-      for (const target of targets) {
-        if (target.folderPath === targetFolder) continue;
-        const collision = await tx.secret.findFirst({
-          where: {
-            tenantId,
-            projectId,
-            environment: target.environment,
-            folderPath: targetFolder,
-            name: target.name,
-            isDeleted: false,
-            id: { not: target.id },
-          },
-          select: { id: true },
-        });
-        if (collision) {
-          skipped.push(target.name);
-          continue;
-        }
-        await tx.secret.update({ where: { id: target.id }, data: { folderPath: targetFolder } });
-        movedCount += 1;
-      }
-      return { movedCount, skipped };
-    }, TRANSACTION_LIMITS);
+      const moving = targets.filter(target => target.folderPath !== targetFolder);
+      const { moved, left } = await relocate(tx, { tenantId, projectId }, moving.map(target => ({ ...target, folderPath: targetFolder })));
+      return { movedCount: moved.length, skipped: left.map(({ name }) => name) };
+    }, LONG_TRANSACTION);
   }
 
   /** Moves credentials to the recycle bin, all of them or none. */
-  async softDeleteSecrets(
-    tenantId: string,
-    projectId: string,
-    targets: Array<{ id: string; name: string }>,
-    deletedById?: string,
-  ): Promise<number> {
-    const now = new Date();
-    return prisma.$transaction(async tx => {
-      for (const [index, target] of targets.entries()) {
-        await tx.secret.update({
-          where: { id: target.id, tenantId, projectId, isDeleted: false },
-          data: {
-            name: `${target.name}__deleted_${now.getTime()}${index || ''}`,
-            isDeleted: true,
-            deletedAt: now,
-            deletedById,
-          },
-        });
-      }
-      return targets.length;
-    }, TRANSACTION_LIMITS);
+  async softDeleteSecrets(tenantId: string, projectId: string, secretIds: string[], deletedById?: string): Promise<void> {
+    await prisma.$transaction(async tx => {
+      const count = await moveToRecycleBin(tx, { tenantId, projectId }, secretIds, deletedById, new Date());
+      if (count < secretIds.length) throw new Error('Secret not found'); // somebody else was faster
+    }, LONG_TRANSACTION);
   }
 
   async listDeletedSecrets(tenantId: string, projectId: string) {
@@ -807,85 +972,27 @@ export class SecretService {
 
     return rows.map(r => ({
       ...r,
-      originalName: r.name.replace(/__deleted_\d+$/, ''),
+      originalName: originalName(r.name),
     }));
   }
 
+  /**
+   * Brings credentials back to where they were, with their folders and environments if these were
+   * deleted in the meantime. Returns them with the names that they have now.
+   */
+  async restoreDeletedSecrets(tenantId: string, projectId: string, secretIds: string[]) {
+    await vaultStructureService.syncProjectStructure(tenantId, projectId);
+    return prisma.$transaction(async tx => {
+      const restored = await restoreFromRecycleBin(tx, { tenantId, projectId }, secretIds);
+      await vaultStructureService.ensurePlaces(tx, tenantId, projectId, restored);
+      return restored;
+    }, LONG_TRANSACTION);
+  }
+
   async restoreDeletedSecret(tenantId: string, secretId: string, projectId: string) {
-    const deleted = await prisma.secret.findFirst({
-      where: { id: secretId, tenantId, projectId, isDeleted: true },
-    });
-    if (!deleted) {
-      throw new Error('Deleted credential not found');
-    }
-
-    const baseName = deleted.name.replace(/__deleted_\d+$/, '');
-    const conflict = await prisma.secret.findFirst({
-      where: {
-        tenantId,
-        projectId,
-        environment: deleted.environment,
-        folderPath: deleted.folderPath,
-        name: baseName,
-        isDeleted: false,
-      },
-      select: { id: true },
-    });
-
-    const restoredName = conflict ? `${baseName}_restored_${Date.now().toString(36)}` : baseName;
-
-    // Ensure target VaultEnvironment & VaultFolder exist if they were deleted meanwhile
-    const envRow = await prisma.vaultEnvironment.upsert({
-      where: { projectId_slug: { projectId, slug: deleted.environment } },
-      create: {
-        tenantId,
-        projectId,
-        name: deleted.environment,
-        slug: deleted.environment,
-      },
-      update: {},
-    });
-    if (deleted.folderPath) {
-      const segments = deleted.folderPath.split('/').filter(Boolean);
-      for (let i = 1; i <= segments.length; i += 1) {
-        const sub = segments.slice(0, i).join('/');
-        await prisma.vaultFolder.upsert({
-          where: { projectId_envSlug_path: { projectId, envSlug: deleted.environment, path: sub } },
-          create: {
-            tenantId,
-            projectId,
-            envSlug: deleted.environment,
-            vaultEnvId: envRow.id,
-            path: sub,
-          },
-          update: {},
-        });
-      }
-    }
-
-    const restored = await prisma.secret.update({
-      where: { id: deleted.id },
-      data: {
-        name: restoredName,
-        isDeleted: false,
-        deletedAt: null,
-        deletedById: null,
-      },
-      select: {
-        id: true,
-        name: true,
-        credentialType: true,
-        environment: true,
-        folderPath: true,
-        version: true,
-      },
-    });
-
-    return {
-      ...restored,
-      originalName: baseName,
-      renamedDueToConflict: Boolean(conflict),
-    };
+    const [restored] = await this.restoreDeletedSecrets(tenantId, projectId, [secretId]);
+    if (!restored) throw new Error('Deleted credential not found');
+    return restored;
   }
 
   async purgeDeletedSecret(tenantId: string, secretId: string, projectId: string) {
@@ -900,7 +1007,7 @@ export class SecretService {
     await prisma.secret.delete({ where: { id: deleted.id } });
     return {
       id: deleted.id,
-      originalName: deleted.name.replace(/__deleted_\d+$/, ''),
+      originalName: originalName(deleted.name),
       environment: deleted.environment,
       folderPath: deleted.folderPath,
     };

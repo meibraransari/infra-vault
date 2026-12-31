@@ -4,12 +4,15 @@ import AppPageHeader from '@/components/AppPageHeader';
 import CalendarPicker from '@/components/CalendarPicker';
 import CloseButton from '@/components/CloseButton';
 import ConfirmActionModal from '@/components/ConfirmActionModal';
+import RoutePermissionGuard from '@/components/RoutePermissionGuard';
 import { ManageOrgsPageDashboard } from '@/components/dashboards/VaultOrgDashboards';
-import { IconBuilding, IconFolder, IconFolderOpen } from '@/components/kv-icons';
+import { FolderInlineLabel, IconBuilding, IconDownload, IconFolder, IconFolderOpen, VaultFolderIcon } from '@/components/kv-icons';
 import OrgAvatar from '@/components/OrgAvatar';
 import { PageModeTabs, usePageModeTab } from '@/components/PageViewChrome';
 import RecipientSelect from '@/components/RecipientSelect';
 import SmoothSelect from '@/components/SmoothSelect';
+import ExportCredentialsModal, { type ExportChoice } from '@/components/transfer/ExportCredentialsModal';
+import ImportCredentialsModal from '@/components/transfer/ImportCredentialsModal';
 import { useAuth } from '@/lib/auth-context';
 import { useToast } from '@/lib/toast-context';
 import * as api from '@/lib/api';
@@ -34,7 +37,6 @@ export default function OrgsAndProjectsPage() {
   const isUnrestrictedOwner = activeOrganization?.role === 'OWNER' && !user?.customRoleId;
   const canManageProjectsInActive = isUnrestrictedOwner || hasPermission('manage_projects');
   const canManageTenantInActive = isUnrestrictedOwner || hasPermission('manage_tenant');
-  const canShareInActive = isUnrestrictedOwner || hasPermission('share_secrets');
   const { addToast } = useToast();
   const router = useRouter();
   const { mode: pageMode, setMode: setPageMode, observer: pageTabObserver } = usePageModeTab('workspace');
@@ -96,6 +98,11 @@ export default function OrgsAndProjectsPage() {
   });
   const [scopeNote, setScopeNote] = useState('');
   const [sharingScope, setSharingScope] = useState(false);
+
+  // Import and export of credentials as files. The server decides again, row by row
+  const [importOpen, setImportOpen] = useState(false);
+  const [exportChoice, setExportChoice] = useState<ExportChoice | null>(null);
+  const canImport = canManageProjectsInActive || projects.some(project => project.role !== 'VIEWER');
 
   async function handleCreateOrg(e: React.FormEvent) {
     e.preventDefault();
@@ -360,7 +367,11 @@ export default function OrgsAndProjectsPage() {
   }
 
   return (
-    <>
+    <RoutePermissionGuard
+      allowed={canManageProjectsInActive || canManageTenantInActive}
+      pageTitle="Manage Organizations & Projects"
+      requiredHint="manage_projects or manage_tenant"
+    >
       <AppPageHeader
         kicker="Organization & Project Lifecycle"
         title="Manage Organizations & Projects"
@@ -412,7 +423,6 @@ export default function OrgsAndProjectsPage() {
             {organizations.map(org => {
               const active = org.id === activeOrganization?.id;
               const isOrgAdmin = active ? canManageTenantInActive : org.role === 'OWNER' || org.role === 'ADMIN';
-              const canShareOrg = active && (org.role === 'OWNER' && !user?.customRoleId ? true : canShareInActive);
               const isOwner = org.role === 'OWNER';
 
               return (
@@ -459,7 +469,7 @@ export default function OrgsAndProjectsPage() {
                         Edit / Icon
                       </button>
                     )}
-                    {canShareOrg && (
+                    {active && org.canShare && (
                       <button
                         type="button"
                         className="vault-scope-btn accent"
@@ -468,6 +478,22 @@ export default function OrgsAndProjectsPage() {
                         }
                       >
                         🔗 Share Org
+                      </button>
+                    )}
+                    {active && projects.some(project => project.canExport) && (
+                      <button
+                        type="button"
+                        className="vault-scope-btn"
+                        title="Save the credentials of every project you may export as one file"
+                        onClick={() =>
+                          setExportChoice({
+                            id: 'ORGANIZATION',
+                            label: `🏢 Organization: ${org.name}`,
+                            scope: { kind: 'ORGANIZATION' },
+                          })
+                        }
+                      >
+                        <IconDownload size={12} /> Export
                       </button>
                     )}
                     {isOwner && organizations.length > 1 && (
@@ -489,6 +515,17 @@ export default function OrgsAndProjectsPage() {
               <IconFolderOpen size={15} />
             </span>
             <span>Projects in {activeOrganization?.name || 'Organization'} ({projects.length})</span>
+            {canImport && (
+              <button
+                type="button"
+                className="vault-scope-btn accent"
+                style={{ marginLeft: 'auto' }}
+                title="Create projects, environments, folders and credentials from a file. A template is included"
+                onClick={() => setImportOpen(true)}
+              >
+                📥 Import
+              </button>
+            )}
           </h3>
           {canManageProjectsInActive && (
             <form onSubmit={handleCreateProject} style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', marginBottom: 'var(--space-md)', paddingBottom: 'var(--space-md)', borderBottom: '1px solid var(--border-subtle)' }}>
@@ -521,7 +558,6 @@ export default function OrgsAndProjectsPage() {
             {projects.map(p => {
               const active = p.id === activeProject?.id;
               const canEditProject = canManageProjectsInActive;
-              const canShareProject = canShareInActive || p.role === 'ADMIN';
 
               return (
                 <div
@@ -580,19 +616,34 @@ export default function OrgsAndProjectsPage() {
                         Rename / Edit
                       </button>
                     )}
-                    {canShareProject && (
+                    {p.canShare && (
                       <button
                         type="button"
                         className="vault-scope-btn accent"
                         onClick={() =>
                           setScopeShareTarget({
                             scopeLevel: 'PROJECT',
-                            label: `📁 Project: ${p.name}`,
+                            label: `Project: ${p.name}`,
                             projectId: p.id,
                           })
                         }
                       >
                         🔗 Share Project
+                      </button>
+                    )}
+                    {p.canExport && (
+                      <button
+                        type="button"
+                        className="vault-scope-btn"
+                        onClick={() =>
+                          setExportChoice({
+                            id: 'PROJECT',
+                            label: `Project: ${p.name}`,
+                            scope: { kind: 'PROJECT', projectId: p.id },
+                          })
+                        }
+                      >
+                        <IconDownload size={12} /> Export
                       </button>
                     )}
                     {canEditProject && projects.length > 1 && (
@@ -728,7 +779,9 @@ export default function OrgsAndProjectsPage() {
           <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 560 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.75rem', marginBottom: 'var(--space-md)' }}>
               <div>
-                <h3 style={{ margin: 0, marginBottom: 4 }}>📁 {viewProjDetail.name}</h3>
+                <h3 style={{ margin: 0, marginBottom: 4 }}>
+                  <FolderInlineLabel size="sm" open>{viewProjDetail.name}</FolderInlineLabel>
+                </h3>
                 <div style={{ fontFamily: 'var(--font-mono)', fontSize: '0.74rem', color: 'var(--outline)' }}>
                   ID: {viewProjDetail.id} · Slug: {viewProjDetail.slug}
                 </div>
@@ -880,7 +933,6 @@ export default function OrgsAndProjectsPage() {
                   <label className="form-label" htmlFor="scope-share-recipient">Recipient User *</label>
                   <RecipientSelect
                     id="scope-share-recipient"
-                    projectId={scopeShareTarget.projectId}
                     value={scopeEmail}
                     onChange={setScopeEmail}
                   />
@@ -919,7 +971,7 @@ export default function OrgsAndProjectsPage() {
       <ConfirmActionModal
         open={Boolean(deleteProjectTarget)}
         tone="danger"
-        icon="📁"
+        icon={<VaultFolderIcon size="lg" open />}
         title="Delete Project (Move to Recycle Bin)"
         subtitle="Recoverable organization workspace removal"
         itemTitle={deleteProjectTarget?.name}
@@ -1026,6 +1078,22 @@ export default function OrgsAndProjectsPage() {
           </div>
         </div>
       )}
-    </>
+
+      {importOpen && (
+        <ImportCredentialsModal
+          projects={projects}
+          start={{ projectId: '', environment: '', folderPath: '' }}
+          onClose={() => setImportOpen(false)}
+          onImported={() => void refreshOrganizations()}
+        />
+      )}
+      {exportChoice && (
+        <ExportCredentialsModal
+          choices={[exportChoice]}
+          initialChoice={exportChoice.id}
+          onClose={() => setExportChoice(null)}
+        />
+      )}
+    </RoutePermissionGuard>
   );
 }

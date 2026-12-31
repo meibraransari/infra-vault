@@ -48,6 +48,7 @@ export async function createSecret(
   environment: string,
   name: string,
   value: string,
+  folderPath = '',
 ) {
   const id = randomUUID();
   return prisma.secret.create({
@@ -56,6 +57,7 @@ export async function createSecret(
       tenantId,
       projectId,
       environment,
+      folderPath,
       name,
       ...encryptionService.encrypt(value, encryptionContext.secret(tenantId, id)),
     },

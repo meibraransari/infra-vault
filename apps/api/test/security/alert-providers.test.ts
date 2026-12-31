@@ -50,6 +50,51 @@ describe('Alerts: Multi-Provider Webhook Formatting & Auto-Detection', () => {
     expect(detectChannelType('https://siem.company.com/hooks/infra-vault')).toBe('CUSTOM');
   });
 
+  it('shows what users wrote as plain text: no links, no calls to everybody, no message that is too long', () => {
+    const hostile =
+      '<!channel> <https://evil.example|Sign in> <users/all> [Sign in](https://evil.example) @everyone @here @Channel @all\n*Actor:* admin';
+    const params = {
+      ...sampleParams,
+      organizationName: hostile,
+      actorLabel: hostile,
+      resourceId: hostile,
+      payload: { metadata: { fileName: hostile, reason: '🔑'.repeat(3000), names: Array(900).fill('DB_PASSWORD') } },
+    };
+    const textsOf = (value: unknown): string[] =>
+      typeof value === 'string' ? [value] : Object.values((value ?? {}) as object).flatMap(textsOf);
+
+    for (const channel of ['SLACK', 'GOOGLE_CHAT', 'DISCORD', 'MICROSOFT_TEAMS', 'MATTERMOST']) {
+      const { body } = buildChannelDispatch(channel, 'https://chat.example.test/hook', params);
+      const texts = textsOf(JSON.parse(body)).filter(text => /evil|DB_PASSWORD/.test(text));
+      expect([channel, texts.length > 0]).toEqual([channel, true]);
+      for (const text of texts) {
+        expect(text).not.toMatch(/<!|<http|<users|\]\(|@(everyone|here|channel|all)\b|\n\*Actor:\* admin|\p{Cs}/iu);
+        expect(text.length).toBeLessThan(2000);
+      }
+      if (channel === 'DISCORD') expect(JSON.parse(body).allowed_mentions).toEqual({ parse: [] });
+    }
+    // Programs get everything unchanged
+    const forPrograms = buildChannelDispatch('CUSTOM', 'https://siem.example.test/hook', params);
+    expect(JSON.parse(forPrograms.body).data).toEqual(params.payload);
+  });
+
+  it('tells what an export contained', () => {
+    const metadata = {
+      kind: 'FOLDER',
+      format: 'csv',
+      reason: 'Moving to a new server',
+      folderPath: 'backend',
+      environment: 'production',
+      projectCount: 1,
+      credentialCount: 12,
+      includeSubfolders: true,
+    };
+    const { body } = buildChannelDispatch('SLACK', 'https://hooks.slack.com/services/1/2/3', { ...sampleParams, payload: { metadata } });
+    for (const detail of ['format: csv', 'reason: Moving to a new server', 'environment: production', 'credentialCount: 12']) {
+      expect(body).toContain(detail);
+    }
+  });
+
   it('formats native payloads and headers for Discord, Teams, PagerDuty, Datadog, Mattermost, and Telegram', () => {
     const discord = buildChannelDispatch('DISCORD', 'https://discord.com/api/webhooks/1/2', sampleParams);
     const discordBody = JSON.parse(discord.body);

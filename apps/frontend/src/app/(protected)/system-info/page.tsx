@@ -4,6 +4,7 @@ import AppPageHeader from '@/components/AppPageHeader';
 import { IconActivity, IconCpu, IconLock, IconRefresh } from '@/components/kv-icons';
 import { useAuth } from '@/lib/auth-context';
 import { useToast } from '@/lib/toast-context';
+import { EXPORT_MODES } from '@/lib/transfer-file';
 import * as api from '@/lib/api';
 import { useResetOnChange } from '@/lib/use-reset-on-change';
 import { useCallback, useEffect, useState } from 'react';
@@ -476,6 +477,9 @@ function SystemInfo() {
                 }
                 mono
               />
+              {info.services.security.credentialExportMode && (
+                <MetricRow label="Credential Exports" value={EXPORT_MODES[info.services.security.credentialExportMode]} mono />
+              )}
               <MetricRow
                 label="Machine Passport Guardrails"
                 value={`${info.services.security.requirePassportIpAllowlist ? 'IP Allowlist Mandatory' : 'IP Optional'} · Max JWT ${info.services.security.maxPassportTokenTtl ?? '24h'}`}

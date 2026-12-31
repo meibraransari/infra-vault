@@ -4,6 +4,9 @@ import { signInAs } from '../../src/__tests__/helpers/session';
 export const prisma = new PrismaClient();
 
 export async function resetDatabase() {
+  await prisma.federatedCredentialPolicy.deleteMany();
+  await prisma.scimToken.deleteMany();
+  await prisma.roleMappingRule.deleteMany();
   await prisma.externalShareLink.deleteMany();
   await prisma.scopeShare.deleteMany();
   await prisma.folderShare.deleteMany();

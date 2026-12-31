@@ -4,41 +4,59 @@
  * including metadata, atomic rename cascades, and safe delete.
  */
 
+import { randomBytes } from 'crypto';
+import { Prisma } from '@prisma/client';
 import prisma from '../lib/prisma';
 import { safeLogAuditEvent } from './audit.service';
+import { LOCATION_COLUMNS, LONG_TRANSACTION, moveFolderContent, moveToRecycleBin, relocate } from './credential-moves';
+import { belowFolder, inFolderTree, parentFolders } from '../utils/folder-path';
 
 const DEFAULT_ENV_SLUGS = ['development', 'quality', 'staging', 'production'];
 
-const DEFAULT_ENV_DISPLAY_NAMES: Record<string, string> = {
-  development: 'Development',
-  quality: 'Quality',
-  staging: 'Staging',
-  production: 'Production',
-};
+/** Maps, because an environment can also be called "constructor", which every plain object has. */
+const DEFAULT_ENV_DISPLAY_NAMES = new Map([
+  ['development', 'Development'],
+  ['quality', 'Quality'],
+  ['staging', 'Staging'],
+  ['production', 'Production'],
+]);
 
-const DEFAULT_ENV_ICONS: Record<string, string> = {
-  development: '🛠️',
-  dev: '🛠️',
-  quality: '🧪',
-  qa: '🧪',
-  staging: '🚀',
-  preview: '🚀',
-  production: '🛡️',
-  prod: '🛡️',
-  sandbox: '💻',
-  local: '💻',
-};
+const DEFAULT_ENV_ICONS = new Map([
+  ['development', '🛠️'],
+  ['dev', '🛠️'],
+  ['quality', '🧪'],
+  ['qa', '🧪'],
+  ['staging', '🚀'],
+  ['preview', '🚀'],
+  ['production', '🛡️'],
+  ['prod', '🛡️'],
+  ['sandbox', '💻'],
+  ['local', '💻'],
+]);
 
-const DEFAULT_ENV_COLORS: Record<string, string> = {
-  development: '#38bdf8',
-  dev: '#38bdf8',
-  quality: '#a78bfa',
-  qa: '#a78bfa',
-  staging: '#f59e0b',
-  preview: '#f59e0b',
-  production: '#10b981',
-  prod: '#10b981',
-};
+const DEFAULT_ENV_COLORS = new Map([
+  ['development', '#38bdf8'],
+  ['dev', '#38bdf8'],
+  ['quality', '#a78bfa'],
+  ['qa', '#a78bfa'],
+  ['staging', '#f59e0b'],
+  ['preview', '#f59e0b'],
+  ['production', '#10b981'],
+  ['prod', '#10b981'],
+]);
+
+const isProtectedByDefault = (slug: string): boolean => slug === 'production' || slug === 'prod';
+
+const newEnvironmentRow = (tenantId: string, projectId: string, slug: string, sortOrder: number) => ({
+  tenantId,
+  projectId,
+  name: DEFAULT_ENV_DISPLAY_NAMES.get(slug) || slug,
+  slug,
+  icon: DEFAULT_ENV_ICONS.get(slug) || '🌿',
+  color: DEFAULT_ENV_COLORS.get(slug) || '#2dd4bf',
+  isProtected: isProtectedByDefault(slug),
+  sortOrder,
+});
 
 const toEnvSlug = (raw: string): string =>
   raw
@@ -47,16 +65,50 @@ const toEnvSlug = (raw: string): string =>
     .replace(/[^a-z0-9-_]+/g, '-')
     .replace(/^-+|-+$/g, '');
 
-const getAncestorFolderPaths = (folderPath: string): string[] => {
-  const parts = folderPath.split('/').filter(Boolean);
-  const ancestors: string[] = [];
-  for (let i = 1; i < parts.length; i++) {
-    ancestors.push(parts.slice(0, i).join('/'));
+/** The content of a folder cannot move to the folder above, because a name would exist there twice. */
+export class NameConflictError extends Error {
+  constructor(names: string[]) {
+    const different = [...new Set(names)];
+    const listed = different.slice(0, 5).map(name => `"${name}"`).join(', ');
+    super(
+      `The folder above can hold each name only once, but ${listed}${different.length > 5 ? ' and more' : ''} would be there twice. ` +
+        'Rename or move these credentials first, or delete the folder with its content.',
+    );
   }
-  return ancestors;
-};
+}
 
 export class VaultStructureService {
+  /** Whoever creates a project becomes its administrator. */
+  async createProject(
+    db: Prisma.TransactionClient,
+    tenantId: string,
+    actorId: string,
+    input: {
+      name: string;
+      description?: string;
+      environmentDefaults?: string[];
+      metadata?: Record<string, unknown>;
+    },
+  ) {
+    const readableSlug = input.name
+      .toLowerCase()
+      .trim()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 48);
+    return db.project.create({
+      data: {
+        name: input.name,
+        slug: `${readableSlug || 'project'}-${randomBytes(2).toString('hex')}`,
+        description: input.description,
+        environmentDefaults: input.environmentDefaults || DEFAULT_ENV_SLUGS,
+        metadata: input.metadata as Prisma.InputJsonObject | undefined,
+        tenantId,
+        memberships: { create: { userId: actorId, role: 'ADMIN' } },
+      },
+    });
+  }
+
   /**
    * Ensure project.environmentDefaults and any implicit environments/folders
    * from existing secrets exist in VaultEnvironment and VaultFolder tables.
@@ -98,28 +150,10 @@ export class VaultStructureService {
     }
 
     let orderIdx = existingEnvs.length * 10;
-    const missingEnvRows: Array<{
-      tenantId: string;
-      projectId: string;
-      name: string;
-      slug: string;
-      icon: string;
-      color: string;
-      isProtected: boolean;
-      sortOrder: number;
-    }> = [];
+    const missingEnvRows: Array<ReturnType<typeof newEnvironmentRow>> = [];
     for (const slug of targetEnvs) {
       if (!envBySlug.has(slug)) {
-        missingEnvRows.push({
-          tenantId,
-          projectId,
-          name: DEFAULT_ENV_DISPLAY_NAMES[slug] || slug,
-          slug,
-          icon: DEFAULT_ENV_ICONS[slug] || '🌿',
-          color: DEFAULT_ENV_COLORS[slug] || '#2dd4bf',
-          isProtected: slug === 'production' || slug === 'prod',
-          sortOrder: orderIdx,
-        });
+        missingEnvRows.push(newEnvironmentRow(tenantId, projectId, slug, orderIdx));
         orderIdx += 10;
       }
     }
@@ -151,7 +185,7 @@ export class VaultStructureService {
       const p = (s.folderPath || '').trim();
       if (!p) continue;
       const env = s.environment.trim().toLowerCase();
-      for (const candidate of [...getAncestorFolderPaths(p), p]) {
+      for (const candidate of [...parentFolders(p), p]) {
         const key = `${env}::${candidate}`;
         if (folderSeen.has(key)) continue;
         folderSeen.add(key);
@@ -170,6 +204,94 @@ export class VaultStructureService {
         skipDuplicates: true,
       });
     }
+  }
+
+  /**
+   * The environments each project has, with whether they are protected. Includes the ones that
+   * syncProjectStructure() would add, without writing anything.
+   */
+  async describeEnvironments(tenantId: string, projectIds: string[]): Promise<Map<string, Map<string, boolean>>> {
+    const [projects, rows, used] = await Promise.all([
+      prisma.project.findMany({
+        where: { tenantId, id: { in: projectIds }, isDeleted: false },
+        select: { id: true, environmentDefaults: true },
+      }),
+      prisma.vaultEnvironment.findMany({
+        where: { tenantId, projectId: { in: projectIds } },
+        select: { projectId: true, slug: true, isProtected: true },
+      }),
+      prisma.secret.groupBy({
+        by: ['projectId', 'environment'],
+        where: { tenantId, projectId: { in: projectIds }, isDeleted: false },
+      }),
+    ]);
+
+    return new Map(
+      projects.map(project => {
+        const own = rows.filter(row => row.projectId === project.id);
+        const implied = [
+          ...(own.length === 0 ? project.environmentDefaults : []),
+          ...used.filter(row => row.projectId === project.id).map(row => row.environment),
+        ].map(slug => slug.trim().toLowerCase());
+        return [
+          project.id,
+          new Map([
+            ...implied.map((slug): [string, boolean] => [slug, isProtectedByDefault(slug)]),
+            ...own.map((row): [string, boolean] => [row.slug, row.isProtected]),
+          ]),
+        ];
+      }),
+    );
+  }
+
+  /**
+   * Creates the environments and folders that these places still need, inside the caller's
+   * transaction. Call syncProjectStructure() before, or the project would lose its default
+   * environments: they are only added as long as it has none. Returns the new environments.
+   */
+  async ensurePlaces(
+    tx: Prisma.TransactionClient,
+    tenantId: string,
+    projectId: string,
+    places: Array<{ environment: string; folderPath: string }>,
+  ) {
+    const loadEnvironments = () =>
+      tx.vaultEnvironment.findMany({
+        where: { tenantId, projectId },
+        orderBy: { sortOrder: 'asc' },
+        select: { id: true, slug: true, sortOrder: true, isProtected: true },
+      });
+
+    let environments = await loadEnvironments();
+    const known = new Set(environments.map(environment => environment.slug));
+    const missing = [...new Set(places.map(place => place.environment))].filter(slug => !known.has(slug));
+    if (missing.length > 0) {
+      const last = environments[environments.length - 1]?.sortOrder ?? 0;
+      await tx.vaultEnvironment.createMany({
+        data: missing.map((slug, index) => newEnvironmentRow(tenantId, projectId, slug, last + 10 * (index + 1))),
+        skipDuplicates: true,
+      });
+      await this.syncProjectEnvironmentDefaults(projectId, tx);
+      environments = await loadEnvironments();
+    }
+
+    const idBySlug = new Map(environments.map(environment => [environment.slug, environment.id]));
+    const folders = new Map<string, Prisma.VaultFolderCreateManyInput>();
+    for (const { environment, folderPath } of places) {
+      if (!folderPath) continue;
+      for (const path of [...parentFolders(folderPath), folderPath]) {
+        folders.set(`${environment}:${path}`, {
+          tenantId,
+          projectId,
+          envSlug: environment,
+          vaultEnvId: idBySlug.get(environment),
+          path,
+        });
+      }
+    }
+    if (folders.size > 0) await tx.vaultFolder.createMany({ data: [...folders.values()], skipDuplicates: true });
+
+    return environments.filter(environment => missing.includes(environment.slug));
   }
 
   async listEnvironments(tenantId: string, projectId: string) {
@@ -200,7 +322,7 @@ export class VaultStructureService {
       name: e.name,
       slug: e.slug,
       description: e.description,
-      icon: e.icon || DEFAULT_ENV_ICONS[e.slug] || '🌿',
+      icon: e.icon || DEFAULT_ENV_ICONS.get(e.slug) || '🌿',
       color: e.color,
       isProtected: e.isProtected,
       metadata: e.metadata as Record<string, unknown> | null,
@@ -275,8 +397,8 @@ export class VaultStructureService {
         name: input.name.trim(),
         slug,
         description: input.description?.trim() || null,
-        icon: input.icon?.trim() || DEFAULT_ENV_ICONS[slug] || '🌿',
-        color: input.color || DEFAULT_ENV_COLORS[slug] || '#2dd4bf',
+        icon: input.icon?.trim() || DEFAULT_ENV_ICONS.get(slug) || '🌿',
+        color: input.color || DEFAULT_ENV_COLORS.get(slug) || '#2dd4bf',
         isProtected: Boolean(input.isProtected),
         metadata: input.metadata ? (input.metadata as any) : undefined,
         sortOrder: (maxOrder._max.sortOrder ?? 0) + 10,
@@ -369,7 +491,7 @@ export class VaultStructureService {
       }
 
       return envRow;
-    });
+    }, LONG_TRANSACTION);
 
     await this.syncProjectEnvironmentDefaults(projectId);
 
@@ -426,26 +548,15 @@ export class VaultStructureService {
     const deletedSecretsCount = await prisma.$transaction(async tx => {
       const secretsToDelete = await tx.secret.findMany({
         where: { tenantId, projectId, environment: slug, isDeleted: false },
-        select: { id: true, name: true },
+        select: { id: true },
       });
       const foldersToDelete = await tx.vaultFolder.findMany({
         where: { tenantId, projectId, envSlug: slug },
         orderBy: { path: 'asc' },
       });
 
-      const ts = Date.now();
-      for (let i = 0; i < secretsToDelete.length; i += 1) {
-        const s = secretsToDelete[i];
-        await tx.secret.update({
-          where: { id: s.id },
-          data: {
-            isDeleted: true,
-            deletedAt: now,
-            deletedById: actorId,
-            name: `${s.name}__deleted_${ts}${i}`,
-          },
-        });
-      }
+      const secretIds = secretsToDelete.map(({ id }) => id);
+      await moveToRecycleBin(tx, { tenantId, projectId }, secretIds, actorId, now);
 
       await tx.recycleBinEntry.create({
         data: {
@@ -459,7 +570,7 @@ export class VaultStructureService {
           deletedById: actorId,
           deletedByEmail: actorUser?.email || null,
           deletedAt: now,
-          relatedSecretIds: secretsToDelete.map(s => s.id),
+          relatedSecretIds: secretIds,
           snapshot: {
             env: {
               name: existing.name,
@@ -490,7 +601,7 @@ export class VaultStructureService {
       await tx.vaultEnvironment.delete({ where: { id: existing.id } });
 
       return secretsToDelete.length;
-    });
+    }, LONG_TRANSACTION);
 
     await this.syncProjectEnvironmentDefaults(projectId);
 
@@ -508,14 +619,14 @@ export class VaultStructureService {
     return { success: true, deletedSecretsCount };
   }
 
-  private async syncProjectEnvironmentDefaults(projectId: string) {
-    const envs = await prisma.vaultEnvironment.findMany({
+  private async syncProjectEnvironmentDefaults(projectId: string, db: Prisma.TransactionClient = prisma) {
+    const envs = await db.vaultEnvironment.findMany({
       where: { projectId },
       orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
       select: { slug: true },
     });
     if (envs.length > 0) {
-      await prisma.project.update({
+      await db.project.update({
         where: { id: projectId },
         data: { environmentDefaults: envs.map(e => e.slug) },
       });
@@ -582,7 +693,6 @@ export class VaultStructureService {
       throw new Error('Folder not found');
     }
 
-    const prefix = `${path}/`;
     const [secretCount, totalSecretCount, subfolderCount, shareCount] = await Promise.all([
       prisma.secret.count({ where: { tenantId, projectId, environment: slug, folderPath: path, isDeleted: false } }),
       prisma.secret.count({
@@ -591,11 +701,11 @@ export class VaultStructureService {
           projectId,
           environment: slug,
           isDeleted: false,
-          OR: [{ folderPath: path }, { folderPath: { startsWith: prefix } }],
+          ...inFolderTree(path),
         },
       }),
       prisma.vaultFolder.count({
-        where: { tenantId, projectId, envSlug: slug, path: { startsWith: prefix } },
+        where: { tenantId, projectId, envSlug: slug, path: belowFolder(path) },
       }),
       prisma.folderShare.count({ where: { tenantId, projectId, environment: slug, folderPath: path, revokedAt: null } }),
     ]);
@@ -627,18 +737,7 @@ export class VaultStructureService {
       where: { projectId_slug: { projectId, slug } },
     });
     if (!envRow) {
-      envRow = await prisma.vaultEnvironment.create({
-        data: {
-          tenantId,
-          projectId,
-          name: DEFAULT_ENV_DISPLAY_NAMES[slug] || slug,
-          slug,
-          icon: DEFAULT_ENV_ICONS[slug] || '🌿',
-          color: DEFAULT_ENV_COLORS[slug] || '#2dd4bf',
-          isProtected: slug === 'production' || slug === 'prod',
-          sortOrder: 90,
-        },
-      });
+      envRow = await prisma.vaultEnvironment.create({ data: newEnvironmentRow(tenantId, projectId, slug, 90) });
       await this.syncProjectEnvironmentDefaults(projectId);
     }
 
@@ -650,7 +749,7 @@ export class VaultStructureService {
     }
 
     // Ensure any intermediate parent folders exist (mkdir -p behavior)
-    const ancestors = getAncestorFolderPaths(input.path);
+    const ancestors = parentFolders(input.path);
     if (ancestors.length > 0) {
       await prisma.vaultFolder.createMany({
         data: ancestors.map(ancPath => ({
@@ -718,10 +817,9 @@ export class VaultStructureService {
       throw new Error('Cannot move a folder inside itself');
     }
 
-    const oldPrefix = `${input.path}/`;
     const descendants = isRename
       ? await prisma.vaultFolder.findMany({
-          where: { tenantId, projectId, envSlug: slug, path: { startsWith: oldPrefix } },
+          where: { tenantId, projectId, envSlug: slug, path: belowFolder(input.path) },
           orderBy: { path: 'asc' },
         })
       : [];
@@ -744,7 +842,7 @@ export class VaultStructureService {
 
     const updated = await prisma.$transaction(async tx => {
       if (isRename) {
-        const ancestors = getAncestorFolderPaths(targetPath);
+        const ancestors = parentFolders(targetPath);
         if (ancestors.length > 0) {
           await tx.vaultFolder.createMany({
             data: ancestors.map(ancPath => ({
@@ -768,59 +866,9 @@ export class VaultStructureService {
         },
       });
 
-      if (isRename) {
-        for (const desc of descendants) {
-          await tx.vaultFolder.update({
-            where: { id: desc.id },
-            data: { path: `${targetPath}${desc.path.slice(input.path.length)}` },
-          });
-        }
-
-        const affectedSecrets = await tx.secret.findMany({
-          where: {
-            tenantId,
-            projectId,
-            environment: slug,
-            isDeleted: false,
-            OR: [{ folderPath: input.path }, { folderPath: { startsWith: oldPrefix } }],
-          },
-          select: { id: true, folderPath: true },
-        });
-        for (const sec of affectedSecrets) {
-          const nextSecPath =
-            sec.folderPath === input.path
-              ? targetPath
-              : `${targetPath}${sec.folderPath.slice(input.path.length)}`;
-          await tx.secret.update({
-            where: { id: sec.id },
-            data: { folderPath: nextSecPath },
-          });
-        }
-
-        const affectedShares = await tx.folderShare.findMany({
-          where: {
-            tenantId,
-            projectId,
-            environment: slug,
-            OR: [{ folderPath: input.path }, { folderPath: { startsWith: oldPrefix } }],
-          },
-          select: { id: true, folderPath: true },
-        });
-        for (const sh of affectedShares) {
-          const nextSharePath =
-            sh.folderPath === input.path
-              ? targetPath
-              : `${targetPath}${sh.folderPath.slice(input.path.length)}`;
-          await tx.folderShare.update({
-            where: { id: sh.id },
-            data: { folderPath: nextSharePath },
-          });
-        }
-      }
-
+      if (isRename) await moveFolderContent(tx, { tenantId, projectId, environment: slug }, input.path, targetPath);
       return row;
-    });
-
+    }, LONG_TRANSACTION);
 
     await safeLogAuditEvent({
       tenantId,
@@ -859,7 +907,6 @@ export class VaultStructureService {
       throw new Error('Folder not found');
     }
 
-    const prefix = `${path}/`;
     const parentPath = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
 
     const now = new Date();
@@ -870,42 +917,22 @@ export class VaultStructureService {
 
     const summary = await prisma.$transaction(async tx => {
       const descendants = await tx.vaultFolder.findMany({
-        where: { tenantId, projectId, envSlug: slug, path: { startsWith: prefix } },
+        where: { tenantId, projectId, envSlug: slug, path: belowFolder(path) },
         select: { id: true, path: true, description: true, metadata: true },
       });
 
       const affectedSecrets = await tx.secret.findMany({
-        where: {
-          tenantId,
-          projectId,
-          environment: slug,
-          isDeleted: false,
-          OR: [{ folderPath: path }, { folderPath: { startsWith: prefix } }],
-        },
-        select: { id: true, name: true, folderPath: true },
+        where: { tenantId, projectId, environment: slug, isDeleted: false, ...inFolderTree(path) },
+        orderBy: [{ folderPath: 'asc' }, { name: 'asc' }],
+        select: LOCATION_COLUMNS,
       });
 
-      const ts = Date.now();
-      if (mode === 'purge') {
-        for (let i = 0; i < affectedSecrets.length; i += 1) {
-          const s = affectedSecrets[i];
-          await tx.secret.update({
-            where: { id: s.id },
-            data: {
-              isDeleted: true,
-              deletedAt: now,
-              deletedById: actorId,
-              name: `${s.name}__deleted_${ts}${i}`,
-            },
-          });
-        }
-      } else {
-        if (affectedSecrets.length > 0) {
-          await tx.secret.updateMany({
-            where: { id: { in: affectedSecrets.map(s => s.id) } },
-            data: { folderPath: parentPath },
-          });
-        }
+      const secretIds = affectedSecrets.map(({ id }) => id);
+      if (mode === 'purge') await moveToRecycleBin(tx, { tenantId, projectId }, secretIds, actorId, now);
+      else {
+        const moving = affectedSecrets.map(row => ({ ...row, folderPath: parentPath }));
+        const { left } = await relocate(tx, { tenantId, projectId }, moving);
+        if (left.length > 0) throw new NameConflictError(left.map(({ name }) => name));
       }
 
       await tx.recycleBinEntry.create({
@@ -921,7 +948,7 @@ export class VaultStructureService {
           deletedById: actorId,
           deletedByEmail: actorUser?.email || null,
           deletedAt: now,
-          relatedSecretIds: mode === 'purge' ? affectedSecrets.map(s => s.id) : [],
+          relatedSecretIds: mode === 'purge' ? secretIds : [],
           snapshot: {
             envSlug: slug,
             path,
@@ -953,21 +980,18 @@ export class VaultStructureService {
           tenantId,
           projectId,
           environment: slug,
-          OR: [{ folderPath: path }, { folderPath: { startsWith: prefix } }],
+          ...inFolderTree(path),
         },
       });
 
-      const folderIdsToDelete = [existing.id, ...descendants.map(d => d.id)];
-      await tx.vaultFolder.deleteMany({
-        where: { id: { in: folderIdsToDelete } },
-      });
+      await tx.vaultFolder.deleteMany({ where: { tenantId, projectId, envSlug: slug, path: belowFolder(path) } });
+      await tx.vaultFolder.delete({ where: { id: existing.id } });
 
       return {
         subfoldersDeleted: descendants.length,
         secretsAffected: affectedSecrets.length,
       };
-    });
-
+    }, LONG_TRANSACTION);
 
     await safeLogAuditEvent({
       tenantId,

@@ -6,6 +6,7 @@ import { IconCompass, IconFolder, IconFolderOpen } from '@/components/kv-icons';
 import OrgAvatar from '@/components/OrgAvatar';
 import { PageModeTabs, usePageModeTab, useViewMode, ViewModeToggle } from '@/components/PageViewChrome';
 import SmoothSelect from '@/components/SmoothSelect';
+import { evaluateUiAccess } from '@/lib/access-control';
 import { useAuth } from '@/lib/auth-context';
 import { useToast } from '@/lib/toast-context';
 import * as api from '@/lib/api';
@@ -16,6 +17,7 @@ import Link from 'next/link';
 export default function WorkspacePickerPage() {
   const {
     accessToken,
+    user,
     organizations,
     activeOrganization,
     projects,
@@ -24,6 +26,7 @@ export default function WorkspacePickerPage() {
     selectProject,
     refreshOrganizations,
   } = useAuth();
+  const uiAccess = evaluateUiAccess({ user, activeOrganization, projects });
   const { addToast } = useToast();
   const router = useRouter();
 
@@ -381,9 +384,11 @@ export default function WorkspacePickerPage() {
                 >
                   🔐 Open Vault →
                 </button>
-                <Link href="/projects" className="btn btn-ghost">
-                  🏢 Manage Orgs
-                </Link>
+                {uiAccess.canAccessProjects && (
+                  <Link href="/projects" className="btn btn-ghost">
+                    🏢 Manage Orgs
+                  </Link>
+                )}
               </div>
             </div>
           </div>
@@ -420,9 +425,11 @@ export default function WorkspacePickerPage() {
               value={searchTerm}
               onChange={e => setSearchTerm(e.target.value)}
             />
-            <Link href="/projects" className="btn btn-ghost" style={{ whiteSpace: 'nowrap' }}>
-              + New / Edit Org
-            </Link>
+            {uiAccess.canAccessProjects && (
+              <Link href="/projects" className="btn btn-ghost" style={{ whiteSpace: 'nowrap' }}>
+                + New / Edit Org
+              </Link>
+            )}
           </div>
         </div>
 

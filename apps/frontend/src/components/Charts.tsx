@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 
 export const CHART_PALETTE = [
   '#2dd4bf', // primary teal
@@ -23,7 +23,7 @@ export interface ChartDatum {
 }
 
 export interface DonutPieChartProps {
-  title: string;
+  title: ReactNode;
   subtitle?: string;
   data: ChartDatum[];
   centerLabel?: string;
@@ -100,7 +100,7 @@ export function DonutPieChart({
       ) : (
         <div className="donut-chart-layout">
           <div className="donut-svg-wrap" style={{ width: size, height: size }}>
-            <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} role="img" aria-label={title}>
+            <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} role="img" aria-label={typeof title === 'string' ? title : centerLabel}>
               <circle
                 cx={size / 2}
                 cy={size / 2}
@@ -183,7 +183,7 @@ export function DonutPieChart({
 }
 
 export interface BarChartProps {
-  title: string;
+  title: ReactNode;
   subtitle?: string;
   data: ChartDatum[];
   orientation?: 'horizontal' | 'vertical';

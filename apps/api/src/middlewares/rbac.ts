@@ -9,6 +9,7 @@ import { Request, Response, NextFunction } from 'express';
 import { PermissionKey } from '../config/permissions';
 import { safeLogAuditEvent } from '../services/audit.service';
 import { safeRequestPath } from '../utils/redact';
+import { listAccessibleProjectIds } from '../utils/project-access';
 import { getAuthContext } from '../utils/request';
 import { AuthContext } from './auth';
 
@@ -24,7 +25,7 @@ const ROLE_MATRIX: Record<Role, Role[]> = {
 /** Actions for the whole installation need a proof of identity that is at most this old. */
 export const FRESH_AUTH_WINDOW_MS = 10 * 60 * 1000;
 
-async function auditDenial(req: Request, authCtx: AuthContext, metadata: Record<string, unknown>): Promise<void> {
+export async function auditDenial(req: Request, authCtx: AuthContext, metadata: Record<string, unknown>): Promise<void> {
   await safeLogAuditEvent({
     tenantId: authCtx.tenantId || null,
     actorId: authCtx.actorId,
@@ -48,6 +49,63 @@ function hasIdentity(req: Request): boolean {
   return Boolean((req as any).authContext);
 }
 
+const isUnrestrictedOwner = (authCtx: AuthContext): boolean => authCtx.role === 'owner' && !authCtx.customRoleId;
+
+/** The rule of rbacMiddleware() for a permission, for functions that need it only in some cases. */
+export const holdsPermission = (authCtx: AuthContext, permission: PermissionKey): boolean =>
+  isUnrestrictedOwner(authCtx) || (authCtx.permissions || []).includes(permission);
+
+/**
+ * Allows access when the caller is an unrestricted OWNER or holds AT LEAST ONE of `requiredPermissions`.
+ * With `{ orAsProjectAdmin: true }`, a Project ADMIN on `:projectId` is also allowed.
+ */
+export const requireAnyPermission = (
+  requiredPermissions: PermissionKey[],
+  { orAsProjectAdmin = false } = {},
+) => {
+  return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    if (!hasIdentity(req)) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+    const authCtx = getAuthContext(req);
+    if (authCtx.actorType !== 'USER') {
+      await refuseMachine(req, res, authCtx);
+      return;
+    }
+    if (!authCtx.tenantId) {
+      res.status(403).json({ error: 'Forbidden: No tenant context' });
+      return;
+    }
+    if (req.params.tenantId && req.params.tenantId !== authCtx.tenantId) {
+      res.status(403).json({ error: 'Forbidden: Cross-tenant access denied' });
+      return;
+    }
+
+    let isAllowed =
+      isUnrestrictedOwner(authCtx) || requiredPermissions.some(perm => (authCtx.permissions || []).includes(perm));
+
+    if (!isAllowed && orAsProjectAdmin) {
+      const targetProjectId = req.params.projectId;
+      const adminProjects = await listAccessibleProjectIds(authCtx, 'ADMIN', requiredPermissions);
+      isAllowed = targetProjectId ? adminProjects.includes(targetProjectId) : adminProjects.length > 0;
+    }
+
+    if (!isAllowed) {
+      await auditDenial(req, authCtx, {
+        requiredAnyPermission: requiredPermissions,
+        actualRole: (authCtx.role as Role) || 'viewer',
+        customRoleName: authCtx.customRoleName || null,
+      });
+      res.status(403).json({
+        error: `Forbidden: Requires one of [${requiredPermissions.join(', ')}]`,
+      });
+      return;
+    }
+    next();
+  };
+};
+
 /** Only human users, without any further role requirement. */
 export const requireUser = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   if (!hasIdentity(req)) {
@@ -65,8 +123,15 @@ export const requireUser = async (req: Request, res: Response, next: NextFunctio
 /**
  * Requires a role in the active organization or, when `requiredPermission` is given, exactly that
  * permission. The organization in the URL must be the active one.
+ *
+ * `orAsProjectAdmin` also lets in people who hold the permission in one of their projects only. The
+ * function behind it then has to keep to these projects itself.
  */
-export const rbacMiddleware = (requiredRole: Role, requiredPermission?: PermissionKey) => {
+export const rbacMiddleware = (
+  requiredRole: Role,
+  requiredPermission?: PermissionKey,
+  { orAsProjectAdmin = false } = {},
+) => {
   return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     if (!hasIdentity(req)) {
       res.status(401).json({ error: 'Unauthorized' });
@@ -88,16 +153,18 @@ export const rbacMiddleware = (requiredRole: Role, requiredPermission?: Permissi
     }
 
     const role = (authCtx.role as Role) || 'viewer';
-    const isUnrestrictedOwner = role === 'owner' && !authCtx.customRoleId;
     const hasCoarseRole = ROLE_MATRIX[requiredRole].includes(role);
 
     let isAllowed: boolean;
-    if (isUnrestrictedOwner) isAllowed = true;
+    if (isUnrestrictedOwner(authCtx)) isAllowed = true;
     else if (requiredRole === 'owner') isAllowed = false;
-    else if (requiredPermission) isAllowed = (authCtx.permissions || []).includes(requiredPermission);
+    else if (requiredPermission) isAllowed = holdsPermission(authCtx, requiredPermission);
     // A custom role is defined by its permissions, so its base role alone opens nothing beyond reading.
     else isAllowed = hasCoarseRole && (requiredRole === 'viewer' || !authCtx.customRoleId);
 
+    if (!isAllowed && orAsProjectAdmin && requiredPermission) {
+      isAllowed = (await listAccessibleProjectIds(authCtx, 'ADMIN', [requiredPermission])).length > 0;
+    }
     if (!isAllowed) {
       await auditDenial(req, authCtx, {
         requiredRole,

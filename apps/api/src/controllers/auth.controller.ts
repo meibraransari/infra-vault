@@ -14,7 +14,12 @@ import { safeLogAuditEvent } from '../services/audit.service';
 import { extractRequestClientIp, isIpAllowed } from '../utils/ip-allowlist';
 import { clearSessionCookies, DOCS_COOKIE, readCookie, REFRESH_COOKIE, setCookie } from '../utils/cookies';
 import { getAuthContext } from '../utils/request';
+import { config } from '../config/env';
 import { signToken, verifyToken } from '../utils/tokens';
+import { oidcService } from '../services/oidc.service';
+import { ldapService } from '../services/ldap.service';
+import { federationService } from '../services/federation.service';
+import { ExternalAuthError } from '../utils/safe-http';
 import {
   changePasswordSchema,
   inviteUserRequestSchema,
@@ -151,13 +156,14 @@ export async function completeForcedTotpEnrollment(req: Request, res: Response):
   sendSession(req, res, result);
 }
 
-const PASSPORT_TTL_SECONDS: Record<string, number> = {
-  '15m': 900,
-  '1h': 3600,
-  '4h': 14400,
-  '12h': 43200,
-  '24h': 86400,
-};
+const PASSPORT_TTL_SECONDS = new Map([
+  ['15m', 900],
+  ['1h', 3600],
+  ['4h', 14400],
+  ['12h', 43200],
+  ['24h', 86400],
+]);
+const secondsOf = (ttl: string): number => PASSPORT_TTL_SECONDS.get(ttl) ?? 0;
 
 /** POST /passport-login — Exchange a Machine Identity Passport (bv_...) for a short-lived Bearer JWT */
 export async function passportLogin(req: Request, res: Response): Promise<void> {
@@ -217,9 +223,9 @@ export async function passportLogin(req: Request, res: Response): Promise<void> 
   }
 
   const configuredMaxTtl = systemSettingsService.get('MAX_PASSPORT_TOKEN_TTL').trim();
-  const maxTtl = PASSPORT_TTL_SECONDS[configuredMaxTtl] ? configuredMaxTtl : '24h';
+  const maxTtl = PASSPORT_TTL_SECONDS.has(configuredMaxTtl) ? configuredMaxTtl : '24h';
   const requested = typeof req.body?.expiresIn === 'string' ? req.body.expiresIn.trim() : '';
-  if (PASSPORT_TTL_SECONDS[requested] > PASSPORT_TTL_SECONDS[maxTtl]) {
+  if (secondsOf(requested) > secondsOf(maxTtl)) {
     await audit('PASSPORT_TTL_DENIED', { requestedExpiresIn: requested, maxPassportTokenTtl: maxTtl });
     res.status(403).json({
       error: `Requested passport token TTL (${requested}) exceeds system policy MAX_PASSPORT_TOKEN_TTL (${maxTtl}).`,
@@ -227,9 +233,8 @@ export async function passportLogin(req: Request, res: Response): Promise<void> 
     });
     return;
   }
-  const ttl = PASSPORT_TTL_SECONDS[requested]
-    ? requested
-    : PASSPORT_TTL_SECONDS['1h'] <= PASSPORT_TTL_SECONDS[maxTtl] ? '1h' : maxTtl;
+  const defaultTtl = secondsOf('1h') <= secondsOf(maxTtl) ? '1h' : maxTtl;
+  const ttl = PASSPORT_TTL_SECONDS.has(requested) ? requested : defaultTtl;
 
   // The token never outlives the passport. Revoking the passport also ends it at once.
   const remainingSeconds = identity.expiresAt
@@ -238,7 +243,7 @@ export async function passportLogin(req: Request, res: Response): Promise<void> 
   const { token } = signToken(
     'machine',
     { sub: identity.id, tenantId: identity.tenantId },
-    Math.min(PASSPORT_TTL_SECONDS[ttl], remainingSeconds),
+    Math.min(secondsOf(ttl), remainingSeconds),
   );
   await audit('PASSPORT_LOGIN', { identityName: identity.name, scopes: identity.scopes, expiresIn: ttl });
 
@@ -679,4 +684,193 @@ export async function inviteUser(req: Request, res: Response): Promise<void> {
     return;
   }
   res.json(result);
+}
+
+const OIDC_STATE_COOKIE = 'iv_oidc_state';
+
+function resolvePublicOrigin(req: Request): string {
+  const configured = systemSettingsService.get('APP_BASE_URL').trim().replace(/\/+$/, '');
+  if (configured) {
+    try {
+      const u = new URL(configured);
+      if (u.protocol === 'https:' || u.protocol === 'http:') return u.origin;
+    } catch {
+      // fall through
+    }
+  }
+  const protoHeader = req.headers['x-forwarded-proto'];
+  const proto =
+    typeof protoHeader === 'string' && (protoHeader.split(',')[0].trim() === 'https' || protoHeader.split(',')[0].trim() === 'http')
+      ? protoHeader.split(',')[0].trim()
+      : req.protocol || 'http';
+  const host = req.get('host') || 'localhost:8443';
+  return `${proto}://${host}`;
+}
+
+/** GET /oidc/login — Initiate Authorization Code + PKCE redirect to enterprise IdP */
+export async function oidcLogin(req: Request, res: Response): Promise<void> {
+  const origin = resolvePublicOrigin(req);
+  try {
+    const redirectPath = typeof req.query.redirect === 'string' ? req.query.redirect : '/dashboard';
+    const callbackUrl = `${origin}/api/v1/auth/oidc/callback`;
+    const { authorizationUrl, stateBindingCookieValue } = await oidcService.beginLogin({
+      callbackUrl,
+      redirectPath,
+    });
+
+    res.cookie(OIDC_STATE_COOKIE, stateBindingCookieValue, {
+      httpOnly: true,
+      sameSite: 'lax',
+      secure: config.COOKIE_SECURE || req.secure || origin.startsWith('https://'),
+      path: '/api/v1/auth/oidc',
+      maxAge: 5 * 60 * 1000,
+    });
+    res.redirect(302, authorizationUrl);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Unable to start SSO login';
+    res.redirect(302, `${origin}/login?sso_error=${encodeURIComponent(msg)}`);
+  }
+}
+
+/** GET /oidc/callback — Validate PKCE, state cookie, ID token & mint single-use ticket */
+export async function oidcCallback(req: Request, res: Response): Promise<void> {
+  const origin = resolvePublicOrigin(req);
+  const stateCookieValue = readCookie(req, OIDC_STATE_COOKIE);
+  res.clearCookie(OIDC_STATE_COOKIE, { path: '/api/v1/auth/oidc', httpOnly: true, sameSite: 'lax' });
+
+  const idpError = typeof req.query.error_description === 'string'
+    ? req.query.error_description
+    : typeof req.query.error === 'string'
+      ? req.query.error
+      : '';
+  if (idpError) {
+    res.redirect(302, `${origin}/login?sso_error=${encodeURIComponent(idpError)}`);
+    return;
+  }
+
+  const code = typeof req.query.code === 'string' ? req.query.code : '';
+  const state = typeof req.query.state === 'string' ? req.query.state : '';
+  if (!code || !state) {
+    res.redirect(302, `${origin}/login?sso_error=${encodeURIComponent('Missing OIDC authorization code or state')}`);
+    return;
+  }
+
+  try {
+    const result = await oidcService.handleCallback({
+      code,
+      state,
+      stateCookieValue,
+      callbackUrl: `${origin}/api/v1/auth/oidc/callback`,
+      ipAddress: extractRequestClientIp(req),
+    });
+    res.redirect(
+      302,
+      `${origin}/auth/oidc/callback?sso_code=${encodeURIComponent(result.ssoCode)}&redirect=${encodeURIComponent(result.redirectPath)}`,
+    );
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'OIDC authentication failed';
+    res.redirect(302, `${origin}/login?sso_error=${encodeURIComponent(msg)}`);
+  }
+}
+
+/** POST /oidc/exchange — Exchange single-use ssoCode for Vault access token + HttpOnly refresh cookie */
+export async function oidcExchange(req: Request, res: Response): Promise<void> {
+  const ssoCode = typeof req.body?.ssoCode === 'string' ? req.body.ssoCode.trim() : '';
+  if (!ssoCode) {
+    res.status(400).json({ error: 'ssoCode is required' });
+    return;
+  }
+  try {
+    const meta = sessionMeta(req);
+    const result = await oidcService.exchangeSsoTicket(ssoCode, {
+      ipAddress: meta.ipAddress || undefined,
+      userAgent: meta.userAgent ?? undefined,
+    });
+    if (!result.success || !('accessToken' in result)) {
+      if ('requiresTotpSetup' in result && result.requiresTotpSetup) {
+        res.status(200).json({
+          requiresTotpSetup: true,
+          totpSetup: result.totpSetup,
+          error: result.message,
+        });
+        return;
+      }
+      res.status('forbidden' in result && result.forbidden ? 403 : 401).json({ error: result.message });
+      return;
+    }
+    sendSession(req, res, result);
+  } catch (err) {
+    if (err instanceof ExternalAuthError) {
+      res.status(err.status).json({ error: err.message, ...(err.code ? { code: err.code } : {}) });
+      return;
+    }
+    res.status(401).json({ error: err instanceof Error ? err.message : 'SSO exchange failed' });
+  }
+}
+
+/** POST /ldap/login — Authenticate user directly against LDAP / Active Directory */
+export async function ldapLogin(req: Request, res: Response): Promise<void> {
+  const username = typeof req.body?.username === 'string' ? req.body.username.trim() : '';
+  const password = typeof req.body?.password === 'string' ? req.body.password : '';
+  if (!username || !password) {
+    res.status(400).json({ error: 'Directory username and password are required' });
+    return;
+  }
+  try {
+    const meta = sessionMeta(req);
+    const result = await ldapService.authenticateAndSignIn(username, password, {
+      ipAddress: meta.ipAddress || undefined,
+      userAgent: meta.userAgent ?? undefined,
+    });
+    if (!result.success || !('accessToken' in result)) {
+      if ('requiresTotpSetup' in result && result.requiresTotpSetup) {
+        res.status(200).json({
+          requiresTotpSetup: true,
+          totpSetup: result.totpSetup,
+          error: result.message,
+        });
+        return;
+      }
+      res.status('forbidden' in result && result.forbidden ? 403 : 401).json({ error: result.message });
+      return;
+    }
+    sendSession(req, res, result);
+  } catch (err) {
+    if (err instanceof ExternalAuthError) {
+      res.status(err.status).json({ error: err.message, ...(err.code ? { code: err.code } : {}) });
+      return;
+    }
+    res.status(401).json({ error: err instanceof Error ? err.message : 'LDAP authentication failed' });
+  }
+}
+
+/** POST /federated-login — Exchange external CI/K8s OIDC JWT for short-lived scoped Vault Bearer JWT */
+export async function federatedLogin(req: Request, res: Response): Promise<void> {
+  const token = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+  const policyId = typeof req.body?.policyId === 'string' ? req.body.policyId.trim() : undefined;
+  const projectId = typeof req.body?.projectId === 'string' ? req.body.projectId.trim() : undefined;
+  const requestedTtlSeconds =
+    typeof req.body?.ttlSeconds === 'number' ? req.body.ttlSeconds : undefined;
+
+  if (!token || (!policyId && !projectId)) {
+    res.status(400).json({ error: 'Workload OIDC token and policyId (or projectId) are required' });
+    return;
+  }
+
+  try {
+    const out = await federationService.exchangeWorkloadJwt({
+      token,
+      policyId,
+      projectId,
+      requestedTtlSeconds,
+      ipAddress: extractRequestClientIp(req),
+    });
+    res.json(out);
+  } catch (err) {
+    if (err instanceof ExternalAuthError) {
+      res.status(err.status).json({ error: err.message, ...(err.code ? { code: err.code } : {}) });
+      return;
+    }
+    res.status(401).json({ error: err instanceof Error ? err.message : 'Federated token exchange failed' });
+  }
 }

@@ -1,7 +1,9 @@
 'use client';
 
 import { BarChart, CHART_PALETTE, DonutPieChart, TrendAreaChart } from '@/components/Charts';
+import TransferStats from '@/components/dashboards/TransferStats';
 import { useViewMode, ViewModeToggle } from '@/components/PageViewChrome';
+import { FolderInlineLabel } from '@/components/kv-icons';
 import UserAvatar from '@/components/UserAvatar';
 import * as api from '@/lib/api';
 import { useEffect, useMemo, useState } from 'react';
@@ -310,6 +312,7 @@ export function AuditPageDashboard({
           </div>
           <div className="stat-delta positive">Immutable hash chain</div>
         </div>
+        <TransferStats analytics={analytics} />
       </div>
 
       <TrendAreaChart
@@ -703,7 +706,7 @@ export function RuntimeCliPageDashboard({
           <div className="stat-delta neutral">Max JWT TTL: {analytics?.governance?.maxPassportTokenTtl ?? '24h'}</div>
         </div>
         <div className="stat-card">
-          <div className="stat-label">📁 Target Projects</div>
+          <div className="stat-label"><FolderInlineLabel>Target Projects</FolderInlineLabel></div>
           <div className="stat-value">{projects.length}</div>
           <div className="stat-delta neutral">{analytics?.vault.secretsCount ?? 0} injectable secrets</div>
         </div>
@@ -846,7 +849,7 @@ export function ProfilePageDashboard({
           <div className="stat-delta neutral">Active: {activeOrganization?.name || '—'}</div>
         </div>
         <div className="stat-card">
-          <div className="stat-label">📁 Total Projects</div>
+          <div className="stat-label"><FolderInlineLabel>Total Projects</FolderInlineLabel></div>
           <div className="stat-value">{analytics?.portfolio.totalProjects ?? 0}</div>
           <div className="stat-delta neutral">{analytics?.portfolio.totalSecrets ?? 0} accessible secrets</div>
         </div>
@@ -877,7 +880,7 @@ export function ProfilePageDashboard({
           centerLabel="Orgs"
         />
         <BarChart
-          title="📁 Accessible Projects per Org"
+          title={<FolderInlineLabel size="sm" open>Accessible Projects per Org</FolderInlineLabel>}
           subtitle="Infrastructure breadth per organization"
           data={projectsByOrgBar}
           orientation="horizontal"

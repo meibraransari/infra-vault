@@ -3,7 +3,9 @@
 import AppPageHeader from '@/components/AppPageHeader';
 import CloseButton from '@/components/CloseButton';
 import ConfirmActionModal from '@/components/ConfirmActionModal';
+import FederationWorkspacePanel from '@/components/FederationWorkspacePanel';
 import PasswordInput from '@/components/PasswordInput';
+import RoutePermissionGuard from '@/components/RoutePermissionGuard';
 import { AccessPageDashboard } from '@/components/dashboards/SecurityOpsDashboards';
 import { PageModeTabs, usePageModeTab, useViewMode, ViewModeToggle } from '@/components/PageViewChrome';
 import SmoothMultiSelect, { type SmoothMultiSelectOption } from '@/components/SmoothMultiSelect';
@@ -25,7 +27,14 @@ import {
   IconShield,
   IconSliders,
   IconTrash,
+  VaultFolderIcon,
 } from '@/components/kv-icons';
+import {
+  CLIENT_PERMISSION_CATALOG,
+  computeEffectivePermissionsClient,
+  describePermissionsGuiAccess,
+  evaluateUiAccess,
+} from '@/lib/access-control';
 import { useAuth } from '@/lib/auth-context';
 import { summarizeUserAgent } from '@/lib/format-ua';
 import { useToast } from '@/lib/toast-context';
@@ -39,7 +48,14 @@ import { useSearchParams } from 'next/navigation';
 import { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 
 function PassportProject({ passport }: { passport: api.MachineIdentity }) {
-  if (passport.project) return <span style={{ fontSize: '0.76rem' }}>📁 {passport.project.name}</span>;
+  if (passport.project) {
+    return (
+      <span style={{ fontSize: '0.76rem', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+        <VaultFolderIcon size="xs" open />
+        <span>{passport.project.name}</span>
+      </span>
+    );
+  }
   return (
     <span className="badge badge-warning" title="This passport is refused until it belongs to a project. Use Edit to choose one.">
       ⚠️ No project
@@ -47,7 +63,7 @@ function PassportProject({ passport }: { passport: api.MachineIdentity }) {
   );
 }
 
-const ACCESS_TABS = ['org', 'roles', 'project', 'jit', 'passports', 'sessions'] as const;
+const ACCESS_TABS = ['org', 'roles', 'project', 'jit', 'passports', 'sessions', 'federation'] as const;
 type AccessTab = (typeof ACCESS_TABS)[number];
 
 export default function AccessManagementPage() {
@@ -108,10 +124,18 @@ function AccessManagement() {
   const [rolePermissions, setRolePermissions] = useState<string[]>(['read_secrets']);
   const [savingRole, setSavingRole] = useState(false);
 
+  // Per-user micro-permission overrides modal
+  const [permTarget, setPermTarget] = useState<api.OrgMember | null>(null);
+  const [draftGranted, setDraftGranted] = useState<string[]>([]);
+  const [draftRevoked, setDraftRevoked] = useState<string[]>([]);
+  const [permSearch, setPermSearch] = useState('');
+  const [savingPerms, setSavingPerms] = useState(false);
+
   // Project members
   const [projMembers, setProjMembers] = useState<api.ProjectMember[]>([]);
   const [projEmail, setProjEmail] = useState('');
   const [projRole, setProjRole] = useState<'ADMIN' | 'EDITOR' | 'VIEWER'>('VIEWER');
+  const [projEnvironments, setProjEnvironments] = useState<string[]>([]);
   const [assigningProj, setAssigningProj] = useState(false);
 
   // JIT Access Requests
@@ -161,59 +185,84 @@ function AccessManagement() {
     apiUrl: string;
   } | null>(null);
 
-  const isOwner = user?.role === 'owner' && !user?.customRoleId;
-  const isOrgAdmin = isOwner || hasPermission('invite_users');
+  const uiAccess = useMemo(
+    () => evaluateUiAccess({ user, activeOrganization, projects }),
+    [user, activeOrganization, projects],
+  );
+  const allowedTabs = useMemo(
+    () => ACCESS_TABS.filter(t => uiAccess.accessTabs[t]),
+    [uiAccess],
+  );
+  const activeTab: AccessTab = allowedTabs.includes(tab) ? tab : (allowedTabs[0] || 'org');
+
+  const isOwner = uiAccess.isUnrestrictedOwner;
+  const isOrgAdmin = uiAccess.accessTabs.org;
   const canManageRoles = isOwner || hasPermission('manage_roles');
-  const canManageProjectMembers = isOwner || hasPermission('manage_projects');
-  const canManagePassports = isOwner || hasPermission('manage_identities');
+  const canManageProjectMembers = uiAccess.accessTabs.project;
+  const canManagePassports = uiAccess.accessTabs.passports;
 
   const startRequest = useLatestRequest();
 
   const fetchAll = useCallback(() => {
     const isLatest = startRequest();
-    if (!accessToken || !orgId) return;
+    if (!accessToken || !orgId || !uiAccess.canAccessAccessRoles) {
+      setLoadingSessions(false);
+      return;
+    }
     const ifLatest = (apply: () => void) => {
       if (isLatest()) apply();
     };
-    api
-      .listOrgMembers(accessToken, orgId)
-      .then(r => ifLatest(() => setOrgMembers(r.data || [])))
-      .catch(() => ifLatest(() => setOrgMembers([])));
-    api
-      .listOrgRoles(accessToken, orgId)
-      .then(r =>
-        ifLatest(() => {
-          setBuiltinRoles(r.builtinRoles || []);
-          setCustomRoles(r.customRoles || []);
-          setPermissionCatalog(r.permissionCatalog || []);
-        }),
-      )
-      .catch(() =>
-        ifLatest(() => {
-          setBuiltinRoles([]);
-          setCustomRoles([]);
-        }),
-      );
-    api
-      .listPassports(accessToken, orgId)
-      .then(r => ifLatest(() => setPassports(r.data || [])))
-      .catch(() => ifLatest(() => setPassports([])));
-    api
-      .listAccessRequests(accessToken, orgId)
-      .then(r => ifLatest(() => setAccessRequests(r.data || [])))
-      .catch(() => ifLatest(() => setAccessRequests([])));
-    api
-      .listOrgSessions(accessToken, orgId)
-      .then(r =>
-        ifLatest(() => {
-          setSessions(r.sessions || []);
-          setSessionScope(r.scope || 'self');
-          setCanKickAnySession(Boolean(r.canKickAny));
-        }),
-      )
-      .catch(() => ifLatest(() => setSessions([])))
-      .finally(() => ifLatest(() => setLoadingSessions(false)));
-    if (!projectId) return;
+    if (uiAccess.accessTabs.org || uiAccess.accessTabs.roles) {
+      api
+        .listOrgMembers(accessToken, orgId)
+        .then(r => ifLatest(() => setOrgMembers(r.data || [])))
+        .catch(() => ifLatest(() => setOrgMembers([])));
+    }
+    if (uiAccess.accessTabs.roles || uiAccess.accessTabs.org || uiAccess.accessTabs.federation) {
+      api
+        .listOrgRoles(accessToken, orgId)
+        .then(r =>
+          ifLatest(() => {
+            setBuiltinRoles(r.builtinRoles || []);
+            setCustomRoles(r.customRoles || []);
+            setPermissionCatalog(r.permissionCatalog || []);
+          }),
+        )
+        .catch(() =>
+          ifLatest(() => {
+            setBuiltinRoles([]);
+            setCustomRoles([]);
+          }),
+        );
+    }
+    if (uiAccess.accessTabs.passports) {
+      api
+        .listPassports(accessToken, orgId)
+        .then(r => ifLatest(() => setPassports(r.data || [])))
+        .catch(() => ifLatest(() => setPassports([])));
+    }
+    if (uiAccess.accessTabs.jit) {
+      api
+        .listAccessRequests(accessToken, orgId)
+        .then(r => ifLatest(() => setAccessRequests(r.data || [])))
+        .catch(() => ifLatest(() => setAccessRequests([])));
+    }
+    if (uiAccess.accessTabs.sessions) {
+      api
+        .listOrgSessions(accessToken, orgId)
+        .then(r =>
+          ifLatest(() => {
+            setSessions(r.sessions || []);
+            setSessionScope(r.scope || 'self');
+            setCanKickAnySession(Boolean(r.canKickAny));
+          }),
+        )
+        .catch(() => ifLatest(() => setSessions([])))
+        .finally(() => ifLatest(() => setLoadingSessions(false)));
+    } else {
+      ifLatest(() => setLoadingSessions(false));
+    }
+    if (!projectId || !uiAccess.accessTabs.project) return;
     api
       .listProjectMembers(accessToken, orgId, projectId)
       .then(r => ifLatest(() => setProjMembers(r.data || [])))
@@ -222,13 +271,47 @@ function AccessManagement() {
       .listVaultEnvironments(accessToken, projectId)
       .then(r => ifLatest(() => setVaultEnvs(r.data || [])))
       .catch(() => ifLatest(() => setVaultEnvs([])));
-  }, [accessToken, orgId, projectId, startRequest]);
+  }, [accessToken, orgId, projectId, startRequest, uiAccess]);
 
   async function loadAll() {
     if (!accessToken || !orgId) return;
     setLoadingSessions(true);
     fetchAll();
   }
+
+  const projectEnvOptions = useMemo<SmoothMultiSelectOption[]>(() => {
+    const map = new Map<string, SmoothMultiSelectOption>();
+    for (const ve of vaultEnvs) {
+      map.set(ve.slug.toLowerCase(), {
+        value: ve.slug.toLowerCase(),
+        label: `${ve.icon ? `${ve.icon} ` : ''}${ve.name} (${ve.slug})`,
+        description: ve.isProtected ? 'Protected environment' : 'Project environment',
+        group: 'Project Environments',
+      });
+    }
+    for (const slug of activeProject?.environmentDefaults || []) {
+      const clean = slug.trim().toLowerCase();
+      if (clean && !map.has(clean)) {
+        map.set(clean, {
+          value: clean,
+          label: clean,
+          description: 'Default environment',
+          group: 'Project Environments',
+        });
+      }
+    }
+    return Array.from(map.values());
+  }, [vaultEnvs, activeProject?.environmentDefaults]);
+
+  const projectEnvQuickActions = useMemo(
+    () => [
+      { label: '🌐 All Environments', values: [] as string[] },
+      ...projectEnvOptions
+        .filter(o => ['development', 'quality', 'staging', 'production'].includes(o.value))
+        .map(o => ({ label: `Only ${o.value}`, values: [o.value] })),
+    ],
+    [projectEnvOptions],
+  );
 
   const passportScopeOptions = useMemo<SmoothMultiSelectOption[]>(() => {
     const opts: SmoothMultiSelectOption[] = [
@@ -432,6 +515,47 @@ function AccessManagement() {
     }
   }
 
+  function openMemberPermModal(member: api.OrgMember) {
+    setPermTarget(member);
+    setDraftGranted([...(member.grantedPermissions || [])]);
+    setDraftRevoked([...(member.revokedPermissions || [])]);
+    setPermSearch('');
+  }
+
+  function setMemberPermState(permKey: string, mode: 'default' | 'grant' | 'revoke') {
+    const basePerms = permTarget?.basePermissions || [];
+    const inBase = basePerms.includes(permKey);
+    if (mode === 'default') {
+      setDraftGranted(prev => prev.filter(p => p !== permKey));
+      setDraftRevoked(prev => prev.filter(p => p !== permKey));
+    } else if (mode === 'grant') {
+      setDraftRevoked(prev => prev.filter(p => p !== permKey));
+      setDraftGranted(prev => (inBase ? prev.filter(p => p !== permKey) : prev.includes(permKey) ? prev : [...prev, permKey]));
+    } else {
+      setDraftGranted(prev => prev.filter(p => p !== permKey));
+      setDraftRevoked(prev => (prev.includes(permKey) ? prev : [...prev, permKey]));
+    }
+  }
+
+  async function handleSaveMemberPermissions(e: React.FormEvent) {
+    e.preventDefault();
+    if (!accessToken || !activeOrganization?.id || !permTarget) return;
+    setSavingPerms(true);
+    try {
+      await api.updateOrgMemberPermissions(accessToken, activeOrganization.id, permTarget.userId, {
+        grantedPermissions: draftGranted,
+        revokedPermissions: draftRevoked,
+      });
+      addToast(`Updated per-user permissions for ${permTarget.email}`);
+      setPermTarget(null);
+      await loadAll();
+    } catch (err: unknown) {
+      addToast((err as Error).message, 'error');
+    } finally {
+      setSavingPerms(false);
+    }
+  }
+
   async function handleOrgRoleChange(userId: string, selection: string) {
     if (!accessToken || !activeOrganization?.id) return;
     const isCustom = selection.startsWith('custom:');
@@ -461,9 +585,18 @@ function AccessManagement() {
     if (!accessToken || !activeOrganization?.id || !activeProject?.id || !projEmail.trim()) return;
     setAssigningProj(true);
     try {
-      await api.upsertProjectMember(accessToken, activeOrganization.id, activeProject.id, projEmail.trim(), projRole);
-      addToast(`Assigned ${projEmail.trim()} to ${activeProject.name} (${projRole})`);
+      await api.upsertProjectMember(
+        accessToken,
+        activeOrganization.id,
+        activeProject.id,
+        projEmail.trim(),
+        projRole,
+        projEnvironments,
+      );
+      const envSummary = projEnvironments.length > 0 ? projEnvironments.join(', ') : 'All Environments';
+      addToast(`Assigned ${projEmail.trim()} to ${activeProject.name} (${projRole} · ${envSummary})`);
       setProjEmail('');
+      setProjEnvironments([]);
       await loadAll();
     } catch (err: unknown) {
       addToast((err as Error).message, 'error');
@@ -477,11 +610,21 @@ function AccessManagement() {
     setAccessConfirm({ kind: 'remove-project-member', userId, email });
   }
 
-  async function handleUpdateProjectMemberRole(userId: string, role: 'ADMIN' | 'EDITOR' | 'VIEWER') {
+  async function handleUpdateProjectMemberRole(
+    userId: string,
+    patch: { role?: 'ADMIN' | 'EDITOR' | 'VIEWER'; allowedEnvironments?: string[] },
+  ) {
     if (!accessToken || !activeOrganization?.id || !activeProject?.id) return;
     try {
-      await api.updateProjectMemberRole(accessToken, activeOrganization.id, activeProject.id, userId, role);
-      addToast(`Updated project role to ${role}`);
+      await api.updateProjectMemberRole(accessToken, activeOrganization.id, activeProject.id, userId, patch);
+      if (patch.role && patch.allowedEnvironments !== undefined) {
+        addToast('Updated project & environment role');
+      } else if (patch.role) {
+        addToast(`Updated project role to ${patch.role}`);
+      } else {
+        const list = patch.allowedEnvironments || [];
+        addToast(`Updated environment role to ${list.length > 0 ? list.join(', ') : 'All Environments'}`);
+      }
       await loadAll();
     } catch (err: unknown) {
       addToast((err as Error).message, 'error');
@@ -739,7 +882,11 @@ function AccessManagement() {
   const pendingJitCount = accessRequests.filter(r => r.status === 'PENDING').length;
 
   return (
-    <>
+    <RoutePermissionGuard
+      allowed={uiAccess.canAccessAccessRoles}
+      pageTitle="Users, Roles, JIT & Passports"
+      requiredHint="invite_users, manage_roles, manage_projects, or manage_identities"
+    >
       <AppPageHeader
         kicker="Access Control & RBAC"
         title="Users, Roles, JIT & Passports"
@@ -754,7 +901,7 @@ function AccessManagement() {
         primaryLabel="Access & Roles"
         primaryIcon={<IconShield size={15} />}
         rightSlot={
-          pageMode === 'workspace' && (tab === 'org' || tab === 'passports' || tab === 'sessions') ? (
+          pageMode === 'workspace' && (activeTab === 'org' || activeTab === 'passports' || activeTab === 'sessions') ? (
             <ViewModeToggle value={accessViewMode} onChange={setAccessViewMode} />
           ) : undefined
         }
@@ -773,38 +920,55 @@ function AccessManagement() {
         <>
 
       <div className="tab-strip" role="tablist" aria-label="Access sections">
-        <button type="button" role="tab" aria-selected={tab === 'org'} className={`tab-pill ${tab === 'org' ? 'active' : ''}`} onClick={() => setTab('org')}>
-          <IconBuilding size={14} />
-          <span>Organization Members</span>
-          <span className="tab-count">{orgMembers.length}</span>
-        </button>
-        <button type="button" role="tab" aria-selected={tab === 'roles'} className={`tab-pill ${tab === 'roles' ? 'active' : ''}`} onClick={() => setTab('roles')}>
-          <IconSliders size={14} />
-          <span>Role Manager</span>
-          <span className="tab-count">{builtinRoles.length + customRoles.length}</span>
-        </button>
-        <button type="button" role="tab" aria-selected={tab === 'project'} className={`tab-pill ${tab === 'project' ? 'active' : ''}`} onClick={() => setTab('project')}>
-          <IconFolder size={14} />
-          <span>Project Roles</span>
-          <span className="tab-count">{projMembers.length}</span>
-        </button>
-        <button type="button" role="tab" aria-selected={tab === 'jit'} className={`tab-pill ${tab === 'jit' ? 'active' : ''}`} onClick={() => setTab('jit')}>
-          <IconClock size={14} />
-          <span>JIT Requests</span>
-          <span className="tab-count">{pendingJitCount}</span>
-        </button>
-        <button type="button" role="tab" aria-selected={tab === 'passports'} className={`tab-pill ${tab === 'passports' ? 'active' : ''}`} onClick={() => setTab('passports')}>
-          <IconKey size={14} />
-          <span>Machine Passports</span>
-          <span className="tab-count">{passports.filter(p => p.isActive).length}</span>
-        </button>
-        <button type="button" role="tab" aria-selected={tab === 'sessions'} className={`tab-pill ${tab === 'sessions' ? 'active' : ''}`} onClick={() => setTab('sessions')}>
-          <span>🖥️ Session Manager</span>
-          <span className="tab-count">{sessions.length}</span>
-        </button>
+        {uiAccess.accessTabs.org && (
+          <button type="button" role="tab" aria-selected={activeTab === 'org'} className={`tab-pill ${activeTab === 'org' ? 'active' : ''}`} onClick={() => setTab('org')}>
+            <IconBuilding size={14} />
+            <span>Organization Members</span>
+            <span className="tab-count">{orgMembers.length}</span>
+          </button>
+        )}
+        {uiAccess.accessTabs.roles && (
+          <button type="button" role="tab" aria-selected={activeTab === 'roles'} className={`tab-pill ${activeTab === 'roles' ? 'active' : ''}`} onClick={() => setTab('roles')}>
+            <IconSliders size={14} />
+            <span>Role Manager</span>
+            <span className="tab-count">{builtinRoles.length + customRoles.length}</span>
+          </button>
+        )}
+        {uiAccess.accessTabs.project && (
+          <button type="button" role="tab" aria-selected={activeTab === 'project'} className={`tab-pill ${activeTab === 'project' ? 'active' : ''}`} onClick={() => setTab('project')}>
+            <VaultFolderIcon size="xs" open={activeTab === 'project'} active={activeTab === 'project'} />
+            <span>Project Roles</span>
+            <span className="tab-count">{projMembers.length}</span>
+          </button>
+        )}
+        {uiAccess.accessTabs.jit && (
+          <button type="button" role="tab" aria-selected={activeTab === 'jit'} className={`tab-pill ${activeTab === 'jit' ? 'active' : ''}`} onClick={() => setTab('jit')}>
+            <IconClock size={14} />
+            <span>JIT Requests</span>
+            <span className="tab-count">{pendingJitCount}</span>
+          </button>
+        )}
+        {uiAccess.accessTabs.passports && (
+          <button type="button" role="tab" aria-selected={activeTab === 'passports'} className={`tab-pill ${activeTab === 'passports' ? 'active' : ''}`} onClick={() => setTab('passports')}>
+            <IconKey size={14} />
+            <span>Machine Passports</span>
+            <span className="tab-count">{passports.filter(p => p.isActive).length}</span>
+          </button>
+        )}
+        {uiAccess.accessTabs.sessions && (
+          <button type="button" role="tab" aria-selected={activeTab === 'sessions'} className={`tab-pill ${activeTab === 'sessions' ? 'active' : ''}`} onClick={() => setTab('sessions')}>
+            <span>🖥️ Session Manager</span>
+            <span className="tab-count">{sessions.length}</span>
+          </button>
+        )}
+        {uiAccess.accessTabs.federation && (
+          <button type="button" role="tab" aria-selected={activeTab === 'federation'} className={`tab-pill ${activeTab === 'federation' ? 'active' : ''}`} onClick={() => setTab('federation')}>
+            <span>🧬 Federation &amp; SCIM</span>
+          </button>
+        )}
       </div>
 
-      {tab === 'roles' && (
+      {activeTab === 'roles' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-lg)' }}>
           <div className="card" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 'var(--space-md)', flexWrap: 'wrap' }}>
             <div>
@@ -967,10 +1131,92 @@ function AccessManagement() {
               })}
             </div>
           </div>
+
+          {/* Complete Micro-Level Role Permission Matrix */}
+          {(builtinRoles.length > 0 || customRoles.length > 0) && (
+            <div className="card">
+              <div className="section-header" style={{ marginBottom: 'var(--space-md)' }}>
+                <div>
+                  <h4 style={{ margin: 0, fontSize: '0.94rem' }}>📊 Micro-Level Role Permission &amp; GUI Access Matrix</h4>
+                  <p style={{ margin: '0.2rem 0 0', fontSize: '0.76rem', color: 'var(--outline)' }}>
+                    Full permission breakdown across all Built-In Roles and Custom Roles in {activeOrganization?.name}. Click any role header to inspect its GUI visibility.
+                  </p>
+                </div>
+              </div>
+              <div style={{ overflowX: 'auto' }}>
+                <table className="data-table" style={{ fontSize: '0.76rem' }}>
+                  <thead>
+                    <tr>
+                      <th style={{ minWidth: 230 }}>Permission Capability</th>
+                      <th>Group</th>
+                      {[...builtinRoles, ...customRoles].map(r => (
+                        <th key={r.id} style={{ textAlign: 'center', whiteSpace: 'nowrap' }}>
+                          <button
+                            type="button"
+                            onClick={() => setViewingRole(r)}
+                            style={{
+                              background: 'transparent',
+                              border: 'none',
+                              color: 'inherit',
+                              cursor: 'pointer',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 5,
+                              fontWeight: 700,
+                            }}
+                            title={`Inspect ${r.name} GUI pages & permissions`}
+                          >
+                            <span style={{ width: 8, height: 8, borderRadius: '50%', background: r.color, display: 'inline-block' }} />
+                            <span>{r.name}</span>
+                          </button>
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(permissionCatalog.length > 0 ? permissionCatalog : CLIENT_PERMISSION_CATALOG).map(perm => (
+                      <tr key={perm.key}>
+                        <td>
+                          <div style={{ fontWeight: 600, color: '#f8fafc' }}>{perm.label}</div>
+                          <div style={{ fontFamily: 'var(--font-mono)', fontSize: '0.66rem', color: 'var(--outline)' }}>{perm.key}</div>
+                        </td>
+                        <td>
+                          <span className="badge" style={{ fontSize: '0.64rem' }}>{perm.group}</span>
+                        </td>
+                        {[...builtinRoles, ...customRoles].map(r => {
+                          const hasPerm = r.permissions.includes(perm.key);
+                          return (
+                            <td key={`${perm.key}:${r.id}`} style={{ textAlign: 'center' }}>
+                              <span
+                                style={{
+                                  display: 'inline-block',
+                                  minWidth: 22,
+                                  padding: '1px 6px',
+                                  borderRadius: 6,
+                                  fontFamily: 'var(--font-mono)',
+                                  fontSize: '0.72rem',
+                                  fontWeight: 700,
+                                  background: hasPerm ? 'rgba(45, 212, 191, 0.14)' : 'transparent',
+                                  color: hasPerm ? '#5eead4' : 'var(--outline)',
+                                  border: hasPerm ? '1px solid rgba(45, 212, 191, 0.35)' : '1px solid transparent',
+                                }}
+                              >
+                                {hasPerm ? '✓' : '—'}
+                              </span>
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
-      {tab === 'org' && (
+      {activeTab === 'org' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-lg)' }}>
           <div className="card" style={{ padding: '0.85rem var(--space-lg)', background: 'var(--surface-container-low)' }}>
             <div style={{ fontSize: '0.78rem', color: 'var(--on-surface-variant)', display: 'flex', gap: '1rem', flexWrap: 'wrap' }}>
@@ -1051,6 +1297,19 @@ function AccessManagement() {
                       <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap' }}>
                         {isSelf && <span className="badge">You</span>}
                         <span className="badge badge-primary">{m.customRoleName || m.role}</span>
+                        <span className="badge" style={{ fontSize: '0.64rem', fontFamily: 'var(--font-mono)' }}>
+                          {(m.effectivePermissions || m.permissions || []).length}/16 perms
+                        </span>
+                        {(m.grantedPermissions?.length || 0) > 0 && (
+                          <span className="badge badge-success" style={{ fontSize: '0.64rem' }}>
+                            +{m.grantedPermissions?.length}
+                          </span>
+                        )}
+                        {(m.revokedPermissions?.length || 0) > 0 && (
+                          <span className="badge badge-error" style={{ fontSize: '0.64rem' }}>
+                            -{m.revokedPermissions?.length}
+                          </span>
+                        )}
                         <span style={{ fontSize: '0.71rem', color: 'var(--outline)', marginLeft: 'auto' }}>
                           Joined {new Date(m.joinedAt).toLocaleDateString()}
                         </span>
@@ -1073,8 +1332,18 @@ function AccessManagement() {
                             })),
                           ]}
                         />
-                        {(canResetPass || canRemove) && (
+                        {(canEditRole || canResetPass || canRemove) && (
                           <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
+                            <button
+                              type="button"
+                              className="vault-scope-btn accent"
+                              style={{ flex: 1 }}
+                              title="Inspect or assign user-specific micro permissions & GUI pages"
+                              onClick={() => openMemberPermModal(m)}
+                            >
+                              <IconSliders size={13} />
+                              <span>{canEditRole && !(m.role === 'OWNER' && !m.customRoleId) ? 'Micro Perms' : 'View Perms'}</span>
+                            </button>
                             {canResetPass && (
                               <button
                                 type="button"
@@ -1112,11 +1381,13 @@ function AccessManagement() {
                 })}
               </div>
             ) : (
+            <div style={{ overflowX: 'auto' }}>
             <table className="data-table">
               <thead>
                 <tr>
                   <th>User Email</th>
                   <th>Organization Role</th>
+                  <th>Effective Permissions</th>
                   <th>Joined</th>
                   <th style={{ textAlign: 'right' }}>Actions</th>
                 </tr>
@@ -1189,6 +1460,32 @@ function AccessManagement() {
                           style={{ width: 'auto', minWidth: 145 }}
                         />
                       </td>
+                      <td>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.3rem', flexWrap: 'wrap' }}>
+                          <span className="badge" style={{ fontFamily: 'var(--font-mono)', fontSize: '0.68rem' }}>
+                            {(m.effectivePermissions || m.permissions || []).length}/16
+                          </span>
+                          {(m.grantedPermissions?.length || 0) > 0 && (
+                            <span className="badge badge-success" style={{ fontSize: '0.64rem' }} title={`Extra granted: ${m.grantedPermissions?.join(', ')}`}>
+                              +{m.grantedPermissions?.length}
+                            </span>
+                          )}
+                          {(m.revokedPermissions?.length || 0) > 0 && (
+                            <span className="badge badge-error" style={{ fontSize: '0.64rem' }} title={`Revoked: ${m.revokedPermissions?.join(', ')}`}>
+                              -{m.revokedPermissions?.length}
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            className="vault-scope-btn accent"
+                            onClick={() => openMemberPermModal(m)}
+                            title="Inspect or assign user-specific micro permissions & GUI visibility"
+                          >
+                            <IconSliders size={12} />
+                            <span>{canEditRole && !(m.role === 'OWNER' && !m.customRoleId) ? 'Micro Perms' : 'Inspect'}</span>
+                          </button>
+                        </div>
+                      </td>
                       <td style={{ fontSize: '0.78rem', color: 'var(--outline)' }}>
                         {new Date(m.joinedAt).toLocaleDateString()}
                       </td>
@@ -1227,12 +1524,13 @@ function AccessManagement() {
                 })}
               </tbody>
             </table>
+            </div>
             )}
           </div>
         </div>
       )}
 
-      {tab === 'project' && (
+      {activeTab === 'project' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-lg)' }}>
           {!activeProject ? (
             <div className="card">Select a Project from the top bar or Workspace Picker first.</div>
@@ -1240,8 +1538,10 @@ function AccessManagement() {
             <>
               {canManageProjectMembers && (
                 <div className="card">
-                  <h3 style={{ fontSize: '1rem', marginBottom: 'var(--space-md)' }}>
-                    Assign Project Role for 📁 {activeProject.name}
+                  <h3 style={{ fontSize: '1rem', marginBottom: 'var(--space-md)', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    <span>Assign Project Role for</span>
+                    <VaultFolderIcon size="xs" open />
+                    <span>{activeProject.name}</span>
                   </h3>
                   <form onSubmit={handleAssignProjectMember} style={{ display: 'flex', gap: 'var(--space-sm)', flexWrap: 'wrap', alignItems: 'flex-end' }}>
                     <div style={{ flex: '1 1 220px' }}>
@@ -1260,10 +1560,26 @@ function AccessManagement() {
                         ]}
                       />
                     </div>
+                    <div style={{ minWidth: 250, flex: '1 1 250px' }}>
+                      <label className="form-label">Environment Role</label>
+                      <SmoothMultiSelect
+                        ariaLabel="Environment Role"
+                        values={projEnvironments}
+                        onChange={setProjEnvironments}
+                        options={projectEnvOptions}
+                        quickActions={projectEnvQuickActions}
+                        placeholder="🌐 All Environments (Unrestricted)"
+                        searchPlaceholder="Filter environments…"
+                        noun="environment"
+                      />
+                    </div>
                     <button type="submit" className="btn btn-primary" disabled={assigningProj}>
                       {assigningProj ? 'Saving…' : 'Assign Role'}
                     </button>
                   </form>
+                  <p style={{ margin: '0.55rem 0 0', fontSize: '0.74rem', color: 'var(--outline)' }}>
+                    Leave Environment Role empty for <strong>🌐 All Environments</strong>, or select specific environments (e.g. <code>development</code> only for devs, <code>quality</code> only for QA).
+                  </p>
                 </div>
               )}
 
@@ -1273,47 +1589,73 @@ function AccessManagement() {
                     <tr>
                       <th>Member Email</th>
                       <th>Project Role</th>
+                      <th>Environment Role</th>
                       <th style={{ textAlign: 'right' }}>Actions</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {projMembers.map(pm => (
-                      <tr key={pm.id}>
-                        <td>
-                          <div style={{ fontFamily: 'var(--font-mono)', fontSize: '0.82rem' }}>{pm.email}</div>
-                          {pm.jitExpiresAt && (
-                            <div style={{ fontSize: '0.7rem', color: 'var(--tertiary)', marginTop: 2 }}>
-                              ⏳ Temporary JIT elevation · Expires {new Date(pm.jitExpiresAt).toLocaleString()}
-                            </div>
-                          )}
-                        </td>
-                        <td>
-                          <SmoothSelect
-                            compact
-                            value={pm.role}
-                            disabled={!canManageProjectMembers}
-                            onChange={val => void handleUpdateProjectMemberRole(pm.userId, val as 'ADMIN' | 'EDITOR' | 'VIEWER')}
-                            options={[
-                              { value: 'VIEWER', label: 'VIEWER (Read Secrets)' },
-                              { value: 'EDITOR', label: 'EDITOR (Write Secrets)' },
-                              { value: 'ADMIN', label: 'ADMIN (Manage + Share)' },
-                            ]}
-                            style={{ width: 'auto', minWidth: 175 }}
-                          />
-                        </td>
-                        <td style={{ textAlign: 'right' }}>
-                          {canManageProjectMembers && (
-                            <button
-                              type="button"
-                              className="vault-scope-btn danger"
-                              onClick={() => handleRemoveProjectMember(pm.userId, pm.email)}
-                            >
-                              <IconTrash size={13} /> Remove
-                            </button>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
+                    {projMembers.map(pm => {
+                      const envs = pm.allowedEnvironments || [];
+                      return (
+                        <tr key={pm.id}>
+                          <td>
+                            <div style={{ fontFamily: 'var(--font-mono)', fontSize: '0.82rem' }}>{pm.email}</div>
+                            {pm.jitExpiresAt && (
+                              <div style={{ fontSize: '0.7rem', color: 'var(--tertiary)', marginTop: 2 }}>
+                                ⏳ Temporary JIT elevation · Expires {new Date(pm.jitExpiresAt).toLocaleString()}
+                              </div>
+                            )}
+                          </td>
+                          <td>
+                            <SmoothSelect
+                              compact
+                              value={pm.role}
+                              disabled={!canManageProjectMembers}
+                              onChange={val => void handleUpdateProjectMemberRole(pm.userId, { role: val as 'ADMIN' | 'EDITOR' | 'VIEWER' })}
+                              options={[
+                                { value: 'VIEWER', label: 'VIEWER (Read Secrets)' },
+                                { value: 'EDITOR', label: 'EDITOR (Write Secrets)' },
+                                { value: 'ADMIN', label: 'ADMIN (Manage + Share)' },
+                              ]}
+                              style={{ width: 'auto', minWidth: 175 }}
+                            />
+                          </td>
+                          <td style={{ minWidth: 230 }}>
+                            {canManageProjectMembers ? (
+                              <SmoothMultiSelect
+                                ariaLabel={`Environment role for ${pm.email}`}
+                                values={envs}
+                                onChange={nextEnvs => void handleUpdateProjectMemberRole(pm.userId, { allowedEnvironments: nextEnvs })}
+                                options={projectEnvOptions}
+                                quickActions={projectEnvQuickActions}
+                                placeholder="🌐 All Environments"
+                                searchPlaceholder="Filter environments…"
+                                noun="environment"
+                              />
+                            ) : envs.length === 0 ? (
+                              <span className="badge badge-primary">🌐 All Environments</span>
+                            ) : (
+                              <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                                {envs.map(e => (
+                                  <span key={e} className="badge">{e}</span>
+                                ))}
+                              </div>
+                            )}
+                          </td>
+                          <td style={{ textAlign: 'right' }}>
+                            {canManageProjectMembers && (
+                              <button
+                                type="button"
+                                className="vault-scope-btn danger"
+                                onClick={() => handleRemoveProjectMember(pm.userId, pm.email)}
+                              >
+                                <IconTrash size={13} /> Remove
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -1322,7 +1664,7 @@ function AccessManagement() {
         </div>
       )}
 
-      {tab === 'jit' && (
+      {activeTab === 'jit' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-lg)' }}>
           {/* How to Use JIT Access Description Card */}
           <div
@@ -1506,7 +1848,10 @@ function AccessManagement() {
                       >
                         <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.78rem' }}>{req.requesterUser.email}</td>
                         <td>
-                          <div style={{ fontWeight: 600 }}>📁 {req.project.name}</div>
+                          <div style={{ fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                            <VaultFolderIcon size="xs" open />
+                            <span>{req.project.name}</span>
+                          </div>
                           <div style={{ fontSize: '0.72rem', color: 'var(--outline)' }}>{req.requestedRole} · {req.durationHours}h</div>
                         </td>
                         <td style={{ fontSize: '0.8rem' }}>{req.reason}</td>
@@ -1611,7 +1956,7 @@ function AccessManagement() {
         </div>
       )}
 
-      {tab === 'passports' && (
+      {activeTab === 'passports' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-lg)' }}>
           {canManagePassports ? (
             <div className="card">
@@ -1731,6 +2076,7 @@ function AccessManagement() {
                 ))}
               </div>
             ) : (
+            <div style={{ overflowX: 'auto' }}>
             <table className="data-table">
               <thead>
                 <tr>
@@ -1797,12 +2143,13 @@ function AccessManagement() {
                 ))}
               </tbody>
             </table>
+            </div>
             )}
           </div>
         </div>
       )}
 
-      {tab === 'sessions' && (
+      {activeTab === 'sessions' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-lg)' }}>
           <div className="card" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 'var(--space-md)', flexWrap: 'wrap' }}>
             <div style={{ flex: '1 1 340px' }}>
@@ -2067,6 +2414,8 @@ function AccessManagement() {
         </div>
       )}
 
+      {activeTab === 'federation' && <FederationWorkspacePanel />}
+
       {editingPassportIps && (
         <div className="modal-overlay" onClick={() => setEditingPassportIps(null)}>
           <div className="modal" style={{ maxWidth: 480 }} onClick={e => e.stopPropagation()}>
@@ -2232,6 +2581,23 @@ function AccessManagement() {
               </div>
             </div>
 
+            <div style={{ marginBottom: 'var(--space-md)' }}>
+              <div className="form-label" style={{ marginBottom: '0.4rem' }}>
+                Visible GUI Pages &amp; Access Tabs for This Role
+              </div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem' }}>
+                {describePermissionsGuiAccess(viewingRole.permissions, {
+                  role: viewingRole.isSystem ? viewingRole.id : viewingRole.baseRole,
+                  customRoleId: viewingRole.isSystem ? null : viewingRole.id,
+                }).map(page => (
+                  <span key={page.href} className="badge badge-primary" style={{ fontSize: '0.7rem' }}>
+                    {page.emoji} {page.label}
+                    {page.scope ? ` (${page.scope})` : ''}
+                  </span>
+                ))}
+              </div>
+            </div>
+
             <div>
               <div className="form-label" style={{ marginBottom: '0.5rem' }}>
                 Effective Permission Matrix
@@ -2368,6 +2734,18 @@ function AccessManagement() {
                   </div>
                 </div>
 
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem', padding: '0.5rem 0.65rem', borderRadius: 8, background: 'var(--surface-container-low)', border: '1px solid var(--border-subtle)', marginBottom: 8 }}>
+                  <span style={{ fontSize: '0.7rem', fontWeight: 600, color: 'var(--outline)', marginRight: 4 }}>Resulting GUI:</span>
+                  {describePermissionsGuiAccess(rolePermissions, {
+                    role: editingRole?.isSystem ? editingRole.id : roleBase,
+                    customRoleId: editingRole?.isSystem ? null : editingRole?.id || 'custom-preview',
+                  }).map(page => (
+                    <span key={page.href} className="badge badge-primary" style={{ fontSize: '0.66rem' }}>
+                      {page.emoji} {page.label}
+                    </span>
+                  ))}
+                </div>
+
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '0.45rem' }}>
                   {permissionCatalog.map(perm => {
                     const lockedOwnerPerm = Boolean(editingRole?.isSystem && editingRole.id === 'OWNER' && OWNER_LOCKED_PERMS.includes(perm.key));
@@ -2431,6 +2809,194 @@ function AccessManagement() {
           </div>
         </div>
       )}
+
+      {permTarget && (() => {
+        const catalog = permissionCatalog.length > 0 ? permissionCatalog : CLIENT_PERMISSION_CATALOG;
+        const basePerms = permTarget.basePermissions || permTarget.permissions || [];
+        const isTargetOwner = permTarget.role === 'OWNER' && !permTarget.customRoleId;
+        const isTargetSelf = permTarget.userId === user?.id;
+        const canEditTargetPerms = isOrgAdmin && !isTargetSelf && !isTargetOwner;
+        const previewEffective = isTargetOwner
+          ? [...basePerms]
+          : computeEffectivePermissionsClient(basePerms, draftGranted, draftRevoked);
+        const previewGui = describePermissionsGuiAccess(previewEffective, {
+          role: permTarget.role,
+          customRoleId: permTarget.customRoleId,
+        });
+        const q = permSearch.trim().toLowerCase();
+        const filteredCatalog = q
+          ? catalog.filter(p => `${p.label} ${p.key} ${p.group} ${p.description}`.toLowerCase().includes(q))
+          : catalog;
+
+        return (
+          <div className="modal-overlay" onClick={() => setPermTarget(null)}>
+            <div className="modal" style={{ maxWidth: 780, maxHeight: '90vh', overflowY: 'auto' }} onClick={e => e.stopPropagation()}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.75rem', marginBottom: 8 }}>
+                <div>
+                  <h3 style={{ margin: 0 }}>🛡️ User Micro-Level Permissions &amp; GUI Access</h3>
+                  <p style={{ fontSize: '0.8rem', color: 'var(--outline)', margin: '0.25rem 0 0' }}>
+                    <code>{permTarget.email}</code> · Base Role:{' '}
+                    <strong>{permTarget.customRoleName || permTarget.role}</strong> · Effective:{' '}
+                    <strong style={{ color: 'var(--primary)' }}>{previewEffective.length}/{catalog.length}</strong>
+                  </p>
+                </div>
+                <CloseButton onClick={() => setPermTarget(null)} />
+              </div>
+
+              {isTargetOwner && (
+                <div className="surface-item" style={{ padding: '0.55rem 0.75rem', marginBottom: '0.75rem', borderColor: 'rgba(245, 158, 11, 0.4)', fontSize: '0.76rem' }}>
+                  Unrestricted <strong>OWNER</strong> retains full organization control. To scope this user&apos;s permissions, assign a non-OWNER or Custom Role first.
+                </div>
+              )}
+              {isTargetSelf && !isTargetOwner && (
+                <div className="surface-item" style={{ padding: '0.55rem 0.75rem', marginBottom: '0.75rem', borderColor: 'rgba(245, 158, 11, 0.4)', fontSize: '0.76rem' }}>
+                  Read-only preview: for zero-trust safety you cannot modify your own per-user permission overrides.
+                </div>
+              )}
+
+              {/* Live GUI Access Preview */}
+              <div className="surface-item" style={{ padding: '0.75rem', marginBottom: '0.85rem', borderColor: 'rgba(45, 212, 191, 0.35)' }}>
+                <div className="form-label" style={{ marginBottom: '0.45rem' }}>
+                  Resulting Sidebar Pages &amp; Tabs Visible to This User ({previewGui.length})
+                </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem' }}>
+                  {previewGui.map(page => (
+                    <span key={page.href} className="badge badge-primary" style={{ fontSize: '0.7rem' }}>
+                      {page.emoji} {page.label}
+                      {page.scope ? ` · tabs: ${page.scope}` : ''}
+                    </span>
+                  ))}
+                </div>
+              </div>
+
+              <form onSubmit={handleSaveMemberPermissions}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', marginBottom: '0.65rem', flexWrap: 'wrap' }}>
+                  <input
+                    className="form-input"
+                    style={{ flex: '1 1 220px' }}
+                    placeholder="Filter permissions by name, key, or group…"
+                    value={permSearch}
+                    onChange={e => setPermSearch(e.target.value)}
+                  />
+                  {canEditTargetPerms && (draftGranted.length > 0 || draftRevoked.length > 0) && (
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => {
+                        setDraftGranted([]);
+                        setDraftRevoked([]);
+                      }}
+                    >
+                      ↩️ Reset All to Role Defaults
+                    </button>
+                  )}
+                </div>
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem', marginBottom: 'var(--space-md)' }}>
+                  {filteredCatalog.map(perm => {
+                    const inBase = basePerms.includes(perm.key);
+                    const isGranted = draftGranted.includes(perm.key);
+                    const isRevoked = draftRevoked.includes(perm.key);
+                    const mode: 'default' | 'grant' | 'revoke' = isGranted ? 'grant' : isRevoked ? 'revoke' : 'default';
+                    const isEffective = !isRevoked && (inBase || isGranted);
+                    const actorHolds = isOwner || hasPermission(perm.key);
+
+                    return (
+                      <div
+                        key={perm.key}
+                        className="surface-item"
+                        style={{
+                          padding: '0.55rem 0.75rem',
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          gap: '0.75rem',
+                          flexWrap: 'wrap',
+                          borderColor: isGranted
+                            ? 'rgba(16, 185, 129, 0.45)'
+                            : isRevoked
+                              ? 'rgba(244, 63, 94, 0.45)'
+                              : isEffective
+                                ? 'rgba(45, 212, 191, 0.25)'
+                                : undefined,
+                        }}
+                      >
+                        <div style={{ flex: '1 1 280px', minWidth: 0 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                            <strong style={{ fontSize: '0.8rem' }}>{perm.label}</strong>
+                            <span className="badge" style={{ fontSize: '0.62rem' }}>{perm.group}</span>
+                            <span style={{ fontFamily: 'var(--font-mono)', fontSize: '0.66rem', color: 'var(--outline)' }}>
+                              {perm.key}
+                            </span>
+                            {isGranted && <span className="badge badge-success" style={{ fontSize: '0.62rem' }}>+ User Grant</span>}
+                            {isRevoked && <span className="badge badge-error" style={{ fontSize: '0.62rem' }}>- User Revoked</span>}
+                          </div>
+                          <div style={{ fontSize: '0.72rem', color: 'var(--on-surface-variant)', marginTop: 2 }}>
+                            {perm.description} ·{' '}
+                            <span style={{ color: 'var(--outline)' }}>
+                              Role default: {inBase ? 'Allowed' : 'Denied'}
+                            </span>
+                          </div>
+                        </div>
+
+                        {canEditTargetPerms ? (
+                          <div style={{ display: 'inline-flex', gap: 4, flexShrink: 0 }}>
+                            <button
+                              type="button"
+                              className={`vault-scope-btn ${mode === 'default' ? 'accent' : ''}`}
+                              disabled={!actorHolds && inBase}
+                              onClick={() => setMemberPermState(perm.key, 'default')}
+                              title="Use inherited Role permission"
+                            >
+                              Role Default
+                            </button>
+                            {!inBase && (
+                              <button
+                                type="button"
+                                className={`vault-scope-btn ${mode === 'grant' ? 'accent' : ''}`}
+                                disabled={!actorHolds}
+                                title={actorHolds ? 'Grant explicitly to this user' : 'You do not hold this permission'}
+                                onClick={() => setMemberPermState(perm.key, 'grant')}
+                              >
+                                + Grant
+                              </button>
+                            )}
+                            {inBase && (
+                              <button
+                                type="button"
+                                className={`vault-scope-btn ${mode === 'revoke' ? 'danger' : ''}`}
+                                onClick={() => setMemberPermState(perm.key, 'revoke')}
+                                title="Explicitly revoke from this user"
+                              >
+                                - Revoke
+                              </button>
+                            )}
+                          </div>
+                        ) : (
+                          <span className={`badge ${isEffective ? 'badge-success' : ''}`} style={{ fontSize: '0.68rem' }}>
+                            {isEffective ? '✓ Active' : '— Denied'}
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
+                  <button type="button" className="btn btn-ghost" onClick={() => setPermTarget(null)}>
+                    Close
+                  </button>
+                  {canEditTargetPerms && (
+                    <button type="submit" className="btn btn-primary" disabled={savingPerms}>
+                      {savingPerms ? 'Saving Permissions…' : 'Save User Permissions'}
+                    </button>
+                  )}
+                </div>
+              </form>
+            </div>
+          </div>
+        );
+      })()}
 
       <SessionKickModal
         target={kickConfirmTarget}
@@ -2549,6 +3115,6 @@ function AccessManagement() {
       />
         </>
       )}
-    </>
+    </RoutePermissionGuard>
   );
 }

@@ -170,7 +170,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const me = await api.getMe(token);
     if (heldToken() !== token) return;
 
-    const organizations = me.organizations || [];
+    const sortNamesAsc = (a: string, b: string) =>
+      a.localeCompare(b, undefined, { sensitivity: 'base', numeric: true });
+    const organizations = (me.organizations || [])
+      .map(org => ({
+        ...org,
+        projects: [...(org.projects || [])].sort((a, b) => sortNamesAsc(a.name, b.name)),
+      }))
+      .sort((a, b) => sortNamesAsc(a.name, b.name));
     const projects = organizations.find(o => o.id === me.tenantId)?.projects || [];
     deadlinesRef.current = toDeadlines(me.session);
     maximumDismissedRef.current = false;
@@ -429,7 +436,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const refreshOrganizations = useCallback(async () => {
     if (!state.accessToken) return [];
     const res = await api.listOrganizations(state.accessToken);
-    const organizations = res.data || [];
+    const sortNamesAsc = (a: string, b: string) =>
+      a.localeCompare(b, undefined, { sensitivity: 'base', numeric: true });
+    const organizations = (res.data || [])
+      .map(org => ({
+        ...org,
+        projects: [...(org.projects || [])].sort((a, b) => sortNamesAsc(a.name, b.name)),
+      }))
+      .sort((a, b) => sortNamesAsc(a.name, b.name));
     setState(prev => ({ ...prev, organizations }));
     return organizations;
   }, [state.accessToken]);

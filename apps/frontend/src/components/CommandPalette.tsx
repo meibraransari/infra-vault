@@ -1,13 +1,14 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '@/lib/auth-context';
+import { canVisitHref, evaluateUiAccess } from '@/lib/access-control';
 import { useToast } from '@/lib/toast-context';
 import * as api from '@/lib/api';
 import { useResetOnChange } from '@/lib/use-reset-on-change';
 import CloseButton from '@/components/CloseButton';
-import { IconSearch } from '@/components/kv-icons';
+import { IconSearch, VaultFolderIcon } from '@/components/kv-icons';
 
 interface CommandPaletteProps {
   open: boolean;
@@ -17,6 +18,7 @@ interface CommandPaletteProps {
 const NAV_COMMANDS = [
   { id: 'nav-dashboard', label: 'Go to Operations Dashboard', hint: '/dashboard', emoji: '📊', href: '/dashboard' },
   { id: 'nav-vault', label: 'Open Vault Explorer', hint: '/vault', emoji: '🔐', href: '/vault' },
+  { id: 'nav-transfer', label: 'Import or Export Credentials (📥 / 📤 in the Vault Explorer)', hint: '/vault', emoji: '📥', href: '/vault' },
   { id: 'nav-shares', label: 'View Shared With Me', hint: '/shares', emoji: '🔗', href: '/shares' },
   { id: 'nav-workspace', label: 'Switch Organization / Project', hint: '/workspace', emoji: '🧭', href: '/workspace' },
   { id: 'nav-access', label: 'Access, Roles & JIT Requests', hint: '/access', emoji: '🛡️', href: '/access' },
@@ -42,19 +44,27 @@ export default function CommandPalette({ open, onClose }: CommandPaletteProps) {
     user,
   } = useAuth();
 
+  const uiAccess = useMemo(
+    () => evaluateUiAccess({ user, activeOrganization, projects }),
+    [user, activeOrganization, projects],
+  );
+
   const [query, setQuery] = useState('');
   const [orgSecrets, setOrgSecrets] = useState<api.SecretMeta[]>([]);
 
   useResetOnChange(open, () => setQuery(''));
+  useResetOnChange(uiAccess.canAccessVault, () => {
+    if (!uiAccess.canAccessVault) setOrgSecrets([]);
+  });
 
   useEffect(() => {
-    if (open && accessToken && activeOrganization?.id) {
+    if (open && accessToken && activeOrganization?.id && uiAccess.canAccessVault) {
       api
         .listOrgSecrets(accessToken, activeOrganization.id)
         .then(r => setOrgSecrets(r.secrets || []))
         .catch(() => setOrgSecrets([]));
     }
-  }, [open, accessToken, activeOrganization?.id]);
+  }, [open, accessToken, activeOrganization?.id, uiAccess.canAccessVault]);
 
   const items = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -62,12 +72,12 @@ export default function CommandPalette({ open, onClose }: CommandPaletteProps) {
       id: string;
       label: string;
       hint: string;
-      emoji: string;
+      emoji: ReactNode;
       run: () => void | Promise<void>;
     }> = [];
 
     for (const nav of NAV_COMMANDS) {
-      if (nav.href === '/system-info' && !user?.isPlatformAdmin) continue;
+      if (!canVisitHref(nav.href, uiAccess)) continue;
       list.push({
         id: nav.id,
         label: nav.label,
@@ -100,7 +110,7 @@ export default function CommandPalette({ open, onClose }: CommandPaletteProps) {
         id: `proj-${proj.id}`,
         label: `Open Project: ${proj.name}`,
         hint: `${proj.secretCount ?? 0} credentials`,
-        emoji: '📁',
+        emoji: <VaultFolderIcon size="xs" open />,
         run: () => {
           selectProject(proj.id);
           router.push('/vault');
@@ -109,7 +119,8 @@ export default function CommandPalette({ open, onClose }: CommandPaletteProps) {
       });
     }
 
-    for (const sec of orgSecrets.slice(0, 40)) {
+    const visibleSecrets = uiAccess.canAccessVault ? orgSecrets : [];
+    for (const sec of visibleSecrets.slice(0, 40)) {
       list.push({
         id: `sec-${sec.id}`,
         label: sec.name,
@@ -127,7 +138,7 @@ export default function CommandPalette({ open, onClose }: CommandPaletteProps) {
     return list
       .filter(it => `${it.label} ${it.hint}`.toLowerCase().includes(q))
       .slice(0, 16);
-  }, [query, organizations, projects, orgSecrets, router, onClose, switchOrganization, selectProject, addToast, user?.isPlatformAdmin]);
+  }, [query, organizations, projects, orgSecrets, router, onClose, switchOrganization, selectProject, addToast, uiAccess]);
 
   if (!open) return null;
 

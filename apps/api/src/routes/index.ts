@@ -11,6 +11,9 @@ import shareRoutes from './shares';
 import publicRoutes from './public';
 import systemSettingsRoutes from './system-settings';
 import recycleBinRoutes from './recycle-bin';
+import transferRoutes from './transfers';
+import federationRoutes from './federation';
+import scimRoutes from './scim';
 
 const router = express.Router();
 
@@ -23,6 +26,9 @@ router.use('/shares', shareRoutes);
 router.use('/public', publicRoutes);
 router.use('/system-settings', systemSettingsRoutes);
 router.use('/recycle-bin', recycleBinRoutes);
+router.use('/transfers', transferRoutes);
+router.use('/federation', federationRoutes);
+router.use('/scim/v2', scimRoutes);
 router.use('/', orgRoutes);
 
 // Health check endpoint

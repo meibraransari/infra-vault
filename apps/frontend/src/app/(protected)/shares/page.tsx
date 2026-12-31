@@ -6,7 +6,7 @@ import CloseButton from '@/components/CloseButton';
 import FolderTreePicker from '@/components/FolderTreePicker';
 import { LoadingState } from '@/components/LoadingState';
 import { SharesPageDashboard } from '@/components/dashboards/VaultOrgDashboards';
-import { IconFolder, IconFolderOpen, IconLink } from '@/components/kv-icons';
+import { FolderInlineLabel, IconFolder, IconFolderOpen, IconLink, VaultFolderIcon } from '@/components/kv-icons';
 import { PageModeTabs, usePageModeTab, useViewMode, ViewModeToggle } from '@/components/PageViewChrome';
 import RecipientSelect from '@/components/RecipientSelect';
 import SmoothSelect from '@/components/SmoothSelect';
@@ -17,7 +17,7 @@ import { useLatestRequest } from '@/lib/use-latest-request';
 import { useNow } from '@/lib/use-now';
 import { useResetOnChange } from '@/lib/use-reset-on-change';
 import * as api from '@/lib/api';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 
 type GrantLevel = 'TENANT' | 'PROJECT' | 'ENVIRONMENT' | 'FOLDER' | 'SUBFOLDER' | 'CREDENTIAL';
 type LevelFilter = 'ALL' | GrantLevel;
@@ -45,12 +45,12 @@ function toPickerString(iso: string) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-const LEVEL_BADGE: Record<GrantLevel, { icon: string; label: string }> = {
+const LEVEL_BADGE: Record<GrantLevel, { icon: ReactNode; label: string }> = {
   TENANT: { icon: '🏢', label: 'TENANT / ORG' },
-  PROJECT: { icon: '📁', label: 'PROJECT' },
+  PROJECT: { icon: <VaultFolderIcon size="xs" />, label: 'PROJECT' },
   ENVIRONMENT: { icon: '🌿', label: 'ENVIRONMENT' },
-  FOLDER: { icon: '📂', label: 'FOLDER' },
-  SUBFOLDER: { icon: '🗂️', label: 'SUB-FOLDER' },
+  FOLDER: { icon: <VaultFolderIcon size="xs" open />, label: 'FOLDER' },
+  SUBFOLDER: { icon: <VaultFolderIcon size="xs" open active />, label: 'SUB-FOLDER' },
   CREDENTIAL: { icon: '🔑', label: 'SINGLE CREDENTIAL' },
 };
 
@@ -96,7 +96,7 @@ function fetchGrantedLists(token: string): Promise<GrantedLists> {
 }
 
 export default function SharesPage() {
-  const { accessToken, activeOrganization, projects, user, hasPermission } = useAuth();
+  const { accessToken, activeOrganization, projects, user } = useAuth();
   const { addToast } = useToast();
   const now = useNow();
 
@@ -167,9 +167,11 @@ export default function SharesPage() {
   const [editPayload, setEditPayload] = useState<Record<string, string>>({});
   const [updating, setUpdating] = useState(false);
 
-  const isOrgAdmin =
-    (activeOrganization?.role === 'OWNER' && !user?.customRoleId) ||
-    hasPermission('share_secrets');
+  // The API says what somebody may share: the whole organization, or only some of its projects
+  const canShareOrganization = Boolean(activeOrganization?.canShare);
+  const shareableProjects = projects.filter(project => project.canShare);
+  const canShare = canShareOrganization || shareableProjects.length > 0;
+  const sharingArea = canShareOrganization ? activeOrganization?.name || 'this organization' : 'your projects';
 
   const startRequest = useLatestRequest();
 
@@ -183,7 +185,7 @@ export default function SharesPage() {
       setReceivedScopes(lists.scopes);
     });
     if (!isLatest()) return;
-    await (isOrgAdmin ? fetchGrantedLists(accessToken) : Promise.resolve(NOTHING_GRANTED)).then(lists => {
+    await (canShare ? fetchGrantedLists(accessToken) : Promise.resolve(NOTHING_GRANTED)).then(lists => {
       if (!isLatest()) return;
       setGranted(lists.credentials);
       setGrantedFolders(lists.folders);
@@ -191,7 +193,7 @@ export default function SharesPage() {
       setGrantedExternal(lists.external);
       setLoading(false);
     });
-  }, [accessToken, isOrgAdmin, startRequest]);
+  }, [accessToken, canShare, startRequest]);
 
   async function loadShares() {
     if (!accessToken) return;
@@ -199,7 +201,7 @@ export default function SharesPage() {
     await fetchShares();
   }
 
-  useResetOnChange(JSON.stringify([accessToken, activeOrganization?.id, isOrgAdmin]), () => {
+  useResetOnChange(JSON.stringify([accessToken, activeOrganization?.id, canShare]), () => {
     if (accessToken) setLoading(true);
   });
 
@@ -207,11 +209,13 @@ export default function SharesPage() {
     void fetchShares();
   }, [fetchShares, activeOrganization?.id]);
 
-  if (!isOrgAdmin && (tab === 'granted' || tab === 'external')) setTab('received');
+  if (!canShare && (tab === 'granted' || tab === 'external')) setTab('received');
+  if (!canShareOrganization && grantLevel === 'TENANT') setGrantLevel('PROJECT');
 
   // The Grant modal starts with the first project.
-  const firstProjectId = projects[0]?.id;
-  if (grantModalOpen && accessToken && !grantProjectId && firstProjectId) setGrantProjectId(firstProjectId);
+  const firstProjectId = shareableProjects[0]?.id;
+  const projectChosen = shareableProjects.some(project => project.id === grantProjectId);
+  if (grantModalOpen && accessToken && !projectChosen && firstProjectId) setGrantProjectId(firstProjectId);
 
   // Load Vault summary when Grant modal project changes
   useEffect(() => {
@@ -390,6 +394,12 @@ export default function SharesPage() {
       addToast((err as Error).message, 'error');
     }
   }
+
+  /** The API refuses to change a share for the person who received it. */
+  const ownShareProps = (share: { sharedWithUser: { id: string } }) =>
+    share.sharedWithUser.id === user?.id
+      ? { disabled: true, title: 'This share was given to you, so somebody else has to change it' }
+      : {};
 
   function openEditModal(target: {
     kind: 'CREDENTIAL' | 'FOLDER' | 'SCOPE';
@@ -593,7 +603,7 @@ export default function SharesPage() {
         rightSlot={
           pageMode === 'workspace' ? (
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-              {isOrgAdmin && (
+              {canShare && (
                 <button
                   type="button"
                   className="btn btn-primary"
@@ -638,14 +648,14 @@ export default function SharesPage() {
             >
               🌐 Scopes &amp; Folders ({receivedScopes.length + receivedFolders.length})
             </button>
-            {isOrgAdmin && (
+            {canShare && (
               <>
                 <button
                   type="button"
                   className={`btn ${tab === 'granted' ? 'btn-primary' : 'btn-ghost'}`}
                   onClick={() => setTab('granted')}
                 >
-                  📤 Granted by Organization ({totalGrantedCount})
+                  📤 {canShareOrganization ? 'Granted by Organization' : 'Granted in My Projects'} ({totalGrantedCount})
                 </button>
                 <button
                   type="button"
@@ -674,10 +684,10 @@ export default function SharesPage() {
                   options={[
                     { value: 'ALL', label: '🌐 All Sharing Levels' },
                     { value: 'TENANT', label: '🏢 Tenant / Organization' },
-                    { value: 'PROJECT', label: '📁 Project Level' },
+                    { value: 'PROJECT', label: 'Project Level', icon: <VaultFolderIcon size="xs" /> },
                     { value: 'ENVIRONMENT', label: '🌿 Environment Level' },
-                    { value: 'FOLDER', label: '📂 Folder Level' },
-                    { value: 'SUBFOLDER', label: '🗂️ Sub-Folder Level' },
+                    { value: 'FOLDER', label: 'Folder Level', icon: <VaultFolderIcon size="xs" open /> },
+                    { value: 'SUBFOLDER', label: 'Sub-Folder Level', icon: <VaultFolderIcon size="xs" open active /> },
                     { value: 'CREDENTIAL', label: '🔑 Single Credential' },
                   ]}
                 />
@@ -735,9 +745,16 @@ export default function SharesPage() {
                                 <div style={{ fontSize: '0.73rem', color: 'var(--on-surface-variant)' }}>
                                   {typeDef.emoji} {typeDef.shortLabel} · By {item.sharedBy.email}
                                 </div>
-                                <div style={{ fontFamily: 'var(--font-mono)', fontSize: '0.72rem', color: 'var(--primary)' }}>
-                                  🏢 {item.organization.name} › 📁 {item.project?.name || 'Default'} › 🌿 {item.credential.environment}
-                                  {item.credential.folderPath ? ` › 📂 ${item.credential.folderPath}` : ''}
+                                <div style={{ fontFamily: 'var(--font-mono)', fontSize: '0.72rem', color: 'var(--primary)', display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 5 }}>
+                                  <span>🏢 {item.organization.name} ›</span>
+                                  <FolderInlineLabel open>{item.project?.name || 'Default'}</FolderInlineLabel>
+                                  <span>› 🌿 {item.credential.environment}</span>
+                                  {item.credential.folderPath && (
+                                    <>
+                                      <span>›</span>
+                                      <FolderInlineLabel open>{item.credential.folderPath}</FolderInlineLabel>
+                                    </>
+                                  )}
                                 </div>
                                 <div style={{ fontSize: '0.72rem', color: 'var(--tertiary)', fontWeight: 600 }}>
                                   ⏳ {formatTimeRemaining(item.expiresAt, now)}
@@ -782,10 +799,18 @@ export default function SharesPage() {
                                       )}
                                     </td>
                                     <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.76rem', color: 'var(--primary)', minWidth: 230 }}>
-                                      <div>🏢 {item.organization.name} › 📁 {item.project?.name || 'Default'}</div>
-                                      <div style={{ color: 'var(--on-surface-variant)', marginTop: 2 }}>
-                                        🌿 {item.credential.environment}
-                                        {item.credential.folderPath ? ` › 📂 ${item.credential.folderPath}` : ''}
+                                      <div style={{ display: 'inline-flex', alignItems: 'center', flexWrap: 'wrap', gap: 5 }}>
+                                        <span>🏢 {item.organization.name} ›</span>
+                                        <FolderInlineLabel open>{item.project?.name || 'Default'}</FolderInlineLabel>
+                                      </div>
+                                      <div style={{ color: 'var(--on-surface-variant)', marginTop: 2, display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 5 }}>
+                                        <span>🌿 {item.credential.environment}</span>
+                                        {item.credential.folderPath && (
+                                          <>
+                                            <span>›</span>
+                                            <FolderInlineLabel open>{item.credential.folderPath}</FolderInlineLabel>
+                                          </>
+                                        )}
                                       </div>
                                     </td>
                                     <td style={{ whiteSpace: 'nowrap' }}>
@@ -821,9 +846,15 @@ export default function SharesPage() {
                         <div className="section-header" style={{ flexWrap: 'wrap', gap: 8 }}>
                           <div>
                             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                              <span className="badge">{isSub ? '🗂️ SUB-FOLDER SHARE' : '📂 FOLDER SHARE'}</span>
-                              <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 600, color: 'var(--primary)' }}>
-                                🏢 {fs.organization.name} › 📁 {fs.project.name} › 🌿 {fs.environment} › 📂 {`${fs.folderPath}/*`}
+                              <span className="badge" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                                <VaultFolderIcon size="xs" open active={isSub} />
+                                <span>{isSub ? 'SUB-FOLDER SHARE' : 'FOLDER SHARE'}</span>
+                              </span>
+                              <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 600, color: 'var(--primary)', display: 'inline-flex', alignItems: 'center', flexWrap: 'wrap', gap: 5 }}>
+                                <span>🏢 {fs.organization.name} ›</span>
+                                <FolderInlineLabel open>{fs.project.name}</FolderInlineLabel>
+                                <span>› 🌿 {fs.environment} ›</span>
+                                <FolderInlineLabel open active={isSub}>{`${fs.folderPath}/*`}</FolderInlineLabel>
                               </span>
                             </div>
                             <div style={{ fontSize: '0.74rem', color: 'var(--outline)', marginTop: 4 }}>
@@ -866,11 +897,14 @@ export default function SharesPage() {
                         <div className="section-header" style={{ flexWrap: 'wrap', gap: 8 }}>
                           <div>
                             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                              <span className="badge">{meta.icon} {meta.label} SHARE</span>
-                              <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 600, color: 'var(--primary)' }}>
-                                🏢 {ss.organization.name}
-                                {ss.project ? ` › 📁 ${ss.project.name}` : ' › (All Projects)'}
-                                {ss.environment ? ` › 🌿 ${ss.environment}` : ''}
+                              <span className="badge" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                                {meta.icon} <span>{meta.label} SHARE</span>
+                              </span>
+                              <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 600, color: 'var(--primary)', display: 'inline-flex', alignItems: 'center', flexWrap: 'wrap', gap: 5 }}>
+                                <span>🏢 {ss.organization.name}</span>
+                                <span>›</span>
+                                {ss.project ? <FolderInlineLabel open>{ss.project.name}</FolderInlineLabel> : <span>(All Projects)</span>}
+                                {ss.environment && <span>› 🌿 {ss.environment}</span>}
                               </span>
                             </div>
                             <div style={{ fontSize: '0.74rem', color: 'var(--outline)', marginTop: 4 }}>
@@ -929,9 +963,18 @@ export default function SharesPage() {
                         <div className="section-header">
                           <div>
                             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                              <span className="badge">{meta.icon} {meta.label}</span>
-                              <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 600, color: 'var(--primary)' }}>
-                                🏢 {ss.organization.name}{ss.project ? ` › 📁 ${ss.project.name}` : ''}{ss.environment ? ` › 🌿 ${ss.environment}` : ''}
+                              <span className="badge" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                                {meta.icon} <span>{meta.label}</span>
+                              </span>
+                              <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 600, color: 'var(--primary)', display: 'inline-flex', alignItems: 'center', flexWrap: 'wrap', gap: 5 }}>
+                                <span>🏢 {ss.organization.name}</span>
+                                {ss.project && (
+                                  <>
+                                    <span>›</span>
+                                    <FolderInlineLabel open>{ss.project.name}</FolderInlineLabel>
+                                  </>
+                                )}
+                                {ss.environment && <span>› 🌿 {ss.environment}</span>}
                               </span>
                             </div>
                             <div style={{ fontSize: '0.74rem', color: 'var(--outline)', marginTop: 2 }}>
@@ -968,7 +1011,10 @@ export default function SharesPage() {
                       <div className="section-header">
                         <div>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                            <span className="badge">{fs.folderPath.includes('/') ? '🗂️ SUB-FOLDER' : '📂 FOLDER'}</span>
+                            <span className="badge" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                              <VaultFolderIcon size="xs" open active={fs.folderPath.includes('/')} />
+                              <span>{fs.folderPath.includes('/') ? 'SUB-FOLDER' : 'FOLDER'}</span>
+                            </span>
                             <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 600, color: 'var(--primary)' }}>
                               {fs.organization.name} › {fs.project.name} › {fs.environment} › {`${fs.folderPath}/*`}
                             </span>
@@ -1012,7 +1058,7 @@ export default function SharesPage() {
                 </div>
                 {filteredGrantedScopes.length === 0 ? (
                   <div style={{ padding: 'var(--space-lg)', color: 'var(--outline)', fontSize: '0.84rem' }}>
-                    No tenant, project, or environment scope shares granted in {activeOrganization?.name || 'this organization'}.
+                    No tenant, project, or environment scope shares granted in {sharingArea}.
                   </div>
                 ) : (
                   <div style={{ overflowX: 'auto' }}>
@@ -1033,15 +1079,25 @@ export default function SharesPage() {
                           const meta = LEVEL_BADGE[ss.scopeLevel];
                           const scopeLabel =
                             ss.scopeLevel === 'TENANT'
-                              ? `🏢 ${activeOrganization?.name || 'Organization'} (All Projects)`
+                              ? `${activeOrganization?.name || 'Organization'} (All Projects)`
                               : ss.scopeLevel === 'PROJECT'
-                                ? `📁 ${ss.project?.name || 'Project'} (All Envs)`
-                                : `🌿 ${ss.project?.name || 'Project'} › ${ss.environment}`;
+                                ? `${ss.project?.name || 'Project'} (All Envs)`
+                                : `${ss.project?.name || 'Project'} › ${ss.environment}`;
                           return (
                             <tr key={ss.id} style={{ cursor: 'default' }}>
                               <td>
-                                <span className="badge" style={{ marginRight: 6 }}>{meta.icon} {ss.scopeLevel}</span>
-                                <span style={{ fontFamily: 'var(--font-mono)', fontSize: '0.8rem' }}>{scopeLabel}</span>
+                                <span className="badge" style={{ marginRight: 6, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                                  {meta.icon} <span>{ss.scopeLevel}</span>
+                                </span>
+                                <span style={{ fontFamily: 'var(--font-mono)', fontSize: '0.8rem', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                                  {ss.scopeLevel === 'PROJECT' ? (
+                                    <FolderInlineLabel open>{scopeLabel}</FolderInlineLabel>
+                                  ) : ss.scopeLevel === 'TENANT' ? (
+                                    <span>🏢 {scopeLabel}</span>
+                                  ) : (
+                                    <span>🌿 {scopeLabel}</span>
+                                  )}
+                                </span>
                               </td>
                               <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.76rem' }}>{ss.sharedWithUser.email}</td>
                               <td><span className="badge badge-primary">{ss.permission}</span></td>
@@ -1060,6 +1116,7 @@ export default function SharesPage() {
                                     <button
                                       type="button"
                                       className="vault-scope-btn"
+                                      {...ownShareProps(ss)}
                                       onClick={() =>
                                         openEditModal({
                                           kind: 'SCOPE',
@@ -1096,7 +1153,7 @@ export default function SharesPage() {
                 </div>
                 {filteredGranted.length === 0 ? (
                   <div style={{ padding: 'var(--space-lg)', color: 'var(--outline)', fontSize: '0.84rem' }}>
-                    No individual credential shares granted in {activeOrganization?.name || 'this organization'}.
+                    No individual credential shares granted in {sharingArea}.
                   </div>
                 ) : sharesViewMode === 'card' ? (
                   <div className="entity-cards-grid" style={{ padding: 'var(--space-lg)' }}>
@@ -1114,9 +1171,15 @@ export default function SharesPage() {
                           <div style={{ fontSize: '0.73rem', color: 'var(--on-surface-variant)' }}>
                             To: <span style={{ fontFamily: 'var(--font-mono)' }}>{s.sharedWithUser.email}</span>
                           </div>
-                          <div style={{ fontFamily: 'var(--font-mono)', fontSize: '0.72rem', color: 'var(--outline)' }}>
-                            📁 {s.project?.name || 'Default'} › 🌿 {s.secret?.environment}
-                            {s.secret?.folderPath ? ` › 📂 ${s.secret.folderPath}` : ''}
+                          <div style={{ fontFamily: 'var(--font-mono)', fontSize: '0.72rem', color: 'var(--outline)', display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 5 }}>
+                            <FolderInlineLabel open>{s.project?.name || 'Default'}</FolderInlineLabel>
+                            <span>› 🌿 {s.secret?.environment}</span>
+                            {s.secret?.folderPath && (
+                              <>
+                                <span>›</span>
+                                <FolderInlineLabel open>{s.secret.folderPath}</FolderInlineLabel>
+                              </>
+                            )}
                           </div>
                           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 'auto', paddingTop: 4 }}>
                             <span style={{ fontSize: '0.74rem', color: isRevoked ? 'var(--error)' : isExpired ? 'var(--tertiary)' : 'var(--primary)' }}>
@@ -1127,6 +1190,7 @@ export default function SharesPage() {
                                 <button
                                   type="button"
                                   className="vault-scope-btn"
+                                  {...ownShareProps(s)}
                                   onClick={() =>
                                     openEditModal({
                                       kind: 'CREDENTIAL',
@@ -1171,9 +1235,15 @@ export default function SharesPage() {
                             <tr key={s.id} style={{ cursor: 'default' }}>
                               <td>
                                 <div style={{ fontFamily: 'var(--font-mono)', fontWeight: 600 }}>🔗 {s.secret?.name}</div>
-                                <div style={{ fontSize: '0.72rem', color: 'var(--outline)' }}>
-                                  📁 {s.project?.name || 'Default'} › 🌿 {s.secret?.environment}
-                                  {s.secret?.folderPath ? ` › 📂 ${s.secret.folderPath}` : ''}
+                                <div style={{ fontSize: '0.72rem', color: 'var(--outline)', display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 5, marginTop: 2 }}>
+                                  <FolderInlineLabel open>{s.project?.name || 'Default'}</FolderInlineLabel>
+                                  <span>› 🌿 {s.secret?.environment}</span>
+                                  {s.secret?.folderPath && (
+                                    <>
+                                      <span>›</span>
+                                      <FolderInlineLabel open>{s.secret.folderPath}</FolderInlineLabel>
+                                    </>
+                                  )}
                                 </div>
                               </td>
                               <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.76rem', whiteSpace: 'nowrap' }}>{s.sharedWithUser.email}</td>
@@ -1193,6 +1263,7 @@ export default function SharesPage() {
                                     <button
                                       type="button"
                                       className="vault-scope-btn"
+                                      {...ownShareProps(s)}
                                       onClick={() =>
                                         openEditModal({
                                           kind: 'CREDENTIAL',
@@ -1225,11 +1296,11 @@ export default function SharesPage() {
               {/* Folder & Sub-Folder Shares Granted */}
               <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
                 <div style={{ padding: 'var(--space-md) var(--space-lg)', borderBottom: '1px solid var(--border-subtle)', fontWeight: 600, fontSize: '0.9rem' }}>
-                  📂 Folder &amp; Sub-Folder Shares ({filteredGrantedFolders.length})
+                  <FolderInlineLabel size="sm" open>Folder &amp; Sub-Folder Shares ({filteredGrantedFolders.length})</FolderInlineLabel>
                 </div>
                 {filteredGrantedFolders.length === 0 ? (
                   <div style={{ padding: 'var(--space-lg)', color: 'var(--outline)', fontSize: '0.84rem' }}>
-                    No folder or sub-folder shares granted in {activeOrganization?.name || 'this organization'}.
+                    No folder or sub-folder shares granted in {sharingArea}.
                   </div>
                 ) : (
                   <div style={{ overflowX: 'auto' }}>
@@ -1248,12 +1319,19 @@ export default function SharesPage() {
                           const isRevoked = !!fs.revokedAt;
                           const isExpired = !isRevoked && new Date(fs.expiresAt).getTime() <= now;
                           const isSub = fs.folderPath.includes('/');
-                          const label = `📁 ${fs.project?.name} › 🌿 ${fs.environment} › ${fs.folderPath}/*`;
+                          const label = `${fs.project?.name} › ${fs.environment} › ${fs.folderPath}/*`;
                           return (
                             <tr key={fs.id} style={{ cursor: 'default' }}>
                               <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.8rem' }}>
-                                <span className="badge" style={{ marginRight: 6 }}>{isSub ? '🗂️ SUB-FOLDER' : '📂 FOLDER'}</span>
-                                {label}
+                                <div style={{ display: 'inline-flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                                  <span className="badge" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                                    <VaultFolderIcon size="xs" open active={isSub} />
+                                    <span>{isSub ? 'SUB-FOLDER' : 'FOLDER'}</span>
+                                  </span>
+                                  <FolderInlineLabel open>{fs.project?.name}</FolderInlineLabel>
+                                  <span>› 🌿 {fs.environment} ›</span>
+                                  <FolderInlineLabel open active={isSub}>{`${fs.folderPath}/*`}</FolderInlineLabel>
+                                </div>
                               </td>
                               <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.76rem' }}>{fs.sharedWithUser.email}</td>
                               <td><span className="badge badge-primary">{fs.permission}</span></td>
@@ -1266,6 +1344,7 @@ export default function SharesPage() {
                                     <button
                                       type="button"
                                       className="vault-scope-btn"
+                                      {...ownShareProps(fs)}
                                       onClick={() =>
                                         openEditModal({
                                           kind: 'FOLDER',
@@ -1304,7 +1383,7 @@ export default function SharesPage() {
               </div>
               {grantedExternal.length === 0 ? (
                 <div style={{ padding: 'var(--space-lg)', color: 'var(--outline)', fontSize: '0.84rem' }}>
-                  No external burn-after-reading links generated in {activeOrganization?.name || 'this organization'}. Create one from any secret&apos;s Share modal in Vault Explorer.
+                  No external burn-after-reading links generated in {sharingArea}. Create one from any secret&apos;s Share modal in Vault Explorer.
                 </div>
               ) : sharesViewMode === 'card' ? (
                 <div className="entity-cards-grid" style={{ padding: 'var(--space-lg)' }}>
@@ -1320,8 +1399,9 @@ export default function SharesPage() {
                           </span>
                           <span className="badge badge-primary">{link.viewCount} / {link.maxViews} views</span>
                         </div>
-                        <div style={{ fontSize: '0.73rem', color: 'var(--on-surface-variant)' }}>
-                          📁 {link.project?.name || 'Default'} › 🌿 {link.secret?.environment} · {link.pinProtected ? '🔐 PIN Protected' : 'No PIN'}
+                        <div style={{ fontSize: '0.73rem', color: 'var(--on-surface-variant)', display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 5 }}>
+                          <FolderInlineLabel open>{link.project?.name || 'Default'}</FolderInlineLabel>
+                          <span>› 🌿 {link.secret?.environment} · {link.pinProtected ? '🔐 PIN Protected' : 'No PIN'}</span>
                         </div>
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 'auto', paddingTop: 4 }}>
                           <span style={{ fontSize: '0.74rem', color: isRevoked || isBurned ? 'var(--error)' : isExpired ? 'var(--tertiary)' : 'var(--primary)' }}>
@@ -1359,8 +1439,9 @@ export default function SharesPage() {
                           <tr key={link.id} style={{ cursor: 'default' }}>
                             <td>
                               <div style={{ fontFamily: 'var(--font-mono)', fontWeight: 600 }}>🔥 {link.secret?.name || 'Credential'}</div>
-                              <div style={{ fontSize: '0.72rem', color: 'var(--outline)' }}>
-                                📁 {link.project?.name || 'Default'} › 🌿 {link.secret?.environment}
+                              <div style={{ fontSize: '0.72rem', color: 'var(--outline)', display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 5, marginTop: 2 }}>
+                                <FolderInlineLabel open>{link.project?.name || 'Default'}</FolderInlineLabel>
+                                <span>› 🌿 {link.secret?.environment}</span>
                               </div>
                             </td>
                             <td><span className="badge badge-primary">{link.viewCount} / {link.maxViews}</span></td>
@@ -1401,7 +1482,9 @@ export default function SharesPage() {
                       value={grantLevel}
                       onChange={v => setGrantLevel(v as GrantLevel)}
                       options={[
-                        { value: 'TENANT', label: '🏢 Tenant / Organization (All Projects & Secrets)' },
+                        ...(canShareOrganization
+                          ? [{ value: 'TENANT', label: '🏢 Tenant / Organization (All Projects & Secrets)' }]
+                          : []),
                         {
                           value: 'PROJECT',
                           label: 'Project Level (All Environments & Folders)',
@@ -1441,7 +1524,7 @@ export default function SharesPage() {
                       <SmoothSelect
                         value={grantProjectId}
                         onChange={setGrantProjectId}
-                        options={projects.map(p => ({
+                        options={shareableProjects.map(p => ({
                           value: p.id,
                           label: p.name,
                           icon: (
@@ -1524,7 +1607,6 @@ export default function SharesPage() {
                       <label className="form-label" htmlFor="unified-grant-recipient">Recipient User *</label>
                       <RecipientSelect
                         id="unified-grant-recipient"
-                        projectId={grantLevel !== 'TENANT' ? grantProjectId : undefined}
                         value={grantEmail}
                         onChange={setGrantEmail}
                       />
@@ -1549,7 +1631,7 @@ export default function SharesPage() {
 
                   <div>
                     <label className="form-label">Note (Optional)</label>
-                    <input className="form-input" placeholder="Audit or maintenance window context" value={grantNote} onChange={e => setGrantNote(e.target.value)} />
+                    <input className="form-input" maxLength={300} placeholder="Audit or maintenance window context" value={grantNote} onChange={e => setGrantNote(e.target.value)} />
                   </div>
 
                   {/* Live Effective Scope Preview */}
@@ -1629,7 +1711,7 @@ export default function SharesPage() {
                   </div>
                   <div>
                     <label className="form-label">Note (Optional)</label>
-                    <input className="form-input" value={editShareNote} onChange={e => setEditShareNote(e.target.value)} />
+                    <input className="form-input" maxLength={300} value={editShareNote} onChange={e => setEditShareNote(e.target.value)} />
                   </div>
                   <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', marginTop: 'var(--space-sm)' }}>
                     <button type="button" className="btn btn-ghost" onClick={() => setEditTarget(null)}>Cancel</button>

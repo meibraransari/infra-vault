@@ -30,6 +30,12 @@ export const PERMISSION_CATALOG = [
     description: 'Rotate credential values and roll back to prior SecretVersion snapshots.',
   },
   {
+    key: 'export_secrets',
+    group: 'Vault',
+    label: 'Export Credentials to a File',
+    description: 'Take the credentials of accessible projects out of Infra Vault as a file. Also needs Read & Decrypt.',
+  },
+  {
     key: 'delete_secrets',
     group: 'Vault',
     label: 'Delete Credentials',
@@ -94,6 +100,40 @@ export const PERMISSION_CATALOG = [
 export type PermissionKey = (typeof PERMISSION_CATALOG)[number]['key'];
 
 export const VALID_PERMISSION_KEYS = new Set<string>(PERMISSION_CATALOG.map(p => p.key));
+const CATALOG_ORDER = PERMISSION_CATALOG.map(p => p.key);
+
+export function normalizePermissionList(values?: readonly string[] | null): PermissionKey[] {
+  if (!values || values.length === 0) return [];
+  const valid = new Set(values.filter(v => VALID_PERMISSION_KEYS.has(v)));
+  return CATALOG_ORDER.filter(key => valid.has(key));
+}
+
+export function normalizePermissionOverrides(
+  granted?: readonly string[] | null,
+  revoked?: readonly string[] | null,
+): { grantedPermissions: PermissionKey[]; revokedPermissions: PermissionKey[] } {
+  const revokedSet = new Set(normalizePermissionList(revoked));
+  const grantedSet = new Set(normalizePermissionList(granted).filter(p => !revokedSet.has(p)));
+  return {
+    grantedPermissions: CATALOG_ORDER.filter(key => grantedSet.has(key)),
+    revokedPermissions: CATALOG_ORDER.filter(key => revokedSet.has(key)),
+  };
+}
+
+export function computeEffectivePermissions(
+  basePermissions: readonly string[],
+  grantedPermissions?: readonly string[] | null,
+  revokedPermissions?: readonly string[] | null,
+): PermissionKey[] {
+  const revoked = new Set(normalizePermissionList(revokedPermissions));
+  const effective = new Set<string>(
+    normalizePermissionList(basePermissions).filter(p => !revoked.has(p)),
+  );
+  for (const perm of normalizePermissionList(grantedPermissions)) {
+    if (!revoked.has(perm)) effective.add(perm);
+  }
+  return CATALOG_ORDER.filter(key => effective.has(key));
+}
 
 export const BUILTIN_ROLE_PERMISSIONS: Record<string, PermissionKey[]> = {
   OWNER: PERMISSION_CATALOG.map(p => p.key),

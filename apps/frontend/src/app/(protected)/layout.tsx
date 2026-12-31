@@ -144,7 +144,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
             }}
           >
             <span>
-              ❄️ <strong>Incident Read-Only Freeze Active (`VAULT_READ_ONLY_MODE`):</strong> Reads &amp; exports remain online; writes, deletes, shares, and passports are temporarily locked.
+              ❄️ <strong>Incident Read-Only Freeze Active (`VAULT_READ_ONLY_MODE`):</strong> Reading stays possible; writes, deletes, shares, imports, exports, and passports are temporarily locked.
             </span>
             <Link href="/settings" className="btn btn-ghost" style={{ padding: '0.18rem 0.55rem', fontSize: '0.72rem', borderColor: 'rgba(244, 63, 94, 0.4)', color: '#fda4af' }}>
               Settings →

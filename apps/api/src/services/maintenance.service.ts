@@ -5,6 +5,8 @@
 import prisma from '../lib/prisma';
 import { systemSettingsService } from './system-settings.service';
 import { pruneAuditChain, safeLogAuditEvent } from './audit.service';
+import { purgeFromRecycleBin } from './credential-moves';
+import { secretService } from './secret-service';
 import { webhookService } from './webhook.service';
 import { logger } from '../utils/logger';
 
@@ -29,12 +31,13 @@ export class MaintenanceService {
     const in48h = new Date(now.getTime() + 48 * 3600 * 1000);
     const defaultRotDays = systemSettingsService.getNumber('DEFAULT_ROTATION_DAYS');
 
-    const [secrets, credSharesExpiring, folderSharesExpiring, scopeSharesExpiring, activeWebhooksCount] =
+    const [secrets, rotationDays, credSharesExpiring, folderSharesExpiring, scopeSharesExpiring, activeWebhooksCount] =
       await Promise.all([
         prisma.secret.findMany({
           where: { tenantId, isDeleted: false },
-          select: { name: true, environment: true, metadata: true, updatedAt: true },
+          select: { id: true, name: true, environment: true, updatedAt: true },
         }),
+        secretService.findRotationDays(tenantId),
         prisma.credentialShare.count({
           where: { tenantId, revokedAt: null, expiresAt: { gt: now, lte: in48h } },
         }),
@@ -54,8 +57,7 @@ export class MaintenanceService {
     let dueSoonSecretsCount = 0;
 
     for (const s of secrets) {
-      const metaRot = Number((s.metadata as Record<string, unknown> | null)?.rotationDays);
-      const rotDays = Number.isFinite(metaRot) && metaRot > 0 ? metaRot : defaultRotDays;
+      const rotDays = rotationDays.get(s.id) ?? defaultRotDays;
       if (Number.isFinite(rotDays) && rotDays > 0) {
         const ageDays = Math.floor((now.getTime() - s.updatedAt.getTime()) / (1000 * 60 * 60 * 24));
         const remaining = Math.ceil(rotDays - ageDays);
@@ -191,13 +193,7 @@ export class MaintenanceService {
         let relatedSecretsPurged = 0;
 
         if (expiredEntries.length > 0) {
-          const relatedIds = expiredEntries.flatMap(e => e.relatedSecretIds);
-          if (relatedIds.length > 0) {
-            const relDel = await prisma.secret.deleteMany({
-              where: { id: { in: relatedIds }, tenantId: t.id, isDeleted: true },
-            });
-            relatedSecretsPurged = relDel.count;
-          }
+          relatedSecretsPurged = await purgeFromRecycleBin(prisma, t.id, expiredEntries.flatMap(e => e.relatedSecretIds));
 
           const expiredMemberIds = Array.from(
             new Set(

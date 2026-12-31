@@ -193,8 +193,8 @@ describe('Security: Session Manager Role-Hierarchy Kickout RBAC', () => {
       vi.restoreAllMocks();
     });
 
-    it('registers all 48 control-plane setting definitions including external share, JIT, passport & trash guardrails', () => {
-      expect(SYSTEM_SETTING_DEFINITIONS.length).toBe(48);
+    it('registers all 88 control-plane setting definitions including external share, JIT, passport, trash & federation guardrails', () => {
+      expect(SYSTEM_SETTING_DEFINITIONS.length).toBe(88);
       const keys = new Set(SYSTEM_SETTING_DEFINITIONS.map(d => d.key));
       for (const expectedKey of [
         'MAINTENANCE_BANNER_TEXT',
@@ -206,6 +206,10 @@ describe('Security: Session Manager Role-Hierarchy Kickout RBAC', () => {
         'MAX_PASSPORT_TOKEN_TTL',
         'TRASH_RETENTION_DAYS',
         'ENABLE_SCHEDULED_SECURITY_DIGEST',
+        'OIDC_ENABLED',
+        'LDAP_ENABLED',
+        'SCIM_ENABLED',
+        'FEDERATION_ENABLED',
       ]) {
         expect(keys.has(expectedKey)).toBe(true);
       }

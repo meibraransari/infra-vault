@@ -16,18 +16,11 @@ import { encryptionContext, encryptionService } from './encryption';
 import { decodeSecretPayload, encodeSecretPayload } from './secret-service';
 import { safeLogAuditEvent } from './audit.service';
 import { systemSettingsService } from './system-settings.service';
+import { inFolderTree, normalizeFolderPath } from '../utils/folder-path';
 
 export function buildFolderScopeWhere(folderPath: string) {
-  const normalized = folderPath.replace(/^\/+|\/+$/g, '').replace(/\/+/g, '/');
-  if (!normalized) {
-    return null;
-  }
-  return {
-    OR: [
-      { folderPath: normalized },
-      { folderPath: { startsWith: `${normalized}/` } },
-    ],
-  };
+  const normalized = normalizeFolderPath(folderPath);
+  return normalized ? inFolderTree(normalized) : null;
 }
 
 export function assertInternalShareExpiryWithinLimit(expiresAt: Date): void {
@@ -52,7 +45,7 @@ export function assertInternalShareExpiryWithinLimit(expiresAt: Date): void {
  */
 export type ShareReach = string[] | undefined;
 
-const withinReach = (reach: ShareReach) => (reach ? { projectId: { in: reach } } : {});
+export const withinReach = (reach: ShareReach) => (reach ? { projectId: { in: reach } } : {});
 
 /** Wrong PINs after which an external link stops working for good. */
 export const MAX_PIN_ATTEMPTS = 5;
@@ -1971,6 +1964,8 @@ export class ShareService {
           folderSharesRevoked: folderRes.count,
           scopeSharesRevoked: scopeRes.count,
           totalRevoked,
+          // Without it, the entry would read as if the person had no shares left at all
+          ...(reach && { onlyInProjects: reach }),
         },
       });
     }

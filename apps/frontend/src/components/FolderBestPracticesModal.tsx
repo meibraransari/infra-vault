@@ -1,7 +1,7 @@
 'use client';
 
 import CloseButton from '@/components/CloseButton';
-import { IconFolderOpen, IconPlus } from '@/components/kv-icons';
+import { IconFolderOpen, IconPlus, VaultFolderIcon } from '@/components/kv-icons';
 
 interface FolderBlueprint {
   path: string;
@@ -291,7 +291,10 @@ export default function FolderBestPracticesModal({
                   }}
                 >
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                    <code style={{ fontWeight: 700, fontSize: '0.8rem', color: '#fff', wordBreak: 'break-word' }}>📂 {bp.path}</code>
+                    <code style={{ fontWeight: 700, fontSize: '0.8rem', color: '#fff', wordBreak: 'break-word', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                      <VaultFolderIcon size="xs" open />
+                      <span>{bp.path}</span>
+                    </code>
                     <span className="badge badge-primary" style={{ fontSize: '0.64rem', flexShrink: 0 }}>{bp.badge}</span>
                   </div>
                   <div style={{ fontSize: '0.73rem', color: 'var(--on-surface-variant)', lineHeight: 1.45 }}>

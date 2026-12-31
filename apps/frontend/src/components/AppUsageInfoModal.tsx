@@ -1,10 +1,10 @@
 'use client';
 
-import { useEffect } from 'react';
+import { useEffect, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import Link from 'next/link';
 import CloseButton from '@/components/CloseButton';
-import { IconInfo } from '@/components/kv-icons';
+import { IconInfo, VaultFolderIcon } from '@/components/kv-icons';
 import { useHydrated } from '@/lib/use-hydrated';
 
 interface AppUsageInfoModalProps {
@@ -12,7 +12,18 @@ interface AppUsageInfoModalProps {
   onClose: () => void;
 }
 
-const GUIDE_STEPS = [
+const GUIDE_STEPS: Array<{
+  step: number;
+  accent: string;
+  accentBg: string;
+  accentBorder: string;
+  emoji: ReactNode;
+  title: string;
+  where: string;
+  href: string;
+  cta: string;
+  summary: string;
+}> = [
   {
     step: 1,
     accent: '#2dd4bf',
@@ -31,7 +42,7 @@ const GUIDE_STEPS = [
     accent: '#38bdf8',
     accentBg: 'rgba(56, 189, 248, 0.14)',
     accentBorder: 'rgba(56, 189, 248, 0.38)',
-    emoji: '📂',
+    emoji: <VaultFolderIcon size="xs" open />,
     title: 'Organize Environments & Folders',
     where: 'Vault Explorer',
     href: '/vault',
@@ -45,12 +56,12 @@ const GUIDE_STEPS = [
     accentBg: 'rgba(192, 132, 252, 0.14)',
     accentBorder: 'rgba(192, 132, 252, 0.38)',
     emoji: '🔐',
-    title: 'Store & Version Typed Credentials',
-    where: 'Vault Explorer → + Add Credential',
+    title: 'Import or Add Your Credentials',
+    where: 'Vault Explorer → 📥 Import or + Add Credential',
     href: '/vault',
     cta: 'Go to Vault',
     summary:
-      'Choose from 35 templates (AWS, Postgres, SSH keys, API tokens, or batch Import/Export .env). Every save encrypts in RAM with AES-256-GCM, tracks versions v1 → v2, and protects deletions in the sidebar Recycle Bin.',
+      'Moving in? Click 📥 Import, download the template, fill it in and upload it—or bring your .env files. For single entries there are 35 types (AWS, Postgres, SSH keys, API tokens…). Every save encrypts in RAM with AES-256-GCM, tracks versions v1 → v2, and protects deletions in the sidebar Recycle Bin.',
   },
   {
     step: 4,

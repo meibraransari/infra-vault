@@ -116,7 +116,7 @@ jobs:
         run: bash scripts/start-lan.sh --ip 127.0.0.1
       - name: The API's database role is not an administrator
         run: |
-          set -a; . ./.env; set +a
+          DB_APP_PASSWORD="$(grep '^DB_APP_PASSWORD=' .env | head -n1 | cut -d= -f2- | tr -d '\r')"
           docker compose exec -T -e PGPASSWORD="$DB_APP_PASSWORD" postgres \
             psql -h 127.0.0.1 -U infravault_app -d infravault -v ON_ERROR_STOP=1 -c 'SELECT count(*) FROM "User"'
           if docker compose exec -T -e PGPASSWORD="$DB_APP_PASSWORD" postgres \

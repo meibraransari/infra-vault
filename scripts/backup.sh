@@ -8,7 +8,7 @@
 # deletes older dumps of this script after 30 days. Stored secrets stay encrypted in the dump:
 # restoring needs the ENCRYPTION_MASTER_KEY and AUDIT_HMAC_SECRET from .env. Keep those elsewhere.
 #
-# Restoring is described in PRODUCTION.md.
+# Restoring is described in docs/settings-operations.md.
 # ============================================================
 
 set -euo pipefail

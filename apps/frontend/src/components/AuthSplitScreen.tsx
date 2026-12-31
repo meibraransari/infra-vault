@@ -93,7 +93,11 @@ export default function AuthSplitScreen() {
       .catch(() => {});
     if (typeof window !== 'undefined') {
       const errParam = new URLSearchParams(window.location.search).get('sso_error');
-      if (errParam) setSsoError(errParam);
+      if (errParam) {
+        queueMicrotask(() => {
+          if (active) setSsoError(errParam);
+        });
+      }
     }
     return () => {
       active = false;

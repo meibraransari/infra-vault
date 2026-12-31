@@ -111,8 +111,10 @@ export default function RecycleBinPage() {
 
   const fetchData = useCallback(async () => {
     const isLatest = startRequest();
+    await Promise.resolve();
+    if (!isLatest()) return;
     if (!accessToken || !orgId || !uiAccess.canAccessRecycleBin) {
-      if (isLatest()) setLoading(false);
+      setLoading(false);
       return;
     }
     await Promise.all([
@@ -155,7 +157,13 @@ export default function RecycleBinPage() {
   useResetOnChange(JSON.stringify([accessToken, orgId]), beginLoading);
 
   useEffect(() => {
-    void fetchData();
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) void fetchData();
+    });
+    return () => {
+      active = false;
+    };
   }, [fetchData]);
 
   async function loadData() {

@@ -55,7 +55,7 @@ ORIGINS="https://localhost:${HTTPS_PORT}"
 PUBLIC_URL="$ORIGINS"
 if [[ -n "$LAN_IP" ]]; then
   PUBLIC_URL="https://${LAN_IP}:${HTTPS_PORT}"
-  ORIGINS="${ORIGINS}, ${PUBLIC_URL}"
+  ORIGINS="${ORIGINS},${PUBLIC_URL}"
 fi
 
 set_env_var .env NODE_ENV "production"

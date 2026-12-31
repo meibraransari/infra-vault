@@ -320,11 +320,15 @@ export default function AuditPage() {
   });
 
   useEffect(() => {
-    if (!accessToken || !activeOrganization?.id || !uiAccess.canAccessAudit) {
-      setLoading(false);
-      return;
-    }
     let cancelled = false;
+    if (!accessToken || !activeOrganization?.id || !uiAccess.canAccessAudit) {
+      void Promise.resolve().then(() => {
+        if (!cancelled) setLoading(false);
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
     api
       .listOrgAudit(accessToken, activeOrganization.id, auditPageSize, { ...filters, page: auditPage })
       .then(res => {

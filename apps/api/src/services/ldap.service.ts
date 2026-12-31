@@ -439,7 +439,7 @@ export class LdapService {
 
     const session = await connectLdap(cfg.serverUrl, cfg.startTls, cfg.rejectUnauthorized);
     let entry: { dn: string; attrs: Record<string, string[]> };
-    let groups: string[] = [];
+    let groups: string[];
 
     try {
       await session.bind(cfg.bindDn, cfg.bindPassword);

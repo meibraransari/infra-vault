@@ -31,7 +31,7 @@ Please keep the details private until a fix is available. If you want to be name
 
 ## Supported versions
 
-Security fixes are made for the newest version only. There are no fixes for older versions, so [update](./PRODUCTION.md#10-updates) regularly.
+Security fixes are made for the newest version only. There are no fixes for older versions, so [update](./docs/troubleshooting-upgrades.md) regularly.
 
 ## Scope
 
@@ -47,7 +47,7 @@ Security fixes are made for the newest version only. There are no fixes for olde
 **Usually not a vulnerability**
 
 - Access by somebody who already controls the server, Docker or `.env`. They can read the master key.
-- Settings changed against the advice in [`PRODUCTION.md`](./PRODUCTION.md), or `NODE_ENV=development`
+- Settings changed against the advice in the [Production Deployment Guide](./docs/deployment-production.md), or `NODE_ENV=development`
 - The browser warning for the built-in certificate authority before its root certificate is imported
 - Results of a scanner without a way to use them in Infra Vault
 

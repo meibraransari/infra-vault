@@ -2262,7 +2262,7 @@ export default function SettingsPage() {
               <div>
                 <div style={{ fontWeight: 700, fontSize: '0.92rem', color: '#fbbf24' }}>🔑 Master KEK Rotation Re-Wrap</div>
                 <p style={{ fontSize: '0.77rem', color: 'var(--on-surface-variant)', margin: '0.35rem 0 0.6rem', lineHeight: 1.45 }}>
-                  To change <code>ENCRYPTION_MASTER_KEY</code>, use <code>rotate-key</code> on the server (see <code>PRODUCTION.md</code>): until records are converted, authenticator sign-in fails. To convert remaining records, paste the previous 64-hex KEK here to migrate DEKs, secret versions, TOTP keys, and encrypted settings onto the live key.
+                  To change <code>ENCRYPTION_MASTER_KEY</code>, use <code>rotate-key</code> on the server (see <code>docs/settings-operations.md</code>): until records are converted, authenticator sign-in fails. To convert remaining records, paste the previous 64-hex KEK here to migrate DEKs, secret versions, TOTP keys, and encrypted settings onto the live key.
                 </p>
                 <label className="form-label">Previous 64-Hex Master KEK *</label>
                 <PasswordInput

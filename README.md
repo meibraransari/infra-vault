@@ -21,7 +21,7 @@ _Encrypt everything in RAM. Share at micro-level with expiry. Own every bit of y
 
 <br /><br />
 
-[**📖 Online Docs (`docs/`)**](./docs/index.md) · [**✨ Complete Features**](./FEATURES.md) · [**📖 Usage Guide**](./USAGE_GUIDE.md) · [**🔌 API Reference**](./API_REFERENCE.md) · [**🏭 Production Setup**](./PRODUCTION.md) · [**⚡ Quick Start**](#-quick-start) · [**🆚 Comparison**](#-comparison-infra-vault-vs-popular-alternatives)
+[**📖 Official Documentation (GitHub Pages)**](https://meibraransari.github.io/infra-vault/) · [**📂 Docs Source (`docs/`)**](./docs/index.md) · [**✨ Features**](./docs/features-reference.md) · [**⚡ Quick Start**](#-quick-start) · [**🔐 3-Way SSL**](./docs/traefik-ssl.md) · [**🏭 Production**](./docs/deployment-production.md) · [**🔌 API Reference**](./docs/api-reference.md) · [**🆚 Comparison**](#-comparison-infra-vault-vs-popular-alternatives)
 
 </div>
 
@@ -35,7 +35,7 @@ _Encrypt everything in RAM. Share at micro-level with expiry. Own every bit of y
 
 ## 🛡️ Core Capabilities
 
-> 📚 Looking for every feature, UI workflow, and cryptographic guardrail in detail? Read the dedicated [**Complete Features Reference (`FEATURES.md`)**](./FEATURES.md).
+> 📚 Full A-to-Z documentation is published at **[`https://meibraransari.github.io/infra-vault/`](https://meibraransari.github.io/infra-vault/)** (source in [`docs/`](./docs/index.md)) — covering [**all Features**](./docs/features-reference.md), [**Prerequisites**](./docs/prerequisites.md), [**Traefik & 3-Way SSL**](./docs/traefik-ssl.md), [**Production Setup**](./docs/deployment-production.md), and [**API Reference**](./docs/api-reference.md).
 
 | Core Pillar | What You Get Out of the Box |
 | :--- | :--- |
@@ -49,11 +49,15 @@ _Encrypt everything in RAM. Share at micro-level with expiry. Own every bit of y
 
 ---
 
-## 📚 Documentation Guides
+## 📚 Documentation (GitHub Pages & `docs/`)
 
-- **✨ [Complete Features Reference (`FEATURES.md`)](./FEATURES.md)** — Detailed breakdown of all dashboards, 35 credential types, 6-tier sharing, session security, audit events, and settings.
-- **📖 [A-to-Z Usage Guide (`USAGE_GUIDE.md`)](./USAGE_GUIDE.md)** — Step-by-step operator, administrator, developer, and CLI walkthrough covering every screen.
-- **🔌 [REST API Reference (`API_REFERENCE.md`)](./API_REFERENCE.md)** — Complete endpoint reference, permission matrices, schemas, headers, and Machine Passport workflows.
+All documentation has been unified into the structured [**`docs/`**](./docs/index.md) portal (published on GitHub Pages at **[https://meibraransari.github.io/infra-vault/](https://meibraransari.github.io/infra-vault/)**):
+
+- **🌐 [Online Documentation Portal (`docs/`)](https://meibraransari.github.io/infra-vault/)** — Full beginner-to-enterprise documentation with categorized sidebar navigation, instant search, and Prev/Home/Next page navigation.
+- **✨ [Complete Features Reference](./docs/features-reference.md)** — Detailed breakdown of all dashboards, 35 credential types, 6-tier sharing, micro-RBAC, OIDC/LDAP/SCIM, session security, audit events, and settings.
+- **📋 [Prerequisites](./docs/prerequisites.md) & [Quick Start](./docs/quick-start.md)** — System sizing, Docker/Linux requirements, LAN setup, and initial Owner registration.
+- **🔐 [Traefik v3 & 3-Way SSL](./docs/traefik-ssl.md) & [Production Deployment](./docs/deployment-production.md)** — Self-Signed CA, Let's Encrypt (HTTP-01/DNS-01), Managed/Custom SSL, Local-IP Dashboard, backups, monitoring, and key rotation.
+- **🔌 [Complete REST API Reference](./docs/api-reference.md)** & **[Upgrades / Troubleshooting](./docs/troubleshooting-upgrades.md)** — Full endpoints, schemas, rate limits, Machine Passports, `iv-run.sh`, and Admin CLI.
 
 ---
 
@@ -107,11 +111,7 @@ Express API
 ├── docker-compose.dev.yml        # Opens PostgreSQL and Redis to this computer for development
 ├── .env.example                  # Bootstrap environment template
 ├── README.md                     # Core overview, hero architecture, comparison & quick start
-├── FEATURES.md                   # Complete module-by-module feature catalog
-├── PRODUCTION.md                 # Production setup, 3-way SSL/TLS, backups, monitoring, updates & key rotation
-├── UPGRADING.md                  # What to do and what changes when you update an installation
-├── USAGE_GUIDE.md                # Complete A-to-Z user, admin, security & CLI manual
-├── API_REFERENCE.md              # Full REST API, schema & Runtime CLI specification
+├── docs/                         # Complete A-to-Z GitHub Pages documentation site (18 guides)
 ├── CONTRIBUTING.md               # Contributor guidelines & security PR checklist
 ├── SECURITY.md                   # How to report a vulnerability privately
 ├── CODE_OF_CONDUCT.md            # Community standards & moderation guidelines
@@ -177,7 +177,7 @@ docker compose up -d --build
 ```
 
 ### 🏭 Option 3: Production Server
-Follow [**`PRODUCTION.md`**](./PRODUCTION.md) from the beginning. It covers the domain, certificate, firewall, backups, monitoring, updates and key rotation, and ends with a go-live checklist. Use a Linux host, because Docker Desktop hides the address of clients.
+Follow [**Production Deployment (`docs/deployment-production.md`)**](./docs/deployment-production.md) from the beginning. It covers the domain, 3-way SSL certificate setup, firewall, backups, monitoring, updates and key rotation, and ends with a go-live checklist. Use a Linux host, because Docker Desktop hides the address of clients.
 
 ### 🌍 Default Service Endpoints
 
@@ -189,15 +189,15 @@ Follow [**`PRODUCTION.md`**](./PRODUCTION.md) from the beginning. It covers the 
 | **🧭 Traefik Dashboard (Local IP Only)** | `http://127.0.0.1:8088/dashboard/` | `http://<LAN_IP>:8088/dashboard/` *(when enabled by `start-lan.sh` / `TRAEFIK_DASHBOARD_BIND`)* |
 | **❤️ Health Endpoint** | `https://localhost:8443/health` | `https://<LAN_IP>:8443/health` |
 
-The **Traefik v3** reverse proxy (`infra_vault_traefik`) is the sole external network entrypoint and supports **3 SSL certificate modes** (`TLS_CONFIG=self-signed`, `letsencrypt`, or `custom` — detailed in [`PRODUCTION.md`](./PRODUCTION.md#4-certificate--ssl-setup-3-methods)). The Traefik Dashboard (`:8088`) is protected by strict `ipAllowList` rules allowing only loopback and private RFC1918 local IPs (plus optional `TRAEFIK_DASHBOARD_USERS` BasicAuth).
+The **Traefik v3** reverse proxy (`infra_vault_traefik`) is the sole external network entrypoint and supports **3 SSL certificate modes** (`TLS_CONFIG=self-signed`, `letsencrypt`, or `custom` — detailed in [**Traefik v3 & 3-Way SSL Setup**](./docs/traefik-ssl.md)). The Traefik Dashboard (`:8088`) is protected by strict `ipAllowList` rules allowing only loopback and private RFC1918 local IPs (plus optional `TRAEFIK_DASHBOARD_USERS` BasicAuth).
 
 Traefik enforces TLS 1.2 and 1.3 (`X25519MLKEM768` post-quantum hybrid key exchange), up to 2 MB per request (12 MB for importing credentials, 64 MB for restoring a backup), 100 requests per second (`burst: 500`) and 300 concurrent requests per client, header-alias rejection (`aliasHeadersStrategy: reject`), and zero Docker daemon socket mounting. Access logs drop `RequestPath`, query strings, and headers so share tokens never reach disk logs.
 
-> ⬆️ **Updating an existing installation?** Read [**`UPGRADING.md`**](./UPGRADING.md) first.
+> ⬆️ **Updating an existing installation?** Read [**Upgrades, Admin CLI & Troubleshooting**](./docs/troubleshooting-upgrades.md) first.
 
-> 🔐 **First-Run Setup:** Run `docker compose exec api npm run setup:token`, open `https://<LAN_IP>:8443` and register the initial **Owner** with that token (`Organization A` & `Project A` with `Development`, `Quality`, `Staging`, `Production` environments are created automatically, recovery codes can be saved via **💾 Save Code**, and public registration locks after setup). See [**`USAGE_GUIDE.md`**](./USAGE_GUIDE.md) for the full A-to-Z walkthrough.
+> 🔐 **First-Run Setup:** Run `docker compose exec api npm run setup:token`, open `https://<LAN_IP>:8443` and register the initial **Owner** with that token (`Organization A` & `Project A` with `Development`, `Quality`, `Staging`, `Production` environments are created automatically, recovery codes can be saved via **💾 Save Code**, and public registration locks after setup). See [**Quick Start (`docs/quick-start.md`)**](./docs/quick-start.md) and the full [**Docs Portal**](https://meibraransari.github.io/infra-vault/).
 
-> 📥 **Moving In:** Open **Vault Explorer → 📥 Import**, download the template, fill it in, check it and import it, or choose the `.env` files you already have. Missing projects, environments and folders are created for you. Step by step: [**Import Credentials from a File**](./USAGE_GUIDE.md#d--import-credentials-from-a-file).
+> 📥 **Moving In:** Open **Vault Explorer → 📥 Import**, download the template, fill it in, check it and import it, or choose the `.env` files you already have. Missing projects, environments and folders are created for you. Step by step: [**Import & Export Credentials**](./docs/import-export.md).
 
 ---
 
@@ -248,7 +248,7 @@ bash scripts/generate-secrets.sh
 # 🧑‍💼 Administration on the server (setup token, platform administrators, lost authenticator, key rotation)
 docker compose exec api npm run admin
 
-# 💾 Database backup to backups/ (restoring: see PRODUCTION.md)
+# 💾 Database backup to backups/ (restoring: see docs/settings-operations.md)
 bash scripts/backup.sh
 
 # 🚀 Memory-only secret injection. The passport comes from INFRA_VAULT_TOKEN, --token-file or --token-stdin

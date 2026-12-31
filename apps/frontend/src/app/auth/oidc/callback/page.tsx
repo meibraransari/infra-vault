@@ -28,10 +28,10 @@ function OidcCallbackInner() {
 
   const ssoCode = searchParams.get('sso_code') || '';
   const nextPath = sanitizeNextPath(searchParams.get('redirect'));
+  const displayError = !ssoCode ? 'Missing single-use SSO ticket. Please start sign-in again.' : errorMessage;
 
   useEffect(() => {
     if (!ssoCode) {
-      setErrorMessage('Missing single-use SSO ticket. Please start sign-in again.');
       return;
     }
 
@@ -118,7 +118,7 @@ function OidcCallbackInner() {
           </div>
         </div>
 
-        {errorMessage ? (
+        {displayError ? (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
             <div
               style={{
@@ -130,7 +130,7 @@ function OidcCallbackInner() {
                 fontSize: '0.84rem',
               }}
             >
-              ❌ {errorMessage}
+              ❌ {displayError}
             </div>
             <button type="button" className="btn btn-primary" onClick={() => router.replace('/login')}>
               ← Return to Sign In

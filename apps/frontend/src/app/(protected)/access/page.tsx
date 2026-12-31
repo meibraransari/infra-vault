@@ -207,7 +207,9 @@ function AccessManagement() {
   const fetchAll = useCallback(() => {
     const isLatest = startRequest();
     if (!accessToken || !orgId || !uiAccess.canAccessAccessRoles) {
-      setLoadingSessions(false);
+      void Promise.resolve().then(() => {
+        if (isLatest()) setLoadingSessions(false);
+      });
       return;
     }
     const ifLatest = (apply: () => void) => {
@@ -267,7 +269,7 @@ function AccessManagement() {
         .catch(() => ifLatest(() => setSessions([])))
         .finally(() => ifLatest(() => setLoadingSessions(false)));
     } else {
-      ifLatest(() => setLoadingSessions(false));
+      void Promise.resolve().then(() => ifLatest(() => setLoadingSessions(false)));
     }
     if (!projectId || !uiAccess.accessTabs.project) return;
     api

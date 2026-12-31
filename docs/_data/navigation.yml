@@ -2,6 +2,8 @@
   items:
     - title: "🏠 Overview & Home"
       url: "/"
+    - title: "✨ Complete Features Reference"
+      url: "/features-reference.html"
     - title: "📋 Prerequisites & System Requirements"
       url: "/prerequisites.html"
     - title: "🏗️ Architecture & Security Design"

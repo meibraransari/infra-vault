@@ -23,8 +23,15 @@ Infra Vault supports Authorization Code + PKCE (`S256`) across **Authentik**, **
    ```
    *(Enable Authorization Code grant + PKCE `S256`; request scopes `openid profile email`, plus `groups` if using Role Mapping.)*
 3. Fill in **`OIDC_PROVIDER_NAME`**, **`OIDC_ISSUER_URL`**, **`OIDC_CLIENT_ID`**, **`OIDC_CLIENT_SECRET`**, and optional **`OIDC_GROUPS_CLAIM`** (e.g. `groups`).
-4. Click **`🔍 Test OIDC Discovery`** to confirm `.well-known/openid-configuration` discovery and live JWKS key loading before flipping **`OIDC_ENABLED=true`**.
+4. Click **`🔍 Test OIDC Discovery`** to confirm `.well-known/openid-configuration` discovery and live JWKS key loading before flipping **`OIDC_ENABLED=true`**. *(A 1-click **Google Workspace** preset button fills `https://accounts.google.com` and `openid email profile` automatically.)*
 5. Save — the Sign-In screen immediately presents **`🪪 Sign in with <Provider>`**.
+
+### 🔒 Enforcing SSO-Only Mode (Disable Password & OTP Logins)
+Once OIDC SSO (or LDAP/AD) is enabled and configured:
+1. Open **Settings → Security & Auth**.
+2. Toggle **both `ALLOW_PASSWORD_LOGIN`** and **`ALLOW_OTP_LOGIN`** to **OFF**.
+3. Save — the Sign-In screen removes local email/password/OTP forms and displays **only** **`🪪 Sign in with <Provider>`**, while `/api/v1/auth/login` and `/api/v1/auth/otp/send` reject local login attempts with HTTP `403` and audit them as `PASSWORD_LOGIN_BLOCKED` / `OTP_LOGIN_BLOCKED`.
+   *(Zero-lockout guard: Infra Vault prevents disabling both Password and OTP unless OIDC SSO or LDAP/AD is enabled and configured, and prevents turning off your last active login method while local logins are disabled.)*
 
 ### Zero-Trust OIDC Defenses
 - **CSRF & Replay Protection:** Single-use Redis `state`, constant-time `nonce` binding, and HttpOnly `SameSite=Lax` Login-CSRF browser cookie.

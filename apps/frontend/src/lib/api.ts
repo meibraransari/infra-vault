@@ -468,6 +468,8 @@ export interface SystemInfoResponse {
       swaggerEnabled: boolean;
       allowPasswordLogin: boolean;
       allowOtpLogin?: boolean;
+      oidcEnabled?: boolean;
+      ldapEnabled?: boolean;
       requireTotp2fa?: boolean;
       requireStrongPassword?: boolean;
       allowSelfJitApproval?: boolean;

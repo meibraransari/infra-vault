@@ -204,7 +204,7 @@ export const SYSTEM_SETTING_DEFINITIONS: SystemSettingDefinition[] = [
     key: 'ALLOW_PASSWORD_LOGIN',
     category: 'security',
     label: 'Allow Password Authentication',
-    description: 'Permit email + password sign-in alongside OTP authentication.',
+    description: 'Permit email + password sign-in. Disable alongside OTP Login when enforcing SSO-Only (OIDC) or LDAP-Only authentication.',
     valueType: 'boolean',
     sortOrder: 300,
     defaultValue: () => 'true',
@@ -1253,23 +1253,29 @@ class SystemSettingsService {
       );
     }
 
-    const nextPasswordLogin =
-      updates.ALLOW_PASSWORD_LOGIN !== undefined
-        ? updates.ALLOW_PASSWORD_LOGIN === true ||
-          String(updates.ALLOW_PASSWORD_LOGIN).toLowerCase() === 'true' ||
-          String(updates.ALLOW_PASSWORD_LOGIN) === '1'
-        : this.getBoolean('ALLOW_PASSWORD_LOGIN');
+    const readBoolSetting = (key: string): boolean =>
+      updates[key] !== undefined
+        ? updates[key] === true ||
+          String(updates[key]).toLowerCase() === 'true' ||
+          String(updates[key]) === '1'
+        : this.getBoolean(key);
 
-    const nextOtpLogin =
-      updates.ALLOW_OTP_LOGIN !== undefined
-        ? updates.ALLOW_OTP_LOGIN === true ||
-          String(updates.ALLOW_OTP_LOGIN).toLowerCase() === 'true' ||
-          String(updates.ALLOW_OTP_LOGIN) === '1'
-        : this.getBoolean('ALLOW_OTP_LOGIN');
+    const readStrSetting = (key: string): string =>
+      (updates[key] !== undefined ? String(updates[key] ?? '') : this.get(key)).trim();
 
-    if (!nextPasswordLogin && !nextOtpLogin) {
+    const nextPasswordLogin = readBoolSetting('ALLOW_PASSWORD_LOGIN');
+    const nextOtpLogin = readBoolSetting('ALLOW_OTP_LOGIN');
+    const nextOidcEnabled = readBoolSetting('OIDC_ENABLED');
+    const nextOidcReady =
+      nextOidcEnabled && Boolean(readStrSetting('OIDC_ISSUER_URL')) && Boolean(readStrSetting('OIDC_CLIENT_ID'));
+    const nextLdapEnabled = readBoolSetting('LDAP_ENABLED');
+    const nextLdapReady = nextLdapEnabled && Boolean(readStrSetting('LDAP_SERVER_URL'));
+
+    if (!nextPasswordLogin && !nextOtpLogin && !nextOidcReady && !nextLdapReady) {
       throw new Error(
-        'Cannot disable both Password Authentication and Email OTP Login at the same time — keep at least one login method enabled to prevent lockout.',
+        nextOidcEnabled || nextLdapEnabled
+          ? 'Configure OIDC (Issuer URL & Client ID) or LDAP (Server URL) completely before disabling both Password Login and Email OTP Login.'
+          : 'Cannot disable all interactive login methods — keep Password Authentication, Email OTP Login, OIDC SSO, or LDAP/AD enabled to prevent lockout.',
       );
     }
 

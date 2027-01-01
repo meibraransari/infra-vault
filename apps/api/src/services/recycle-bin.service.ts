@@ -2,8 +2,7 @@ import { randomBytes } from 'crypto';
 import type { Prisma } from '@prisma/client';
 import prisma from '../lib/prisma';
 import { AuthContext } from '../middlewares/auth';
-import { BUILTIN_ROLE_PERMISSIONS, computeEffectivePermissions } from '../config/permissions';
-import { builtinRolesService } from './builtin-roles.service';
+import { PermissionKey } from '../config/permissions';
 import {
   Located,
   LOCATION_COLUMNS,
@@ -18,10 +17,23 @@ import { logAuditEvents, safeLogAuditEvent } from './audit.service';
 import { canEditRole, canGrantAccess, canManageMember, loadMemberAuthority, resolveRoleGrant } from './access-policy';
 import { messageForCaller } from '../utils/client-error';
 import { parentFolders } from '../utils/folder-path';
-import { assertCanGrantProjectRole } from '../utils/project-access';
+import { assertCanGrantProjectRole, loadMemberRights, MemberRights, ProjectAccessLevel } from '../utils/project-access';
 
 /** Each credential gets an audit entry. Beyond that many, only the one with the numbers alerts somebody. */
 const MAX_ALERTS = 20;
+/** Refused items that one audit entry names. */
+const MAX_LISTED = 25;
+
+/** Somebody who holds one of these finds something here that they manage. */
+const BIN_PERMISSIONS: PermissionKey[] = [
+  'delete_secrets',
+  'manage_secrets',
+  'manage_projects',
+  'manage_roles',
+  'manage_webhooks',
+  'invite_users',
+  'manage_tenant',
+];
 
 export type RecycleBinItemKind =
   | 'SECRET'
@@ -66,153 +78,24 @@ export interface RecycleBinCounts {
   ORG_MEMBER: number;
 }
 
-interface ActorCapabilities {
-  isOwner: boolean;
-  isOwnerOrAdmin: boolean;
-  isAuditor: boolean;
-  hasCustomRole: boolean;
-  permissions: Set<string>;
-  projectRoles: Map<string, 'VIEWER' | 'EDITOR' | 'ADMIN'>;
-  projectAllowedEnvs: Map<string, string[] | null>;
-}
+/** What an item of the vault is about. */
+type VaultItem = { projectId: string | null; environment: string | null };
 
-function isProjectEnvPermitted(caps: ActorCapabilities, projectId: string | null, environment?: string | null): boolean {
-  if (!environment || !projectId) return true;
-  if (caps.isOwnerOrAdmin || caps.isAuditor) return true;
-  if (caps.permissions.has('access_all_projects') || caps.permissions.has('manage_projects')) return true;
-  const allowed = caps.projectAllowedEnvs.get(projectId);
-  if (!allowed || allowed.length === 0) return true;
-  return allowed.includes(environment.trim().toLowerCase());
-}
+// The same rules as for working with credentials, folders and environments outside of the recycle bin
+const canView = (rights: MemberRights, item: VaultItem) => rights.allows(item, 'VIEWER');
+const canRestoreSecret = (rights: MemberRights, item: VaultItem) =>
+  rights.allows(item, 'EDITOR', ['manage_secrets', 'delete_secrets']);
+const canRestoreFolder = (rights: MemberRights, item: VaultItem) =>
+  rights.allows(item, 'EDITOR', ['manage_projects', 'manage_secrets']);
+/** It adds an environment to the project, which is up to people who are not limited to some of them. */
+const canRestoreEnvironment = (rights: MemberRights, { projectId }: VaultItem) =>
+  rights.allows({ projectId, environment: null }, 'ADMIN', ['manage_projects', 'manage_secrets']);
+const canPurge = (rights: MemberRights, item: VaultItem) => rights.allows(item, 'ADMIN', ['delete_secrets']);
 
-async function resolveActorCapabilities(authCtx: AuthContext, tenantId: string): Promise<ActorCapabilities> {
-  if (authCtx.actorType !== 'USER') {
-    return {
-      isOwner: false,
-      isOwnerOrAdmin: false,
-      isAuditor: false,
-      hasCustomRole: false,
-      permissions: new Set(),
-      projectRoles: new Map(),
-      projectAllowedEnvs: new Map(),
-    };
-  }
-
-  const membership = await prisma.userTenant.findUnique({
-    where: { userId_tenantId: { userId: authCtx.actorId, tenantId } },
-    select: {
-      role: true,
-      customRoleId: true,
-      grantedPermissions: true,
-      revokedPermissions: true,
-      customRole: { select: { permissions: true, baseRole: true } },
-    },
-  });
-
-  if (!membership) {
-    return {
-      isOwner: false,
-      isOwnerOrAdmin: false,
-      isAuditor: false,
-      hasCustomRole: false,
-      permissions: new Set(),
-      projectRoles: new Map(),
-      projectAllowedEnvs: new Map(),
-    };
-  }
-
-  const isOwner = membership.role === 'OWNER' && !membership.customRole;
-  const isAuditor = !membership.customRole && membership.role === 'AUDITOR' && membership.grantedPermissions.length === 0;
-
-  let basePerms: string[];
-  if (isOwner) {
-    basePerms = [...BUILTIN_ROLE_PERMISSIONS.OWNER];
-  } else if (membership.customRole) {
-    basePerms = [...membership.customRole.permissions];
-  } else {
-    const effectiveBuiltins = await builtinRolesService.getEffectiveBuiltinRoles(tenantId);
-    const match = effectiveBuiltins.find(r => r.id === membership.role);
-    basePerms = [...(match?.permissions || BUILTIN_ROLE_PERMISSIONS[membership.role] || [])];
-  }
-  const permissions = new Set<string>(
-    isOwner
-      ? basePerms
-      : computeEffectivePermissions(basePerms, membership.grantedPermissions, membership.revokedPermissions),
-  );
-
-  // Only treat ADMIN as full-admin if neither BuiltinRoleOverride nor revokedPermissions removed admin permissions
-  const isOwnerOrAdmin =
-    isOwner ||
-    (!membership.customRole &&
-      membership.role === 'ADMIN' &&
-      BUILTIN_ROLE_PERMISSIONS.ADMIN.every(p => permissions.has(p)));
-
-  const projMemberships = await prisma.projectMember.findMany({
-    where: {
-      userId: authCtx.actorId,
-      project: { tenantId },
-      OR: [{ jitExpiresAt: null }, { jitExpiresAt: { gt: new Date() } }],
-    },
-    select: { projectId: true, role: true, allowedEnvironments: true },
-  });
-
-  const projectRoles = new Map<string, 'VIEWER' | 'EDITOR' | 'ADMIN'>();
-  const projectAllowedEnvs = new Map<string, string[] | null>();
-  for (const pm of projMemberships) {
-    projectRoles.set(pm.projectId, pm.role);
-    projectAllowedEnvs.set(
-      pm.projectId,
-      pm.allowedEnvironments && pm.allowedEnvironments.length > 0
-        ? pm.allowedEnvironments.map(e => e.trim().toLowerCase())
-        : null,
-    );
-  }
-
-  return {
-    isOwner,
-    isOwnerOrAdmin,
-    isAuditor,
-    hasCustomRole: Boolean(membership.customRole),
-    permissions,
-    projectRoles,
-    projectAllowedEnvs,
-  };
-}
-
-function canViewVaultItem(caps: ActorCapabilities, projectId: string | null, environment?: string | null): boolean {
-  if (!isProjectEnvPermitted(caps, projectId, environment)) return false;
-  if (caps.isOwnerOrAdmin || caps.isAuditor) return true;
-  if (caps.permissions.has('access_all_projects') || caps.permissions.has('manage_projects')) return true;
-  if (!projectId) return false;
-  return caps.projectRoles.has(projectId);
-}
-
-function canRestoreVaultItem(caps: ActorCapabilities, projectId: string | null, environment?: string | null): boolean {
-  if (!isProjectEnvPermitted(caps, projectId, environment)) return false;
-  if (caps.isOwnerOrAdmin) return true;
-  if (caps.isAuditor) return false;
-  if (caps.permissions.has('manage_secrets') || caps.permissions.has('delete_secrets')) {
-    if (caps.permissions.has('access_all_projects') || caps.permissions.has('manage_projects')) return true;
-    return Boolean(projectId && caps.projectRoles.has(projectId));
-  }
-  // What a custom role leaves out, a project role does not add
-  if (caps.hasCustomRole) return false;
-  const role = projectId ? caps.projectRoles.get(projectId) : undefined;
-  return role === 'ADMIN' || role === 'EDITOR';
-}
-
-function canPurgeVaultItem(caps: ActorCapabilities, projectId: string | null, environment?: string | null): boolean {
-  if (!isProjectEnvPermitted(caps, projectId, environment)) return false;
-  if (caps.isOwnerOrAdmin) return true;
-  if (caps.isAuditor) return false;
-  if (caps.permissions.has('delete_secrets')) {
-    if (caps.permissions.has('access_all_projects') || caps.permissions.has('manage_projects')) return true;
-    return Boolean(projectId && caps.projectRoles.has(projectId));
-  }
-  // What a custom role leaves out, a project role does not add
-  if (caps.hasCustomRole) return false;
-  const role = projectId ? caps.projectRoles.get(projectId) : undefined;
-  return role === 'ADMIN';
+async function loadRights(authCtx: AuthContext): Promise<MemberRights> {
+  const rights = await loadMemberRights(authCtx);
+  if (!rights) throw new Error('Forbidden: Not a member of this organization');
+  return rights;
 }
 
 function buildUserEmailLookup(userIds: Array<string | null | undefined>) {
@@ -236,32 +119,20 @@ export class RecycleBinService {
       search?: string;
     },
   ): Promise<{ items: UnifiedRecycleBinItem[]; counts: RecycleBinCounts }> {
-    const caps = await resolveActorCapabilities(authCtx, tenantId);
-    if (!caps.isOwnerOrAdmin && !caps.isAuditor && caps.permissions.size === 0 && caps.projectRoles.size === 0) {
-      throw new Error('Forbidden: Not a member of this organization');
-    }
+    const rights = await loadRights(authCtx);
     const hasRecyclePermission =
-      caps.isOwnerOrAdmin ||
-      caps.isAuditor ||
-      [
-        'delete_secrets',
-        'manage_secrets',
-        'manage_projects',
-        'manage_roles',
-        'manage_webhooks',
-        'invite_users',
-        'manage_tenant',
-      ].some(p => caps.permissions.has(p)) ||
-      (!caps.hasCustomRole &&
-        Array.from(caps.projectRoles.values()).some(role => role === 'ADMIN' || role === 'EDITOR'));
+      rights.isAuditor ||
+      BIN_PERMISSIONS.some(permission => rights.holds(permission)) ||
+      // What a custom role leaves out, a project role does not add
+      (!rights.hasCustomRole && rights.editsProject);
     if (!hasRecyclePermission) {
       throw new Error('Forbidden: You do not have permission to access Recycle Bin');
     }
 
-    const canSeeProjects = caps.isOwnerOrAdmin || caps.isAuditor || caps.permissions.has('manage_projects');
-    const canSeeRoles = caps.isOwnerOrAdmin || caps.isAuditor || caps.permissions.has('manage_roles');
-    const canSeeWebhooks = caps.isOwnerOrAdmin || caps.isAuditor || caps.permissions.has('manage_webhooks');
-    const canSeeUsers = caps.isOwnerOrAdmin || caps.isAuditor || caps.permissions.has('invite_users');
+    const canSeeProjects = rights.isAuditor || rights.holds('manage_projects');
+    const canSeeRoles = rights.isAuditor || rights.holds('manage_roles');
+    const canSeeWebhooks = rights.isAuditor || rights.holds('manage_webhooks');
+    const canSeeUsers = rights.isAuditor || rights.holds('invite_users');
 
     const [deletedSecrets, deletedProjects, binEntries] = await Promise.all([
       prisma.secret.findMany({
@@ -324,7 +195,7 @@ export class RecycleBinService {
     const allItems: UnifiedRecycleBinItem[] = [];
 
     for (const s of deletedSecrets) {
-      if (!canViewVaultItem(caps, s.projectId, s.environment)) continue;
+      if (!canView(rights, s)) continue;
       allItems.push({
         id: s.id,
         itemKind: 'SECRET',
@@ -340,8 +211,8 @@ export class RecycleBinService {
         deletedById: s.deletedById || null,
         deletedByEmail: s.deletedById ? userEmails.get(s.deletedById) || null : null,
         deletedAt: (s.deletedAt || s.updatedAt).toISOString(),
-        canRestore: canRestoreVaultItem(caps, s.projectId, s.environment),
-        canPurge: canPurgeVaultItem(caps, s.projectId, s.environment),
+        canRestore: canRestoreSecret(rights, s),
+        canPurge: canPurge(rights, s),
         details: {
           version: s.version,
           credentialType: s.credentialType,
@@ -352,7 +223,7 @@ export class RecycleBinService {
     }
 
     for (const p of deletedProjects) {
-      const canManageProject = caps.isOwnerOrAdmin || (!caps.isAuditor && caps.permissions.has('manage_projects'));
+      const canManageProject = rights.holds('manage_projects');
       const originalSlug = p.slug.replace(/__deleted_\d+$/, '');
       allItems.push({
         id: p.id,
@@ -372,7 +243,8 @@ export class RecycleBinService {
         deletedByEmail: p.deletedById ? userEmails.get(p.deletedById) || null : null,
         deletedAt: (p.deletedAt || p.updatedAt).toISOString(),
         canRestore: canManageProject,
-        canPurge: canManageProject,
+        // Its credentials go with it
+        canPurge: canManageProject && rights.holds('delete_secrets'),
         details: {
           slug: originalSlug,
           secretsCount: p._count.secrets,
@@ -390,7 +262,7 @@ export class RecycleBinService {
 
       if (kind === 'CUSTOM_ROLE') {
         if (!canSeeRoles) continue;
-        const canManage = caps.isOwnerOrAdmin || (!caps.isAuditor && caps.permissions.has('manage_roles'));
+        const canManage = rights.holds('manage_roles');
         const snap = (entry.snapshot || {}) as {
           baseRole?: string;
           color?: string;
@@ -427,7 +299,7 @@ export class RecycleBinService {
 
       if (kind === 'WEBHOOK') {
         if (!canSeeWebhooks) continue;
-        const canManage = caps.isOwnerOrAdmin || (!caps.isAuditor && caps.permissions.has('manage_webhooks'));
+        const canManage = rights.holds('manage_webhooks');
         const snap = (entry.snapshot || {}) as {
           channelType?: string;
           url?: string;
@@ -478,13 +350,16 @@ export class RecycleBinService {
           displayName?: string | null;
           role?: string;
           customRoleName?: string | null;
-          projectMemberships?: Array<{ projectId: string; projectName?: string; role: string }>;
+          projectMemberships?: Array<{
+            projectId: string;
+            projectName?: string;
+            role: string;
+            allowedEnvironments?: string[];
+          }>;
           revokedSharesCount?: number;
         };
         const snapRole = snap.role || 'USER';
-        const canManage =
-          (caps.isOwnerOrAdmin || (!caps.isAuditor && caps.permissions.has('invite_users'))) &&
-          (snapRole !== 'OWNER' || caps.isOwner);
+        const canManage = rights.holds('invite_users') && (snapRole !== 'OWNER' || rights.isOwner);
         allItems.push({
           id: entry.id,
           itemKind: 'ORG_MEMBER',
@@ -516,7 +391,7 @@ export class RecycleBinService {
       }
 
       if (kind === 'VAULT_ENVIRONMENT' || kind === 'VAULT_FOLDER') {
-        if (!canViewVaultItem(caps, entry.projectId, entry.environment)) continue;
+        if (!canView(rights, entry)) continue;
         const snap = (entry.snapshot || {}) as {
           env?: { slug?: string; isProtected?: boolean; description?: string | null };
           folders?: Array<{ path: string }>;
@@ -539,8 +414,8 @@ export class RecycleBinService {
           deletedById: entry.deletedById,
           deletedByEmail: entry.deletedByEmail || (entry.deletedById ? userEmails.get(entry.deletedById) || null : null),
           deletedAt: entry.deletedAt.toISOString(),
-          canRestore: canRestoreVaultItem(caps, entry.projectId, entry.environment),
-          canPurge: canPurgeVaultItem(caps, entry.projectId, entry.environment),
+          canRestore: (kind === 'VAULT_FOLDER' ? canRestoreFolder : canRestoreEnvironment)(rights, entry),
+          canPurge: canPurge(rights, entry),
           details: {
             ...((entry.metadata as Record<string, unknown>) || {}),
             relatedSecretsCount: entry.relatedSecretIds.length,
@@ -606,10 +481,7 @@ export class RecycleBinService {
     itemKind: RecycleBinItemKind,
     id: string,
   ) {
-    const caps = await resolveActorCapabilities(authCtx, tenantId);
-    if (caps.isAuditor) {
-      throw new Error('Forbidden: Auditors have read-only access');
-    }
+    const rights = await loadRights(authCtx);
 
     if (itemKind === 'SECRET') {
       const sec = await prisma.secret.findFirst({
@@ -617,7 +489,7 @@ export class RecycleBinService {
         select: { id: true, projectId: true, environment: true },
       });
       if (!sec || !sec.projectId) throw new Error('Deleted item not found');
-      if (!canRestoreVaultItem(caps, sec.projectId, sec.environment)) {
+      if (!canRestoreSecret(rights, sec)) {
         throw new Error('Forbidden: Missing permission to restore this credential');
       }
       const restored = await secretService.restoreDeletedSecret(tenantId, sec.id, sec.projectId);
@@ -641,7 +513,7 @@ export class RecycleBinService {
     }
 
     if (itemKind === 'PROJECT') {
-      if (!caps.isOwnerOrAdmin && !caps.permissions.has('manage_projects')) {
+      if (!rights.holds('manage_projects')) {
         throw new Error('Forbidden: Missing manage_projects permission');
       }
       const proj = await prisma.project.findFirst({
@@ -685,7 +557,7 @@ export class RecycleBinService {
     if (!entry) throw new Error('Deleted item not found');
 
     if (itemKind === 'CUSTOM_ROLE') {
-      if (!caps.isOwnerOrAdmin && !caps.permissions.has('manage_roles')) {
+      if (!rights.holds('manage_roles')) {
         throw new Error('Forbidden: Missing manage_roles permission');
       }
       const snap = (entry.snapshot || {}) as {
@@ -749,7 +621,7 @@ export class RecycleBinService {
     }
 
     if (itemKind === 'WEBHOOK') {
-      if (!caps.isOwnerOrAdmin && !caps.permissions.has('manage_webhooks')) {
+      if (!rights.holds('manage_webhooks')) {
         throw new Error('Forbidden: Missing manage_webhooks permission');
       }
       const snap = (entry.snapshot || {}) as {
@@ -793,7 +665,7 @@ export class RecycleBinService {
     }
 
     if (itemKind === 'VAULT_ENVIRONMENT') {
-      if (!entry.projectId || !canRestoreVaultItem(caps, entry.projectId, entry.environment)) {
+      if (!entry.projectId || !canRestoreEnvironment(rights, entry)) {
         throw new Error('Forbidden: Missing permission to restore this environment');
       }
       const project = await prisma.project.findFirst({
@@ -882,7 +754,7 @@ export class RecycleBinService {
     }
 
     if (itemKind === 'VAULT_FOLDER') {
-      if (!entry.projectId || !canRestoreVaultItem(caps, entry.projectId, entry.environment)) {
+      if (!entry.projectId || !canRestoreFolder(rights, entry)) {
         throw new Error('Forbidden: Missing permission to restore this folder');
       }
       const project = await prisma.project.findFirst({
@@ -957,7 +829,7 @@ export class RecycleBinService {
     }
 
     if (itemKind === 'ORG_MEMBER') {
-      if (!caps.isOwnerOrAdmin && !caps.permissions.has('invite_users')) {
+      if (!rights.holds('invite_users')) {
         throw new Error('Forbidden: Missing invite_users permission');
       }
       const snap = (entry.snapshot || {}) as {
@@ -967,16 +839,20 @@ export class RecycleBinService {
         customRoleId?: string | null;
         grantedPermissions?: string[];
         revokedPermissions?: string[];
-        projectMemberships?: Array<{ projectId: string; role: string; allowedEnvironments?: string[] }>;
+        roleSource?: string;
+        projectMemberships?: Array<{ projectId: string; role: string; allowedEnvironments?: string[]; source?: string }>;
       };
       const targetRole = snap.role || 'USER';
-      if (targetRole === 'OWNER' && !caps.isOwner) {
+      if (targetRole === 'OWNER' && !rights.isOwner) {
         throw new Error('Forbidden: Only an organization OWNER can restore an OWNER');
       }
 
       const targetUserId = snap.userId || entry.entityId;
       // Only the same account: a newer one with this address may belong to somebody else
-      const targetUser = await prisma.user.findUnique({ where: { id: targetUserId }, select: { id: true, email: true } });
+      const targetUser = await prisma.user.findUnique({
+        where: { id: targetUserId },
+        select: { id: true, email: true, homeTenantId: true },
+      });
       if (!targetUser) {
         throw new Error('User account no longer exists in platform');
       }
@@ -999,26 +875,23 @@ export class RecycleBinService {
         throw new Error(`Forbidden: ${decision && !decision.allowed ? decision.reason : 'Role is not available'}`);
       }
 
-      const validProjIds = new Set<string>();
-      if (Array.isArray(snap.projectMemberships) && snap.projectMemberships.length > 0) {
-        const existingProjects = await prisma.project.findMany({
-          where: {
-            tenantId,
-            isDeleted: false,
-            id: { in: snap.projectMemberships.map(pm => pm.projectId) },
-          },
-          select: { id: true },
-        });
-        for (const ep of existingProjects) validProjIds.add(ep.id);
-      }
-      for (const pm of snap.projectMemberships || []) {
-        if (!validProjIds.has(pm.projectId)) continue;
-        const role = pm.role === 'ADMIN' || pm.role === 'EDITOR' ? pm.role : 'VIEWER';
-        const projectGrant = await assertCanGrantProjectRole(authCtx, pm.projectId, role);
+      const formerProjects = (snap.projectMemberships || []).map(({ projectId, role, allowedEnvironments, source }) => ({
+        projectId,
+        role: (role === 'ADMIN' || role === 'EDITOR' ? role : 'VIEWER') as ProjectAccessLevel,
+        allowedEnvironments: allowedEnvironments || [],
+        source: source || 'MANUAL',
+      }));
+      const existingProjects = await prisma.project.findMany({
+        where: { tenantId, isDeleted: false, id: { in: formerProjects.map(({ projectId }) => projectId) } },
+        select: { id: true },
+      });
+      const projects = formerProjects.filter(({ projectId }) => existingProjects.some(({ id }) => id === projectId));
+      for (const { projectId, role, allowedEnvironments } of projects) {
+        const projectGrant = await assertCanGrantProjectRole(authCtx, projectId, role, null, allowedEnvironments);
         if (!projectGrant.allowed) throw new Error(projectGrant.error);
       }
 
-      let restoredProjectsCount = 0;
+      const restoredProjectsCount = projects.length;
       await prisma.$transaction(async tx => {
         await tx.userTenant.create({
           data: {
@@ -1028,24 +901,21 @@ export class RecycleBinService {
             customRoleId: grant.customRoleId,
             grantedPermissions: grant.grantedPermissions,
             revokedPermissions: grant.revokedPermissions,
+            ...(snap.roleSource && resolvedPrimary ? { roleSource: snap.roleSource } : {}),
           },
         });
+        // The directory of their home organization may have locked the account when it removed them
+        if (targetUser.homeTenantId === tenantId) {
+          await tx.user.update({ where: { id: targetUser.id }, data: { scimActive: true } });
+        }
 
-        for (const pm of snap.projectMemberships || []) {
-          if (!validProjIds.has(pm.projectId)) continue;
+        for (const { projectId, ...access } of projects) {
+          const former = { ...access, jitExpiresAt: null, elevatedRole: null, elevatedUntil: null };
           await tx.projectMember.upsert({
-            where: { userId_projectId: { userId: targetUser.id, projectId: pm.projectId } },
-            create: {
-              userId: targetUser.id,
-              projectId: pm.projectId,
-              role: (pm.role as any) || 'VIEWER',
-            },
-            update: {
-              role: (pm.role as any) || 'VIEWER',
-              jitExpiresAt: null,
-            },
+            where: { userId_projectId: { userId: targetUser.id, projectId } },
+            create: { userId: targetUser.id, projectId, ...former },
+            update: former,
           });
-          restoredProjectsCount += 1;
         }
 
         await tx.recycleBinEntry.delete({ where: { id: entry.id } });
@@ -1062,6 +932,11 @@ export class RecycleBinService {
           email: targetUser.email,
           restoredRole: grant.customRoleName || grant.role,
           restoredProjectsCount,
+          projects: projects.map(({ projectId, role, allowedEnvironments }) => ({
+            projectId,
+            role,
+            allowedEnvironments: allowedEnvironments.length > 0 ? allowedEnvironments : ['ALL'],
+          })),
           sharesKeptRevoked: true,
           via: 'RECYCLE_BIN',
         },
@@ -1078,10 +953,7 @@ export class RecycleBinService {
     itemKind: RecycleBinItemKind,
     id: string,
   ) {
-    const caps = await resolveActorCapabilities(authCtx, tenantId);
-    if (caps.isAuditor) {
-      throw new Error('Forbidden: Auditors have read-only access');
-    }
+    const rights = await loadRights(authCtx);
 
     if (itemKind === 'SECRET') {
       const sec = await prisma.secret.findFirst({
@@ -1089,7 +961,7 @@ export class RecycleBinService {
         select: { id: true, projectId: true, environment: true },
       });
       if (!sec || !sec.projectId) throw new Error('Deleted item not found');
-      if (!canPurgeVaultItem(caps, sec.projectId, sec.environment)) {
+      if (!canPurge(rights, sec)) {
         throw new Error('Forbidden: Missing permission to permanently delete this credential');
       }
       const purged = await secretService.purgeDeletedSecret(tenantId, sec.id, sec.projectId);
@@ -1112,8 +984,12 @@ export class RecycleBinService {
     }
 
     if (itemKind === 'PROJECT') {
-      if (!caps.isOwnerOrAdmin && !caps.permissions.has('manage_projects')) {
+      if (!rights.holds('manage_projects')) {
         throw new Error('Forbidden: Missing manage_projects permission');
+      }
+      // Its credentials go with it
+      if (!rights.holds('delete_secrets')) {
+        throw new Error('Forbidden: Missing delete_secrets permission');
       }
       const proj = await prisma.project.findFirst({
         where: { id, tenantId, isDeleted: true },
@@ -1144,7 +1020,7 @@ export class RecycleBinService {
     if (!entry) throw new Error('Deleted item not found');
 
     if (itemKind === 'CUSTOM_ROLE') {
-      if (!caps.isOwnerOrAdmin && !caps.permissions.has('manage_roles')) {
+      if (!rights.holds('manage_roles')) {
         throw new Error('Forbidden: Missing manage_roles permission');
       }
       await prisma.recycleBinEntry.delete({ where: { id: entry.id } });
@@ -1161,7 +1037,7 @@ export class RecycleBinService {
     }
 
     if (itemKind === 'WEBHOOK') {
-      if (!caps.isOwnerOrAdmin && !caps.permissions.has('manage_webhooks')) {
+      if (!rights.holds('manage_webhooks')) {
         throw new Error('Forbidden: Missing manage_webhooks permission');
       }
       await prisma.recycleBinEntry.delete({ where: { id: entry.id } });
@@ -1178,7 +1054,7 @@ export class RecycleBinService {
     }
 
     if (itemKind === 'VAULT_ENVIRONMENT' || itemKind === 'VAULT_FOLDER') {
-      if (!entry.projectId || !canPurgeVaultItem(caps, entry.projectId, entry.environment)) {
+      if (!canPurge(rights, entry)) {
         throw new Error('Forbidden: Missing permission to permanently delete this item');
       }
       await prisma.$transaction(async tx => {
@@ -1205,7 +1081,7 @@ export class RecycleBinService {
     }
 
     if (itemKind === 'ORG_MEMBER') {
-      if (!caps.isOwnerOrAdmin && !caps.permissions.has('invite_users')) {
+      if (!rights.holds('invite_users')) {
         throw new Error('Forbidden: Missing invite_users permission');
       }
       const snap = (entry.snapshot || {}) as {
@@ -1214,7 +1090,7 @@ export class RecycleBinService {
         role?: string;
         customRoleId?: string | null;
       };
-      if ((snap.role || 'USER') === 'OWNER' && !caps.isOwner) {
+      if ((snap.role || 'USER') === 'OWNER' && !rights.isOwner) {
         throw new Error('Forbidden: Only an organization OWNER can permanently delete an OWNER');
       }
       const former =
@@ -1266,11 +1142,6 @@ export class RecycleBinService {
     tenantId: string,
     itemKind?: RecycleBinItemKind | 'ALL',
   ) {
-    const caps = await resolveActorCapabilities(authCtx, tenantId);
-    if (caps.isAuditor) {
-      throw new Error('Forbidden: Auditors have read-only access');
-    }
-
     const kindFilter = itemKind && itemKind !== 'ALL' ? itemKind : undefined;
     const { items } = await this.listItems(authCtx, tenantId, {
       type: kindFilter || 'ALL',
@@ -1361,7 +1232,7 @@ export class RecycleBinService {
     tenantId: string,
     targets: RecycleBinTarget[],
     { canHandle, handleSecrets, handleItem, action }: {
-      canHandle: typeof canRestoreVaultItem;
+      canHandle: (rights: MemberRights, item: VaultItem) => boolean;
       handleSecrets: (projectId: string, secrets: DeletedSecret[]) => Promise<void>;
       handleItem: (target: RecycleBinTarget) => Promise<unknown>;
       action: 'restore' | 'permanently delete';
@@ -1380,7 +1251,7 @@ export class RecycleBinService {
 
     const secretTargets = targets.filter(target => target.itemKind === 'SECRET');
     if (secretTargets.length > 0) {
-      const caps = await resolveActorCapabilities(authCtx, tenantId);
+      const rights = await loadRights(authCtx);
       const rows = await prisma.secret.findMany({
         where: { id: { in: secretTargets.map(({ id }) => id) }, tenantId, isDeleted: true },
         select: { ...LOCATION_COLUMNS, projectId: true },
@@ -1399,7 +1270,7 @@ export class RecycleBinService {
       }
       for (const [projectId, secrets] of byProject) {
         await attempt(secrets.map(({ id }) => ({ itemKind: 'SECRET', id })), async () => {
-          if (!secrets.every(s => canHandle(caps, projectId, s.environment))) {
+          if (!secrets.every(secret => canHandle(rights, secret))) {
             throw new Error(`Forbidden: Missing permission to ${action} this credential`);
           }
           await handleSecrets(projectId, secrets);
@@ -1409,13 +1280,33 @@ export class RecycleBinService {
     for (const target of targets) {
       if (target.itemKind !== 'SECRET') await attempt([target], () => handleItem(target));
     }
+
+    // The answer of a batch is no refusal, even when parts of it were refused
+    const refused = failed.filter(({ error }) => error.startsWith('Forbidden'));
+    if (refused.length > 0) {
+      await safeLogAuditEvent({
+        tenantId,
+        actorId: authCtx.actorId,
+        actorType: authCtx.actorType,
+        action: 'RBAC_DENIED',
+        resourceType: 'RECYCLE_BIN',
+        resourceId: tenantId,
+        metadata: {
+          attempted: action,
+          requested: targets.length,
+          refused: refused.length,
+          items: refused.slice(0, MAX_LISTED).map(({ itemKind, id }) => `${itemKind}:${id}`),
+          reason: refused[0].error,
+        },
+      });
+    }
     return failed;
   }
 
   async bulkRestoreItems(authCtx: AuthContext, tenantId: string, targets: RecycleBinTarget[]) {
     const failed = await this.forEachTarget(authCtx, tenantId, targets, {
       action: 'restore',
-      canHandle: canRestoreVaultItem,
+      canHandle: canRestoreSecret,
       handleItem: ({ itemKind, id }) => this.restoreItem(authCtx, tenantId, itemKind, id),
       handleSecrets: async (projectId, secrets) => {
         const restored = await secretService.restoreDeletedSecrets(tenantId, projectId, secrets.map(({ id }) => id));
@@ -1450,7 +1341,7 @@ export class RecycleBinService {
   async bulkPurgeItems(authCtx: AuthContext, tenantId: string, targets: RecycleBinTarget[]) {
     const failed = await this.forEachTarget(authCtx, tenantId, targets, {
       action: 'permanently delete',
-      canHandle: canPurgeVaultItem,
+      canHandle: canPurge,
       handleItem: ({ itemKind, id }) => this.purgeItem(authCtx, tenantId, itemKind, id),
       handleSecrets: async (_projectId, secrets) => {
         await purgeFromRecycleBin(prisma, tenantId, secrets.map(({ id }) => id));

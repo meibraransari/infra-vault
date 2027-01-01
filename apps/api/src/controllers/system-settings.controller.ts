@@ -129,7 +129,7 @@ export async function getSystemInfo(_req: Request, res: Response): Promise<void>
       api: {
         status: 'HEALTHY',
         name: systemSettingsService.get('APP_NAME'),
-        version: '2.0.0',
+        version: '2.2.0',
         nodeVersion: process.version,
         platform: `${process.platform}/${process.arch}`,
         environment: config.NODE_ENV,

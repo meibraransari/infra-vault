@@ -101,6 +101,9 @@ export const UpdateSecretSchema = z
     description: z.string().trim().max(500).optional(),
     changeNote: z.string().trim().max(240).optional(),
     metadata: metadataSchema.optional(),
+  })
+  .refine(({ value, payload }) => value || !payload || Object.keys(payload).length > 0, {
+    message: 'Either value or structured payload is required',
   });
 
 export const ZodSchema = {

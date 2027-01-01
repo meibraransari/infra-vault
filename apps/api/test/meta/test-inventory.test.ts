@@ -25,6 +25,7 @@ src/__tests__/sql-injection.test.ts
 src/config/schema-check.test.ts
 src/services/credential-merge.test.ts
 src/utils/credential-file.test.ts
+test/meta/audit-events.test.ts
 test/meta/test-inventory.test.ts
 test/security/access-control.test.ts
 test/security/alert-providers.test.ts
@@ -33,11 +34,14 @@ test/security/credential-import.test.ts
 test/security/data-protection.test.ts
 test/security/delegation.test.ts
 test/security/environment-roles.test.ts
+test/security/external-sign-in-vapt.test.ts
 test/security/folder-boundaries.test.ts
 test/security/identity-federation-vapt.test.ts
+test/security/identity-provisioning-vapt.test.ts
 test/security/input-hardening.test.ts
 test/security/large-vaults.test.ts
 test/security/micro-sharing-and-audit.test.ts
+test/security/permission-limits-vapt.test.ts
 test/security/rate-limit-ddos.test.ts
 test/security/session-manager.test.ts
 test/security/share-management.test.ts
@@ -46,6 +50,7 @@ test/security/sign-in.test.ts
 test/security/tenant-isolation.test.ts
 test/security/totp-and-hardening.test.ts
 test/security/user-role-permissions-vapt.test.ts
+test/security/workload-federation-vapt.test.ts
 `.trim().split('\n');
 
 const ROOT = path.resolve(__dirname, '../..');

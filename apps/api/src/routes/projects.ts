@@ -23,6 +23,7 @@ import {
 
 const router = asyncRouter();
 
+/** For the addresses that take the id of an organization in the place of the project, from before there were projects. */
 function mapProjectToTenantParam(req: any, _res: any, next: any) {
   req.params.tenantId = req.params.projectId;
   next();
@@ -108,8 +109,6 @@ router.put(
   '/:projectId/environments/:environment/secrets/:secretName/rotate',
   authenticate,
   requireWritableControlPlane as any,
-  mapProjectToTenantParam as any,
-  rbacMiddleware('admin', 'rotate_secrets') as any,
   rateLimitMiddleware(30, '60s') as any,
   rotateSecret as any,
 );
@@ -118,8 +117,6 @@ router.delete(
   '/:projectId/environments/:environment/secrets/:secretName',
   authenticate,
   requireWritableControlPlane as any,
-  mapProjectToTenantParam as any,
-  rbacMiddleware('admin', 'delete_secrets') as any,
   rateLimitMiddleware(30, '60s') as any,
   deleteSecret as any,
 );

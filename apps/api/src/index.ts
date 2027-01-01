@@ -5,6 +5,7 @@ import { config } from './config/env';
 import { assertSchemaIsCurrent } from './config/schema-check';
 import { disconnectRedis } from './config/redis';
 import { systemSettingsService } from './services/system-settings.service';
+import { backupService } from './services/backup.service';
 import { sessionManagerService } from './services/session-manager.service';
 import { maintenanceService } from './services/maintenance.service';
 import { logger } from './utils/logger';
@@ -36,6 +37,7 @@ async function loadSettings(attempts = 10): Promise<void> {
 async function start() {
   await assertSchemaIsCurrent();
   await loadSettings();
+  await backupService.assertMasterKeyFits();
   if (systemSettingsService.getBoolean('INVALIDATE_SESSIONS_ON_RESTART')) {
     const revokedOnBoot = await sessionManagerService.revokeAllActiveOnServerRestart();
     if (revokedOnBoot > 0) {

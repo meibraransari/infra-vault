@@ -1,5 +1,5 @@
 /**
- * What a row of an imported file does to the secret of a credential.
+ * What a row of an imported file or a request does to the secret of a credential.
  *
  * A credential is stored as one text, as fields, or as fields together with a value that repeats
  * one or all of them. An update keeps this form and everything the file does not mention: whoever
@@ -8,7 +8,8 @@
 
 import type { CredentialType } from '../schemas/secret-schema';
 import type { FileCredential } from '../utils/credential-file';
-import { findMainField, MAIN_FIELDS, StoredSecret, withMainValue } from './secret-service';
+import { RequestError } from '../utils/client-error';
+import { findMainField, MAIN_FIELDS, StoredSecret, withMainValue } from './secret-content';
 
 export const isFilled = (value: unknown): boolean => value !== undefined && value !== null && value !== '';
 
@@ -85,6 +86,31 @@ export function mergeSecret(type: CredentialType, stored: StoredSecret, row: Sto
   }
   if (ownValue || !repeated) return { secret: { value: ownValue, payload } };
   return { secret: { value: repeated === ALL_FIELDS ? JSON.stringify(payload) : String(payload[repeated] ?? ''), payload } };
+}
+
+/** What a request sends. Fields are complete, unlike the ones in a file: one that is missing was removed. */
+export interface ContentChange {
+  value?: string;
+  payload?: Record<string, unknown>;
+}
+
+/**
+ * The secret after a request changed it. A new value keeps the fields, and new fields keep a value of
+ * its own: somebody who rotates the password of a database must not lose its host and user with it.
+ */
+export function changeSecret(type: CredentialType, stored: StoredSecret, { value, payload }: ContentChange): StoredSecret {
+  if (payload) {
+    if (value !== undefined) return { value, payload };
+    // Fields replace a text completely. Programs must not go on getting the old one next to them.
+    if (!stored.payload) return { value: isFilled(payload.value) ? String(payload.value) : '', payload };
+    const repeated = findRepeated(stored);
+    if (!repeated) return { value: stored.value, payload };
+    return { value: repeated === ALL_FIELDS ? JSON.stringify(payload) : String(payload[repeated] ?? ''), payload };
+  }
+  if (!value || !stored.payload) return { value: value ?? stored.value, payload: stored.payload };
+  const { secret, problem } = { secret: null, ...mergeSecret(type, stored, { value, payload: null }, { isForPrograms: false, mayRead: false }) };
+  if (!secret) throw new RequestError(`${problem}`);
+  return secret;
 }
 
 /** Where a new value belongs if the credential has none of its own. Null: there is no such field. */

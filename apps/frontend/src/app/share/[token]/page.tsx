@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useParams } from 'next/navigation';
 import * as api from '@/lib/api';
+import { listFields } from '@/lib/credential-fields';
 import { getCredentialTypeDef } from '@/lib/credential-types';
 import { useResetOnChange } from '@/lib/use-reset-on-change';
 import CloseButton from '@/components/CloseButton';
@@ -104,6 +105,7 @@ export default function PublicExternalSharePage() {
 
   // Real-time view counter & burn-status sync while waiting on pre-reveal card
   const awaitingReveal = Boolean(meta) && !revealed && !closedReceipt;
+  const revealedFields = revealed && listFields(revealed);
   useEffect(() => {
     if (!awaitingReveal) return;
 
@@ -481,22 +483,21 @@ export default function PublicExternalSharePage() {
             )}
 
             {/* Secret Value / Fields */}
-            {revealed.payload ? (
+            {revealedFields ? (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
-                {Object.entries(revealed.payload).map(([k, v]) => {
-                  const valStr = String(v ?? '');
-                  const isCopied = copiedKey === k;
+                {revealedFields.map(({ key, label, text }) => {
+                  const isCopied = copiedKey === key;
                   return (
-                    <div key={k} className="surface-item" style={{ padding: '0.65rem 0.85rem' }}>
+                    <div key={key} className="surface-item" style={{ padding: '0.65rem 0.85rem' }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem' }}>
                         <span style={{ fontSize: '0.72rem', fontFamily: 'var(--font-mono)', color: 'var(--outline)', textTransform: 'uppercase' }}>
-                          {k}
+                          {label}
                         </span>
                         <button
                           type="button"
                           className={`vault-scope-btn ${isCopied ? 'accent' : ''}`}
                           style={{ padding: '0.2rem 0.6rem', fontSize: '0.72rem' }}
-                          onClick={() => copyWithAutoClear(valStr, k)}
+                          onClick={() => copyWithAutoClear(text, key)}
                         >
                           {isCopied ? <IconCheck size={12} /> : <IconCopy size={12} />}
                           <span>{isCopied ? 'Copied' : 'Copy'}</span>
@@ -512,7 +513,7 @@ export default function PublicExternalSharePage() {
                           wordBreak: 'break-all',
                         }}
                       >
-                        {showPlaintext ? valStr : '•'.repeat(Math.min(28, Math.max(8, valStr.length)))}
+                        {showPlaintext ? text : '•'.repeat(Math.min(28, Math.max(8, text.length)))}
                       </pre>
                     </div>
                   );
@@ -724,8 +725,8 @@ export default function PublicExternalSharePage() {
 
             {meta.requiresPin && (
               <div>
-                <label className="form-label">Access PIN Required *</label>
-                <PasswordInput
+                <label htmlFor="share-pin" className="form-label">Access PIN Required *</label>
+                <PasswordInput id="share-pin"
                   placeholder="Enter recipient access PIN"
                   value={pin}
                   onChange={e => setPin(e.target.value)}

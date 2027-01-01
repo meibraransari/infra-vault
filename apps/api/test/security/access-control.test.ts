@@ -3,6 +3,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { signInAs } from '../../src/__tests__/helpers/session';
 import { config } from '../../src/config/env';
 import { encryptionService } from '../../src/services/encryption';
+import { systemSettingsService } from '../../src/services/system-settings.service';
 import { resetDatabase } from '../helpers/seed';
 import {
   app,
@@ -142,6 +143,32 @@ describe('IV-002: only listed routes are open to machines or without signing in'
   });
 });
 
+describe('no refusal goes unnoticed', () => {
+  it.each([
+    ['a member without rights', async () => bearer(first.viewer.token)],
+    ['the owner of another organization', async () => bearer(second.owner.token)],
+    ['a machine', async () => passport((await createPassport(first.tenant.id, first.projectB.id, ['dev:read'])).token)],
+  ])('whatever function %s tries', async (_who, signIn) => {
+    const headers = await signIn();
+    const secret = await prisma.secret.findFirstOrThrow({ where: { projectId: first.projectA.id } });
+    const refused = new Map<string, string>();
+    // The own account is left out, because signing out would end the test
+    for (const route of routes.filter(r => !r.path.startsWith('/api/v1/auth/'))) {
+      const res = await send(route, fill(route, first, secret.id), { ...headers, ...newClient() });
+      if (res.status === 403) refused.set(res.headers['x-request-id'], label(route));
+    }
+    expect(refused.size).toBeGreaterThan(60);
+
+    const unrecorded = async () => {
+      const entries = await prisma.auditLog.findMany({ select: { metadata: true } });
+      const recorded = new Set(entries.map(({ metadata }) => (metadata as { requestId?: string }).requestId));
+      return [...refused].filter(([requestId]) => !recorded.has(requestId)).map(([, route]) => route);
+    };
+    // One organization's entries are written one after the other, so the last ones can take a moment
+    await expect.poll(unrecorded, { timeout: 20_000 }).toEqual([]);
+  }, 60_000);
+});
+
 describe('IV-001 and IV-021: an organization owner is not a platform administrator', () => {
   const BACKUP = '/api/v1/system-settings/backup/export';
   const platformRoutes = routes.filter(
@@ -180,6 +207,16 @@ describe('IV-001 and IV-021: an organization owner is not a platform administrat
       .set(bearer(operator.token))
       .send({ settings: { MIN_PASSWORD_LENGTH: '14' } });
     expect([change.status, change.body.code]).toEqual([403, 'REAUTH_REQUIRED']);
+  });
+
+  it('says so when a setting does not exist, and saves none of the others either', async () => {
+    const operator = await createPerson(first.tenant.id, 'USER', { isPlatformAdmin: true });
+    const change = await request(app)
+      .put('/api/v1/system-settings')
+      .set(bearer(operator.token))
+      .send({ settings: { MIN_PASSWORD_LENGTH: '17', REQUIRE_TOTP: 'true' } });
+    expect([change.status, change.body.error]).toEqual([400, 'Unknown setting: REQUIRE_TOTP']);
+    expect(systemSettingsService.get('MIN_PASSWORD_LENGTH')).not.toBe('17');
   });
 });
 

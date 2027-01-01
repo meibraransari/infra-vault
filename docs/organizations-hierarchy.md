@@ -32,6 +32,10 @@ Every organization and project list across the **TopBar**, **Org & Project Works
 3. **Command Palette (`Ctrl+K` / `Cmd+K`) & Sidebar `ℹ️ Info` Quick Guide:**
    - Press `Ctrl+K` (or click **Quick Jump** in the TopBar) from anywhere to search permitted organizations, projects, credentials, and pages.
    - Click the **`Info`** button at the bottom of the left sidebar anytime to open the interactive **6-Step Onboarding Walkthrough (`AppUsageInfoModal`)** for new team members.
+4. **⌨️ Working Without a Mouse:**
+   - `Enter` or `↓` opens a dropdown, the arrow keys move through it, `Enter` chooses, and `Esc` closes it. In a calendar `↑` / `↓` move by a week and `←` / `→` by a day.
+   - `Esc` also closes a dialog (an open dropdown inside it first). The focus stays inside a dialog while it is open and then returns to the button that opened it.
+   - One-time links, passport tokens and recovery codes are shown **only once**. While they are on the screen, neither `Esc` nor a click beside the dialog closes it, only its own buttons do.
 
 ---
 

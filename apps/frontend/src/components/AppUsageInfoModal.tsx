@@ -1,9 +1,10 @@
 'use client';
 
-import { useEffect, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import Link from 'next/link';
 import CloseButton from '@/components/CloseButton';
+import Modal, { ModalOverlay } from '@/components/Modal';
 import { IconInfo, VaultFolderIcon } from '@/components/kv-icons';
 import { useHydrated } from '@/lib/use-hydrated';
 
@@ -107,29 +108,12 @@ const GUIDE_STEPS: Array<{
 export default function AppUsageInfoModal({ open, onClose }: AppUsageInfoModalProps) {
   const hydrated = useHydrated();
 
-  useEffect(() => {
-    if (!open) return;
-    function onKeyDown(e: KeyboardEvent) {
-      if (e.key === 'Escape') onClose();
-    }
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose]);
-
   if (!open || !hydrated) return null;
 
   return createPortal(
-    <div
-      className="modal-overlay"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="app-usage-guide-title"
-      onClick={onClose}
-      style={{ zIndex: 1200 }}
-    >
-      <div
-        className="card modal-card"
-        onClick={e => e.stopPropagation()}
+    <ModalOverlay onClose={onClose} style={{ zIndex: 1200 }}>
+      <Modal
+        className="card"
         style={{
           width: 'min(880px, 95vw)',
           maxHeight: '88vh',
@@ -171,7 +155,6 @@ export default function AppUsageInfoModal({ open, onClose }: AppUsageInfoModalPr
             </span>
             <div style={{ minWidth: 0 }}>
               <h2
-                id="app-usage-guide-title"
                 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 700, color: '#ffffff' }}
               >
                 Infra Vault — Quick Step-by-Step Guide
@@ -282,8 +265,8 @@ export default function AppUsageInfoModal({ open, onClose }: AppUsageInfoModalPr
             Got It
           </button>
         </div>
-      </div>
-    </div>,
+      </Modal>
+    </ModalOverlay>,
     document.body,
   );
 }

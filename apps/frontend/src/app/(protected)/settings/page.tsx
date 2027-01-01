@@ -2,6 +2,7 @@
 
 import AppPageHeader from '@/components/AppPageHeader';
 import CloseButton from '@/components/CloseButton';
+import Modal, { ModalOverlay } from '@/components/Modal';
 import FederationWorkspacePanel from '@/components/FederationWorkspacePanel';
 import PasswordInput from '@/components/PasswordInput';
 import RecoveryCodesModal from '@/components/RecoveryCodesModal';
@@ -12,6 +13,7 @@ import UserAvatar from '@/components/UserAvatar';
 import { IconCheck, IconRefresh, IconSearch, IconSettings, IconSliders } from '@/components/kv-icons';
 import { evaluateUiAccess } from '@/lib/access-control';
 import { useAuth } from '@/lib/auth-context';
+import { describeAuthMethod } from '@/lib/auth-method';
 import { summarizeUserAgent } from '@/lib/format-ua';
 import { useToast } from '@/lib/toast-context';
 import { EXPORT_MODES } from '@/lib/transfer-file';
@@ -53,7 +55,7 @@ const SETTING_CARDS: CategoryMeta[] = [
   { id: 'swagger', icon: '📘', title: 'Swagger OpenAPI', subtitle: 'Toggle API Docs Live', superadminOnly: true },
   { id: 'smtp', icon: '✉️', title: 'Email Delivery (SMTP)', subtitle: 'Relay, TLS & OTP Fallback', superadminOnly: true },
   { id: 'security', icon: '🛡️', title: 'Security & Auth', subtitle: 'Login, OTP TTL & Retention', superadminOnly: true },
-  { id: 'oidc', icon: '🪪', title: 'OIDC / SSO', subtitle: 'Arcane, Keycloak, Okta & PKCE', superadminOnly: true },
+  { id: 'oidc', icon: '🆔', title: 'OIDC / SSO', subtitle: 'Arcane, Keycloak, Okta & PKCE', superadminOnly: true },
   { id: 'ldap', icon: '🗂️', title: 'LDAP / Active Directory', subtitle: 'LDAPS, StartTLS & Group Sync', superadminOnly: true },
   { id: 'federation', icon: '🧬', title: 'SCIM, Role Mapping & Federation', subtitle: 'Provisioning, Rules & Workload OIDC' },
   { id: 'sessions', icon: '💻', title: 'Session Management', subtitle: 'TTLs, Restart Policy & Active Users' },
@@ -92,7 +94,7 @@ const SYSTEM_GROUP_HEADERS: Record<
     subtitle: 'Control password login availability, OTP TTL, browser clipboard clearing, and retention defaults.',
   },
   oidc: {
-    icon: '🪪',
+    icon: '🆔',
     badge: 'OIDC + PKCE',
     title: 'Enterprise OpenID Connect (SSO)',
     subtitle: 'Configure PKCE S256 SSO with Arcane, Authentik, Keycloak, Okta, Entra ID, Google Workspace, or Pocket ID.',
@@ -178,7 +180,7 @@ const SMTP_PROVIDER_META: Record<
     hint: 'Use your Google account email + a 16-character Google App Password (requires 2-Step Verification enabled).',
   },
   MICROSOFT_365: {
-    label: '🪟 Microsoft 365 / Exchange Online',
+    label: '🏢 Microsoft 365 / Exchange Online',
     host: 'smtp.office365.com',
     port: '587',
     secure: 'false',
@@ -568,9 +570,9 @@ export default function SettingsPage() {
   const onSessionScopeChange = useEffectEvent(fetchActiveSessions);
 
   useEffect(() => {
-    if (!accessToken || !uiAccess.settingsSections.sessions) return;
+    if (!accessToken || !uiAccess.accessTabs.sessions) return;
     void onSessionScopeChange(accessToken, activeOrganization?.id);
-  }, [accessToken, activeOrganization?.id, uiAccess.settingsSections.sessions]);
+  }, [accessToken, activeOrganization?.id, uiAccess.accessTabs.sessions]);
 
   async function handleExecuteKickConfirm() {
     if (!accessToken || !activeOrganization?.id || !kickConfirmTarget) return;
@@ -885,7 +887,7 @@ export default function SettingsPage() {
         s.ipAddress.toLowerCase().includes(q) ||
         s.orgRole.toLowerCase().includes(q) ||
         (s.customRoleName || '').toLowerCase().includes(q) ||
-        s.authMethod.toLowerCase().includes(q) ||
+        `${s.authMethod} ${describeAuthMethod(s.authMethod)}`.toLowerCase().includes(q) ||
         s.userAgent.toLowerCase().includes(q),
     );
   }, [sessions, sessionSearch]);
@@ -1410,7 +1412,12 @@ export default function SettingsPage() {
                       type="button"
                       className="btn btn-primary"
                       style={{ fontSize: '0.76rem' }}
-                      disabled={testingLdap || !accessToken}
+                      disabled={testingLdap || !accessToken || dirtyKeys.some(key => key.startsWith('LDAP_'))}
+                      title={
+                        dirtyKeys.some(key => key.startsWith('LDAP_'))
+                          ? 'The test uses the saved settings. Save your changes first'
+                          : undefined
+                      }
                       onClick={async () => {
                         if (!accessToken) return;
                         setTestingLdap(true);
@@ -1612,14 +1619,8 @@ export default function SettingsPage() {
                   return (
                     <div
                       key={item.key}
-                      style={{
-                        display: 'grid',
-                        gridTemplateColumns: 'minmax(220px, 0.95fr) minmax(260px, 1.45fr)',
-                        gap: 'var(--space-md)',
-                        alignItems: 'center',
-                        padding: '0.85rem 0',
-                        borderBottom: idx === items.length - 1 ? 'none' : '1px solid var(--border-subtle)',
-                      }}
+                      className="setting-row"
+                      style={{ borderBottom: idx === items.length - 1 ? 'none' : '1px solid var(--border-subtle)' }}
                     >
                       {/* Left Label & Metadata */}
                       <div>
@@ -1726,6 +1727,7 @@ export default function SettingsPage() {
                             <button
                               type="button"
                               role="switch"
+                              aria-label={item.label}
                               aria-checked={boolVal}
                               onClick={() => updateDraft(item.key, boolVal ? 'false' : 'true')}
                               style={{
@@ -1755,7 +1757,7 @@ export default function SettingsPage() {
                             </button>
                           </div>
                         ) : item.valueType === 'select' ? (
-                          <SmoothSelect
+                          <SmoothSelect ariaLabel={item.label}
                             value={val}
                             onChange={nextVal =>
                               item.key === 'SMTP_PROVIDER'
@@ -1784,6 +1786,7 @@ export default function SettingsPage() {
                         ) : item.isSecret ? (
                           <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
                             <input
+                              aria-label={item.label}
                               className="form-input"
                               style={{ flex: 1, fontFamily: 'var(--font-mono)' }}
                               type={revealedVal !== undefined || (val !== MASKED_SENTINEL && val !== '') ? 'text' : 'password'}
@@ -1811,6 +1814,7 @@ export default function SettingsPage() {
                         ) : (
                           <div>
                             <input
+                              aria-label={item.label}
                               className="form-input"
                               style={{ fontFamily: item.valueType === 'number' ? 'var(--font-mono)' : undefined }}
                               type={item.valueType === 'number' ? 'number' : 'text'}
@@ -1852,7 +1856,7 @@ export default function SettingsPage() {
       )}
 
       {/* Dedicated User Session Management Card (Visible to All Operators in Settings -> Session Management) */}
-      {showCard('sessions') && (
+      {showCard('sessions') && uiAccess.accessTabs.sessions && (
         <div className="card" style={{ marginBottom: 'var(--space-lg)' }}>
           <div
             style={{
@@ -2027,8 +2031,8 @@ export default function SettingsPage() {
                           <div style={{ fontSize: '0.7rem', color: 'var(--outline)' }}>🏢 {s.activeTenantName}</div>
                         )}
                       </td>
-                      <td style={{ padding: '0.6rem', fontFamily: 'var(--font-mono)', fontSize: '0.74rem' }}>
-                        {s.authMethod}
+                      <td style={{ padding: '0.6rem', fontSize: '0.74rem' }} title={s.authMethod}>
+                        {describeAuthMethod(s.authMethod)}
                       </td>
                       <td style={{ padding: '0.6rem', fontFamily: 'var(--font-mono)', fontSize: '0.73rem', color: 'var(--on-surface-variant)' }}>
                         {new Date(s.lastActiveAt).toLocaleString()}
@@ -2094,7 +2098,7 @@ export default function SettingsPage() {
       )}
 
       {/* Domain Cards: Operator Password & Recovery, Org Guardrails, Webhooks */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: 'var(--space-lg)' }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(340px, 100%), 1fr))', gap: 'var(--space-lg)' }}>
         {showCard('account') && (
           <div className="card">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', marginBottom: 'var(--space-md)' }}>
@@ -2105,12 +2109,12 @@ export default function SettingsPage() {
             </div>
             <form onSubmit={handleChangePassword} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-sm)' }}>
               <div>
-                <label className="form-label">Current Password</label>
-                <PasswordInput value={currentPassword} onChange={e => setCurrentPassword(e.target.value)} required />
+                <label htmlFor="password-current-password" className="form-label">Current Password</label>
+                <PasswordInput id="password-current-password" value={currentPassword} onChange={e => setCurrentPassword(e.target.value)} required />
               </div>
               <div>
-                <label className="form-label">New Password (min {minPasswordLength} chars)</label>
-                <PasswordInput minLength={minPasswordLength} value={newPassword} onChange={e => setNewPassword(e.target.value)} required />
+                <label htmlFor="password-new-password" className="form-label">New Password (min {minPasswordLength} chars)</label>
+                <PasswordInput id="password-new-password" minLength={minPasswordLength} value={newPassword} onChange={e => setNewPassword(e.target.value)} required />
               </div>
               <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', marginTop: 4 }}>
                 <button type="submit" className="btn btn-primary" disabled={changingPass}>
@@ -2191,8 +2195,8 @@ export default function SettingsPage() {
                 <p style={{ fontSize: '0.77rem', color: 'var(--on-surface-variant)', margin: '0.35rem 0 0.6rem', lineHeight: 1.45 }}>
                   Packages Organizations, Projects, Envs, Folders, Secrets &amp; Versions, RBAC roles, and Settings encrypted under a scrypt-derived AES-256-GCM passphrase.
                 </p>
-                <label className="form-label">Backup Passphrase (min 12 chars) *</label>
-                <PasswordInput
+                <label htmlFor="backup-passphrase" className="form-label">Backup Passphrase (min 12 chars) *</label>
+                <PasswordInput id="backup-passphrase"
                   placeholder="Strong disaster-recovery passphrase"
                   value={backupPassphrase}
                   onChange={e => setBackupPassphrase(e.target.value)}
@@ -2211,8 +2215,8 @@ export default function SettingsPage() {
                 <p style={{ fontSize: '0.77rem', color: 'var(--on-surface-variant)', margin: '0.1rem 0', lineHeight: 1.4 }}>
                   Decrypts in RAM and restores missing orgs, vaults, versions, roles, and settings onto the live Master KEK.
                 </p>
-                <label className="form-label">Select .ivbackup.json File *</label>
-                <input
+                <label htmlFor="backup-select-ivbackup-json-file" className="form-label">Select .ivbackup.json File *</label>
+                <input id="backup-select-ivbackup-json-file"
                   type="file"
                   accept=".json,.ivbackup,.ivbackup.json"
                   className="form-input"
@@ -2235,7 +2239,7 @@ export default function SettingsPage() {
                     Loaded: {restoreFileName}
                   </div>
                 )}
-                <PasswordInput
+                <PasswordInput aria-label="Backup passphrase"
                   placeholder="Backup passphrase"
                   value={restorePassphrase}
                   onChange={e => setRestorePassphrase(e.target.value)}
@@ -2266,8 +2270,8 @@ export default function SettingsPage() {
                 <p style={{ fontSize: '0.77rem', color: 'var(--on-surface-variant)', margin: '0.35rem 0 0.6rem', lineHeight: 1.45 }}>
                   To change <code>ENCRYPTION_MASTER_KEY</code>, use <code>rotate-key</code> on the server (see <code>docs/settings-operations.md</code>): until records are converted, authenticator sign-in fails. To convert remaining records, paste the previous 64-hex KEK here to migrate DEKs, secret versions, TOTP keys, and encrypted settings onto the live key.
                 </p>
-                <label className="form-label">Previous 64-Hex Master KEK *</label>
-                <PasswordInput
+                <label htmlFor="kek-previous-64-hex-master-kek" className="form-label">Previous 64-Hex Master KEK *</label>
+                <PasswordInput id="kek-previous-64-hex-master-kek"
                   placeholder="64 hex characters (previous ENCRYPTION_MASTER_KEY)"
                   value={prevKekHex}
                   onChange={e => setPrevKekHex(e.target.value)}
@@ -2319,7 +2323,7 @@ export default function SettingsPage() {
           <div
             style={{
               display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(min(300px, 100%), 1fr))',
               gap: 'var(--space-md)',
             }}
           >
@@ -2418,8 +2422,8 @@ export default function SettingsPage() {
 
       {/* Confirmation Modal for Load Dummy Demo Data */}
       {demoModalOpen && (
-        <div className="modal-overlay" onClick={() => !loadingDemo && setDemoModalOpen(false)}>
-          <div className="modal" style={{ maxWidth: 520, borderColor: 'rgba(245, 158, 11, 0.45)' }} onClick={e => e.stopPropagation()}>
+        <ModalOverlay onClose={() => !loadingDemo && setDemoModalOpen(false)}>
+          <Modal style={{ maxWidth: 520, borderColor: 'rgba(245, 158, 11, 0.45)' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', marginBottom: 8 }}>
               <h3 style={{ margin: 0, color: '#fbbf24' }}>⚠️ Confirm: Inject Dummy Demo Data?</h3>
               <CloseButton onClick={() => !loadingDemo && setDemoModalOpen(false)} />
@@ -2451,10 +2455,10 @@ export default function SettingsPage() {
               </label>
 
               <div>
-                <label className="form-label" style={{ color: '#fbbf24' }}>
+                <label htmlFor="demo-confirmation" className="form-label" style={{ color: '#fbbf24' }}>
                   Type <code>LOAD DEMO DATA</code> to confirm *
                 </label>
-                <input
+                <input id="demo-confirmation"
                   className="form-input"
                   style={{ fontFamily: 'var(--font-mono)', borderColor: 'rgba(245, 158, 11, 0.45)' }}
                   placeholder="LOAD DEMO DATA"
@@ -2486,14 +2490,14 @@ export default function SettingsPage() {
                 </button>
               </div>
             </form>
-          </div>
-        </div>
+          </Modal>
+        </ModalOverlay>
       )}
 
       {/* 2-Step Confirmation Modal for Clean All Data */}
       {cleanModalStep > 0 && (
-        <div className="modal-overlay" onClick={() => !cleaningAll && setCleanModalStep(0)}>
-          <div className="modal" style={{ maxWidth: 540, borderColor: 'rgba(244, 63, 94, 0.5)' }} onClick={e => e.stopPropagation()}>
+        <ModalOverlay onClose={() => !cleaningAll && setCleanModalStep(0)}>
+          <Modal style={{ maxWidth: 540, borderColor: 'rgba(244, 63, 94, 0.5)' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', marginBottom: 8 }}>
               <h3 style={{ margin: 0, color: '#fda4af' }}>
                 {cleanModalStep === 1
@@ -2546,10 +2550,10 @@ export default function SettingsPage() {
                 </label>
 
                 <div>
-                  <label className="form-label" style={{ color: '#fda4af' }}>
+                  <label htmlFor="wipe-confirmation" className="form-label" style={{ color: '#fda4af' }}>
                     Type <code>DELETE ALL DATA</code> to confirm *
                   </label>
-                  <input
+                  <input id="wipe-confirmation"
                     className="form-input"
                     style={{ fontFamily: 'var(--font-mono)', borderColor: 'rgba(244, 63, 94, 0.45)' }}
                     placeholder="DELETE ALL DATA"
@@ -2593,8 +2597,8 @@ export default function SettingsPage() {
                 </div>
               </form>
             )}
-          </div>
-        </div>
+          </Modal>
+        </ModalOverlay>
       )}
       <RecoveryCodesModal
         confirmOpen={recoveryConfirmOpen}
@@ -2614,8 +2618,8 @@ export default function SettingsPage() {
       />
 
       {globalKillModalOpen && (
-        <div className="modal-overlay" onClick={() => !globalKillingSessions && setGlobalKillModalOpen(false)}>
-          <div className="modal" style={{ maxWidth: 480, borderColor: 'rgba(244, 63, 94, 0.45)' }} onClick={e => e.stopPropagation()}>
+        <ModalOverlay onClose={() => !globalKillingSessions && setGlobalKillModalOpen(false)}>
+          <Modal style={{ maxWidth: 480, borderColor: 'rgba(244, 63, 94, 0.45)' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
               <h3 style={{ margin: 0, color: '#fda4af' }}>🚨 Emergency Global Session Purge</h3>
               <CloseButton onClick={() => !globalKillingSessions && setGlobalKillModalOpen(false)} />
@@ -2633,8 +2637,8 @@ export default function SettingsPage() {
                 Keep my current browser session active (rotate my token &amp; boot everyone else)
               </label>
               <div>
-                <label className="form-label">Type <code>REVOKE ALL SESSIONS</code> to confirm</label>
-                <input
+                <label htmlFor="sessions-confirmation" className="form-label">Type <code>REVOKE ALL SESSIONS</code> to confirm</label>
+                <input id="sessions-confirmation"
                   className="form-input"
                   style={{ fontFamily: 'var(--font-mono)' }}
                   placeholder="REVOKE ALL SESSIONS"
@@ -2661,8 +2665,8 @@ export default function SettingsPage() {
                 </button>
               </div>
             </form>
-          </div>
-        </div>
+          </Modal>
+        </ModalOverlay>
       )}
 
       {/* Floating Sticky Unsaved-Changes Bar */}

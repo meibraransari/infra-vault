@@ -11,6 +11,7 @@ import {
   IconSearch,
 } from '@/components/kv-icons';
 import { useHydrated } from '@/lib/use-hydrated';
+import { handleMenuKeys } from '@/lib/menu-keys';
 import { useResetOnChange } from '@/lib/use-reset-on-change';
 
 interface PickerTreeNode {
@@ -166,12 +167,11 @@ export default function FolderTreePicker({
       if (triggerRef.current?.contains(target) || menuRef.current?.contains(target)) return;
       setOpen(false);
     };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+    const onKeyDown = (e: KeyboardEvent) =>
+      handleMenuKeys(e, menuRef.current, () => {
         setOpen(false);
         triggerRef.current?.focus();
-      }
-    };
+      });
     window.addEventListener('resize', onResizeOrScroll);
     window.addEventListener('scroll', onResizeOrScroll, true);
     document.addEventListener('mousedown', onMouseDown);
@@ -217,6 +217,7 @@ export default function FolderTreePicker({
               onClick={() => {
                 onChange(node.path);
                 setOpen(false);
+                triggerRef.current?.focus();
               }}
               style={{
                 flex: 1,
@@ -290,6 +291,11 @@ export default function FolderTreePicker({
         aria-controls={listboxId}
         disabled={disabled}
         onClick={() => !disabled && setOpen(prev => !prev)}
+        onKeyDown={e => {
+          if (open || e.key !== 'ArrowDown') return;
+          e.preventDefault();
+          setOpen(true);
+        }}
         className={`smooth-select-trigger${open ? ' is-open' : ''}`}
         style={{ gap: '0.55rem' }}
       >
@@ -385,6 +391,7 @@ export default function FolderTreePicker({
                     onClick={() => {
                       onChange('');
                       setOpen(false);
+                      triggerRef.current?.focus();
                     }}
                     style={{
                       flex: 1,
@@ -434,6 +441,7 @@ export default function FolderTreePicker({
                     onClick={() => {
                       onChange('__CUSTOM__');
                       setOpen(false);
+                      triggerRef.current?.focus();
                     }}
                     style={{
                       flex: 1,

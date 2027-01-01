@@ -45,7 +45,7 @@ Built with **Traefik v3**, **TypeScript**, **Express**, **Prisma ORM**, **Postgr
 | **🛡️ Micro-RBAC & Federation** | Built-in + Custom 16-permission roles, **Per-User `+Grant / -Revoke` overrides**, **Permission-Driven UI**, **Per-Project Environment Roles** (`dev`-only / `qa`-only), **JIT Elevation**, **OIDC SSO (PKCE S256)**, **LDAP/AD**, **SCIM 2.0**, and **Federated Workloads**. |
 | **🤖 Runtime Injection CLI** | `bv_...` Machine Passports (with IP/CIDR binding & TTL limits) + Infisical-style `scripts/iv-run.sh` (`run`, `export`, `get`, `--watch` ETag reload, `.infravault.json`). |
 | **🚪 Traefik v3 Gateway** | TLS 1.2/1.3 + `X25519MLKEM768` post-quantum hybrid KEM, 3-way SSL (**Self-Signed CA**, **Let's Encrypt HTTP-01/DNS-01**, **Managed/Custom SSL**), rate/concurrency limits, body limits, redacted JSON logs, and local-IP Dashboard (`:8088`). |
-| **📜 Audit & 9 Alerts** | Tamper-evident HMAC-SHA256 audit chain with Source IP attribution, **9 alert providers** (Slack, Google Chat, Discord, MS Teams, PagerDuty, Datadog, Mattermost, Telegram, Custom HMAC SIEM), **49 PostgreSQL hot-reloaded Settings**, and `.ivbackup.json` snapshots. |
+| **📜 Audit & 9 Alerts** | Tamper-evident HMAC-SHA256 audit chain with Source IP attribution, **9 alert providers** (Slack, Google Chat, Discord, MS Teams, PagerDuty, Datadog, Mattermost, Telegram, Custom HMAC SIEM), **90 PostgreSQL hot-reloaded Settings**, and `.ivbackup.json` snapshots. |
 
 > 💡 **Browse by Topic:** Looking for step-by-step screenshots, formulas, or examples? Open the [**✨ Features Matrix & Guide Index**](./features-reference.html) to jump directly to any module's dedicated guide instead of reading one giant document.
 
@@ -61,5 +61,5 @@ Built with **Traefik v3**, **TypeScript**, **Express**, **Prisma ORM**, **Postgr
 | **Typed Infra + SSH Keygen** | **35 Templates + CSV/JSON/`.env` Import + Encrypted Export + Ed25519 RAM Keygen** | Generic KV | Login/Card/SSH | Separate Secret Engines | KV + `.env` |
 | **6-Tier Micro-Sharing + Burn Links** | **Tenant / Project / Env / Folder / Sub-Folder / Secret + PIN Burn Drops** | Single-level / Limited | Collection / Send | Complex Policy + TTL | Env-wide |
 | **Per-User Micro-RBAC + Env Roles** | **16 Permissions + Per-User `+Grant/-Revoke` + `dev`/`qa` Env Isolation** | Paid Custom Roles | Fixed roles | HCL Policies | Paid |
-| **Zero-Restart DB Control Plane** | **Yes (49 `system_setting` controls + 7 SMTP providers + `.ivbackup`)** | Env/Restart required | Admin panel | HCL reload | SaaS UI |
+| **Zero-Restart DB Control Plane** | **Yes (90 `system_setting` controls + 7 SMTP providers + `.ivbackup`)** | Env/Restart required | Admin panel | HCL reload | SaaS UI |
 | **Secret Injection CLI** | **Yes (`iv-run.sh run \| export \| get --watch`, memory-only)** | `infisical` CLI | `bw` CLI | `vault` Agent | `doppler` CLI |

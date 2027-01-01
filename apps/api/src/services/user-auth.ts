@@ -5,12 +5,13 @@
  * - A sign-in creates a server-side session. Access tokens only name that session, so roles and
  *   permissions are always read live. Refresh tokens never leave the HttpOnly cookie.
  * - An enrolled authenticator is required for every way of signing in; recovery codes replace it.
+ *   Only OIDC_SKIP_LOCAL_TOTP leaves it to the identity provider.
  * - All authentication events are recorded in the HMAC-chained audit log.
  */
 
 import bcrypt from 'bcryptjs';
 import { createHash, randomInt, randomBytes, randomUUID, timingSafeEqual } from 'crypto';
-import { Role, UserSession } from '@prisma/client';
+import { Prisma, Role, UserSession } from '@prisma/client';
 import prisma from '../lib/prisma';
 import { config } from '../config/env';
 import { getRedisClient } from '../config/redis';
@@ -31,13 +32,21 @@ import {
   resolveRoleGrant,
 } from './access-policy';
 import { encryptionContext, encryptionService } from './encryption';
+import { ldapDirectory } from './ldap-directory';
 import {
   buildOtpAuthUri,
   generateOfflineQrDataUrl,
   generateTotpSecret,
   matchTotpStep,
 } from '../utils/totp';
-import { listExportingRoles, listSharingRoles } from '../utils/project-access';
+import { hasLocalPassword } from '../utils/account-password';
+import {
+  describeProjectAccess,
+  isEnvironmentAllowed,
+  listSharingRoles,
+  PROJECT_MEMBERSHIP_FIELDS,
+} from '../utils/project-access';
+import { countProjectContents, NO_FIGURES } from '../utils/project-figures';
 import { signToken, verifyToken } from '../utils/tokens';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
@@ -150,24 +159,44 @@ const LOGIN_USER_FIELDS = {
   mustChangePassword: true,
   isPlatformAdmin: true,
   scimActive: true,
-} as const;
+  memberships: { select: { tenantId: true, suspendedAt: true }, orderBy: { createdAt: 'asc' } },
+} satisfies Prisma.UserSelect;
 
-interface LoginUser {
-  id: string;
-  email: string;
-  displayName: string | null;
-  jobTitle: string | null;
-  department: string | null;
-  phone: string | null;
-  timezone: string | null;
-  bio: string | null;
-  avatarIcon: string | null;
-  avatarUrl: string | null;
-  tokenEpoch: number;
-  totpEnabled: boolean;
-  mustChangePassword: boolean;
-  isPlatformAdmin: boolean;
-  scimActive: boolean;
+type LoginUser = Prisma.UserGetPayload<{ select: typeof LOGIN_USER_FIELDS }>;
+
+const DEACTIVATED_MESSAGE =
+  'Account has been deactivated via directory provisioning (SCIM). Contact your administrator.';
+
+/** Switched off by the directory that manages it, or suspended in every organization it belongs to. */
+export const isDeactivated = (account: Pick<LoginUser, 'scimActive' | 'memberships'>): boolean =>
+  !account.scimActive || (account.memberships.length > 0 && account.memberships.every(m => m.suspendedAt !== null));
+
+/** What somebody can use to prove again who they are, besides the authenticator code if enrolled. */
+export type IdentityProof = 'password' | 'directory' | 'provider' | 'email_code' | 'authenticator';
+
+const PROOF_FIELDS = {
+  id: true,
+  email: true,
+  password: true,
+  totpEnabled: true,
+  totpSecretEncrypted: true,
+  externalProvider: true,
+  externalSubject: true,
+} satisfies Prisma.UserSelect;
+
+/** The ways to confirm an identity that this account has right now. */
+export function listIdentityProofs(
+  account: Pick<Prisma.UserGetPayload<{ select: typeof PROOF_FIELDS }>, 'password' | 'totpEnabled' | 'externalProvider'>,
+): IdentityProof[] {
+  const isOn = (key: string) => systemSettingsService.getBoolean(key);
+  const proofs: IdentityProof[] = [];
+  if (hasLocalPassword(account.password)) proofs.push('password');
+  if (account.externalProvider === 'LDAP' && isOn('LDAP_ENABLED')) proofs.push('directory');
+  if (account.externalProvider === 'OIDC' && isOn('OIDC_ENABLED')) proofs.push('provider');
+  if (proofs.length === 0 && isOn('ALLOW_OTP_LOGIN')) proofs.push('email_code');
+  // Where no password can be asked for, the code alone shows that the owner is there
+  if (account.totpEnabled && !proofs.includes('password') && !proofs.includes('directory')) proofs.push('authenticator');
+  return proofs;
 }
 
 class SetupRefusedError extends Error {}
@@ -182,22 +211,23 @@ export class AuthService {
 
   // ─── Brute-force protection ────────────────────────────────────────────────
 
-  private async getLockoutRemainingSeconds(emailLower: string): Promise<number> {
+  /** `key` is the email address for passwords. Other ways to sign in count under a key of their own. */
+  async getLockoutRemainingSeconds(key: string): Promise<number> {
     if (systemSettingsService.getNumber('MAX_FAILED_LOGIN_ATTEMPTS') <= 0) return 0;
 
-    const local = this.failedLoginStore.get(emailLower);
+    const local = this.failedLoginStore.get(key);
     const localSeconds =
       local?.lockedUntil && local.lockedUntil > Date.now() ? Math.ceil((local.lockedUntil - Date.now()) / 1000) : 0;
     try {
       const client = await getRedisClient();
-      if (client) return Math.max(localSeconds, await client.ttl(`auth:lock:${emailLower}`));
+      if (client) return Math.max(localSeconds, await client.ttl(`auth:lock:${key}`));
     } catch {
       // Redis is an extra; the in-memory count still applies
     }
     return localSeconds;
   }
 
-  private async recordFailedLogin(emailLower: string): Promise<{ lockedNow: boolean; lockMinutes: number }> {
+  async recordFailedLogin(key: string): Promise<{ lockedNow: boolean; lockMinutes: number }> {
     const maxAttempts = systemSettingsService.getNumber('MAX_FAILED_LOGIN_ATTEMPTS');
     const lockMinutes = Math.max(1, systemSettingsService.getNumber('LOCKOUT_MINUTES'));
     if (maxAttempts <= 0) return { lockedNow: false, lockMinutes };
@@ -205,11 +235,11 @@ export class AuthService {
     try {
       const client = await getRedisClient();
       if (client) {
-        const failKey = `auth:fail:${emailLower}`;
+        const failKey = `auth:fail:${key}`;
         const count = await client.incr(failKey);
         await client.expire(failKey, lockMinutes * 60);
         if (count >= maxAttempts) {
-          await client.set(`auth:lock:${emailLower}`, '1', { EX: lockMinutes * 60 });
+          await client.set(`auth:lock:${key}`, '1', { EX: lockMinutes * 60 });
           await client.del(failKey);
           return { lockedNow: true, lockMinutes };
         }
@@ -219,27 +249,34 @@ export class AuthService {
       // Fallback to in-memory store
     }
 
-    if (this.failedLoginStore.size > 10_000) this.failedLoginStore.clear();
-    const current = this.failedLoginStore.get(emailLower) || { count: 0 };
+    if (this.failedLoginStore.size > 10_000) this.forgetFailuresWithoutLock();
+    const current = this.failedLoginStore.get(key) || { count: 0 };
     current.count += 1;
     if (current.count >= maxAttempts) {
-      this.failedLoginStore.set(emailLower, {
+      this.failedLoginStore.set(key, {
         count: 0,
         lockedUntil: Date.now() + lockMinutes * 60 * 1000,
       });
       return { lockedNow: true, lockMinutes };
     }
-    this.failedLoginStore.set(emailLower, current);
+    this.failedLoginStore.set(key, current);
     return { lockedNow: false, lockMinutes };
   }
 
-  private async clearFailedLogins(emailLower: string): Promise<void> {
-    this.failedLoginStore.delete(emailLower);
+  /** Makes room, but attempts with many invented names must not open the accounts that are locked. */
+  private forgetFailuresWithoutLock(): void {
+    for (const [key, { lockedUntil = 0 }] of this.failedLoginStore) {
+      if (lockedUntil <= Date.now()) this.failedLoginStore.delete(key);
+    }
+  }
+
+  async clearFailedLogins(key: string): Promise<void> {
+    this.failedLoginStore.delete(key);
     try {
       const client = await getRedisClient();
       if (client) {
-        await client.del(`auth:fail:${emailLower}`);
-        await client.del(`auth:lock:${emailLower}`);
+        await client.del(`auth:fail:${key}`);
+        await client.del(`auth:lock:${key}`);
       }
     } catch {
       // ignore
@@ -378,11 +415,12 @@ export class AuthService {
   }
 
   /**
-   * Fetch all organizations and accessible projects for a user.
+   * The organizations somebody can work in, with the projects they can see there. What is said about
+   * a project follows the same rules as the requests to it. Suspended memberships are left out.
    */
   async getUserOrganizations(userId: string) {
     const memberships = await prisma.userTenant.findMany({
-      where: { userId },
+      where: { userId, suspendedAt: null },
       select: {
         role: true,
         grantedPermissions: true,
@@ -411,19 +449,8 @@ export class AuthService {
                 metadata: true,
                 createdAt: true,
                 updatedAt: true,
-                _count: {
-                  select: {
-                    secrets: { where: { isDeleted: false } },
-                    memberships: true,
-                  },
-                },
-                memberships: {
-                  where: {
-                    userId,
-                    OR: [{ jitExpiresAt: null }, { jitExpiresAt: { gt: new Date() } }],
-                  },
-                  select: { role: true, jitExpiresAt: true },
-                },
+                _count: { select: { memberships: true } },
+                memberships: { where: { userId }, select: PROJECT_MEMBERSHIP_FIELDS },
               },
               orderBy: { name: 'asc' },
             },
@@ -444,7 +471,7 @@ export class AuthService {
       .catch(() => new Map<string, string[]>());
 
     const exportsAllowed = systemSettingsService.get('CREDENTIAL_EXPORT_MODE') !== 'DISABLED';
-    return memberships.map(m => {
+    const organizations = memberships.map(m => {
       const customPerms = m.customRole?.permissions || [];
       const builtinPerms = overrideMap.get(`${m.tenant.id}:${m.role}`);
       const effectiveBuiltinPerms =
@@ -457,33 +484,38 @@ export class AuthService {
         ? basePerms
         : computeEffectivePermissions(basePerms, m.grantedPermissions, m.revokedPermissions);
       const effectiveOrgRole = m.customRole ? m.customRole.baseRole : m.role;
-      const isOrgAdmin =
-        effectiveOrgRole === 'OWNER' ||
-        effectiveOrgRole === 'ADMIN' ||
-        effectiveOrgRole === 'AUDITOR' ||
-        effectivePerms.includes('access_all_projects') ||
-        effectivePerms.includes('manage_projects');
-      const exportingRoles = exportsAllowed ? listExportingRoles(m, effectivePerms) : [];
-      const sharingRoles = listSharingRoles(m, effectivePerms);
-      const visibleProjects = m.tenant.projects
-        .filter(p => isOrgAdmin || p.memberships.length > 0)
-        .map(p => ({
+      const visibleProjects = m.tenant.projects.flatMap(project => {
+        const access = describeProjectAccess(m, effectivePerms, project.memberships[0]);
+        return access ? [{ project, access }] : [];
+      });
+      return { m, effectiveOrgRole, effectivePerms, visibleProjects };
+    });
+
+    const figures = await countProjectContents(
+      organizations.flatMap(({ visibleProjects }) =>
+        visibleProjects.map(({ project, access }) => ({
+          projectId: project.id,
+          environments: access.allowedEnvironments,
+        })),
+      ),
+    );
+
+    return organizations.map(({ m, effectiveOrgRole, effectivePerms, visibleProjects }) => {
+      const projects = visibleProjects
+        .map(({ project: p, access }) => ({
           id: p.id,
           name: p.name,
           slug: p.slug,
           description: p.description,
-          environmentDefaults: p.environmentDefaults,
+          environmentDefaults: p.environmentDefaults.filter(name => isEnvironmentAllowed(access.allowedEnvironments, name)),
           metadata: p.metadata,
-          secretCount: p._count.secrets,
+          secretCount: (figures.get(p.id) ?? NO_FIGURES).secrets,
           memberCount: p._count.memberships,
-          role:
-            effectiveOrgRole === 'OWNER' || effectiveOrgRole === 'ADMIN' || effectivePerms.includes('manage_projects')
-              ? 'ADMIN'
-              : p.memberships[0]?.role || 'VIEWER',
-          canExport:
-            exportingRoles === null ||
-            p.memberships.some(member => !member.jitExpiresAt && exportingRoles.includes(member.role)),
-          canShare: sharingRoles === null || p.memberships.some(member => sharingRoles.includes(member.role)),
+          role: access.role,
+          // Empty means every environment
+          allowedEnvironments: access.allowedEnvironments ?? [],
+          ...access.rights,
+          canExport: exportsAllowed && access.rights.canExport,
           createdAt: p.createdAt,
           updatedAt: p.updatedAt,
         }))
@@ -501,10 +533,10 @@ export class AuthService {
         customRoleName: m.customRole?.name || null,
         permissions: effectivePerms,
         // The whole organization at once; the projects below say it for themselves
-        canShare: sharingRoles === null,
+        canShare: listSharingRoles(m, effectivePerms) === null,
         createdAt: m.tenant.createdAt,
         updatedAt: m.tenant.updatedAt,
-        projects: visibleProjects,
+        projects,
       };
     }).sort((a, b) => compareNamesAsc(a.name, b.name));
   }
@@ -541,7 +573,6 @@ export class AuthService {
         password: true,
         recoveryCodes: true,
         totpSecretEncrypted: true,
-        memberships: { select: { tenantId: true }, orderBy: { createdAt: 'asc' }, take: 1 },
       },
     });
     const auditTarget = {
@@ -580,8 +611,8 @@ export class AuthService {
     let firstFactor = false;
     let recoveryCodeHash: string | null = null;
     if (creds.password) {
-      const matches = await bcrypt.compare(creds.password, user?.password || UNKNOWN_USER_PASSWORD_HASH);
-      firstFactor = matches && user !== null;
+      const stored = hasLocalPassword(user?.password) ? user.password : UNKNOWN_USER_PASSWORD_HASH;
+      firstFactor = (await bcrypt.compare(creds.password, stored)) && stored !== UNKNOWN_USER_PASSWORD_HASH;
     } else if (creds.otp) {
       if (this.matchesEmailedOtp(emailLower, creds.otp)) {
         firstFactor = user !== null;
@@ -592,19 +623,9 @@ export class AuthService {
       }
     }
 
-    // Enforce SCIM active suspension after credential check (prevents account-state enumeration)
-    if (user && firstFactor && user.scimActive === false) {
-      await safeLogAuditEvent({
-        ...auditTarget,
-        actorId: user.id,
-        action: 'LOGIN_BLOCKED_DEPROVISIONED',
-        metadata: { reason: 'scimActive=false' },
-      });
-      return {
-        success: false,
-        forbidden: true,
-        message: 'Account has been deactivated via directory provisioning (SCIM). Contact your administrator.',
-      };
+    // Said only after the first factor, so nobody can find out the state of somebody else's account
+    if (user && firstFactor && isDeactivated(user)) {
+      return this.refuseDeactivated(user, usesPassword ? 'PASSWORD' : 'OTP_OR_RECOVERY', creds.ipAddress);
     }
 
     // An enrolled authenticator is always asked for. Only a recovery code can stand in for it.
@@ -674,62 +695,130 @@ export class AuthService {
     }
 
     if (systemSettingsService.getBoolean('REQUIRE_TOTP_2FA') && !user.totpEnabled) {
-      const totpSetup = await this.startForcedEnrollment(user.id, auditTarget.tenantId);
-      return {
-        success: false,
-        requiresTotpSetup: true,
-        totpSetup,
-        message: 'Administrator policy requires 📱 Authenticator App 2FA. Scan the QR code and verify your 6-digit code to continue.',
-      };
+      return this.requireEnrollment(user, usesPassword ? 'PASSWORD' : 'OTP');
     }
 
     return this.startSession(account, authMethod, creds);
   }
 
   /**
-   * Starts an authenticated session for a user who verified identity via an
-   * external IdP (OIDC / LDAP). Enforces SCIM active suspension and global 2FA policy.
+   * Second half of a sign-in through an identity provider or a directory, which has already said who
+   * this is. An enrolled authenticator is asked for here as well.
    */
   async startExternalSession(
     userId: string,
-    authMethod: string,
+    authMethod: 'OIDC' | 'LDAP',
     client: ClientInfo,
-    options?: { skipTotpPolicyCheck?: boolean; preferredTenantId?: string }
-  ) {
-    const account = await prisma.user.findUnique({
-      where: { id: userId },
-      select: LOGIN_USER_FIELDS,
-    });
-    if (!account) {
-      return { success: false, message: 'User account not found.' };
-    }
-    if (account.scimActive === false) {
-      return {
-        success: false,
-        forbidden: true,
-        message: 'Account has been deactivated via directory provisioning (SCIM). Contact your administrator.',
-      };
-    }
-    if (systemSettingsService.getBoolean('REQUIRE_TOTP_2FA') && !account.totpEnabled && !options?.skipTotpPolicyCheck) {
-      const firstMembership = await prisma.userTenant.findFirst({
-        where: { userId: account.id },
-        select: { tenantId: true },
-        orderBy: { createdAt: 'asc' },
-      });
-      const auditTenantId = options?.preferredTenantId || firstMembership?.tenantId || null;
-      const totpSetup = await this.startForcedEnrollment(account.id, auditTenantId);
-      return {
-        success: false,
-        requiresTotpSetup: true,
-        totpSetup,
-        message: 'Administrator policy requires 📱 Authenticator App 2FA. Scan the QR code and verify your 6-digit code to continue.',
-      };
+    options: {
+      totpCode?: string;
+      /** The provider is trusted with the second factor (OIDC_SKIP_LOCAL_TOTP). */
+      skipTotp?: boolean;
+      /** The account is not connected with the outside identity yet. Then its authenticator is asked for in any case. */
+      isLinking?: boolean;
+      /** Runs once the person has proven everything: connects the account and applies the roles of the directory. */
+      onProven?: () => Promise<void>;
+      /** When the provider last saw the credentials. Null when it did not say. */
+      provenAt?: Date | null;
+    } = {},
+  ): Promise<{
+    success: boolean;
+    forbidden?: boolean;
+    requiresTotp?: boolean;
+    requiresTotpSetup?: boolean;
+    totpSetup?: { secret: string; otpauthUrl: string; qrDataUrl: string; enrollToken: string };
+    message: string;
+  } & Partial<Awaited<ReturnType<AuthService['startSession']>>>> {
+    const load = () =>
+      prisma.user.findUnique({ where: { id: userId }, select: { ...LOGIN_USER_FIELDS, totpSecretEncrypted: true } });
+    let account = await load();
+    if (!account) return { success: false, message: 'User account not found.' };
+    if (isDeactivated(account)) return this.refuseDeactivated(account, authMethod, client.ipAddress);
+
+    const needsTotp = account.totpEnabled && (!options.skipTotp || options.isLinking === true);
+    if (needsTotp) {
+      // Counted apart from passwords, so that wrong passwords of a stranger never block this way in
+      const lockKey = `external:${account.id}`;
+      const lockoutSecs = await this.getLockoutRemainingSeconds(lockKey);
+      if (lockoutSecs > 0) {
+        return {
+          success: false,
+          message: `Too many wrong codes. Try again in ${Math.ceil(lockoutSecs / 60)} minute(s).`,
+        };
+      }
+      if (!options.totpCode) {
+        return {
+          success: false,
+          requiresTotp: true,
+          message: 'Enter your 6-digit Authenticator TOTP code to finish signing in.',
+        };
+      }
+      if (!(await this.useTotpCode(account.id, account.totpSecretEncrypted, options.totpCode))) {
+        const { lockedNow, lockMinutes } = await this.recordFailedLogin(lockKey);
+        await safeLogAuditEvent({
+          tenantId: account.memberships[0]?.tenantId ?? null,
+          actorId: account.id,
+          actorType: 'USER',
+          action: lockedNow ? 'LOGIN_LOCKED' : 'LOGIN_FAILED',
+          resourceType: 'AUTH',
+          resourceId: account.email,
+          ipAddress: client.ipAddress,
+          metadata: { method: authMethod, reason: 'wrong authenticator code', ...(lockedNow ? { lockoutMinutes: lockMinutes } : {}) },
+        });
+        return lockedNow
+          ? { success: false, message: `Too many wrong codes. Try again in ${lockMinutes} minute(s).` }
+          : { success: false, requiresTotp: true, message: 'Invalid or already used 6-digit TOTP code.' };
+      }
+      await this.clearFailedLogins(lockKey);
     }
 
-    return this.startSession(account, authMethod, client);
+    if (options.onProven) {
+      await options.onProven();
+      account = await load();
+      if (!account) return { success: false, message: 'User account not found.' };
+    }
+    if (systemSettingsService.getBoolean('REQUIRE_TOTP_2FA') && !account.totpEnabled && !options.skipTotp) {
+      return this.requireEnrollment(account, authMethod);
+    }
+
+    return this.startSession(
+      account,
+      needsTotp ? `${authMethod}_TOTP` : authMethod,
+      client,
+      needsTotp || options.provenAt === undefined ? new Date() : options.provenAt,
+    );
   }
 
-  private async startSession(user: LoginUser, authMethod: string, client: ClientInfo) {
+  private async refuseDeactivated(account: LoginUser, method: string, ipAddress?: string | null) {
+    await safeLogAuditEvent({
+      tenantId: account.memberships[0]?.tenantId ?? null,
+      actorId: account.id,
+      actorType: 'USER',
+      action: 'LOGIN_BLOCKED_DEPROVISIONED',
+      resourceType: 'AUTH',
+      resourceId: account.email,
+      ipAddress,
+      metadata: { method, reason: account.scimActive ? 'suspended in every organization' : 'account deactivated' },
+    });
+    return { success: false as const, forbidden: true, message: DEACTIVATED_MESSAGE };
+  }
+
+  private async requireEnrollment(account: LoginUser, method: string) {
+    const tenantId = account.memberships[0]?.tenantId ?? null;
+    return {
+      success: false as const,
+      requiresTotpSetup: true,
+      totpSetup: await this.startForcedEnrollment(account.id, tenantId, method),
+      message: 'Administrator policy requires 📱 Authenticator App 2FA. Scan the QR code and verify your 6-digit code to continue.',
+    };
+  }
+
+  /** Every caller has refused deactivated accounts before it gets here. */
+  private async startSession(
+    user: LoginUser,
+    authMethod: string,
+    client: ClientInfo,
+    provenAt: Date | null = new Date(),
+  ) {
     let orgs = await this.getUserOrganizations(user.id);
     if (orgs.length === 0) {
       const name = user.email.split('@')[0];
@@ -744,18 +833,15 @@ export class AuthService {
       orgs = await this.getUserOrganizations(user.id);
     }
 
-    const oldestMembership = await prisma.userTenant.findFirst({
-      where: { userId: user.id },
-      orderBy: { createdAt: 'asc' },
-      select: { tenantId: true },
-    });
-    const primaryOrg =
-      (oldestMembership && orgs.find(o => o.id === oldestMembership.tenantId)) || orgs[0];
+    // The oldest organization that is open to them
+    const oldest = user.memberships.find(membership => orgs.some(org => org.id === membership.tenantId));
+    const primaryOrg = orgs.find(org => org.id === oldest?.tenantId) ?? orgs[0];
     const { session, refreshJti } = await sessionManagerService.createSession({
       userId: user.id,
       tenantId: primaryOrg.id,
       authMethod,
       epoch: user.tokenEpoch,
+      reauthenticatedAt: provenAt,
       ipAddress: client.ipAddress,
       userAgent: client.userAgent,
     });
@@ -855,10 +941,15 @@ export class AuthService {
     const { session, refreshJti } = outcome;
     const user = await prisma.user.findUnique({
       where: { id: session.userId },
-      select: { tokenEpoch: true, memberships: { select: { tenantId: true }, orderBy: { createdAt: 'asc' } } },
+      select: {
+        tokenEpoch: true,
+        scimActive: true,
+        memberships: { where: { suspendedAt: null }, select: { tenantId: true }, orderBy: { createdAt: 'asc' } },
+      },
     });
-    if (!user || session.epoch !== user.tokenEpoch) {
-      await sessionManagerService.revokeSession(session.id, session.userId, 'system', 'Security update');
+    if (!user || !user.scimActive || session.epoch !== user.tokenEpoch) {
+      const reason = user && !user.scimActive ? 'Account deactivated' : 'Security update';
+      await sessionManagerService.revokeSession(session.id, session.userId, 'system', reason);
       return failed('Session invalidated after security update. Please sign in again.');
     }
 
@@ -907,16 +998,14 @@ export class AuthService {
 
   /**
    * Prove again who is sitting at this session. Needed before actions for the whole installation
-   * and before changing the ways to sign in.
+   * and before changing the ways to sign in. People who sign in through an identity provider do it
+   * there instead, which starts a new session.
    */
   async reauthenticate(
     params: { userId: string; sessionId: string; tenantId?: string },
-    input: { password?: string; totpCode?: string },
+    input: { password?: string; emailCode?: string; totpCode?: string },
   ): Promise<{ success: boolean; message: string }> {
-    const user = await prisma.user.findUnique({
-      where: { id: params.userId },
-      select: { id: true, email: true, password: true, totpEnabled: true, totpSecretEncrypted: true },
-    });
+    const user = await prisma.user.findUnique({ where: { id: params.userId }, select: PROOF_FIELDS });
     if (!user) return { success: false, message: 'User not found' };
 
     const lockoutSecs = await this.getLockoutRemainingSeconds(user.email);
@@ -924,9 +1013,24 @@ export class AuthService {
       return { success: false, message: `Too many failed attempts. Try again in ${Math.ceil(lockoutSecs / 60)} minute(s).` };
     }
 
-    const passwordOk = await bcrypt.compare(input.password || '', user.password);
+    const proofs = listIdentityProofs(user);
+    const provesFirstFactor = async (): Promise<IdentityProof | null> => {
+      if (input.password) {
+        if (proofs.includes('password') && (await bcrypt.compare(input.password, user.password))) return 'password';
+        if (proofs.includes('directory') && (await ldapDirectory.verifyPassword(user.externalSubject, input.password))) {
+          return 'directory';
+        }
+        return null;
+      }
+      if (input.emailCode && proofs.includes('email_code') && this.matchesEmailedOtp(user.email, input.emailCode)) {
+        this.otpStore.delete(user.email);
+        return 'email_code';
+      }
+      return proofs.includes('authenticator') ? 'authenticator' : null;
+    };
+    const method = await provesFirstFactor();
     const verified =
-      passwordOk &&
+      method !== null &&
       (!user.totpEnabled || (await this.useTotpCode(user.id, user.totpSecretEncrypted, input.totpCode)));
     const provenAt = verified
       ? await sessionManagerService.markReauthenticated(params.sessionId, user.id)
@@ -939,15 +1043,14 @@ export class AuthService {
       action: provenAt ? 'REAUTHENTICATED' : 'REAUTHENTICATION_FAILED',
       resourceType: 'AUTH',
       resourceId: user.id,
-      metadata: { withTotp: user.totpEnabled },
+      metadata: { withTotp: user.totpEnabled, ...(method ? { method } : {}) },
     });
     if (!provenAt) {
       await this.recordFailedLogin(user.email);
+      const wrong = input.password || proofs.includes('password') ? 'Wrong password' : 'Wrong code';
       return {
         success: false,
-        message: user.totpEnabled
-          ? 'Wrong password, or the 6-digit code is invalid or was already used.'
-          : 'Wrong password.',
+        message: user.totpEnabled ? `${wrong}, or the 6-digit code is invalid or was already used.` : `${wrong}.`,
       };
     }
     await this.clearFailedLogins(user.email);
@@ -1038,8 +1141,8 @@ export class AuthService {
     expiresIn?: number;
     organization?: Awaited<ReturnType<AuthService['getUserOrganizations']>>[number];
   }> {
-    const authority = await loadMemberAuthority(userId, targetTenantId);
-    if (!authority) {
+    const organization = (await this.getUserOrganizations(userId)).find(org => org.id === targetTenantId);
+    if (!organization) {
       return { success: false, message: 'You are not a member of this organization.' };
     }
     const session = await sessionManagerService.setActiveTenant(sessionId, userId, targetTenantId);
@@ -1054,16 +1157,14 @@ export class AuthService {
       action: 'ORG_SWITCH',
       resourceType: 'ORGANIZATION',
       resourceId: targetTenantId,
-      metadata: { role: authority.role },
+      metadata: { role: organization.role },
     });
-
-    const orgs = await this.getUserOrganizations(userId);
     logger.audit('Organization switched', { userId, tenantId: targetTenantId });
     return {
       success: true,
       message: 'Switched organization context successfully',
       ...this.issueAccessToken(session, targetTenantId),
-      organization: orgs.find(o => o.id === targetTenantId),
+      organization,
     };
   }
 
@@ -1214,10 +1315,12 @@ export class AuthService {
 
     const user = await prisma.user.findUnique({
       where: { email: emailLower },
-      select: { id: true, memberships: { take: 1, select: { tenantId: true } } },
+      select: LOGIN_USER_FIELDS,
     });
-    // Neither the answer nor its timing tells whether the account exists.
-    if (user) void this.deliverOtp(user.id, emailLower, user.memberships[0]?.tenantId || null);
+    // Neither the answer nor its timing tells whether the account exists or is switched off.
+    if (user && !isDeactivated(user)) {
+      void this.deliverOtp(user.id, emailLower, user.memberships[0]?.tenantId || null);
+    }
 
     return {
       success: true,
@@ -1286,9 +1389,11 @@ export class AuthService {
     const normalized = normalizeRecoveryCode(code);
     // 16 characters, or 8 for codes issued by earlier versions
     if (!/^([0-9A-F]{16}|[0-9A-F]{8})$/.test(normalized)) return null;
+    // Always the same number of comparisons, whether the account exists and however many codes are left
+    const stored = hashes ?? [];
     let match: string | null = null;
-    for (const hash of hashes ?? UNKNOWN_USER_CODE_HASHES) {
-      if ((await bcrypt.compare(normalized, hash)) && hashes) match = hash;
+    for (const hash of [...stored, ...UNKNOWN_USER_CODE_HASHES.slice(stored.length)]) {
+      if ((await bcrypt.compare(normalized, hash)) && stored.includes(hash)) match = hash;
     }
     return match;
   }
@@ -1514,10 +1619,10 @@ export class AuthService {
     };
   }
 
-  private async startForcedEnrollment(userId: string, tenantId: string | null) {
+  private async startForcedEnrollment(userId: string, tenantId: string | null, method: string) {
     const jti = randomUUID();
     const setup = await this.initiateTotpSetup(userId, tenantId, jti);
-    const { token } = signToken('totp_enroll', { sub: userId, jti }, TOTP_SETUP_MINUTES * 60);
+    const { token } = signToken('totp_enroll', { sub: userId, jti, method }, TOTP_SETUP_MINUTES * 60);
     return { ...setup, enrollToken: token };
   }
 
@@ -1528,30 +1633,33 @@ export class AuthService {
       return { success: false, message: 'Enrollment session expired. Please sign in again.' };
     }
 
+    // The account may have been switched off since the first factor was checked
+    const account = await prisma.user.findUnique({ where: { id: claims.sub }, select: LOGIN_USER_FIELDS });
+    if (account && isDeactivated(account)) {
+      return this.refuseDeactivated(account, claims.method ?? 'PASSWORD', client?.ipAddress);
+    }
+
     const activation = await this.activatePendingTotp(claims.sub, code, claims.jti);
     if (!activation.ok) return { success: false, message: activation.message };
 
-    const user = await prisma.user.findUniqueOrThrow({
-      where: { id: claims.sub },
-      select: {
-        ...LOGIN_USER_FIELDS,
-        memberships: { select: { tenantId: true }, take: 1, orderBy: { createdAt: 'asc' } },
-      },
-    });
+    const user = await prisma.user.findUniqueOrThrow({ where: { id: claims.sub }, select: LOGIN_USER_FIELDS });
     await sessionManagerService.revokeAllActiveForUser(user.id, user.id, 'Authenticator changed');
     await this.afterTotpActivation(user.id, activation, user.memberships[0]?.tenantId || null, {
       enforcedPolicy: true,
     });
-    return this.startSession(user, 'PASSWORD_TOTP_ENROLL', client || {});
+    return this.startSession(user, `${claims.method ?? 'PASSWORD'}_TOTP_ENROLL`, client || {});
   }
 
-  /** Turning the second factor off takes both factors. */
+  /**
+   * Turning the second factor off takes both factors. Accounts without a password here prove the first
+   * one like for every other sensitive change, which the caller has checked (`confirmed`).
+   */
   async disableTotp(
     userId: string,
-    input: { password: string; code: string },
+    input: { password?: string; code: string; confirmed?: boolean },
     tenantId: string,
     meta: SessionMeta,
-  ): Promise<{ success: boolean; message: string } & Partial<IssuedTokens>> {
+  ): Promise<{ success: boolean; needsConfirmation?: boolean; message: string } & Partial<IssuedTokens>> {
     if (systemSettingsService.getBoolean('REQUIRE_TOTP_2FA')) {
       return {
         success: false,
@@ -1565,6 +1673,11 @@ export class AuthService {
     });
     if (!user) return { success: false, message: 'User not found' };
     if (!user.totpEnabled) return { success: false, message: 'Authenticator 2FA is not enabled.' };
+    // Without a password here, signing in once more with the directory or provider takes its place
+    const usesPassword = hasLocalPassword(user.password);
+    if (!usesPassword && !input.confirmed) {
+      return { success: false, needsConfirmation: true, message: 'Confirm your identity to continue' };
+    }
 
     const lockoutSecs = await this.getLockoutRemainingSeconds(user.email);
     if (lockoutSecs > 0) {
@@ -1572,11 +1685,14 @@ export class AuthService {
     }
 
     const verified =
-      (await bcrypt.compare(input.password, user.password)) &&
+      (!usesPassword || (await bcrypt.compare(input.password || '', user.password))) &&
       (await this.useTotpCode(user.id, user.totpSecretEncrypted, input.code));
     if (!verified) {
       await this.recordFailedLogin(user.email);
-      return { success: false, message: 'Verification failed: wrong password, or invalid or already used TOTP code.' };
+      return {
+        success: false,
+        message: `Verification failed: ${usesPassword ? 'wrong password, or ' : ''}invalid or already used TOTP code.`,
+      };
     }
 
     await sessionManagerService.revokeAllActiveForUser(user.id, user.id, 'Authenticator 2FA disabled', {
@@ -1721,6 +1837,12 @@ export class AuthService {
       select: { id: true, email: true, password: true },
     });
     if (!user) return { success: false, message: 'User not found' };
+    if (!hasLocalPassword(user.password)) {
+      return {
+        success: false,
+        message: 'Your account signs in through your organization’s identity provider and has no password here. Change it there.',
+      };
+    }
 
     const lockoutSecs = await this.getLockoutRemainingSeconds(user.email);
     if (lockoutSecs > 0) {
@@ -1835,7 +1957,7 @@ export class AuthService {
   }
 
   /** Tell the account owner about a security change, and record whether the message could be delivered. */
-  private async notifyUser(
+  async notifyUser(
     user: { id: string; email: string },
     tenantId: string | null,
     notice: { kind: string; subject: string; text: string },

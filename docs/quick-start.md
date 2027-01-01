@@ -15,7 +15,7 @@ Follow these steps to get Infra Vault running in under **3 minutes** on your loc
 
 ## Option A: Automated LAN + Local Launch (Recommended for Testing)
 
-`scripts/start-lan.sh` automatically detects your LAN IPv4 address (e.g., `192.168.1.11`), generates random cryptographic keys in `.env`, configures Traefik v3 for both `localhost` and your LAN IP, builds & starts all 7 containers, applies all 16 database migrations, enables the local-IP Traefik Dashboard, and exports `deploy/certs/infra-vault-ca.crt`.
+`scripts/start-lan.sh` automatically detects your LAN IPv4 address (e.g., `192.168.1.11`), generates random cryptographic keys in `.env`, configures Traefik v3 for both `localhost` and your LAN IP, builds & starts all 7 containers, applies all 17 database migrations, enables the local-IP Traefik Dashboard, and exports `deploy/certs/infra-vault-ca.crt`.
 
 ```bash
 git clone https://github.com/meibraransari/infra-vault.git
@@ -41,9 +41,10 @@ bash -c 'source scripts/lib.sh && ensure_env_file'
 # 2. (Optional) Edit .env to add your LAN IP to SITE_ORIGINS / PUBLIC_URL
 # Example:
 #   PUBLIC_URL=https://192.168.1.11:8443
-#   SITE_ORIGINS=https://localhost:8443, https://192.168.1.11:8443
+#   SITE_ORIGINS=https://localhost:8443,https://192.168.1.11:8443
 #   TLS_CONFIG=self-signed
-#   TRAEFIK_DASHBOARD_BIND=0.0.0.0
+#   TRAEFIK_DASHBOARD_BIND=0.0.0.0        # dashboard from the LAN, needs the next line
+#   TRAEFIK_DASHBOARD_PASSWORD=<a long random password>
 
 # 3. Build, migrate, and wait until all services report healthy
 docker compose up -d --build --wait
@@ -99,7 +100,7 @@ Import `deploy/certs/infra-vault-ca.crt` (public CA certificate only — contain
 | **Web Console** | `https://localhost:8443` | `https://192.168.1.11:8443` |
 | **REST API** | `https://localhost:8443/api/v1` | `https://192.168.1.11:8443/api/v1` |
 | **Health Endpoint** | `https://localhost:8443/health` | `https://192.168.1.11:8443/health` |
-| **Traefik Dashboard (Local IP Only)** | `http://127.0.0.1:8088/dashboard/` | `http://192.168.1.11:8088/dashboard/` |
+| **Traefik Dashboard (Local IP Only)** | `http://127.0.0.1:8088/dashboard/` | `https://192.168.1.11:8088/dashboard/` *(user `admin`, password `TRAEFIK_DASHBOARD_PASSWORD` in `.env`; then on this computer `https://localhost:8088/dashboard/` as well)* |
 | **Swagger OpenAPI UI** | `https://localhost:8443/api-docs/` *(auth-protected; open from Settings)* | `https://192.168.1.11:8443/api-docs/` |
 
 ---

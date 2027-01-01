@@ -79,6 +79,13 @@ describe('Security: input hardening', () => {
     expect(answers.map(res => res.status)).toEqual([413, 413, 415, 415]);
   });
 
+  it('answers unknown addresses without naming the framework or quoting them', async () => {
+    for (const path of ['/api/v1/no-such/thing/<b>', '/no-such-page', '/api/v2/health']) {
+      const res = await request(app).get(encodeURI(path));
+      expect([path, res.status, res.body]).toEqual([path, 404, { error: 'Not found' }]);
+    }
+  });
+
   it('reads nothing from addresses that are not allowed', async () => {
     const restore = await useSettings({ ENABLE_GLOBAL_IP_RESTRICTION: 'true', GLOBAL_ALLOWED_IPS: '203.0.113.0/24' });
     try {

@@ -13,13 +13,15 @@
 import { Request, Response } from 'express';
 import { generateKeyPairSync } from 'crypto';
 import { LOCATION_COLUMNS } from '../services/credential-moves';
-import { ReferencedCredential, secretService, StoredSecret, withMainValue } from '../services/secret-service';
+import { StoredSecret, withMainValue } from '../services/secret-content';
+import { ReferencedCredential, secretService } from '../services/secret-service';
 import { MachineAction } from '../services/machine-identity.service';
 import { logAuditEvents, safeLogAuditEvent } from '../services/audit.service';
 import { vaultStructureService } from '../services/vault-structure.service';
 import { systemSettingsService } from '../services/system-settings.service';
 import { ZodSchema } from '../schemas/secret-schema';
 import { environmentSchema, folderPathSchema, secretNameSchema, tenantIdSchema, uuidSchema } from '../schemas/common-schema';
+import { RequestError } from '../utils/client-error';
 import { getAuthContext, isActiveTenant } from '../utils/request';
 import {
   assertProjectAccess,
@@ -28,7 +30,7 @@ import {
   listAccessibleProjectIds,
   ProjectAccessLevel,
 } from '../utils/project-access';
-import { openCredential, openEnvironment, openProject, ProjectScope, refuse } from './project-scope';
+import { auditScopeDenial, openCredential, openEnvironment, openProject, ProjectScope, refuse, refuseAccess } from './project-scope';
 import { computeRuntimeBundleEtag, flattenCredentialToEnvVars } from '../utils/runtime-bundle';
 import { csvDocument } from '../utils/csv';
 import { inFolderTree, normalizeFolderPath } from '../utils/folder-path';
@@ -127,7 +129,7 @@ export async function listVaultCredentials(req: Request, res: Response): Promise
 
   try {
     const { count, batches } = await secretService.listSecrets(scope.tenantId, {
-      projectIds: [scope.projectId],
+      reach: [{ projectId: scope.projectId, environments: null }], // openEnvironment() has checked this one
       environment: scope.environment,
       folderPath: queryText(req.query.folderPath),
     });
@@ -304,17 +306,25 @@ export async function updateVaultCredential(req: Request, res: Response): Promis
   try {
     const validated = ZodSchema.secret.update(req.body);
     // Moving a credential also writes to the environment it goes to.
-    if (
-      validated.environment &&
-      (!coversEnvironment(scope.authCtx, validated.environment, 'write') ||
-        !isEnvironmentAllowed(scope.allowedEnvironments, validated.environment))
-    ) {
+    if (validated.environment && !coversEnvironment(scope.authCtx, validated.environment, 'write')) {
+      await auditScopeDenial(scope, { action: 'write', environments: [validated.environment] });
       refuse(res, {
         status: 403,
-        error: !isEnvironmentAllowed(scope.allowedEnvironments, validated.environment)
-          ? `Forbidden: Your project role is restricted to environment(s): ${(scope.allowedEnvironments || []).join(', ')}`
-          : `Forbidden: Passport lacks scope '${validated.environment}:write'`,
-        code: !isEnvironmentAllowed(scope.allowedEnvironments, validated.environment) ? 'ENV_SCOPE_DENIED' : 'PASSPORT_SCOPE',
+        error: `Forbidden: Passport lacks scope '${validated.environment}:write'`,
+        code: 'PASSPORT_SCOPE',
+      });
+      return;
+    }
+    if (validated.environment && !isEnvironmentAllowed(scope.allowedEnvironments, validated.environment)) {
+      const denial = {
+        status: 403,
+        error: `Forbidden: Your project role is restricted to environment(s): ${(scope.allowedEnvironments || []).join(', ')}`,
+        code: 'ENV_SCOPE_DENIED',
+      };
+      await refuseAccess(req, res, scope.authCtx, scope.projectId, denial, {
+        level: 'EDITOR',
+        permissions: ['manage_secrets'],
+        environments: [validated.environment],
       });
       return;
     }
@@ -322,6 +332,7 @@ export async function updateVaultCredential(req: Request, res: Response): Promis
     if (validated.environment && scope.authCtx.actorType !== 'USER') {
       const { environment } = await secretService.getSecretById(scope.tenantId, scope.secretId, scope.projectId);
       if (environment !== validated.environment && !coversEnvironment(scope.authCtx, environment, 'read')) {
+        await auditScopeDenial(scope, { action: 'read', environments: [environment] });
         refuse(res, {
           status: 403,
           error: `Forbidden: Moving a credential needs the scope '${environment}:read'`,
@@ -358,6 +369,10 @@ export async function updateVaultCredential(req: Request, res: Response): Promis
     }
     if (err.code === 'P2002') {
       res.status(409).json({ error: 'Target folder already has a credential with that name' });
+      return;
+    }
+    if (err instanceof RequestError) {
+      res.status(err.status).json({ error: err.message });
       return;
     }
     res.status(500).json({ error: 'Failed to update credential' });
@@ -641,8 +656,9 @@ async function openNamedSecret(
         code: 'PASSPORT_UNBOUND',
       });
     }
-    const access = await assertProjectAccess(authCtx, target, level, permissions, machine, [envCheck.data]);
-    if (!access.allowed) return refuse(res, access);
+    const environments = [envCheck.data];
+    const access = await assertProjectAccess(authCtx, target, level, permissions, machine, environments);
+    if (!access.allowed) return refuseAccess(req, res, authCtx, target, access, { level, permissions, environments });
     projectIds = [access.projectId];
   } else {
     projectIds = await listAccessibleProjectIds(authCtx, level, permissions, {
@@ -687,15 +703,11 @@ export async function createSecret(req: Request, res: Response): Promise<void> {
     }
 
     const validated = ZodSchema.secret.create(req.body);
-    const access = await assertProjectAccess(
-      authCtx,
-      projectCheck.data || (await secretService.resolveDefaultProjectId(tenantCheck.data)),
-      'EDITOR',
-      ['manage_secrets'],
-      { action: 'write', environments: [envCheck.data] },
-    );
+    const projectId = projectCheck.data || (await secretService.resolveDefaultProjectId(tenantCheck.data));
+    const environments = [envCheck.data];
+    const access = await assertProjectAccess(authCtx, projectId, 'EDITOR', ['manage_secrets'], { action: 'write', environments });
     if (!access.allowed) {
-      refuse(res, access);
+      await refuseAccess(req, res, authCtx, projectId, access, { level: 'EDITOR', permissions: ['manage_secrets'], environments });
       return;
     }
 
@@ -762,7 +774,10 @@ export async function listSecrets(req: Request, res: Response): Promise<void> {
       return;
     }
 
-    const { count, batches } = await secretService.listSecrets(tenantCheck.data, { projectIds, environment: envCheck.data });
+    const { count, batches } = await secretService.listSecrets(tenantCheck.data, {
+      reach: projectIds.map(projectId => ({ projectId, environments: null })), // only projects that open this environment
+      environment: envCheck.data,
+    });
     await secretService.logAudit(
       tenantCheck.data,
       authCtx.actorId,
@@ -830,6 +845,10 @@ export async function rotateSecret(req: Request, res: Response): Promise<void> {
   } catch (err: any) {
     if (err.message === 'Secret not found') {
       res.status(404).json({ error: 'Secret not found' });
+      return;
+    }
+    if (err instanceof RequestError) {
+      res.status(err.status).json({ error: err.message });
       return;
     }
     logger.error('[Secrets:Rotate] Error', { code: err.code || err.name || 'unknown' });
@@ -1067,15 +1086,23 @@ async function openBatch(req: Request, res: Response, scope: ProjectScope) {
   if (covered.length === ids.length) return targets;
 
   if (covered.length < targets.length) {
+    const isPerson = scope.authCtx.actorType === 'USER';
+    const beyond = new Set(targets.filter(target => !covered.includes(target)).map(({ environment }) => environment));
     await safeLogAuditEvent({
       tenantId: scope.tenantId,
       projectId: scope.projectId,
       actorId: scope.authCtx.actorId,
       actorType: scope.authCtx.actorType,
-      action: 'PASSPORT_ACCESS_DENIED',
+      action: isPerson ? 'RBAC_DENIED' : 'PASSPORT_ACCESS_DENIED',
       resourceType: 'PROJECT',
       resourceId: scope.projectId,
-      metadata: { code: 'PASSPORT_SCOPE', action: 'write', requested: ids.length, covered: covered.length },
+      metadata: {
+        code: isPerson ? 'ENV_SCOPE_DENIED' : 'PASSPORT_SCOPE',
+        action: 'write',
+        requested: ids.length,
+        covered: covered.length,
+        environments: [...beyond],
+      },
     });
   }
   return refuse(res, {

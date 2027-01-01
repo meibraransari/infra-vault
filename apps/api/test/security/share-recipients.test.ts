@@ -42,9 +42,12 @@ describe('Security: Searchable Share Recipients Directory', () => {
     expect(findManySpy).toHaveBeenCalledTimes(1);
     const callArg = findManySpy.mock.calls[0]?.[0] as any;
     expect(callArg.where.id).toEqual({ not: 'actor-owner' });
-    // Only members of the organization are searched; anybody else needs the complete address
+    // Only active members of the organization are searched; anybody else needs the complete address
     expect(callArg.where.OR).toEqual([
-      expect.objectContaining({ memberships: { some: { tenantId: 'tenant-1' } } }),
+      expect.objectContaining({
+        scimActive: true,
+        memberships: { some: { tenantId: 'tenant-1', suspendedAt: null } },
+      }),
       { email: 'alpha-ext@vendor.io' },
     ]);
     expect(callArg.take).toBe(100);
@@ -81,6 +84,6 @@ describe('Security: Searchable Share Recipients Directory', () => {
     await shareService.listShareRecipients({ tenantId: 'tenant-1', actorId: 'actor-owner', query: 'sre' });
     const where = (findManySpy.mock.calls[0]?.[0] as any).where;
     expect(where.OR).toHaveLength(1);
-    expect(where.OR[0].memberships).toEqual({ some: { tenantId: 'tenant-1' } });
+    expect(where.OR[0].memberships).toEqual({ some: { tenantId: 'tenant-1', suspendedAt: null } });
   });
 });

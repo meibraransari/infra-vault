@@ -118,12 +118,29 @@ export const totpForcedEnrollSchema = z.object({
 });
 
 export const totpDisableSchema = z.object({
-  password: z.string().min(1, 'password is required').max(256),
+  /** Accounts without a password here confirm their identity beforehand. */
+  password: z.string().min(1).max(256).optional(),
   code: totpCodeSchema,
 });
 
-export const reauthenticateSchema = z.object({
-  password: z.string().min(1, 'password is required').max(256),
+/** What somebody can use depends on how they sign in, see listIdentityProofs(). */
+export const reauthenticateSchema = z
+  .object({
+    /** The password of this account, or the one in the company directory. */
+    password: z.string().min(1).max(1024).optional(),
+    emailCode: z.string().trim().regex(/^\d{6}$/, 'must be 6 digits').optional(),
+    totpCode: totpCodeSchema.optional(),
+  })
+  .refine(({ password, emailCode, totpCode }) => password || emailCode || totpCode, 'Nothing to confirm');
+
+export const directoryLoginSchema = z.object({
+  username: z.string().trim().min(1).max(256),
+  password: z.string().min(1).max(1024),
+  totpCode: totpCodeSchema.optional(),
+});
+
+export const ssoExchangeSchema = z.object({
+  ssoCode: z.string().trim().min(20).max(200),
   totpCode: totpCodeSchema.optional(),
 });
 
@@ -406,11 +423,17 @@ export const webhookChannelTypeSchema = z.enum([
   'CUSTOM',
 ]);
 
+/** Names of audit events, or "*" for all of them. */
+const webhookEventsSchema = z
+  .array(z.string().trim().regex(/^(\*|[A-Z][A-Z0-9_]{2,63})$/, 'Events are written like LOGIN_FAILED, or "*" for all'))
+  .min(1)
+  .max(250);
+
 export const createWebhookSchema = z.object({
   name: z.string().trim().min(2).max(80),
   url: z.string().trim().url('url must be a valid URL'),
   channelType: webhookChannelTypeSchema.optional(),
-  events: z.array(z.string().trim().min(1)).min(1).max(50),
+  events: webhookEventsSchema,
   isActive: z.boolean().optional(),
 });
 
@@ -418,7 +441,7 @@ export const updateWebhookSchema = z.object({
   name: z.string().trim().min(2).max(80).optional(),
   url: z.string().trim().url('url must be a valid URL').optional(),
   channelType: webhookChannelTypeSchema.optional(),
-  events: z.array(z.string().trim().min(1)).min(1).max(50).optional(),
+  events: webhookEventsSchema.optional(),
   isActive: z.boolean().optional(),
 });
 

@@ -79,6 +79,58 @@ export async function revokePlatformAdmin(email: string): Promise<void> {
   await audit('PLATFORM_ADMIN_REVOKED', user.id, { email: user.email });
 }
 
+/** The way back in when the identity provider or the directory does not work. Needs a restart of the API. */
+export async function allowPasswordLogin(): Promise<void> {
+  const key = 'ALLOW_PASSWORD_LOGIN';
+  const updated = await prisma.systemSetting.updateMany({ where: { key }, data: { value: 'true', updatedBy: null } });
+  if (updated.count === 0) throw new Error('The settings do not exist yet. Start the API once.');
+  await safeLogAuditEvent({
+    tenantId: null,
+    actorId: ACTOR,
+    actorType: 'SYSTEM',
+    action: 'SYSTEM_SETTINGS_UPDATE',
+    resourceType: 'SYSTEM_SETTING',
+    resourceId: 'global',
+    metadata: { updatedKeys: [key], changes: { [key]: { to: 'true' } } },
+  });
+}
+
+/** For somebody whom a directory has deactivated and cannot bring back, for example because SCIM was switched off. */
+export async function activateUser(email: string): Promise<void> {
+  const user = await findUser(email);
+  await prisma.$transaction([
+    prisma.user.update({ where: { id: user.id }, data: { scimActive: true } }),
+    prisma.userTenant.updateMany({ where: { userId: user.id }, data: { suspendedAt: null } }),
+  ]);
+  await audit('USER_REACTIVATED', user.id, { email: user.email });
+}
+
+/**
+ * For somebody who has a new identity at the provider. The account is connected again at the next
+ * sign-in with the same address. Sessions end, because they belong to the old identity.
+ */
+export async function unlinkIdentity(email: string): Promise<void> {
+  const user = await findUser(email);
+  const { externalProvider, externalSubject } = await prisma.user.findUniqueOrThrow({
+    where: { id: user.id },
+    select: { externalProvider: true, externalSubject: true },
+  });
+  if (!externalSubject) throw new Error('This account is not connected with an identity provider or directory.');
+  await prisma.user.update({
+    where: { id: user.id },
+    data: {
+      externalProvider: null,
+      externalSubject: null,
+      authProviderId: null,
+      externalGroups: [],
+      tokenEpoch: { increment: 1 },
+      tokensValidAfter: new Date(),
+    },
+  });
+  await sessionManagerService.revokeAllActiveForUser(user.id, ACTOR, 'Identity disconnected on the server');
+  await audit('IDENTITY_UNLINKED', user.id, { email: user.email, provider: externalProvider, subject: externalSubject });
+}
+
 /** For somebody who lost both the authenticator and the recovery codes. The password stays as it is. */
 export async function resetAuthenticator(email: string): Promise<void> {
   const user = await findUser(email);

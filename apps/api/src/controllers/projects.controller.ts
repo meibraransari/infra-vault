@@ -1,7 +1,19 @@
 import { Request, Response } from 'express';
 import prisma from '../lib/prisma';
 import { getAuthContext, isActiveTenant } from '../utils/request';
-import { assertCanGrantProjectRole, listAccessibleProjectIds, listVisibleProjects } from '../utils/project-access';
+import {
+  assertCanGrantProjectRole,
+  assertCoversProjectMembership,
+  endExpiredAccess,
+  isEnvironmentAllowed,
+  listAccessibleProjectIds,
+  listVisibleProjects,
+  PROJECT_MEMBERSHIP_FIELDS,
+  ProjectAccessResult,
+} from '../utils/project-access';
+import { countProjectContents, NO_FIGURES } from '../utils/project-figures';
+import { auditDenial, holdsPermission } from '../middlewares/rbac';
+import { AuthContext } from '../middlewares/auth';
 import { logger } from '../utils/logger';
 import { canGrantAccess, loadMemberAuthority, resolveRoleGrant } from '../services/access-policy';
 import { safeLogAuditEvent } from '../services/audit.service';
@@ -15,6 +27,22 @@ import {
   updateProjectSchema,
   uuidSchema,
 } from '../schemas/common-schema';
+
+async function refuseMemberChange(
+  req: Request,
+  res: Response,
+  authCtx: AuthContext,
+  denial: Extract<ProjectAccessResult, { allowed: false }>,
+  attempted: Record<string, unknown>,
+): Promise<void> {
+  if (denial.status !== 404) {
+    const metadata = { attempted: 'project member', ...attempted, reason: denial.error };
+    await auditDenial(req, authCtx, metadata, req.params.projectId);
+  }
+  res.status(denial.status).json({ error: denial.error, ...(denial.code ? { code: denial.code } : {}) });
+}
+
+const describeEnvironments = (allowed: string[]): string[] => (allowed.length > 0 ? allowed : ['ALL']);
 
 // ─── Organization-Scoped Projects (Organization -> Project -> Env -> Creds) ─
 
@@ -43,15 +71,10 @@ export async function listOrgProjects(req: Request, res: Response): Promise<void
     const projects = await prisma.project.findMany({
       where: { tenantId: orgCheck.data, id: { in: visible.ids } },
       orderBy: { name: 'asc' },
-      include: {
-        _count: {
-          select: {
-            secrets: { where: { isDeleted: false } },
-            memberships: true,
-          },
-        },
-      },
+      include: { _count: { select: { memberships: true } } },
     });
+    const figures = await countProjectContents(visible.reach);
+    const limits = new Map(visible.reach.map(({ projectId, environments }) => [projectId, environments]));
 
     projects.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true }));
 
@@ -61,11 +84,12 @@ export async function listOrgProjects(req: Request, res: Response): Promise<void
         name: p.name,
         slug: p.slug,
         description: p.description,
-        environmentDefaults: p.environmentDefaults,
+        environmentDefaults: p.environmentDefaults.filter(name => isEnvironmentAllowed(limits.get(p.id), name)),
+        allowedEnvironments: limits.get(p.id) ?? [],
         metadata: p.metadata,
         tenantId: p.tenantId,
         role: asAdmin.includes(p.id) ? 'ADMIN' : asEditor.includes(p.id) ? 'EDITOR' : 'VIEWER',
-        secretCount: p._count.secrets,
+        secretCount: (figures.get(p.id) ?? NO_FIGURES).secrets,
         memberCount: p._count.memberships,
         createdAt: p.createdAt,
         updatedAt: p.updatedAt,
@@ -153,24 +177,21 @@ export async function getOrgProjectDetails(req: Request, res: Response): Promise
   }
 
   try {
-    if (!(await listVisibleProjects(authCtx)).ids.includes(projCheck.data)) {
+    const own = (await listVisibleProjects(authCtx)).reach.find(({ projectId: id }) => id === projCheck.data);
+    if (!own) {
       res.status(404).json({ error: 'Project not found' });
       return;
     }
+    // The same people as for the list of members itself
+    const seesMembers =
+      (['manage_projects', 'invite_users', 'manage_tenant'] as const).some(permission => holdsPermission(authCtx, permission)) ||
+      (await listAccessibleProjectIds(authCtx, 'ADMIN', ['manage_projects', 'invite_users', 'manage_tenant'])).includes(own.projectId);
     const project = await prisma.project.findFirst({
       where: { id: projCheck.data, tenantId: orgCheck.data, isDeleted: false },
       include: {
         memberships: {
           include: { user: { select: { id: true, email: true } } },
           orderBy: { createdAt: 'asc' },
-        },
-        _count: {
-          select: {
-            secrets: { where: { isDeleted: false } },
-            credentialShares: { where: { revokedAt: null } },
-            folderShares: { where: { revokedAt: null } },
-            externalShareLinks: { where: { revokedAt: null } },
-          },
         },
       },
     });
@@ -179,21 +200,24 @@ export async function getOrgProjectDetails(req: Request, res: Response): Promise
       return;
     }
 
+    const { secrets, credentialShares, folderShares, externalLinks } =
+      (await countProjectContents([own])).get(project.id) ?? NO_FIGURES;
     res.json({
       project: {
         id: project.id,
         name: project.name,
         slug: project.slug,
         description: project.description,
-        environmentDefaults: project.environmentDefaults,
+        environmentDefaults: project.environmentDefaults.filter(name => isEnvironmentAllowed(own.environments, name)),
+        allowedEnvironments: own.environments ?? [],
         metadata: project.metadata,
         tenantId: project.tenantId,
         createdAt: project.createdAt,
         updatedAt: project.updatedAt,
-        secretCount: project._count.secrets,
+        secretCount: secrets,
         memberCount: project.memberships.length,
-        shareCount: project._count.credentialShares + project._count.folderShares + project._count.externalShareLinks,
-        members: project.memberships.map(m => ({
+        shareCount: credentialShares + folderShares + externalLinks,
+        members: (seesMembers ? project.memberships : []).map(m => ({
           id: m.id,
           userId: m.user.id,
           email: m.user.email,
@@ -347,13 +371,7 @@ export async function listProjectMembers(req: Request, res: Response): Promise<v
       return;
     }
 
-    // Prune any expired JIT temporary elevations before listing
-    await prisma.projectMember.deleteMany({
-      where: {
-        projectId: projCheck.data,
-        jitExpiresAt: { lte: new Date() },
-      },
-    });
+    await endExpiredAccess({ projectId: projCheck.data });
 
     const members = await prisma.projectMember.findMany({
       where: { projectId: projCheck.data },
@@ -369,6 +387,10 @@ export async function listProjectMembers(req: Request, res: Response): Promise<v
         role: m.role,
         allowedEnvironments: m.allowedEnvironments,
         jitExpiresAt: m.jitExpiresAt,
+        elevatedRole: m.elevatedRole,
+        elevatedUntil: m.elevatedUntil,
+        /** MANUAL, or the directory whose groups gave this role. */
+        source: m.source,
         createdAt: m.createdAt,
       })),
     });
@@ -417,12 +439,12 @@ export async function upsertProjectMember(req: Request, res: Response): Promise<
       null,
       allowedEnvironments,
     );
+    const email = parsed.data.email.toLowerCase().trim();
     if (!roleGrant.allowed) {
-      res.status(roleGrant.status).json({ error: roleGrant.error });
+      await refuseMemberChange(req, res, authCtx, roleGrant, { email, role: parsed.data.role, allowedEnvironments });
       return;
     }
 
-    const email = parsed.data.email.toLowerCase().trim();
     let targetUser = await prisma.user.findFirst({
       where: { email, memberships: { some: { tenantId: orgCheck.data } } },
       select: { id: true, email: true },
@@ -455,20 +477,24 @@ export async function upsertProjectMember(req: Request, res: Response): Promise<
       targetUser = { id: invited.userId, email };
     }
 
+    const key = { userId_projectId: { userId: targetUser.id, projectId: project.id } };
+    const previous = await prisma.projectMember.findUnique({
+      where: key,
+      select: { role: true, allowedEnvironments: true },
+    });
+    // What somebody decides here replaces temporary access, and what a directory has assigned
+    const access = {
+      role: parsed.data.role,
+      allowedEnvironments,
+      jitExpiresAt: null,
+      elevatedRole: null,
+      elevatedUntil: null,
+      source: 'MANUAL',
+    };
     const member = await prisma.projectMember.upsert({
-      where: { userId_projectId: { userId: targetUser.id, projectId: project.id } },
-      create: {
-        userId: targetUser.id,
-        projectId: project.id,
-        role: parsed.data.role,
-        allowedEnvironments,
-        jitExpiresAt: null,
-      },
-      update: {
-        role: parsed.data.role,
-        allowedEnvironments,
-        jitExpiresAt: null,
-      },
+      where: key,
+      create: { userId: targetUser.id, projectId: project.id, ...access },
+      update: access,
     });
 
     await safeLogAuditEvent({
@@ -482,8 +508,11 @@ export async function upsertProjectMember(req: Request, res: Response): Promise<
       metadata: {
         email: targetUser.email,
         role: parsed.data.role,
-        allowedEnvironments: allowedEnvironments.length > 0 ? allowedEnvironments : ['ALL'],
+        allowedEnvironments: describeEnvironments(allowedEnvironments),
         projectName: project.name,
+        ...(previous && {
+          previous: { role: previous.role, allowedEnvironments: describeEnvironments(previous.allowedEnvironments) },
+        }),
       },
     });
 
@@ -534,29 +563,35 @@ export async function updateProjectMemberRole(req: Request, res: Response): Prom
       return;
     }
 
+    await endExpiredAccess({ userId: userCheck.data, projectId: project.id });
     const existingMember = await prisma.projectMember.findUnique({
       where: { userId_projectId: { userId: userCheck.data, projectId: project.id } },
-      select: { role: true, allowedEnvironments: true },
+      select: PROJECT_MEMBERSHIP_FIELDS,
     });
     if (!existingMember) {
       res.status(404).json({ error: 'Project member not found' });
       return;
     }
 
-    const nextRole = parsed.data.role ?? existingMember.role;
-    const nextEnvs = parsed.data.allowedEnvironments ?? existingMember.allowedEnvironments;
-    const roleGrant = await assertCanGrantProjectRole(authCtx, project.id, nextRole, null, nextEnvs);
+    // A role that somebody chooses here takes the place of temporary elevation, and of what a directory assigned
+    const next = {
+      ...existingMember,
+      ...(parsed.data.role && { role: parsed.data.role, elevatedRole: null, elevatedUntil: null }),
+      allowedEnvironments: parsed.data.allowedEnvironments ?? existingMember.allowedEnvironments,
+    };
+    const roleGrant = await assertCoversProjectMembership(authCtx, project.id, next);
     if (!roleGrant.allowed) {
-      res.status(roleGrant.status).json({ error: roleGrant.error });
+      await refuseMemberChange(req, res, authCtx, roleGrant, {
+        targetUserId: userCheck.data,
+        role: next.role,
+        allowedEnvironments: next.allowedEnvironments,
+      });
       return;
     }
 
     const updated = await prisma.projectMember.update({
       where: { userId_projectId: { userId: userCheck.data, projectId: project.id } },
-      data: {
-        role: nextRole,
-        allowedEnvironments: nextEnvs,
-      },
+      data: { ...next, ...(parsed.data.role && { source: 'MANUAL' }) },
       include: { user: { select: { email: true } } },
     });
 
@@ -571,7 +606,12 @@ export async function updateProjectMemberRole(req: Request, res: Response): Prom
       metadata: {
         email: updated.user.email,
         role: updated.role,
-        allowedEnvironments: updated.allowedEnvironments.length > 0 ? updated.allowedEnvironments : ['ALL'],
+        allowedEnvironments: describeEnvironments(updated.allowedEnvironments),
+        previous: {
+          role: existingMember.role,
+          allowedEnvironments: describeEnvironments(existingMember.allowedEnvironments),
+          ...(existingMember.elevatedRole && !next.elevatedRole ? { endedElevation: existingMember.elevatedRole } : {}),
+        },
       },
     });
 
@@ -612,8 +652,9 @@ export async function removeProjectMember(req: Request, res: Response): Promise<
       return;
     }
 
-    await prisma.projectMember.delete({
+    const removed = await prisma.projectMember.delete({
       where: { userId_projectId: { userId: userCheck.data, projectId: project.id } },
+      select: { ...PROJECT_MEMBERSHIP_FIELDS, user: { select: { email: true } } },
     });
 
     await safeLogAuditEvent({
@@ -624,7 +665,11 @@ export async function removeProjectMember(req: Request, res: Response): Promise<
       action: 'PROJECT_MEMBER_REMOVE',
       resourceType: 'PROJECT_MEMBER',
       resourceId: userCheck.data,
-      metadata: {},
+      metadata: {
+        email: removed.user.email,
+        previousRole: removed.role,
+        allowedEnvironments: describeEnvironments(removed.allowedEnvironments),
+      },
     });
 
     res.json({ success: true });
@@ -648,7 +693,7 @@ export async function listProjects(req: Request, res: Response): Promise<void> {
 
   try {
     const memberships = await prisma.userTenant.findMany({
-      where: { userId: authCtx.actorId },
+      where: { userId: authCtx.actorId, suspendedAt: null },
       select: {
         role: true,
         tenant: {

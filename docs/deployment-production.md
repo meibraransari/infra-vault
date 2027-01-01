@@ -164,10 +164,16 @@ docker compose logs --no-log-prefix traefik | grep '"DownstreamStatus":5'
 - `"brokenOff":true` in API logs indicates a client closed early or a response took >10s due to server/disk overload.
 
 ### Resource & OOM Diagnostics
+
+<!-- {% raw %} -->
+
 ```bash
 docker stats --no-stream
 docker inspect -f '{{.Name}} restarts={{.RestartCount}} out-of-memory={{.State.OOMKilled}}' $(docker compose ps -q)
 ```
+
+<!-- {% endraw %} -->
+
 Raise `API_MEMORY_LIMIT`, `WEB_MEMORY_LIMIT`, `DB_MEMORY_LIMIT`, `TRAEFIK_MEMORY_LIMIT`, `REDIS_MEMORY_LIMIT` (or `TRAEFIK_PIDS_LIMIT` / `REDIS_PIDS_LIMIT`) in `.env` if any container nears 80% memory or process usage.
 
 ---
@@ -180,7 +186,8 @@ Raise `API_MEMORY_LIMIT`, `WEB_MEMORY_LIMIT`, `DB_MEMORY_LIMIT`, `TRAEFIK_MEMORY
 | **Leaked Plaintext Export** | Filter **Audit Logs** by `CREDENTIAL_EXPORT` → locate matching `transferId` `ACCESS_VALUE` rows → rotate every listed credential. |
 | **Leaked Machine Passport** | Revoke passport immediately under **Access & Roles → Machine Passports** and rotate secrets in its scope. |
 | **Lost Authenticator + Recovery Codes** | Run `docker compose exec api npm run admin -- reset-mfa <email>`. |
-| **Departing Administrator** | Remove org membership + verify `docker compose exec api npm run admin -- revoke-admin <email>`. |
+| **Departing Administrator** | Remove org membership + verify `docker compose exec api npm run admin -- revoke-admin <email>`. Then replace the Machine Passports, SCIM tokens and alert signing secrets they created or could see: these belong to services and keep working. |
+| **Identity Provider or Directory Down** | `docker compose exec api npm run admin -- allow-password-login`, then `docker compose restart api`. |
 | **Server Loss** | Provision new Linux host, restore saved `.env` + SSL, and run [PostgreSQL Restore](./settings-operations.html#full-database-restore-from-dump). |
 | **Take Offline Immediately** | `docker compose stop traefik` |
 
@@ -189,7 +196,7 @@ Raise `API_MEMORY_LIMIT`, `WEB_MEMORY_LIMIT`, `DB_MEMORY_LIMIT`, `TRAEFIK_MEMORY
 ## ✅ Go-Live Checklist
 
 - [ ] Dedicated Linux server, encrypted disk, synchronized NTP (`timedatectl`), restricted `docker` group
-- [ ] Only HTTPS (`443`/`8443`) reachable externally (plus optional `80` for Let's Encrypt HTTP-01); `TRAEFIK_DASHBOARD_BIND=127.0.0.1`
+- [ ] Only HTTPS (`443`/`8443`) reachable externally (plus optional `80` for Let's Encrypt HTTP-01); `TRAEFIK_DASHBOARD_BIND=127.0.0.1`; `bash scripts/check-gateway.sh` reports no problem
 - [ ] `NODE_ENV=production`, `PUBLIC_URL`, and `SITE_ORIGINS` set cleanly
 - [ ] TLS certificate trusted across all clients and renewal tested
 - [ ] `ENCRYPTION_MASTER_KEY` and `AUDIT_HMAC_SECRET` saved off-server; `.env` is `-rw-------`

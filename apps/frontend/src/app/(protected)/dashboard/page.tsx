@@ -34,7 +34,7 @@ export default function DashboardPage() {
     [user, activeOrganization, projects],
   );
   const canViewGrantedShares = uiAccess.canAccessGrantedShares;
-  const canViewOrgAudit = uiAccess.canAccessAudit;
+  const canViewOrgAudit = uiAccess.canReadAudit;
   const canViewWebhooks = uiAccess.canAccessAlerts;
 
   const now = useNow();
@@ -211,7 +211,7 @@ export default function DashboardPage() {
         secondaryStat: `${au?.machineAuth24h ?? 0} machine calls (24h) · Memory-only injection`,
         badge: 'iv-run.sh',
       },
-    ].filter(tile => canVisitHref(tile.href, uiAccess));
+    ].filter(tile => canVisitHref(tile.href, uiAccess) && (tile.href !== '/access' || uiAccess.canAccessAccessRoles));
   }, [analytics, organizations.length, projects.length, activeOrganization, activeProject, receivedShares.length, webhooks.length, uiAccess]);
 
   return (
@@ -263,6 +263,7 @@ export default function DashboardPage() {
             <div style={{ minWidth: 220 }}>
               <SmoothSelect
                 id="dash-proj-select"
+                ariaLabel="Project of the figures"
                 compact
                 value={activeProject?.id || ''}
                 onChange={val => {
@@ -311,7 +312,7 @@ export default function DashboardPage() {
       {/* KPI Row */}
       <div className="stats-grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(195px, 1fr))', marginBottom: 'var(--space-lg)' }}>
         <div className="stat-card">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap' }}>
             <div className="stat-label">🏢 Portfolio Footprint</div>
             <MiniSparkline values={auditTrendSeries[0]?.values || []} color="#2dd4bf" />
           </div>
@@ -322,7 +323,7 @@ export default function DashboardPage() {
         </div>
 
         <div className="stat-card">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap' }}>
             <div className="stat-label">🔐 Encrypted Secrets</div>
             <MiniSparkline values={auditTrendSeries[1]?.values || []} color="#38bdf8" />
           </div>
@@ -333,7 +334,7 @@ export default function DashboardPage() {
         </div>
 
         <div className="stat-card">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap' }}>
             <div className="stat-label">🔗 Shares &amp; Links</div>
             <MiniSparkline values={auditTrendSeries[3]?.values || []} color="#f59e0b" />
           </div>
@@ -458,7 +459,7 @@ export default function DashboardPage() {
         if (analytics.alerts.webhooksFailing > 0) {
           rawAttentionItems.push({ label: `${analytics.alerts.webhooksFailing} failing alert webhook(s)`, href: '/alerts', tone: 'danger' });
         }
-        if (analytics.access.jitPending > 0 && uiAccess.accessTabs.jit) {
+        if (analytics.access.jitPending > 0 && uiAccess.accessTabs.org) {
           rawAttentionItems.push({ label: `${analytics.access.jitPending} pending JIT request(s)`, href: '/access?tab=jit', tone: 'warn' });
         }
         if (analytics.shares.expiringSoon48h > 0) {
@@ -826,7 +827,7 @@ export default function DashboardPage() {
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                       <span className={getAuditActionBadgeClass(ev.action)}>{ev.action}</span>
                       <span style={{ fontSize: '0.76rem', color: '#fff', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {ev.actorEmail || ev.actorType}
+                        {ev.actorName || ev.actorType}
                       </span>
                     </div>
                     <div style={{ fontSize: '0.7rem', color: 'var(--outline)', marginTop: 2, fontFamily: 'var(--font-mono)' }}>
@@ -853,7 +854,7 @@ export default function DashboardPage() {
                       <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.72rem', color: 'var(--outline)' }}>
                         {new Date(ev.createdAt).toLocaleTimeString()}
                       </td>
-                      <td style={{ fontSize: '0.76rem' }}>{ev.actorEmail || ev.actorType}</td>
+                      <td style={{ fontSize: '0.76rem' }}>{ev.actorName || ev.actorType}</td>
                       <td><span className={getAuditActionBadgeClass(ev.action)}>{ev.action}</span></td>
                       <td style={{ fontSize: '0.75rem' }}>{ev.project?.name || 'Org-wide'}</td>
                     </tr>

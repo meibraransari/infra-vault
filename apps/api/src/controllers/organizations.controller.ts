@@ -10,7 +10,7 @@ import { Prisma } from '@prisma/client';
 import { config } from '../config/env';
 import { secretService } from '../services/secret-service';
 import { authService } from '../services/user-auth';
-import { shareService } from '../services/share.service';
+import { isWithinReach, shareService } from '../services/share.service';
 import { liveSessionFilter, sessionManagerService } from '../services/session-manager.service';
 import {
   BUILTIN_ROLE_PERMISSIONS,
@@ -25,12 +25,14 @@ import {
   resolveRoleGrant,
 } from '../services/access-policy';
 import { builtinRolesService } from '../services/builtin-roles.service';
+import { isLastOwner, removeMember, withOwnerLock } from '../services/membership.service';
 import { systemSettingsService } from '../services/system-settings.service';
-import { safeLogAuditEvent } from '../services/audit.service';
+import { isRefusal, safeLogAuditEvent } from '../services/audit.service';
 import { summarizeTransfers } from '../services/transfer-metrics.service';
 import prisma from '../lib/prisma';
 import { getAuthContext, isActiveTenant } from '../utils/request';
-import { listAccessibleProjectIds, listVisibleProjects } from '../utils/project-access';
+import { credentialsWithin, listProjectReach, listVisibleProjects } from '../utils/project-access';
+import { countProjectContents, NO_FIGURES } from '../utils/project-figures';
 import { logger } from '../utils/logger';
 import { sendList } from '../utils/send-list';
 import {
@@ -44,17 +46,6 @@ import {
   updateOrganizationSchema,
   uuidSchema,
 } from '../schemas/common-schema';
-
-/** Changes to who owns an organization run one after the other, so two of them cannot remove the last owner. */
-async function withOwnerLock<T>(tenantId: string, change: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
-  return prisma.$transaction(async tx => {
-    await tx.$queryRaw`SELECT id FROM "Tenant" WHERE id = ${tenantId} FOR UPDATE`;
-    return change(tx);
-  });
-}
-
-const isLastOwner = async (tx: Prisma.TransactionClient, tenantId: string, userId: string): Promise<boolean> =>
-  (await tx.userTenant.count({ where: { tenantId, role: 'OWNER', userId: { not: userId } } })) === 0;
 
 async function refuseMemberChange(
   res: Response,
@@ -259,7 +250,7 @@ export async function deleteOrganization(req: Request, res: Response): Promise<v
 
   try {
     const memberships = await prisma.userTenant.findMany({
-      where: { userId: authCtx.actorId },
+      where: { userId: authCtx.actorId, suspendedAt: null },
       select: { tenantId: true },
     });
     if (memberships.length <= 1) {
@@ -332,6 +323,8 @@ export async function listOrgMembers(req: Request, res: Response): Promise<void>
           customRoleId: true,
           grantedPermissions: true,
           revokedPermissions: true,
+          roleSource: true,
+          suspendedAt: true,
           createdAt: true,
           customRole: {
             select: { id: true, name: true, color: true, baseRole: true, permissions: true },
@@ -382,6 +375,10 @@ export async function listOrgMembers(req: Request, res: Response): Promise<void>
           revokedPermissions: revoked,
           permissions: effectivePerms,
           effectivePermissions: effectivePerms,
+          // MANUAL, or the directory (OIDC, LDAP, SCIM) that gave the role and can take it away again
+          roleSource: m.roleSource,
+          // Deactivated by the directory: the membership is kept, but gives no access
+          suspendedAt: m.suspendedAt,
           joinedAt: m.createdAt,
         };
       }),
@@ -413,7 +410,7 @@ export async function listOrgMemberCandidates(req: Request, res: Response): Prom
     let allowedTenantIds: string[] | null = null;
     if (!authCtx.isPlatformAdmin) {
       const callerMemberships = await prisma.userTenant.findMany({
-        where: { userId: authCtx.actorId, tenantId: { not: tenantCheck.data } },
+        where: { userId: authCtx.actorId, tenantId: { not: tenantCheck.data }, suspendedAt: null },
         select: {
           tenantId: true,
           role: true,
@@ -553,6 +550,7 @@ export async function updateOrgMemberRole(req: Request, res: Response): Promise<
       return;
     }
     const isChange = existing.role !== grant.role || existing.customRoleId !== grant.customRoleId;
+    const clearsOverrides = isChange || parsed.data.clearPermissionOverrides === true;
     if (userCheck.data === authCtx.actorId && isChange) {
       res.status(400).json({ error: 'You cannot change your own organization role' });
       return;
@@ -581,9 +579,9 @@ export async function updateOrgMemberRole(req: Request, res: Response): Promise<
         data: {
           role: grant.role,
           customRoleId: grant.customRoleId,
-          ...(isChange || parsed.data.clearPermissionOverrides
-            ? { grantedPermissions: [], revokedPermissions: [] }
-            : {}),
+          // From now on the directory can raise this role, but no longer take it away
+          roleSource: 'MANUAL',
+          ...(clearsOverrides ? { grantedPermissions: [], revokedPermissions: [] } : {}),
         },
         include: { user: { select: { email: true } } },
       });
@@ -604,7 +602,14 @@ export async function updateOrgMemberRole(req: Request, res: Response): Promise<
         email: updated.user.email,
         previousRole: existing.role,
         newRole: grant.role,
+        ...(existing.customRoleName ? { previousCustomRoleName: existing.customRoleName } : {}),
         ...(grant.customRoleName ? { customRoleName: grant.customRoleName } : {}),
+        ...(clearsOverrides && existing.grantedPermissions.length > 0
+          ? { clearedGrantedPermissions: existing.grantedPermissions }
+          : {}),
+        ...(clearsOverrides && existing.revokedPermissions.length > 0
+          ? { clearedRevokedPermissions: existing.revokedPermissions }
+          : {}),
       },
     });
 
@@ -765,18 +770,6 @@ export async function removeOrgMember(req: Request, res: Response): Promise<void
   }
 
   try {
-    const existing = await prisma.userTenant.findUnique({
-      where: { userId_tenantId: { userId: userCheck.data, tenantId: tenantCheck.data } },
-      include: {
-        user: { select: { id: true, email: true, displayName: true } },
-        customRole: { select: { id: true, name: true } },
-      },
-    });
-    if (!existing) {
-      res.status(404).json({ error: 'Member not found' });
-      return;
-    }
-
     if (userCheck.data === authCtx.actorId) {
       res.status(400).json({ error: 'You cannot remove yourself from the organization' });
       return;
@@ -786,8 +779,12 @@ export async function removeOrgMember(req: Request, res: Response): Promise<void
       loadMemberAuthority(authCtx.actorId, tenantCheck.data),
       loadMemberAuthority(userCheck.data, tenantCheck.data),
     ]);
-    const decision = target && canManageMember(actor, target);
-    if (decision && !decision.allowed) {
+    if (!target) {
+      res.status(404).json({ error: 'Member not found' });
+      return;
+    }
+    const decision = canManageMember(actor, target);
+    if (!decision.allowed) {
       await refuseMemberChange(
         res,
         {
@@ -801,92 +798,17 @@ export async function removeOrgMember(req: Request, res: Response): Promise<void
       return;
     }
 
-    const [actorUser, projectMemberships] = await Promise.all([
-      prisma.user.findUnique({
-        where: { id: authCtx.actorId },
-        select: { email: true },
-      }),
-      prisma.projectMember.findMany({
-        where: {
-          userId: userCheck.data,
-          project: { tenantId: tenantCheck.data },
-        },
-        include: { project: { select: { id: true, name: true, isDeleted: true } } },
-      }),
-    ]);
-
-    const removed = await withOwnerLock(tenantCheck.data, async tx => {
-      if (await isLastOwner(tx, tenantCheck.data, userCheck.data)) return false;
-      await tx.projectMember.deleteMany({
-        where: { userId: userCheck.data, project: { tenantId: tenantCheck.data } },
-      });
-      await tx.userTenant.delete({
-        where: { userId_tenantId: { userId: userCheck.data, tenantId: tenantCheck.data } },
-      });
-      return true;
+    const removed = await removeMember({
+      tenantId: tenantCheck.data,
+      userId: userCheck.data,
+      removedBy: { id: authCtx.actorId, email: authCtx.email ?? null },
+      reason: 'Organization membership removed',
+      keepShares: req.query.keepShares === 'true',
     });
     if (!removed) {
       res.status(400).json({ error: 'Cannot remove the last OWNER of an organization' });
       return;
     }
-
-    // Membership is checked on every request, so access to this organization ends at once. Sessions
-    // in other organizations are none of this administrator's business and stay as they are.
-    await sessionManagerService.revokeAllActiveForUser(
-      userCheck.data,
-      authCtx.actorId,
-      'Organization membership removed',
-      { tenantId: tenantCheck.data },
-    );
-
-    const keepShares = req.query.keepShares === 'true';
-    const revokedSummary = keepShares
-      ? { totalRevoked: 0 }
-      : await shareService.revokeAllSharesForUserInTenant(
-          tenantCheck.data,
-          userCheck.data,
-          authCtx.actorId,
-          'Automatic offboarding share cleanup on member removal',
-        );
-
-    const activeProjectBindings = projectMemberships
-      // Temporary access is not brought back by restoring the member
-      .filter(pm => !pm.project.isDeleted && !pm.jitExpiresAt)
-      .map(pm => ({ projectId: pm.projectId, projectName: pm.project.name, role: pm.role }));
-
-    await prisma.recycleBinEntry.create({
-      data: {
-        tenantId: tenantCheck.data,
-        projectId: null,
-        entityType: 'ORG_MEMBER',
-        entityId: existing.userId,
-        title: existing.user.displayName
-          ? `${existing.user.displayName} (${existing.user.email})`
-          : existing.user.email,
-        subtitle: `Role: ${existing.customRole?.name || existing.role} · ${activeProjectBindings.length} project(s) · ${revokedSummary.totalRevoked} share(s) revoked`,
-        deletedById: authCtx.actorId,
-        deletedByEmail: actorUser?.email || null,
-        snapshot: {
-          userId: existing.userId,
-          email: existing.user.email,
-          displayName: existing.user.displayName,
-          role: existing.role,
-          customRoleId: existing.customRoleId,
-          customRoleName: existing.customRole?.name || null,
-          grantedPermissions: existing.grantedPermissions,
-          revokedPermissions: existing.revokedPermissions,
-          projectMemberships: activeProjectBindings,
-          revokedSharesCount: revokedSummary.totalRevoked,
-        },
-        metadata: {
-          email: existing.user.email,
-          role: existing.role,
-          customRoleName: existing.customRole?.name || null,
-          projectsCount: activeProjectBindings.length,
-          revokedSharesCount: revokedSummary.totalRevoked,
-        },
-      },
-    });
 
     await safeLogAuditEvent({
       tenantId: tenantCheck.data,
@@ -896,15 +818,15 @@ export async function removeOrgMember(req: Request, res: Response): Promise<void
       resourceType: 'ORGANIZATION_MEMBER',
       resourceId: userCheck.data,
       metadata: {
-        email: existing.user.email,
-        previousRole: existing.role,
-        revokedSharesCount: revokedSummary.totalRevoked,
+        email: removed.email,
+        previousRole: removed.role,
+        revokedSharesCount: removed.revokedShares,
         softDeleted: true,
         recycleBin: true,
       },
     });
 
-    res.json({ success: true, revokedSharesCount: revokedSummary.totalRevoked });
+    res.json({ success: true, revokedSharesCount: removed.revokedShares });
   } catch {
     res.status(500).json({ error: 'Failed to remove member' });
   }
@@ -1096,10 +1018,18 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
       : visible.all
         ? {}
         : { projectId: { in: visible.ids } };
+    // Somebody who is limited to some environments of a project gets figures about these only
+    const isInReach = (projectId: string | null, environment: string | null) =>
+      visible.all || isWithinReach(visible.reach, { projectId, environment });
+    const credentialFilter = visible.all
+      ? projectFilter
+      : await credentialsWithin(visible.reach.filter(({ projectId }) => !scopedProjectId || projectId === scopedProjectId));
+    const inProjects = { OR: [{ projectId: null }, { project: { isDeleted: false } }], AND: [credentialFilter] };
 
     const [
       callerOrgs,
       projects,
+      projectFigures,
       secrets,
       rotationDays,
       trashCount,
@@ -1128,7 +1058,7 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
     ] = await Promise.all([
       authCtx.actorType === 'USER' && authCtx.actorId
         ? prisma.userTenant.findMany({
-            where: { userId: authCtx.actorId },
+            where: { userId: authCtx.actorId, suspendedAt: null },
             include: {
               tenant: {
                 include: {
@@ -1149,28 +1079,12 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
         : Promise.resolve([]),
       prisma.project.findMany({
         where: { tenantId: tid, isDeleted: false, ...(visible.all ? {} : { id: { in: visible.ids } }) },
-        include: {
-          _count: {
-            select: {
-              secrets: { where: { isDeleted: false } },
-              vaultEnvironments: true,
-              vaultFolders: true,
-              memberships: true,
-              credentialShares: { where: { revokedAt: null } },
-              folderShares: { where: { revokedAt: null } },
-              scopeShares: { where: { revokedAt: null } },
-            },
-          },
-        },
+        include: { _count: { select: { memberships: true } } },
         orderBy: { createdAt: 'asc' },
       }),
+      countProjectContents(visible.reach),
       prisma.secret.findMany({
-        where: {
-          tenantId: tid,
-          isDeleted: false,
-          OR: [{ projectId: null }, { project: { isDeleted: false } }],
-          ...projectFilter,
-        },
+        where: { tenantId: tid, isDeleted: false, ...inProjects },
         select: {
           id: true,
           environment: true,
@@ -1183,52 +1097,55 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
         },
       }),
       secretService.findRotationDays(tid),
-      prisma.secret.count({
-        where: {
-          tenantId: tid,
-          isDeleted: true,
-          OR: [{ projectId: null }, { project: { isDeleted: false } }],
-          ...projectFilter,
-        },
-      }),
-      prisma.secretVersion.count({
-        where: {
-          secret: {
+      prisma.secret.count({ where: { tenantId: tid, isDeleted: true, ...inProjects } }),
+      prisma.secretVersion.count({ where: { secret: { tenantId: tid, isDeleted: false, ...inProjects } } }),
+      prisma.vaultEnvironment
+        .findMany({
+          where: { tenantId: tid, project: { isDeleted: false }, ...projectFilter },
+          select: { projectId: true, slug: true, isProtected: true },
+        })
+        .then(rows => rows.filter(row => isInReach(row.projectId, row.slug))),
+      prisma.vaultFolder
+        .findMany({
+          where: { tenantId: tid, project: { isDeleted: false }, ...projectFilter },
+          select: { projectId: true, envSlug: true },
+        })
+        .then(rows => rows.filter(row => isInReach(row.projectId, row.envSlug))),
+      prisma.credentialShare
+        .findMany({
+          where: { tenantId: tid, ...projectFilter },
+          select: { projectId: true, secret: { select: { environment: true } }, permission: true, expiresAt: true, revokedAt: true },
+        })
+        .then(rows => rows.filter(row => isInReach(row.projectId, row.secret.environment))),
+      prisma.folderShare
+        .findMany({
+          where: { tenantId: tid, ...projectFilter },
+          select: { projectId: true, environment: true, expiresAt: true, revokedAt: true },
+        })
+        .then(rows => rows.filter(row => isInReach(row.projectId, row.environment))),
+      prisma.scopeShare
+        .findMany({
+          where: {
             tenantId: tid,
-            isDeleted: false,
-            OR: [{ projectId: null }, { project: { isDeleted: false } }],
-            ...projectFilter,
+            // A share of the whole organization opens the selected project, too
+            ...(visible.all && scopedProjectId ? { OR: [{ projectId: scopedProjectId }, { projectId: null }] } : projectFilter),
           },
-        },
-      }),
-      prisma.vaultEnvironment.findMany({
-        where: { tenantId: tid, project: { isDeleted: false }, ...projectFilter },
-        select: { id: true, slug: true, name: true, icon: true, color: true, isProtected: true },
-      }),
-      prisma.vaultFolder.findMany({
-        where: { tenantId: tid, project: { isDeleted: false }, ...projectFilter },
-        select: { id: true, envSlug: true, path: true, createdAt: true },
-      }),
-      prisma.credentialShare.findMany({
-        where: { tenantId: tid, ...projectFilter },
-        select: { id: true, permission: true, expiresAt: true, revokedAt: true, lastAccessedAt: true, createdAt: true },
-      }),
-      prisma.folderShare.findMany({
-        where: { tenantId: tid, ...projectFilter },
-        select: { id: true, permission: true, expiresAt: true, revokedAt: true, createdAt: true },
-      }),
-      prisma.scopeShare.findMany({
-        where: {
-          tenantId: tid,
-          // A share of the whole organization opens the selected project, too
-          ...(visible.all && scopedProjectId ? { OR: [{ projectId: scopedProjectId }, { projectId: null }] } : projectFilter),
-        },
-        select: { id: true, scopeLevel: true, permission: true, expiresAt: true, revokedAt: true, createdAt: true },
-      }),
-      prisma.externalShareLink.findMany({
-        where: { tenantId: tid, ...projectFilter },
-        select: { id: true, maxViews: true, viewCount: true, expiresAt: true, revokedAt: true, createdAt: true },
-      }),
+          select: { projectId: true, environment: true, permission: true, expiresAt: true, revokedAt: true },
+        })
+        .then(rows => rows.filter(row => isInReach(row.projectId, row.environment))),
+      prisma.externalShareLink
+        .findMany({
+          where: { tenantId: tid, ...projectFilter },
+          select: {
+            projectId: true,
+            secret: { select: { environment: true } },
+            maxViews: true,
+            viewCount: true,
+            expiresAt: true,
+            revokedAt: true,
+          },
+        })
+        .then(rows => rows.filter(row => isInReach(row.projectId, row.secret.environment))),
       authCtx.actorType === 'USER' && authCtx.actorId
         ? prisma.credentialShare.count({
             where: { sharedWithUserId: authCtx.actorId, revokedAt: null, expiresAt: { gt: now } },
@@ -1301,10 +1218,12 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
         ? Promise.resolve(0)
         : prisma.project.count({ where: { tenantId: tid, isDeleted: true } }),
       mayViewRecycleBin
-        ? prisma.recycleBinEntry.findMany({
-            where: { tenantId: tid, ...projectFilter },
-            select: { entityType: true },
-          })
+        ? prisma.recycleBinEntry
+            .findMany({
+              where: { tenantId: tid, ...projectFilter },
+              select: { entityType: true, projectId: true, environment: true },
+            })
+            .then(rows => rows.filter(row => isInReach(row.projectId, row.environment)))
         : Promise.resolve([]),
       mayReadAudit
         ? summarizeTransfers(tid, scopedProjectId ? [scopedProjectId] : visible.all ? null : visible.ids)
@@ -1457,7 +1376,7 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
 
     const actionCounts = new Map<string, number>();
     const ipCounts = new Map<string, number>();
-    const actorTypeCounts: Record<string, number> = { USER: 0, MACHINE: 0, SYSTEM: 0 };
+    const actorTypeCounts: Record<string, number> = { USER: 0, MACHINE_IDENTITY: 0, SCIM: 0, SYSTEM: 0 };
     let audit14d = 0;
     let audit24h = 0;
     let securityAlerts24h = 0;
@@ -1465,10 +1384,11 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
 
     const WRITE_ACTIONS = new Set(['CREATE', 'UPDATE', 'ROTATE', 'ROLLBACK', 'VERSION_ACTIVATE', 'BULK_IMPORT', 'BULK_MOVE', 'BULK_DELETE']);
     const SHARE_ACTIONS = new Set(['SHARE_CREATE', 'SHARE_UPDATE', 'FOLDER_SHARE_CREATE', 'SCOPE_SHARE_CREATE', 'SCOPE_SHARE_UPDATE', 'EXTERNAL_LINK_CREATE']);
-    const ALERT_ACTIONS = new Set(['LOGIN_FAILED', 'LOGIN_LOCKED', 'PASSPORT_IP_DENIED', 'GLOBAL_IP_DENIED', 'DELETE', 'SYSTEM_SETTINGS_UPDATE', 'MEMBER_REMOVE', 'SESSION_KICK', 'SESSION_KICK_USER_ALL', 'OFFBOARD_SHARES_REVOKED', 'CREDENTIAL_EXPORT', 'CREDENTIAL_EXPORT_DENIED', 'CREDENTIAL_IMPORT_DENIED']);
+    const ALERT_ACTIONS = new Set(['DELETE', 'SYSTEM_SETTINGS_UPDATE', 'MEMBER_REMOVE', 'SESSION_KICK', 'SESSION_KICK_USER_ALL', 'OFFBOARD_SHARES_REVOKED', 'CREDENTIAL_EXPORT', 'SCIM_USER_DELETE', 'SCIM_USER_DEPROVISION']);
 
     for (const ev of recentAudits) {
       const count = ev._count.id;
+      const isAlert = ALERT_ACTIONS.has(ev.action) || isRefusal(ev.action);
       audit14d += count;
       actionCounts.set(ev.action, (actionCounts.get(ev.action) || 0) + count);
       actorTypeCounts[ev.actorType] = (actorTypeCounts[ev.actorType] || 0) + count;
@@ -1483,13 +1403,13 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
         if (WRITE_ACTIONS.has(ev.action)) bucket.writes += count;
         if (ev.action === 'ACCESS_VALUE' || ev.action === 'SHARE_ACCESS' || ev.action === 'EXTERNAL_LINK_ACCESS') bucket.reads += count;
         if (SHARE_ACTIONS.has(ev.action)) bucket.shares += count;
-        if (ALERT_ACTIONS.has(ev.action)) bucket.securityAlerts += count;
+        if (isAlert) bucket.securityAlerts += count;
       }
 
       if (ev.createdAt >= ago24h) {
         audit24h += count;
-        if (ALERT_ACTIONS.has(ev.action)) securityAlerts24h += count;
-        if (ev.actorType === 'MACHINE' || ev.action === 'PASSPORT_LOGIN') machineAuth24h += count;
+        if (isAlert) securityAlerts24h += count;
+        if (ev.actorType === 'MACHINE_IDENTITY') machineAuth24h += count;
       }
     }
 
@@ -1545,18 +1465,21 @@ export async function getOrganizationAnalytics(req: Request, res: Response): Pro
           .map(([type, count]) => ({ type, count }))
           .sort((a, b) => b.count - a.count),
         byProject: projects
-          .map(p => ({
-            id: p.id,
-            name: p.name,
-            slug: p.slug,
-            secretCount: p._count.secrets,
-            envCount: p._count.vaultEnvironments,
-            folderCount: p._count.vaultFolders,
-            memberCount: p._count.memberships,
-            shareCount: p._count.credentialShares + p._count.folderShares + p._count.scopeShares,
-            metadata: (p.metadata as Record<string, unknown> | null) || null,
-            updatedAt: p.updatedAt,
-          }))
+          .map(p => {
+            const figures = projectFigures.get(p.id) ?? NO_FIGURES;
+            return {
+              id: p.id,
+              name: p.name,
+              slug: p.slug,
+              secretCount: figures.secrets,
+              envCount: figures.environments,
+              folderCount: figures.folders,
+              memberCount: p._count.memberships,
+              shareCount: figures.credentialShares + figures.folderShares + figures.scopeShares,
+              metadata: (p.metadata as Record<string, unknown> | null) || null,
+              updatedAt: p.updatedAt,
+            };
+          })
           .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true })),
       },
       shares: {
@@ -1667,7 +1590,7 @@ export async function listTenantSecrets(req: Request, res: Response): Promise<vo
 
   try {
     const { count, batches } = await secretService.listSecrets(tenantCheck.data, {
-      projectIds: await listAccessibleProjectIds(authCtx, 'VIEWER'),
+      reach: await listProjectReach(authCtx, 'VIEWER'),
     });
     await safeLogAuditEvent({
       tenantId: tenantCheck.data,

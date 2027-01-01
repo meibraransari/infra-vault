@@ -43,6 +43,8 @@ export interface ApiError extends Error {
   requiresTotp?: boolean;
   requiresTotpSetup?: boolean;
   totpSetup?: TotpSetup;
+  /** Single sign-on: replaces the one-time code that was just used */
+  ssoCode?: string;
 }
 
 interface ErrorBody {
@@ -50,10 +52,13 @@ interface ErrorBody {
   /** What the server found wrong with each field of a form */
   details?: { formErrors?: string[]; fieldErrors?: Record<string, string[] | undefined> } | null;
   code?: string;
+  /** Seconds after which the next attempt is accepted */
+  retryAfter?: number;
   clientIp?: string;
   requiresTotp?: boolean;
   requiresTotpSetup?: boolean;
   totpSetup?: TotpSetup;
+  ssoCode?: string;
 }
 
 interface FetchOptions {
@@ -73,11 +78,11 @@ function announce(name: string, detail?: unknown): void {
   if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(name, { detail }));
 }
 
-let askForPassword: (() => Promise<boolean>) | null = null;
+let askToConfirmIdentity: (() => Promise<boolean>) | null = null;
 
-/** The signed-in area registers the dialog that opens when the server wants the password again. */
+/** The signed-in area registers the dialog that opens when the server wants to know again who is there. */
 export function setReauthenticationPrompt(prompt: (() => Promise<boolean>) | null): void {
-  askForPassword = prompt;
+  askToConfirmIdentity = prompt;
 }
 
 let askAboutAccount: ((message: string) => Promise<boolean>) | null = null;
@@ -113,8 +118,23 @@ async function renew(): Promise<boolean> {
   return result === 'renewed';
 }
 
+/** For answers of the gateway in front of the API, which come without a text for people. */
+const GATEWAY_ANSWERS: Record<number, string> = {
+  413: 'This is too large to send.',
+  429: 'Too many requests. Please wait a moment and try again.',
+  502: 'Infra Vault cannot be reached right now. Please try again in a moment.',
+  503: 'Infra Vault cannot be reached right now. Please try again in a moment.',
+  504: 'Infra Vault took too long to answer. Please try again in a moment.',
+};
+
+function describeLimit(seconds: number): string {
+  const wait = seconds < 120 ? `${Math.ceil(seconds)} seconds` : `${Math.ceil(seconds / 60)} minutes`;
+  return `Too many attempts. Please try again in ${wait}.`;
+}
+
 function describeError(res: Response, body: ErrorBody): string {
-  const summary = body.error || `Request failed: ${res.status}`;
+  if (res.status === 429 && body.retryAfter) return describeLimit(body.retryAfter);
+  const summary = body.error || GATEWAY_ANSWERS[res.status] || `Request failed: ${res.status}`;
   const fields = Object.entries(body.details?.fieldErrors ?? {}).map(([field, problems]) => `${field}: ${problems?.[0]}`);
   const problems = [...(body.details?.formErrors ?? []), ...fields];
   return problems.length > 0 ? `${summary} – ${problems.join('; ')}` : summary;
@@ -127,6 +147,7 @@ function toApiError(res: Response, body: ErrorBody): ApiError {
   if (body.requiresTotp) err.requiresTotp = true;
   if (body.requiresTotpSetup) err.requiresTotpSetup = true;
   if (body.totpSetup) err.totpSetup = body.totpSetup;
+  if (body.ssoCode) err.ssoCode = body.ssoCode;
   return err;
 }
 
@@ -162,8 +183,8 @@ async function request(path: string, opts: FetchOptions = {}): Promise<Response>
   if (token && res.status === 401 && isHeld(token) && RENEWABLE_CODES.has((await readError(res)).code || '')) {
     if (await renew()) res = await send();
   }
-  if (token && res.status === 403 && askForPassword && (await readError(res)).code === 'REAUTH_REQUIRED') {
-    if (await askForPassword()) res = await send();
+  if (token && res.status === 403 && askToConfirmIdentity && (await readError(res)).code === 'REAUTH_REQUIRED') {
+    if (await askToConfirmIdentity()) res = await send();
   }
   if (token && res.status === 409 && askAboutAccount) {
     const question = await readError(res);
@@ -211,10 +232,21 @@ export interface ProjectSummary {
   metadata?: ProjectMetadata | null;
   tenantId?: string;
   role: string;
-  /** Whether the user may take the credentials of this project out as a file */
+  /** The environments the user is limited to. Empty means all of them */
+  allowedEnvironments?: string[];
+  // What the user may do in this project. The server decides it by the rules it checks every request with
+  canReveal?: boolean;
+  canEdit?: boolean;
+  canRotate?: boolean;
+  canDelete?: boolean;
+  /** Take the credentials out as a file */
   canExport?: boolean;
-  /** Whether the user may give, change and take back shares in this project */
+  /** Give, change and take back shares */
   canShare?: boolean;
+  canManageFolders?: boolean;
+  canManageEnvironments?: boolean;
+  /** Environments, and folders together with the credentials in them */
+  canDeleteEnvironments?: boolean;
   secretCount?: number;
   memberCount?: number;
   shareCount?: number;
@@ -392,6 +424,10 @@ export interface OrgMember {
   revokedPermissions?: string[] | null;
   permissions?: string[] | null;
   effectivePermissions?: string[] | null;
+  /** MANUAL, or the directory (OIDC, LDAP, SCIM) that gave the role and can take it away again */
+  roleSource?: string;
+  /** Deactivated by the directory: still a member, but without any access */
+  suspendedAt?: string | null;
   joinedAt: string;
 }
 
@@ -511,6 +547,11 @@ export interface ProjectMember {
   role: 'ADMIN' | 'EDITOR' | 'VIEWER';
   allowedEnvironments?: string[];
   jitExpiresAt?: string | null;
+  /** A higher role on top of the permanent one, for a limited time */
+  elevatedRole?: 'ADMIN' | 'EDITOR' | 'VIEWER' | null;
+  elevatedUntil?: string | null;
+  /** MANUAL, or the directory (OIDC, LDAP, SCIM) whose groups gave the role */
+  source?: string;
   createdAt?: string;
 }
 
@@ -733,7 +774,8 @@ export interface AuditEntry {
   tenantId?: string | null;
   tenant?: { id: string; name: string } | null;
   actorId: string | null;
-  actorEmail?: string | null;
+  /** The address of a person, or what a machine is called. */
+  actorName?: string | null;
   actorType: string;
   action: string;
   resourceType: string;
@@ -893,8 +935,14 @@ export async function reportActivity(token: string) {
   return apiFetch<{ session: SessionTimeLeft | null }>('/api/v1/auth/activity', { method: 'POST', token });
 }
 
-/** Confirm the password (and authenticator code) before a sensitive action. */
-export async function reauthenticate(token: string, input: { password: string; totpCode?: string }) {
+/** What an account can use to confirm who is there. `provider` means a new sign-in at the identity provider. */
+export type IdentityProof = 'password' | 'directory' | 'provider' | 'email_code' | 'authenticator';
+
+/** Confirm the identity (with the authenticator code, if one is set up) before a sensitive action. */
+export async function reauthenticate(
+  token: string,
+  input: { password?: string; emailCode?: string; totpCode?: string },
+) {
   return apiFetch<{ success: boolean; message: string }>('/api/v1/auth/reauthenticate', {
     method: 'POST',
     body: input,
@@ -917,6 +965,7 @@ export async function getMe(token: string) {
     totpEnabled?: boolean;
     mustSetupTotp?: boolean;
     recoveryCodesRemaining?: number;
+    identityProofs?: IdentityProof[];
     createdAt?: string | null;
     updatedAt?: string | null;
     role: string;
@@ -984,7 +1033,7 @@ export async function enableTotp(token: string, code: string) {
   });
 }
 
-export async function disableTotp(token: string, input: { password: string; code: string }) {
+export async function disableTotp(token: string, input: { password?: string; code: string }) {
   return apiFetch<{ success: boolean; message: string; accessToken?: string }>('/api/v1/auth/totp/disable', {
     method: 'POST',
     body: input,
@@ -2988,17 +3037,24 @@ export async function healthCheck() {
 
 export type ExternalLoginResponse = Awaited<ReturnType<typeof login>>;
 
-export async function exchangeOidcCode(ssoCode: string) {
+/** Leave for the identity provider. With `isConfirmation` it has to ask for the credentials again. */
+export function openSingleSignOn(returnTo: string, isConfirmation = false): void {
+  const query = new URLSearchParams({ redirect: returnTo, ...(isConfirmation ? { reauth: '1' } : {}) });
+  // An address of the API, not a page of this app
+  window.location.assign(new URL(`${getApiBase()}/api/v1/auth/oidc/login?${query}`, window.location.origin));
+}
+
+export async function exchangeOidcCode(ssoCode: string, totpCode?: string) {
   return apiFetch<ExternalLoginResponse>('/api/v1/auth/oidc/exchange', {
     method: 'POST',
-    body: { ssoCode },
+    body: { ssoCode, ...(totpCode ? { totpCode } : {}) },
   });
 }
 
-export async function ldapLogin(username: string, password: string) {
+export async function ldapLogin(username: string, password: string, totpCode?: string) {
   return apiFetch<ExternalLoginResponse>('/api/v1/auth/ldap/login', {
     method: 'POST',
-    body: { username, password },
+    body: { username, password, ...(totpCode ? { totpCode } : {}) },
   });
 }
 
@@ -3063,6 +3119,8 @@ export interface FederatedPolicyItem {
   lastExchangedAt: string | null;
   exchangeCount: number;
   createdAt: string;
+  /** Why no token is accepted with it, for example because it is older than a rule. */
+  problem?: string | null;
   project?: { id: string; name: string; slug: string };
 }
 
@@ -3093,7 +3151,11 @@ export async function testLdapConnection(token: string, username?: string) {
 }
 
 export async function listRoleMappings(token: string, tenantId: string) {
-  return apiFetch<{ rules: RoleMappingRuleItem[] }>(`/api/v1/federation/${tenantId}/role-mappings`, { token });
+  return apiFetch<{
+    rules: RoleMappingRuleItem[];
+    /** Whether a rule may add people who are not members yet when they sign in */
+    autoJoin: boolean;
+  }>(`/api/v1/federation/${tenantId}/role-mappings`, { token });
 }
 
 export async function createRoleMapping(

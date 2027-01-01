@@ -3,6 +3,7 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { IconCalendar, IconChevronLeft, IconChevronRight, IconX } from '@/components/kv-icons';
+import { handleMenuKeys } from '@/lib/menu-keys';
 import { useResetOnChange } from '@/lib/use-reset-on-change';
 
 interface CalendarPickerProps {
@@ -90,6 +91,13 @@ export default function CalendarPicker({
     setCoords({ top, left });
   });
 
+  function close() {
+    setOpen(false);
+    triggerRef.current?.querySelector('button')?.focus();
+  }
+
+  const handleKeys = useEffectEvent((e: KeyboardEvent) => handleMenuKeys(e, popRef.current, close, WEEKDAYS.length));
+
   useEffect(() => {
     if (!open) return;
     updatePosition();
@@ -99,9 +107,7 @@ export default function CalendarPicker({
       if (triggerRef.current?.contains(target) || popRef.current?.contains(target)) return;
       setOpen(false);
     };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false);
-    };
+    const onKeyDown = (e: KeyboardEvent) => handleKeys(e);
     window.addEventListener('resize', onResizeOrScroll);
     window.addEventListener('scroll', onResizeOrScroll, true);
     document.addEventListener('mousedown', onMouseDown);
@@ -181,6 +187,7 @@ export default function CalendarPicker({
           id={id}
           type="button"
           className="calendar-trigger-btn"
+          aria-expanded={open}
           onClick={() => setOpen(prev => !prev)}
         >
           <IconCalendar size={14} style={{ color: open ? 'var(--primary)' : 'var(--outline)', flexShrink: 0 }} />
@@ -248,7 +255,7 @@ export default function CalendarPicker({
                     onClick={() => {
                       const nextVal = formatOut(cell.year, cell.month, cell.day, activeHour, activeMinute, mode);
                       onChange(nextVal);
-                      if (mode === 'date') setOpen(false);
+                      if (mode === 'date') close();
                     }}
                   >
                     {cell.day}
@@ -312,7 +319,7 @@ export default function CalendarPicker({
                     type="button"
                     className="btn btn-primary"
                     style={{ marginLeft: 'auto', padding: '0.26rem 0.65rem', fontSize: '0.72rem' }}
-                    onClick={() => setOpen(false)}
+                    onClick={close}
                   >
                     Done
                   </button>
@@ -325,7 +332,7 @@ export default function CalendarPicker({
                   className="calendar-preset-btn"
                   onClick={() => {
                     onChange(formatOut(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 'date'));
-                    setOpen(false);
+                    close();
                   }}
                 >
                   Today
@@ -336,7 +343,7 @@ export default function CalendarPicker({
                     className="calendar-preset-btn"
                     onClick={() => {
                       onChange('');
-                      setOpen(false);
+                      close();
                     }}
                   >
                     Clear

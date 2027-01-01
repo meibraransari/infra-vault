@@ -11,11 +11,14 @@ import prisma from '../lib/prisma';
 import { deriveAuditSigningKey } from '../services/audit.service';
 import { backupService } from '../services/backup.service';
 import {
+  activateUser,
+  allowPasswordLogin,
   createSetupToken,
   grantPlatformAdmin,
   listPlatformAdmins,
   resetAuthenticator,
   revokePlatformAdmin,
+  unlinkIdentity,
 } from '../services/platform-admin.service';
 import { systemSettingsService } from '../services/system-settings.service';
 
@@ -26,6 +29,11 @@ const USAGE = `Usage: npm run admin -- <command>
   grant-admin <email>      Make an existing account a platform administrator
   revoke-admin <email>     Take that role away again (not from the last one)
   reset-mfa <email>        Remove a lost authenticator and sign the account out everywhere
+  allow-password-login     Switch password login on again when single sign-on or LDAP does not work
+                           (restart the API afterwards)
+  activate-user <email>    Let somebody in again whom a directory has deactivated through SCIM
+  unlink-identity <email>  Forget the identity of an account at the identity provider or directory, for
+                           somebody who got a new one there. The next sign-in connects it again.
   crypto-upgrade           Tie every stored secret to its record (repeatable; back up first)
   rotate-key               Move every stored secret from the previous ENCRYPTION_MASTER_KEY, given on
                            standard input, to the one now in .env (repeatable; back up first)
@@ -80,6 +88,22 @@ async function run(command: string | undefined, argument: string | undefined): P
       const email = requireEmail(argument);
       await resetAuthenticator(email);
       console.log(`Removed the authenticator of ${email} and ended all of its sessions.`);
+      return;
+    }
+    case 'allow-password-login':
+      await allowPasswordLogin();
+      console.log('Password login is on again. Restart the API to apply it: docker compose restart api');
+      return;
+    case 'activate-user': {
+      const email = requireEmail(argument);
+      await activateUser(email);
+      console.log(`${email} can sign in again.`);
+      return;
+    }
+    case 'unlink-identity': {
+      const email = requireEmail(argument);
+      await unlinkIdentity(email);
+      console.log(`${email} is not connected with an outside identity any more. All of its sessions have ended.`);
       return;
     }
     case 'crypto-upgrade': {

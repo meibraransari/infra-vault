@@ -3,6 +3,7 @@
 import AppPageHeader from '@/components/AppPageHeader';
 import CalendarPicker from '@/components/CalendarPicker';
 import CloseButton from '@/components/CloseButton';
+import Modal, { ModalOverlay } from '@/components/Modal';
 import FolderTreePicker from '@/components/FolderTreePicker';
 import { LoadingState } from '@/components/LoadingState';
 import { SharesPageDashboard } from '@/components/dashboards/VaultOrgDashboards';
@@ -12,10 +13,13 @@ import RecipientSelect from '@/components/RecipientSelect';
 import SmoothSelect from '@/components/SmoothSelect';
 import { useAuth } from '@/lib/auth-context';
 import { useToast } from '@/lib/toast-context';
+import { fromFormTexts, listFields, toFormTexts } from '@/lib/credential-fields';
 import { getCredentialTypeDef } from '@/lib/credential-types';
+import { listShareLevels, mayGiveShares, mayShareWholeProject } from '@/lib/share-rights';
 import { useLatestRequest } from '@/lib/use-latest-request';
 import { useNow } from '@/lib/use-now';
 import { useResetOnChange } from '@/lib/use-reset-on-change';
+import { useSecretClipboard } from '@/lib/use-secret-clipboard';
 import * as api from '@/lib/api';
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 
@@ -96,7 +100,7 @@ function fetchGrantedLists(token: string): Promise<GrantedLists> {
 }
 
 export default function SharesPage() {
-  const { accessToken, activeOrganization, projects, user } = useAuth();
+  const { accessToken, activeOrganization, projects, user, hasPermission } = useAuth();
   const { addToast } = useToast();
   const now = useNow();
 
@@ -125,6 +129,7 @@ export default function SharesPage() {
     permission: 'READ' | 'WRITE';
     expiresAt: string;
     note?: string | null;
+    mayEdit?: boolean;
   } | null>(null);
   const [editSharePerm, setEditSharePerm] = useState<'READ' | 'WRITE'>('READ');
   const [editShareExpiry, setEditShareExpiry] = useState('');
@@ -135,8 +140,10 @@ export default function SharesPage() {
   const [grantModalOpen, setGrantModalOpen] = useState(false);
   const [grantLevel, setGrantLevel] = useState<GrantLevel>('CREDENTIAL');
   const [grantProjectId, setGrantProjectId] = useState('');
-  const [grantEnvs, setGrantEnvs] = useState<string[]>(['development', 'quality', 'staging', 'production']);
-  const [grantEnv, setGrantEnv] = useState('production');
+  const [grantEnvs, setGrantEnvs] = useState<string[]>([]);
+  const [chosenEnv, setGrantEnv] = useState('production');
+  // Empty until the environments that this person has in the project are known
+  const grantEnv = grantEnvs.includes(chosenEnv) ? chosenEnv : (grantEnvs[0] ?? '');
   const [grantFolders, setGrantFolders] = useState<string[]>([]);
   const [grantFolderPath, setGrantFolderPath] = useState('');
   const [grantFolderCustom, setGrantFolderCustom] = useState(false);
@@ -163,14 +170,17 @@ export default function SharesPage() {
     payload: Record<string, unknown> | null;
   } | null>(null);
 
-  const [editValue, setEditValue] = useState('');
-  const [editPayload, setEditPayload] = useState<Record<string, string>>({});
+  const [editTexts, setEditTexts] = useState<Record<string, string>>({});
+  const revealedFields = revealed && listFields(revealed);
+  const { copySecret, secondsLeft } = useSecretClipboard();
   const [updating, setUpdating] = useState(false);
 
-  // The API says what somebody may share: the whole organization, or only some of its projects
+  // The API says whose shares somebody manages: those of the whole organization, or only of some projects
   const canShareOrganization = Boolean(activeOrganization?.canShare);
-  const shareableProjects = projects.filter(project => project.canShare);
-  const canShare = canShareOrganization || shareableProjects.length > 0;
+  const canShare = canShareOrganization || projects.some(project => project.canShare);
+  const mayGiveOrganization = canShareOrganization && hasPermission('read_secrets');
+  const shareableProjects = projects.filter(mayGiveShares);
+  const wholeProjects = projects.filter(mayShareWholeProject);
   const sharingArea = canShareOrganization ? activeOrganization?.name || 'this organization' : 'your projects';
 
   const startRequest = useLatestRequest();
@@ -210,14 +220,20 @@ export default function SharesPage() {
   }, [fetchShares, activeOrganization?.id]);
 
   if (!canShare && (tab === 'granted' || tab === 'external')) setTab('received');
-  if (!canShareOrganization && grantLevel === 'TENANT') setGrantLevel('PROJECT');
+  if ((grantLevel === 'TENANT' && !mayGiveOrganization) || (grantLevel === 'PROJECT' && wholeProjects.length === 0)) {
+    setGrantLevel('CREDENTIAL');
+  }
 
   // The Grant modal starts with the first project.
-  const firstProjectId = shareableProjects[0]?.id;
-  const projectChosen = shareableProjects.some(project => project.id === grantProjectId);
-  if (grantModalOpen && accessToken && !projectChosen && firstProjectId) setGrantProjectId(firstProjectId);
+  const grantProjects = grantLevel === 'PROJECT' ? wholeProjects : shareableProjects;
+  const firstProjectId = grantProjects[0]?.id;
+  const grantProject = grantProjects.find(project => project.id === grantProjectId);
+  if (grantModalOpen && accessToken && !grantProject && firstProjectId) setGrantProjectId(firstProjectId);
+  const mayGrantWriting = grantLevel === 'TENANT' ? hasPermission('manage_secrets') : grantProject?.canEdit;
+  if (grantPerm === 'WRITE' && !mayGrantWriting) setGrantPerm('READ');
 
   // Load Vault summary when Grant modal project changes
+  useResetOnChange(grantProjectId, () => setGrantEnvs([]));
   useEffect(() => {
     if (!grantModalOpen || !accessToken || !grantProjectId) return;
     let cancelled = false;
@@ -225,11 +241,7 @@ export default function SharesPage() {
       .getVaultSummary(accessToken, grantProjectId)
       .then(sum => {
         if (cancelled) return;
-        const envs = sum.environments?.length ? sum.environments : ['development', 'quality', 'staging', 'production'];
-        setGrantEnvs(envs);
-        if (!envs.includes(grantEnv)) {
-          setGrantEnv(envs[0]);
-        }
+        setGrantEnvs(sum.environments);
         setGrantFolders(sum.folders || []);
       })
       .catch(() => {
@@ -238,7 +250,7 @@ export default function SharesPage() {
     return () => {
       cancelled = true;
     };
-  }, [grantModalOpen, grantProjectId, accessToken, grantEnv]);
+  }, [grantModalOpen, grantProjectId, accessToken]);
 
   // Load secrets when picking Single Credential in Grant modal
   const pickingSecret = Boolean(
@@ -280,16 +292,7 @@ export default function SharesPage() {
     payload: Record<string, unknown> | null;
   }) {
     setRevealed(data);
-    setEditValue(data.value || '');
-    if (data.payload) {
-      const next: Record<string, string> = {};
-      for (const [k, v] of Object.entries(data.payload)) {
-        next[k] = String(v ?? '');
-      }
-      setEditPayload(next);
-    } else {
-      setEditPayload({});
-    }
+    setEditTexts(toFormTexts(data));
   }
 
   async function handleReveal(shareId: string) {
@@ -324,10 +327,8 @@ export default function SharesPage() {
 
   async function handleUpdateShared() {
     if (!accessToken || !revealed) return;
-    const body = revealed.payload
-      ? { payload: editPayload }
-      : { value: editValue };
-    if (!revealed.payload && !editValue.trim()) {
+    const body = revealed.payload ? fromFormTexts(editTexts, revealed.payload) : { value: editTexts.value };
+    if (!revealed.payload && !editTexts.value.trim()) {
       addToast('Credential value cannot be empty', 'error');
       return;
     }
@@ -395,25 +396,28 @@ export default function SharesPage() {
     }
   }
 
-  /** The API refuses to change a share for the person who received it. */
-  const ownShareProps = (share: { sharedWithUser: { id: string } }) =>
-    share.sharedWithUser.id === user?.id
-      ? { disabled: true, title: 'This share was given to you, so somebody else has to change it' }
-      : {};
+  type GrantedShare = api.CredentialShareItem | api.FolderShareItem | api.ScopeShareItem;
+  const findProject = (share: GrantedShare) => projects.find(project => project.id === share.project?.id);
 
-  function openEditModal(target: {
-    kind: 'CREDENTIAL' | 'FOLDER' | 'SCOPE';
-    id: string;
-    title: string;
-    recipientEmail: string;
-    permission: 'READ' | 'WRITE';
-    expiresAt: string;
-    note?: string | null;
-  }) {
-    setEditTarget(target);
-    setEditSharePerm(target.permission);
-    setEditShareExpiry(toPickerString(target.expiresAt));
-    setEditShareNote(target.note || '');
+  /** Changing a share is limited like giving it. The API refuses it for the person who received the share. */
+  function changeShareProps(share: GrantedShare) {
+    const isWholeProject = 'scopeLevel' in share && share.scopeLevel === 'PROJECT';
+    const mayGive = !share.project
+      ? mayGiveOrganization
+      : (isWholeProject ? mayShareWholeProject : mayGiveShares)(findProject(share));
+    if (share.sharedWithUser.id === user?.id) {
+      return { disabled: true, title: 'This share was given to you, so somebody else has to change it' };
+    }
+    return mayGive ? {} : { disabled: true, title: 'You can revoke this share. To change it, you need the right to read what it opens' };
+  }
+
+  function openEditModal(kind: 'CREDENTIAL' | 'FOLDER' | 'SCOPE', title: string, share: GrantedShare) {
+    const { id, permission, expiresAt, note, sharedWithUser } = share;
+    const mayEdit = share.project ? findProject(share)?.canEdit : hasPermission('manage_secrets');
+    setEditTarget({ kind, id, title, recipientEmail: sharedWithUser.email, permission, expiresAt, note, mayEdit });
+    setEditSharePerm(mayEdit ? permission : 'READ');
+    setEditShareExpiry(toPickerString(expiresAt));
+    setEditShareNote(note || '');
   }
 
   async function handleSaveShareUpdate(e: React.FormEvent) {
@@ -603,7 +607,7 @@ export default function SharesPage() {
         rightSlot={
           pageMode === 'workspace' ? (
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-              {canShare && (
+              {(mayGiveOrganization || shareableProjects.length > 0) && (
                 <button
                   type="button"
                   className="btn btn-primary"
@@ -678,7 +682,7 @@ export default function SharesPage() {
                 onChange={e => setSearchQuery(e.target.value)}
               />
               <div style={{ minWidth: 210 }}>
-                <SmoothSelect
+                <SmoothSelect ariaLabel="Filter by scope level"
                   value={levelFilter}
                   onChange={v => setLevelFilter(v as LevelFilter)}
                   options={[
@@ -1116,18 +1120,8 @@ export default function SharesPage() {
                                     <button
                                       type="button"
                                       className="vault-scope-btn"
-                                      {...ownShareProps(ss)}
-                                      onClick={() =>
-                                        openEditModal({
-                                          kind: 'SCOPE',
-                                          id: ss.id,
-                                          title: scopeLabel,
-                                          recipientEmail: ss.sharedWithUser.email,
-                                          permission: ss.permission,
-                                          expiresAt: ss.expiresAt,
-                                          note: ss.note,
-                                        })
-                                      }
+                                      {...changeShareProps(ss)}
+                                      onClick={() => openEditModal('SCOPE', scopeLabel, ss)}
                                     >
                                       ✏️ Extend
                                     </button>
@@ -1190,18 +1184,8 @@ export default function SharesPage() {
                                 <button
                                   type="button"
                                   className="vault-scope-btn"
-                                  {...ownShareProps(s)}
-                                  onClick={() =>
-                                    openEditModal({
-                                      kind: 'CREDENTIAL',
-                                      id: s.id,
-                                      title: s.secret?.name || 'Credential',
-                                      recipientEmail: s.sharedWithUser.email,
-                                      permission: s.permission,
-                                      expiresAt: s.expiresAt,
-                                      note: s.note,
-                                    })
-                                  }
+                                  {...changeShareProps(s)}
+                                  onClick={() => openEditModal('CREDENTIAL', s.secret?.name || 'Credential', s)}
                                 >
                                   ✏️ Extend / Edit
                                 </button>
@@ -1263,18 +1247,8 @@ export default function SharesPage() {
                                     <button
                                       type="button"
                                       className="vault-scope-btn"
-                                      {...ownShareProps(s)}
-                                      onClick={() =>
-                                        openEditModal({
-                                          kind: 'CREDENTIAL',
-                                          id: s.id,
-                                          title: s.secret?.name || 'Credential',
-                                          recipientEmail: s.sharedWithUser.email,
-                                          permission: s.permission,
-                                          expiresAt: s.expiresAt,
-                                          note: s.note,
-                                        })
-                                      }
+                                      {...changeShareProps(s)}
+                                      onClick={() => openEditModal('CREDENTIAL', s.secret?.name || 'Credential', s)}
                                     >
                                       ✏️ Extend
                                     </button>
@@ -1344,18 +1318,8 @@ export default function SharesPage() {
                                     <button
                                       type="button"
                                       className="vault-scope-btn"
-                                      {...ownShareProps(fs)}
-                                      onClick={() =>
-                                        openEditModal({
-                                          kind: 'FOLDER',
-                                          id: fs.id,
-                                          title: label,
-                                          recipientEmail: fs.sharedWithUser.email,
-                                          permission: fs.permission,
-                                          expiresAt: fs.expiresAt,
-                                          note: fs.note,
-                                        })
-                                      }
+                                      {...changeShareProps(fs)}
+                                      onClick={() => openEditModal('FOLDER', label, fs)}
                                     >
                                       ✏️ Extend
                                     </button>
@@ -1469,31 +1433,35 @@ export default function SharesPage() {
 
           {/* Grant Share Modal Across All 5+ Levels */}
           {grantModalOpen && (
-            <div className="modal-overlay" onClick={() => setGrantModalOpen(false)}>
-              <div className="modal" style={{ maxWidth: 560 }} onClick={e => e.stopPropagation()}>
+            <ModalOverlay onClose={() => setGrantModalOpen(false)}>
+              <Modal style={{ maxWidth: 560 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 'var(--space-md)' }}>
                   <h3 style={{ margin: 0 }}>🔗 Grant Micro-Level Share</h3>
                   <CloseButton onClick={() => setGrantModalOpen(false)} />
                 </div>
                 <form onSubmit={handleCreateUnifiedShare} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-sm)' }}>
                   <div>
-                    <label className="form-label">Sharing Scope Level *</label>
-                    <SmoothSelect
+                    <label htmlFor="grant-sharing-scope-level" className="form-label">Sharing Scope Level *</label>
+                    <SmoothSelect id="grant-sharing-scope-level"
                       value={grantLevel}
                       onChange={v => setGrantLevel(v as GrantLevel)}
                       options={[
-                        ...(canShareOrganization
+                        ...(mayGiveOrganization
                           ? [{ value: 'TENANT', label: '🏢 Tenant / Organization (All Projects & Secrets)' }]
                           : []),
-                        {
-                          value: 'PROJECT',
-                          label: 'Project Level (All Environments & Folders)',
-                          icon: (
-                            <span className="vault-folder-icon-wrap" style={{ width: 20, height: 20, borderRadius: 5 }} aria-hidden="true">
-                              <IconFolder size={12} />
-                            </span>
-                          ),
-                        },
+                        ...(wholeProjects.length > 0
+                          ? [
+                              {
+                                value: 'PROJECT',
+                                label: 'Project Level (All Environments & Folders)',
+                                icon: (
+                                  <span className="vault-folder-icon-wrap" style={{ width: 20, height: 20, borderRadius: 5 }} aria-hidden="true">
+                                    <IconFolder size={12} />
+                                  </span>
+                                ),
+                              },
+                            ]
+                          : []),
                         { value: 'ENVIRONMENT', label: '🌿 Environment Level (All Folders in Env)' },
                         {
                           value: 'FOLDER',
@@ -1520,11 +1488,11 @@ export default function SharesPage() {
 
                   {grantLevel !== 'TENANT' && (
                     <div>
-                      <label className="form-label">Project *</label>
-                      <SmoothSelect
+                      <label htmlFor="grant-project" className="form-label">Project *</label>
+                      <SmoothSelect id="grant-project"
                         value={grantProjectId}
                         onChange={setGrantProjectId}
-                        options={shareableProjects.map(p => ({
+                        options={grantProjects.map(p => ({
                           value: p.id,
                           label: p.name,
                           icon: (
@@ -1539,8 +1507,8 @@ export default function SharesPage() {
 
                   {(grantLevel === 'ENVIRONMENT' || grantLevel === 'FOLDER' || grantLevel === 'SUBFOLDER' || grantLevel === 'CREDENTIAL') && (
                     <div>
-                      <label className="form-label">Environment *</label>
-                      <SmoothSelect
+                      <label htmlFor="grant-environment" className="form-label">Environment *</label>
+                      <SmoothSelect id="grant-environment"
                         value={grantEnv}
                         onChange={setGrantEnv}
                         options={grantEnvs.map(env => ({ value: env, label: `🌿 ${env}` }))}
@@ -1551,10 +1519,10 @@ export default function SharesPage() {
                   {(grantLevel === 'FOLDER' || grantLevel === 'SUBFOLDER') && (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
                       <div>
-                        <label className="form-label">
+                        <label htmlFor="grant-folder" className="form-label">
                           {grantLevel === 'SUBFOLDER' ? 'Sub-Folder Path (e.g. server-9/db) *' : 'Folder Path (e.g. server-9) *'}
                         </label>
-                        <FolderTreePicker
+                        <FolderTreePicker id="grant-folder"
                           paths={subfolderOptions}
                           value={grantFolderCustom ? '' : grantFolderPath}
                           allowRoot={false}
@@ -1586,8 +1554,8 @@ export default function SharesPage() {
 
                   {grantLevel === 'CREDENTIAL' && (
                     <div>
-                      <label className="form-label">Credential *</label>
-                      <SmoothSelect
+                      <label htmlFor="grant-credential" className="form-label">Credential *</label>
+                      <SmoothSelect id="grant-credential"
                         value={grantSecretId}
                         onChange={setGrantSecretId}
                         options={
@@ -1612,26 +1580,23 @@ export default function SharesPage() {
                       />
                     </div>
                     <div style={{ minWidth: 0 }}>
-                      <label className="form-label">Permission *</label>
-                      <SmoothSelect
+                      <label htmlFor="grant-permission" className="form-label">Permission *</label>
+                      <SmoothSelect id="grant-permission"
                         value={grantPerm}
                         onChange={v => setGrantPerm(v as 'READ' | 'WRITE')}
-                        options={[
-                          { value: 'READ', label: '👁️ READ ONLY' },
-                          { value: 'WRITE', label: '✏️ READ & WRITE' },
-                        ]}
+                        options={listShareLevels(mayGrantWriting)}
                       />
                     </div>
                   </div>
 
                   <div>
-                    <label className="form-label">Expires At (Date &amp; Time) *</label>
-                    <CalendarPicker mode="datetime" minNow allowClear={false} value={grantExpiry} onChange={setGrantExpiry} />
+                    <label htmlFor="grant-expires-at" className="form-label">Expires At (Date &amp; Time) *</label>
+                    <CalendarPicker id="grant-expires-at" mode="datetime" minNow allowClear={false} value={grantExpiry} onChange={setGrantExpiry} />
                   </div>
 
                   <div>
-                    <label className="form-label">Note (Optional)</label>
-                    <input className="form-input" maxLength={300} placeholder="Audit or maintenance window context" value={grantNote} onChange={e => setGrantNote(e.target.value)} />
+                    <label htmlFor="grant-note" className="form-label">Note (Optional)</label>
+                    <input id="grant-note" className="form-input" maxLength={300} placeholder="Audit or maintenance window context" value={grantNote} onChange={e => setGrantNote(e.target.value)} />
                   </div>
 
                   {/* Live Effective Scope Preview */}
@@ -1672,14 +1637,14 @@ export default function SharesPage() {
                     </button>
                   </div>
                 </form>
-              </div>
-            </div>
+              </Modal>
+            </ModalOverlay>
           )}
 
           {/* Extend / Edit Share Modal */}
           {editTarget && (
-            <div className="modal-overlay" onClick={() => setEditTarget(null)}>
-              <div className="modal" style={{ maxWidth: 460 }} onClick={e => e.stopPropagation()}>
+            <ModalOverlay onClose={() => setEditTarget(null)}>
+              <Modal style={{ maxWidth: 460 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 'var(--space-md)' }}>
                   <h3 style={{ margin: 0 }}>✏️ Update {editTarget.kind === 'SCOPE' ? 'Scope Share' : editTarget.kind === 'FOLDER' ? 'Folder Share' : 'Micro-Share'}</h3>
                   <CloseButton onClick={() => setEditTarget(null)} />
@@ -1690,19 +1655,16 @@ export default function SharesPage() {
                 </p>
                 <form onSubmit={handleSaveShareUpdate} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-sm)' }}>
                   <div>
-                    <label className="form-label">Permission</label>
-                    <SmoothSelect
+                    <label htmlFor="edit-share-permission" className="form-label">Permission</label>
+                    <SmoothSelect id="edit-share-permission"
                       value={editSharePerm}
                       onChange={v => setEditSharePerm(v as 'READ' | 'WRITE')}
-                      options={[
-                        { value: 'READ', label: '👁️ READ ONLY' },
-                        { value: 'WRITE', label: '✏️ READ & WRITE' },
-                      ]}
+                      options={listShareLevels(editTarget.mayEdit)}
                     />
                   </div>
                   <div>
-                    <label className="form-label">New Expiry Date &amp; Time *</label>
-                    <CalendarPicker
+                    <label htmlFor="edit-share-new-expiry-date-time" className="form-label">New Expiry Date &amp; Time *</label>
+                    <CalendarPicker id="edit-share-new-expiry-date-time"
                       mode="datetime"
                       value={editShareExpiry}
                       onChange={setEditShareExpiry}
@@ -1710,8 +1672,8 @@ export default function SharesPage() {
                     />
                   </div>
                   <div>
-                    <label className="form-label">Note (Optional)</label>
-                    <input className="form-input" maxLength={300} value={editShareNote} onChange={e => setEditShareNote(e.target.value)} />
+                    <label htmlFor="edit-share-note" className="form-label">Note (Optional)</label>
+                    <input id="edit-share-note" className="form-input" maxLength={300} value={editShareNote} onChange={e => setEditShareNote(e.target.value)} />
                   </div>
                   <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', marginTop: 'var(--space-sm)' }}>
                     <button type="button" className="btn btn-ghost" onClick={() => setEditTarget(null)}>Cancel</button>
@@ -1720,14 +1682,14 @@ export default function SharesPage() {
                     </button>
                   </div>
                 </form>
-              </div>
-            </div>
+              </Modal>
+            </ModalOverlay>
           )}
 
           {/* Reveal & Inline Write Modal */}
           {revealed && (
-            <div className="modal-overlay" onClick={() => setRevealed(null)}>
-              <div className="modal" style={{ maxWidth: 580 }} onClick={e => e.stopPropagation()}>
+            <ModalOverlay onClose={() => setRevealed(null)}>
+              <Modal style={{ maxWidth: 580 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.75rem', marginBottom: 'var(--space-md)' }}>
                   <div>
                     <h3 style={{ margin: 0, marginBottom: 4 }}>
@@ -1740,34 +1702,39 @@ export default function SharesPage() {
                   <CloseButton onClick={() => setRevealed(null)} />
                 </div>
 
-                {revealed.payload ? (
+                {secondsLeft > 0 && (
+                  <div className="badge badge-warning" style={{ marginBottom: '0.75rem' }}>
+                    ⏱️ Clipboard auto-clear in {secondsLeft}s
+                  </div>
+                )}
+
+                {revealedFields ? (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', maxHeight: '55vh', overflowY: 'auto' }}>
-                    {Object.entries(revealed.payload).map(([k, v]) => (
-                      <div key={k} style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border-subtle)', borderRadius: 'var(--radius-md)', padding: '0.55rem 0.75rem' }}>
+                    {revealedFields.map(({ key, label, text }) => (
+                      <div key={key} style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border-subtle)', borderRadius: 'var(--radius-md)', padding: '0.55rem 0.75rem' }}>
                         <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
-                          <span style={{ fontSize: '0.72rem', fontFamily: 'var(--font-mono)', color: 'var(--outline)' }}>{k}</span>
+                          <span style={{ fontSize: '0.72rem', fontFamily: 'var(--font-mono)', color: 'var(--outline)' }}>{label}</span>
                           <button
                             type="button"
                             className="btn btn-ghost"
                             style={{ padding: '1px 8px', fontSize: '0.7rem' }}
-                            onClick={() => {
-                              navigator.clipboard.writeText(String(v ?? ''));
-                              addToast(`Copied ${k}`);
-                            }}
+                            onClick={() => copySecret(text, label)}
                           >
                             Copy
                           </button>
                         </div>
                         {revealed.permission === 'WRITE' ? (
-                          <input
+                          <textarea
                             className="form-input"
-                            style={{ fontFamily: 'var(--font-mono)', fontSize: '0.8rem' }}
-                            value={editPayload[k] ?? ''}
-                            onChange={e => setEditPayload(prev => ({ ...prev, [k]: e.target.value }))}
+                            aria-label={label}
+                            rows={Math.min(8, text.split('\n').length)}
+                            style={{ fontFamily: 'var(--font-mono)', fontSize: '0.8rem', resize: 'vertical' }}
+                            value={editTexts[key] ?? ''}
+                            onChange={e => setEditTexts(prev => ({ ...prev, [key]: e.target.value }))}
                           />
                         ) : (
                           <pre style={{ marginTop: 4, fontSize: '0.8rem', fontFamily: 'var(--font-mono)', color: 'var(--primary-fixed)', whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
-                            {String(v ?? '')}
+                            {text}
                           </pre>
                         )}
                       </div>
@@ -1781,10 +1748,7 @@ export default function SharesPage() {
                         type="button"
                         className="btn btn-ghost"
                         style={{ padding: '1px 8px', fontSize: '0.7rem' }}
-                        onClick={() => {
-                          navigator.clipboard.writeText(revealed.value);
-                          addToast('Copied value');
-                        }}
+                        onClick={() => copySecret(revealed.value, revealed.name)}
                       >
                         Copy
                       </button>
@@ -1799,9 +1763,16 @@ export default function SharesPage() {
                   <div style={{ marginTop: 'var(--space-md)', borderTop: '1px solid var(--border-subtle)', paddingTop: 'var(--space-md)' }}>
                     {!revealed.payload ? (
                       <>
-                        <label className="form-label">Update Shared Value (WRITE permission)</label>
+                        <label htmlFor="received-value" className="form-label">Update Shared Value (WRITE permission)</label>
                         <div style={{ display: 'flex', gap: '0.5rem' }}>
-                          <input className="form-input" value={editValue} onChange={e => setEditValue(e.target.value)} />
+                          <textarea id="received-value"
+                            className="form-input"
+                            aria-label="New value"
+                            rows={Math.min(8, revealed.value.split('\n').length)}
+                            style={{ fontFamily: 'var(--font-mono)', fontSize: '0.8rem', resize: 'vertical' }}
+                            value={editTexts.value ?? ''}
+                            onChange={e => setEditTexts({ value: e.target.value })}
+                          />
                           <button type="button" className="btn btn-primary" onClick={handleUpdateShared} disabled={updating}>
                             {updating ? 'Saving…' : 'Update'}
                           </button>
@@ -1822,8 +1793,8 @@ export default function SharesPage() {
                     Close
                   </button>
                 </div>
-              </div>
-            </div>
+              </Modal>
+            </ModalOverlay>
           )}
         </>
       )}

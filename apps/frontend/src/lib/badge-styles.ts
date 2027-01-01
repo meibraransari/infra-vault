@@ -12,6 +12,10 @@ export function getAuditActionBadgeClass(action?: string | null): string {
     upper.includes('FAILED') ||
     upper.includes('LOCKED') ||
     upper.includes('BLOCKED') ||
+    upper.includes('REJECTED') ||
+    upper.includes('REFUSED') ||
+    upper.includes('REUSE') ||
+    upper.includes('DEPROVISION') ||
     upper.includes('KICK') ||
     upper.includes('REVOKED_GLOBAL') ||
     upper.includes('CLEAN_ALL') ||
@@ -26,7 +30,7 @@ export function getAuditActionBadgeClass(action?: string | null): string {
     upper.includes('VERIFY') ||
     upper.includes('ENABLED') ||
     upper.includes('REACTIVATE') ||
-    upper.includes('ACTIVATE_VERSION') ||
+    upper.includes('VERSION_ACTIVATE') ||
     upper === 'LOGIN' ||
     upper === 'REGISTER'
   ) {

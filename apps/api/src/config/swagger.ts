@@ -6,7 +6,7 @@ const options: swaggerJsdoc.Options = {
     openapi: '3.0.3',
     info: {
       title: 'Infra Vault API',
-      version: '2.0.0',
+      version: '2.2.0',
       description: `
 # Infra Vault — Enterprise Infrastructure & DevOps Secrets Management Platform
 

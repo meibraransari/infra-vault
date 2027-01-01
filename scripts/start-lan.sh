@@ -63,9 +63,11 @@ set_env_var .env PRINT_OTP_IN_LOG "false"
 if [[ "$TLS_CONFIG" == "internal" || "$TLS_CONFIG" == "self-signed" ]]; then
   set_env_var .env PUBLIC_URL "$PUBLIC_URL"
   set_env_var .env SITE_ORIGINS "$ORIGINS"
-  # Enable local-IP Traefik Dashboard access across localhost and RFC1918 LAN IP (protected by Traefik ipAllowList)
+  # The Traefik dashboard for devices in the LAN as well (private addresses only, protected by Traefik ipAllowList).
+  # It shows the whole configuration, so the gateway then asks for a login and uses HTTPS.
   if [[ -n "$LAN_IP" && "$LAN_IP" != "127.0.0.1" ]]; then
     set_env_var .env TRAEFIK_DASHBOARD_BIND "0.0.0.0"
+    [[ -n "$(get_env_var .env TRAEFIK_DASHBOARD_USERS)" ]] || ensure_secret .env TRAEFIK_DASHBOARD_PASSWORD hex 16
   else
     set_env_var .env TRAEFIK_DASHBOARD_BIND "127.0.0.1"
   fi
@@ -120,7 +122,10 @@ for target in /health /login; do
 done
 log "API and web app answer over HTTPS ✓"
 
-DASHBOARD_HOST="${LAN_IP:-127.0.0.1}"
+case "$(get_env_var .env TRAEFIK_DASHBOARD_BIND)" in
+  ''|127.*|::1|localhost) DASHBOARD="http://127.0.0.1:${DASHBOARD_PORT}/dashboard/ (this computer only)" ;;
+  *) DASHBOARD="https://${LAN_IP:-127.0.0.1}:${DASHBOARD_PORT}/dashboard/ (user admin, TRAEFIK_DASHBOARD_PASSWORD in .env)" ;;
+esac
 echo ""
 echo "-----------------------------------------------------------"
 echo "Infra Vault is running behind Traefik v3 HTTPS Gateway!"
@@ -128,7 +133,7 @@ echo ""
 echo "  Web app:            ${PUBLIC_URL}"
 echo "  API:                ${PUBLIC_URL}/api/v1"
 echo "  Health check:       ${PUBLIC_URL}/health"
-echo "  Traefik Dashboard:  http://${DASHBOARD_HOST}:${DASHBOARD_PORT}/dashboard/ (local IP only)"
+echo "  Traefik Dashboard:  ${DASHBOARD}"
 if [[ "$TLS_CONFIG" == "internal" || "$TLS_CONFIG" == "self-signed" ]]; then
   echo ""
   echo "Traefik uses its self-signed certificate authority. Import this file as a trusted"

@@ -20,10 +20,12 @@ import {
   sessionManagerService,
 } from '../services/session-manager.service';
 import { safeLogAuditEvent } from '../services/audit.service';
+import { systemSettingsService } from '../services/system-settings.service';
 import { resolveRoleGrant } from '../services/access-policy';
 import { extractRequestClientIp, isIpAllowed } from '../utils/ip-allowlist';
 import { safeRequestPath } from '../utils/redact';
 import { AccessTokenClaims, verifyToken } from '../utils/tokens';
+import { recordRefusals } from './refusals';
 
 export interface AuthContext {
   actorId: string;
@@ -84,13 +86,25 @@ export async function resolveSession(
   const session = await prisma.userSession.findFirst({
     where: { id: claims.sid, userId: claims.sub },
     include: {
-      user: { select: { id: true, email: true, tokenEpoch: true, isPlatformAdmin: true, mustChangePassword: true } },
+      user: {
+        select: {
+          id: true,
+          email: true,
+          tokenEpoch: true,
+          isPlatformAdmin: true,
+          mustChangePassword: true,
+          scimActive: true,
+        },
+      },
     },
   });
   const problem = findSessionProblem(session);
   if (problem || !session) {
     const reason = problem || 'missing';
     return { ok: false, error: SESSION_PROBLEM_MESSAGES[reason], code: `SESSION_${reason.toUpperCase()}` };
+  }
+  if (!session.user.scimActive) {
+    return { ok: false, error: 'This account has been deactivated by its directory.', code: 'SESSION_REVOKED' };
   }
   if (claims.epoch !== session.user.tokenEpoch) {
     return {
@@ -102,9 +116,16 @@ export async function resolveSession(
 
   const membership = await prisma.userTenant.findUnique({
     where: { userId_tenantId: { userId: session.user.id, tenantId: claims.tenantId } },
-    select: { role: true, customRoleId: true, grantedPermissions: true, revokedPermissions: true },
+    select: {
+      role: true,
+      customRoleId: true,
+      grantedPermissions: true,
+      revokedPermissions: true,
+      suspendedAt: true,
+    },
   });
-  const authority = membership ? await resolveRoleGrant(claims.tenantId, membership) : null;
+  const authority =
+    membership && !membership.suspendedAt ? await resolveRoleGrant(claims.tenantId, membership) : null;
   if (!authority) {
     return {
       ok: false,
@@ -188,6 +209,7 @@ async function authenticateMachine(
     actorType: 'MACHINE_IDENTITY',
     identityName: identity.name,
   };
+  recordRefusals(req, res);
   next();
 }
 
@@ -199,7 +221,11 @@ export const authenticate = async (
   try {
     const passport = req.headers['x-passport-token'];
     if (typeof passport === 'string' && passport) {
-      await authenticateMachine(req, res, next, await machineIdentityService.validatePassport(passport));
+      const identity = await machineIdentityService.validatePassport(passport);
+      if (!identity) {
+        await machineIdentityService.reportRefusal(passport, { path: safeRequestPath(req), ipAddress: extractRequestClientIp(req) });
+      }
+      await authenticateMachine(req, res, next, identity);
       return;
     }
 
@@ -212,7 +238,9 @@ export const authenticate = async (
     const machineClaims = verifyToken('machine', bearer);
     if (machineClaims) {
       if (machineClaims.federatedPolicyId) {
-        const policy = await prisma.federatedCredentialPolicy.findFirst({
+        // Switching federation off also ends the access of tokens that were given out before
+        const isOn = systemSettingsService.getBoolean('FEDERATION_ENABLED');
+        const policy = isOn && (await prisma.federatedCredentialPolicy.findFirst({
           where: {
             id: machineClaims.federatedPolicyId,
             tenantId: machineClaims.tenantId,
@@ -229,7 +257,7 @@ export const authenticate = async (
             createdAt: true,
             lastExchangedAt: true,
           },
-        });
+        }));
         if (!policy) {
           await authenticateMachine(req, res, next, null);
           return;
@@ -297,6 +325,7 @@ export const authenticate = async (
       tenantId: context.tenantId,
       isPlatformAdmin: context.isPlatformAdmin,
     };
+    recordRefusals(req, res);
     next();
   } catch (err) {
     // A database problem is not a bad credential: answering 401 would sign everybody out.

@@ -658,7 +658,7 @@ export const SYSTEM_SETTING_DEFINITIONS: SystemSettingDefinition[] = [
     key: 'OIDC_AUTO_MERGE_EXISTING',
     category: 'oidc',
     label: 'Allow Linking Existing Local Accounts by Verified Email',
-    description: 'When enabled and email_verified is true, allow OIDC login to attach to an existing local email account; leave OFF to strictly prevent email pre-hijacking.',
+    description: 'When enabled and email_verified is true, the first OIDC login attaches to an existing local account with the same address and removes its password; leave OFF to strictly prevent email pre-hijacking.',
     valueType: 'boolean',
     sortOrder: 460,
     defaultValue: () => 'false',
@@ -851,6 +851,15 @@ export const SYSTEM_SETTING_DEFINITIONS: SystemSettingDefinition[] = [
     defaultValue: () => 'true',
   },
   {
+    key: 'LDAP_AUTO_MERGE_EXISTING',
+    category: 'ldap',
+    label: 'Allow Linking Existing Local Accounts by Directory Email',
+    description: 'When enabled, the first LDAP login attaches to an existing local account with the same address and removes its password; leave OFF if people can change the mail attribute of their own directory entry.',
+    valueType: 'boolean',
+    sortOrder: 562,
+    defaultValue: () => 'false',
+  },
+  {
     key: 'LDAP_SYNC_GROUPS_ON_LOGIN',
     category: 'ldap',
     label: 'Re-Evaluate Role Mappings on Every LDAP Login',
@@ -861,6 +870,15 @@ export const SYSTEM_SETTING_DEFINITIONS: SystemSettingDefinition[] = [
   },
 
   // ─── SCIM 2.0 Provisioning & Workload Identity Federation ───────────────
+  {
+    key: 'SSO_AUTO_JOIN_ORGANIZATIONS',
+    category: 'federation',
+    label: 'Organizations People Join by Signing In',
+    description: 'IDs or slugs of the organizations whose Role Mapping rules may add people on an OIDC or LDAP login, separated by commas; * allows every organization. Empty: only the organization this installation was set up with.',
+    valueType: 'string',
+    sortOrder: 598,
+    defaultValue: () => '',
+  },
   {
     key: 'SCIM_ENABLED',
     category: 'federation',
@@ -874,7 +892,7 @@ export const SYSTEM_SETTING_DEFINITIONS: SystemSettingDefinition[] = [
     key: 'SCIM_DEPROVISION_MODE',
     category: 'federation',
     label: 'SCIM User Deprovision Behavior',
-    description: 'DISABLE keeps the audit-linked user marked scimActive=false and revokes sessions/shares; REMOVE_FROM_ORG moves the membership to Recycle Bin.',
+    description: 'DISABLE keeps the member without any access and ends sessions and shares; REMOVE_FROM_ORG moves the membership to the Recycle Bin.',
     valueType: 'select',
     options: ['DISABLE', 'REMOVE_FROM_ORG'],
     sortOrder: 605,
@@ -977,6 +995,17 @@ export interface BaselineException {
   reviewBy: Date | null;
   needsReview: boolean;
 }
+
+/** Settings that decide who can sign in at all while passwords and emailed codes are switched off. */
+const SIGN_IN_KEYS = new Set([
+  'ALLOW_PASSWORD_LOGIN',
+  'ALLOW_OTP_LOGIN',
+  'OIDC_ENABLED',
+  'OIDC_ISSUER_URL',
+  'OIDC_CLIENT_ID',
+  'LDAP_ENABLED',
+  'LDAP_SERVER_URL',
+]);
 
 class SystemSettingsService {
   private cache = new Map<string, string>();
@@ -1284,10 +1313,30 @@ class SystemSettingsService {
     const changes: Array<{ def: SystemSettingDefinition; value: string }> = [];
     for (const [key, raw] of Object.entries(updates)) {
       const def = DEFINITION_MAP.get(key);
-      if (!def) continue;
+      // Otherwise a typing error looks like a protection that is on
+      if (!def) throw new Error(`Unknown setting: ${key.slice(0, 80)}`);
       const value = normalizeValue(def, raw);
       if ((def.isSecret && value === MASKED_SECRET_VALUE) || value === this.get(key)) continue;
       changes.push({ def, value });
+    }
+
+    // In SSO-only mode the person who saves this has to be able to get in again themselves
+    const changesSignIn = changes.some(c => SIGN_IN_KEYS.has(c.def.key));
+    if (changesSignIn && !nextPasswordLogin && !nextOtpLogin) {
+      const actor = await prisma.user.findUnique({
+        where: { id: actorId },
+        select: { externalProvider: true, externalSubject: true, authProviderId: true },
+      });
+      const nextIssuer = readStrSetting('OIDC_ISSUER_URL').replace(/\/+$/, '');
+      const isConnected =
+        Boolean(actor?.externalSubject) &&
+        ((actor?.externalProvider === 'LDAP' && nextLdapReady) ||
+          (actor?.externalProvider === 'OIDC' && nextOidcReady && actor.authProviderId === nextIssuer));
+      if (!isConnected) {
+        throw new Error(
+          'Your own account is not connected with the identity provider yet. Sign in through it once before you turn off both password and email code login, or nobody could administer this installation.',
+        );
+      }
     }
 
     const enforcesTotp = changes.some(c => c.def.key === 'REQUIRE_TOTP_2FA' && c.value === 'true');

@@ -13,10 +13,12 @@ import bcrypt from 'bcryptjs';
 import { Prisma } from '@prisma/client';
 import prisma from '../lib/prisma';
 import { encryptionContext, encryptionService } from './encryption';
-import { decodeSecretPayload, encodeSecretPayload } from './secret-service';
+import { decodeSecretPayload } from './secret-content';
+import { secretService } from './secret-service';
 import { safeLogAuditEvent } from './audit.service';
 import { systemSettingsService } from './system-settings.service';
 import { inFolderTree, normalizeFolderPath } from '../utils/folder-path';
+import { isEnvironmentAllowed, ShareReach } from '../utils/project-access';
 
 export function buildFolderScopeWhere(folderPath: string) {
   const normalized = normalizeFolderPath(folderPath);
@@ -39,13 +41,23 @@ export function assertInternalShareExpiryWithinLimit(expiresAt: Date): void {
   }
 }
 
-/**
- * The projects whose shares the caller may see and change. Undefined means the whole organization,
- * including shares that are not tied to one project.
- */
-export type ShareReach = string[] | undefined;
+/** Narrows a query to the projects of the reach. The environments are up to isWithinReach(). */
+export const withinReach = (reach: ShareReach) =>
+  reach ? { projectId: { in: reach.map(project => project.projectId) } } : {};
 
-export const withinReach = (reach: ShareReach) => (reach ? { projectId: { in: reach } } : {});
+/**
+ * Whether the caller may see and change a share. Without an environment it opens a whole project or
+ * organization, which is beyond somebody who is limited to some environments.
+ */
+export function isWithinReach(
+  reach: ShareReach,
+  share: { projectId?: string | null; environment?: string | null },
+): boolean {
+  if (!reach) return true;
+  const project = reach.find(candidate => candidate.projectId === share.projectId);
+  if (!project) return false;
+  return !project.environments || (!!share.environment && isEnvironmentAllowed(project.environments, share.environment));
+}
 
 /** Wrong PINs after which an external link stops working for good. */
 export const MAX_PIN_ATTEMPTS = 5;
@@ -102,73 +114,36 @@ async function logShareAuditWithMirror(params: {
   }
 }
 
-async function persistSharedSecretUpdate(
-  tx: Parameters<Parameters<typeof prisma.$transaction>[0]>[0],
-  secret: { id: string; version: number },
+/** Saved like every other change: as a new version, one at a time, and without losing what it does not mention. */
+async function saveSharedCredential(
+  secret: { id: string; tenantId: string; projectId: string | null },
   userId: string,
-  encrypted: ReturnType<typeof encryptionService.encrypt>,
+  { value, payload }: { value?: string; payload?: Record<string, unknown> },
   changeNote: string,
 ) {
-  await tx.secretVersion.updateMany({
-    where: { secretId: secret.id, isActive: true },
-    data: { isActive: false },
-  });
+  const saved = await secretService.updateSecretById(
+    secret.tenantId,
+    secret.id,
+    { value, payload, changeNote },
+    secret.projectId,
+    userId,
+  );
+  // The description, for example, is not part of what was shared
+  return { id: saved.id, name: saved.name, credentialType: saved.credentialType, version: saved.version, updatedAt: saved.updatedAt };
+}
 
-  const latest = await tx.secretVersion.findFirst({
-    where: { secretId: secret.id },
-    orderBy: { version: 'desc' },
-    select: { version: true },
+/** Who gets the share. Members the organization's directory has deactivated have left it, so nothing new goes to them. */
+async function findRecipient(tenantId: string, email: string): Promise<{ id: string; email: string }> {
+  const account = await prisma.user.findUnique({
+    where: { email: email.toLowerCase().trim() },
+    select: { id: true, email: true, scimActive: true, memberships: { where: { tenantId }, select: { suspendedAt: true } } },
   });
-  const nextVersion = Math.max(secret.version, latest?.version ?? 0) + 1;
-
-  const row = await tx.secret.update({
-    where: { id: secret.id },
-    data: {
-      encryptedData: encrypted.encryptedData,
-      encryptedDek: encrypted.encryptedDek,
-      algorithm: encrypted.algorithm,
-      iv: encrypted.iv,
-      authTag: encrypted.authTag,
-      dekIv: encrypted.dekIv,
-      dekAuthTag: encrypted.dekAuthTag,
-      version: nextVersion,
-    },
-    select: { id: true, name: true, credentialType: true, version: true, updatedAt: true },
-  });
-
-  await tx.secretVersion.upsert({
-    where: { secretId_version: { secretId: row.id, version: row.version } },
-    create: {
-      secretId: row.id,
-      version: row.version,
-      isActive: true,
-      credentialType: row.credentialType,
-      encryptedData: encrypted.encryptedData,
-      encryptedDek: encrypted.encryptedDek,
-      algorithm: encrypted.algorithm,
-      iv: encrypted.iv,
-      authTag: encrypted.authTag,
-      dekIv: encrypted.dekIv,
-      dekAuthTag: encrypted.dekAuthTag,
-      createdByUserId: userId,
-      changeNote,
-    },
-    update: {
-      isActive: true,
-      credentialType: row.credentialType,
-      encryptedData: encrypted.encryptedData,
-      encryptedDek: encrypted.encryptedDek,
-      algorithm: encrypted.algorithm,
-      iv: encrypted.iv,
-      authTag: encrypted.authTag,
-      dekIv: encrypted.dekIv,
-      dekAuthTag: encrypted.dekAuthTag,
-      createdByUserId: userId,
-      changeNote,
-    },
-  });
-
-  return row;
+  if (!account) throw new Error('Target user not found');
+  const [membership] = account.memberships;
+  if (membership && (membership.suspendedAt || !account.scimActive)) {
+    throw new Error('Cannot share with this person: the directory of your organization has deactivated the account');
+  }
+  return { id: account.id, email: account.email };
 }
 
 export class ShareService {
@@ -182,16 +157,7 @@ export class ShareService {
     expiresAt: Date;
     note?: string;
   }) {
-    const emailLower = params.targetEmail.toLowerCase().trim();
-    const targetUser = await prisma.user.findUnique({
-      where: { email: emailLower },
-      select: { id: true, email: true },
-    });
-
-    if (!targetUser) {
-      throw new Error('Target user not found');
-    }
-
+    const targetUser = await findRecipient(params.tenantId, params.targetEmail);
     if (targetUser.id === params.sharedByUserId) {
       throw new Error('Cannot share a credential with yourself');
     }
@@ -303,7 +269,7 @@ export class ShareService {
   }
 
   async listGrantedShares(tenantId: string, projectId?: string, reach?: ShareReach) {
-    return prisma.credentialShare.findMany({
+    const shares = await prisma.credentialShare.findMany({
       where: {
         tenantId,
         AND: [projectId ? { projectId } : {}, withinReach(reach)],
@@ -333,6 +299,9 @@ export class ShareService {
         sharedByUser: { select: { id: true, email: true } },
       },
     });
+    return shares.filter(share =>
+      isWithinReach(reach, { projectId: share.project?.id, environment: share.secret.environment }),
+    );
   }
 
   async updateShare(
@@ -349,7 +318,11 @@ export class ShareService {
         sharedWithUser: { select: { id: true, email: true } },
       },
     });
-    if (!existing || existing.secret.isDeleted) {
+    if (
+      !existing ||
+      existing.secret.isDeleted ||
+      !isWithinReach(reach, { projectId: existing.projectId, environment: existing.secret.environment })
+    ) {
       throw new Error('Share not found');
     }
     if (existing.revokedAt) {
@@ -416,7 +389,10 @@ export class ShareService {
         sharedWithUser: { select: { email: true } },
       },
     });
-    if (!existing) {
+    if (
+      !existing ||
+      !isWithinReach(reach, { projectId: existing.projectId, environment: existing.secret.environment })
+    ) {
       throw new Error('Share not found');
     }
 
@@ -609,14 +585,7 @@ export class ShareService {
       throw new Error('Share is read-only');
     }
 
-    const encrypted = encryptionService.encrypt(
-      encodeSecretPayload(input.value, input.payload),
-      encryptionContext.secret(share.secret.tenantId, share.secret.id),
-    );
-
-    const updated = await prisma.$transaction(tx =>
-      persistSharedSecretUpdate(tx, share.secret, userId, encrypted, 'Updated via micro-share'),
-    );
+    const updated = await saveSharedCredential(share.secret, userId, input, 'Updated via micro-share');
 
     await logShareAuditWithMirror({
       primaryTenantId: share.tenantId,
@@ -650,12 +619,7 @@ export class ShareService {
     expiresAt: Date;
     note?: string;
   }) {
-    const emailLower = params.targetEmail.toLowerCase().trim();
-    const targetUser = await prisma.user.findUnique({
-      where: { email: emailLower },
-      select: { id: true, email: true },
-    });
-    if (!targetUser) throw new Error('Target user not found');
+    const targetUser = await findRecipient(params.tenantId, params.targetEmail);
     if (targetUser.id === params.sharedByUserId) throw new Error('Cannot share a folder with yourself');
     assertInternalShareExpiryWithinLimit(params.expiresAt);
 
@@ -729,7 +693,7 @@ export class ShareService {
   }
 
   async listFolderSharesForOrg(tenantId: string, projectId?: string, reach?: ShareReach) {
-    return prisma.folderShare.findMany({
+    const shares = await prisma.folderShare.findMany({
       where: {
         tenantId,
         AND: [projectId ? { projectId } : {}, withinReach(reach)],
@@ -750,6 +714,9 @@ export class ShareService {
         sharedByUser: { select: { id: true, email: true } },
       },
     });
+    return shares.filter(share =>
+      isWithinReach(reach, { projectId: share.project.id, environment: share.environment }),
+    );
   }
 
   async revokeFolderShare(tenantId: string, folderShareId: string, actorId: string, reach?: ShareReach) {
@@ -757,7 +724,7 @@ export class ShareService {
       where: { id: folderShareId, tenantId, ...withinReach(reach) },
       include: { sharedWithUser: { select: { email: true } } },
     });
-    if (!existing) throw new Error('Folder share not found');
+    if (!existing || !isWithinReach(reach, existing)) throw new Error('Folder share not found');
 
     const updated = await prisma.folderShare.update({
       where: { id: existing.id },
@@ -865,7 +832,7 @@ export class ShareService {
       where: { id: folderShareId, tenantId, ...withinReach(reach) },
       include: { sharedWithUser: { select: { email: true } } },
     });
-    if (!existing) throw new Error('Folder share not found');
+    if (!existing || !isWithinReach(reach, existing)) throw new Error('Folder share not found');
     if (existing.revokedAt) throw new Error('Cannot update a revoked folder share');
     if (updates.expiresAt) {
       assertInternalShareExpiryWithinLimit(updates.expiresAt);
@@ -1019,14 +986,7 @@ export class ShareService {
     });
     if (!secret) throw new Error('Credential not found in shared folder');
 
-    const encrypted = encryptionService.encrypt(
-      encodeSecretPayload(input.value, input.payload),
-      encryptionContext.secret(secret.tenantId, secret.id),
-    );
-
-    const updated = await prisma.$transaction(tx =>
-      persistSharedSecretUpdate(tx, secret, userId, encrypted, 'Updated via folder micro-share'),
-    );
+    const updated = await saveSharedCredential(secret, userId, input, 'Updated via folder micro-share');
 
     await logShareAuditWithMirror({
       primaryTenantId: fs.tenantId,
@@ -1061,12 +1021,7 @@ export class ShareService {
     expiresAt: Date;
     note?: string;
   }) {
-    const emailLower = params.targetEmail.toLowerCase().trim();
-    const targetUser = await prisma.user.findUnique({
-      where: { email: emailLower },
-      select: { id: true, email: true },
-    });
-    if (!targetUser) throw new Error('Target user not found');
+    const targetUser = await findRecipient(params.tenantId, params.targetEmail);
     if (targetUser.id === params.sharedByUserId) throw new Error('Cannot share scope with yourself');
     assertInternalShareExpiryWithinLimit(params.expiresAt);
 
@@ -1154,7 +1109,7 @@ export class ShareService {
   }
 
   async listScopeSharesForOrg(tenantId: string, projectId?: string, reach?: ShareReach) {
-    return prisma.scopeShare.findMany({
+    const shares = await prisma.scopeShare.findMany({
       where: {
         tenantId,
         AND: [projectId ? { projectId } : {}, withinReach(reach)],
@@ -1176,6 +1131,9 @@ export class ShareService {
         sharedByUser: { select: { id: true, email: true } },
       },
     });
+    return shares.filter(share =>
+      isWithinReach(reach, { projectId: share.project?.id, environment: share.environment }),
+    );
   }
 
   async updateScopeShare(
@@ -1189,7 +1147,7 @@ export class ShareService {
       where: { id: scopeShareId, tenantId, ...withinReach(reach) },
       include: { sharedWithUser: { select: { email: true } } },
     });
-    if (!existing) throw new Error('Scope share not found');
+    if (!existing || !isWithinReach(reach, existing)) throw new Error('Scope share not found');
     if (existing.revokedAt) throw new Error('Cannot update a revoked scope share');
     if (updates.expiresAt) {
       assertInternalShareExpiryWithinLimit(updates.expiresAt);
@@ -1242,7 +1200,7 @@ export class ShareService {
       where: { id: scopeShareId, tenantId, ...withinReach(reach) },
       include: { sharedWithUser: { select: { email: true } } },
     });
-    if (!existing) throw new Error('Scope share not found');
+    if (!existing || !isWithinReach(reach, existing)) throw new Error('Scope share not found');
 
     const updated = await prisma.scopeShare.update({
       where: { id: existing.id },
@@ -1443,20 +1401,7 @@ export class ShareService {
     });
     if (!secret) throw new Error('Credential not found within shared scope');
 
-    const encrypted = encryptionService.encrypt(
-      encodeSecretPayload(input.value, input.payload),
-      encryptionContext.secret(secret.tenantId, secret.id),
-    );
-
-    const updated = await prisma.$transaction(tx =>
-      persistSharedSecretUpdate(
-        tx,
-        secret,
-        userId,
-        encrypted,
-        `Updated via ${ss.scopeLevel.toLowerCase()} micro-share`,
-      ),
-    );
+    const updated = await saveSharedCredential(secret, userId, input, `Updated via ${ss.scopeLevel.toLowerCase()} micro-share`);
 
     await prisma.scopeShare.update({
       where: { id: ss.id },
@@ -1648,7 +1593,10 @@ export class ShareService {
       },
     });
 
-    return rows.map(r => ({
+    const visible = rows.filter(r =>
+      isWithinReach(reach, { projectId: r.project?.id, environment: r.secret.environment }),
+    );
+    return visible.map(r => ({
       id: r.id,
       maxViews: r.maxViews,
       viewCount: r.viewCount,
@@ -1666,8 +1614,14 @@ export class ShareService {
   async revokeExternalShareLink(tenantId: string, linkId: string, actorId: string, reach?: ShareReach) {
     const existing = await prisma.externalShareLink.findFirst({
       where: { id: linkId, tenantId, ...withinReach(reach) },
+      include: { secret: { select: { environment: true } } },
     });
-    if (!existing) throw new Error('External share link not found');
+    if (
+      !existing ||
+      !isWithinReach(reach, { projectId: existing.projectId, environment: existing.secret.environment })
+    ) {
+      throw new Error('External share link not found');
+    }
 
     await prisma.externalShareLink.update({
       where: { id: existing.id },
@@ -1931,30 +1885,36 @@ export class ShareService {
     reason = 'Admin revoked all user shares',
     reach?: ShareReach,
   ) {
-    const now = new Date();
+    const active = { tenantId, sharedWithUserId: targetUserId, revokedAt: null, ...withinReach(reach) };
+    const [credentialShares, folderShares, scopeShares] = await Promise.all([
+      prisma.credentialShare.findMany({
+        where: active,
+        select: { id: true, projectId: true, secret: { select: { environment: true } } },
+      }),
+      prisma.folderShare.findMany({ where: active, select: { id: true, projectId: true, environment: true } }),
+      prisma.scopeShare.findMany({ where: active, select: { id: true, projectId: true, environment: true } }),
+    ]);
+    const idsWithin = (shares: Array<{ id: string; projectId: string | null; environment: string | null }>) => ({
+      id: { in: shares.filter(share => isWithinReach(reach, share)).map(share => share.id) },
+      revokedAt: null,
+    });
+    const data = { revokedAt: new Date(), revokedBy: actorId };
     const [credRes, folderRes, scopeRes] = await prisma.$transaction([
       prisma.credentialShare.updateMany({
-        where: { tenantId, sharedWithUserId: targetUserId, revokedAt: null, ...withinReach(reach) },
-        data: { revokedAt: now, revokedBy: actorId },
+        where: idsWithin(credentialShares.map(({ secret, ...share }) => ({ ...share, environment: secret.environment }))),
+        data,
       }),
-      prisma.folderShare.updateMany({
-        where: { tenantId, sharedWithUserId: targetUserId, revokedAt: null, ...withinReach(reach) },
-        data: { revokedAt: now, revokedBy: actorId },
-      }),
-      prisma.scopeShare.updateMany({
-        where: { tenantId, sharedWithUserId: targetUserId, revokedAt: null, ...withinReach(reach) },
-        data: { revokedAt: now, revokedBy: actorId },
-      }),
+      prisma.folderShare.updateMany({ where: idsWithin(folderShares), data }),
+      prisma.scopeShare.updateMany({ where: idsWithin(scopeShares), data }),
     ]);
 
     const totalRevoked = credRes.count + folderRes.count + scopeRes.count;
 
     if (totalRevoked > 0) {
-
       await safeLogAuditEvent({
         tenantId,
         actorId,
-        actorType: 'USER',
+        actorType: actorId.startsWith('scim:') ? 'SCIM' : 'USER',
         action: 'OFFBOARD_SHARES_REVOKED',
         resourceType: 'ORGANIZATION_MEMBER',
         resourceId: targetUserId,
@@ -1965,7 +1925,12 @@ export class ShareService {
           scopeSharesRevoked: scopeRes.count,
           totalRevoked,
           // Without it, the entry would read as if the person had no shares left at all
-          ...(reach && { onlyInProjects: reach }),
+          ...(reach && { onlyInProjects: reach.map(project => project.projectId) }),
+          ...(reach?.some(project => project.environments) && {
+            onlyInEnvironments: Object.fromEntries(
+              reach.flatMap(project => (project.environments ? [[project.projectId, project.environments]] : [])),
+            ),
+          }),
         },
       });
     }
@@ -1988,13 +1953,14 @@ export class ShareService {
     const limit = Math.min(250, Math.max(10, Number(params.limit) || 150));
 
     // The directory is the own organization. Somebody outside of it is only found by their complete
-    // address, which is what sharing with them needs anyway.
+    // address, which is what sharing with them needs anyway. Deactivated members cannot be shared with.
     const contains = { contains: cleanQuery, mode: 'insensitive' as const };
     const whereClause: Prisma.UserWhereInput = {
       id: { not: params.actorId },
       OR: [
         {
-          memberships: { some: { tenantId: params.tenantId } },
+          scimActive: true,
+          memberships: { some: { tenantId: params.tenantId, suspendedAt: null } },
           ...(cleanQuery
             ? { OR: [{ email: contains }, { displayName: contains }, { jobTitle: contains }, { department: contains }] }
             : {}),

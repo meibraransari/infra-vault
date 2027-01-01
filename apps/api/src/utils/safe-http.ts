@@ -1,11 +1,12 @@
 /**
- * SSRF-Safe External HTTP/JSON & OIDC JWKS Verification Utilities
+ * Requests to identity providers, and the check of the tokens they sign.
  *
- * - Resolves hostname once via `resolveWebhookTarget` (blocking link-local, loopback, cloud metadata
- *   169.254.169.254, and private RFC1918 subnets unless explicitly opted in by Policy).
- * - Pins the verified IP address on TCP/TLS connect (zero DNS rebinding).
- * - Refuses redirects, caps response body at 512 KB, enforces 5s timeout.
- * - Verifies external OIDC/Workload JWTs exclusively with asymmetric algorithms (never HS* or none).
+ * - The host name is resolved once, the address is checked and then used for the connection itself,
+ *   so a name that changes its answer in between gains nothing. Private networks need the consent
+ *   of an administrator; cloud metadata and reserved ranges are never reachable.
+ * - https only. Plain http is accepted inside a private network that an administrator has allowed.
+ * - No redirects, at most 512 KB, and one deadline for the complete request.
+ * - Tokens are accepted with asymmetric signatures only, never HS* or "none".
  */
 
 import crypto from 'crypto';
@@ -14,9 +15,11 @@ import http from 'http';
 import https from 'https';
 import net from 'net';
 import jwt from 'jsonwebtoken';
+import { config } from '../config/env';
+import { classifyAddress, ResolvedAddress } from './address-rules';
 
 const MAX_BODY_BYTES = 512 * 1024;
-const REQUEST_TIMEOUT_MS = 5_000;
+const REQUEST_TIMEOUT_MS = 8_000;
 
 export const ALLOWED_EXTERNAL_JWT_ALGS: jwt.Algorithm[] = [
   'RS256',
@@ -42,11 +45,16 @@ export interface JwkKey {
   y?: string;
 }
 
+/**
+ * A sign-in through an outside system that did not work. The message may be shown to anybody. What
+ * went wrong in detail is for the log and for the administrator who tests the connection.
+ */
 export class ExternalAuthError extends Error {
   constructor(
     message: string,
     public readonly statusCode: number = 400,
     public readonly auditAction?: string,
+    public readonly detail?: string,
   ) {
     super(message);
   }
@@ -60,76 +68,51 @@ export class ExternalAuthError extends Error {
   }
 }
 
-const ALWAYS_BLOCKED_RANGES = (() => {
-  const list = new net.BlockList();
-  for (const r of [
-    '0.0.0.0/8',
-    '169.254.0.0/16',
-    '192.0.0.0/24',
-    '192.0.2.0/24',
-    '192.88.99.0/24',
-    '198.51.100.0/24',
-    '203.0.113.0/24',
-    '224.0.0.0/4',
-    '240.0.0.0/4',
-    '::/128',
-    'fe80::/10',
-    'fec0::/10',
-    'ff00::/8',
-    'fd00:ec2::/32',
-  ]) {
-    const [addr, prefix] = r.split('/');
-    list.addSubnet(addr, Number(prefix), net.isIPv6(addr) ? 'ipv6' : 'ipv4');
-  }
-  return list;
-})();
+const unreachable = (detail: string, status = 502): ExternalAuthError =>
+  new ExternalAuthError(
+    'The identity provider could not be reached or gave an unexpected answer.',
+    status,
+    undefined,
+    detail,
+  );
 
-const INTERNAL_RANGES = (() => {
-  const list = new net.BlockList();
-  for (const r of [
-    '127.0.0.0/8',
-    '10.0.0.0/8',
-    '100.64.0.0/10',
-    '172.16.0.0/12',
-    '192.168.0.0/16',
-    '198.18.0.0/15',
-    '::1/128',
-    'fc00::/7',
-  ]) {
-    const [addr, prefix] = r.split('/');
-    list.addSubnet(addr, Number(prefix), net.isIPv6(addr) ? 'ipv6' : 'ipv4');
-  }
-  return list;
-})();
+const blocked = (detail: string): ExternalAuthError =>
+  new ExternalAuthError(
+    'This identity provider address is not allowed.',
+    400,
+    'EXTERNAL_URL_SSRF_BLOCKED',
+    detail,
+  );
 
-async function resolveSafeExternalTarget(rawUrl: string, allowInternal: boolean) {
+async function resolveTarget(rawUrl: string, allowInternal: boolean): Promise<{ url: URL; address: ResolvedAddress }> {
   let url: URL;
   try {
     url = new URL(rawUrl);
   } catch {
-    throw new ExternalAuthError('Invalid external URL', 400, 'EXTERNAL_URL_SSRF_BLOCKED');
+    throw blocked('Not a valid URL');
   }
-  if (url.protocol !== 'https:' && url.protocol !== 'http:') {
-    throw new ExternalAuthError('External URL must use http or https', 400, 'EXTERNAL_URL_SSRF_BLOCKED');
-  }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') throw blocked('The URL must start with https://');
+  if (url.username || url.password) throw blocked('The URL must not contain a user name or password');
+
   const hostname = url.hostname.replace(/^\[|\]$/g, '');
-  const addresses = net.isIP(hostname)
-    ? [{ address: hostname, family: (net.isIPv6(hostname) ? 6 : 4) as 4 | 6 }]
-    : ((await dns.lookup(hostname, { all: true })) as Array<{ address: string; family: 4 | 6 }>);
-  if (!addresses || addresses.length === 0) {
-    throw new ExternalAuthError('Could not resolve external endpoint hostname', 400, 'EXTERNAL_URL_SSRF_BLOCKED');
+  const addresses: ResolvedAddress[] = net.isIP(hostname)
+    ? [{ address: hostname, family: net.isIPv6(hostname) ? 6 : 4 }]
+    : ((await dns.lookup(hostname, { all: true }).catch(() => [])) as ResolvedAddress[]);
+  if (addresses.length === 0) throw unreachable(`The host name ${hostname} could not be resolved`);
+
+  const kinds = addresses.map(classifyAddress);
+  // Inside a container the loopback address is this server itself, never an identity provider
+  const usable = { public: true, private: allowInternal, loopback: allowInternal && !config.IS_PRODUCTION, forbidden: false };
+  const refused = kinds.find(kind => !usable[kind]);
+  if (refused) {
+    throw blocked(
+      refused === 'private'
+        ? 'The address is in a private network. Allow internal addresses for it in the settings.'
+        : 'The address is reserved, a metadata service or this server itself',
+    );
   }
-  for (const a of addresses) {
-    const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(a.address)?.[1];
-    const [ip, fam] = mapped ? [mapped, 'ipv4' as const] : [a.address, a.family === 6 ? ('ipv6' as const) : ('ipv4' as const)];
-    if (!net.isIP(ip) || ALWAYS_BLOCKED_RANGES.check(ip, fam)) {
-      throw new ExternalAuthError('Blocked external endpoint: Cloud metadata or reserved address', 400, 'EXTERNAL_URL_SSRF_BLOCKED');
-    }
-    if (!allowInternal && INTERNAL_RANGES.check(ip, fam)) {
-      throw new ExternalAuthError('Blocked external endpoint: Private/loopback address disabled by policy', 400, 'EXTERNAL_URL_SSRF_BLOCKED');
-    }
-  }
-  return { url, addresses };
+  if (url.protocol === 'http:' && kinds.includes('public')) throw blocked('Public addresses need https://');
+  return { url, address: addresses[0] };
 }
 
 export async function safeHttpRequest(
@@ -141,88 +124,87 @@ export async function safeHttpRequest(
     allowInternal: boolean;
   },
 ): Promise<{ status: number; bodyText: string }> {
-  const { url, addresses } = await resolveSafeExternalTarget(rawUrl, options.allowInternal);
-  const pinned = addresses[0];
-  const method = options.method || 'GET';
+  const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+  const timedOut = new Promise<never>((_resolve, reject) => {
+    signal.addEventListener('abort', () => reject(unreachable('The provider did not answer in time', 504)), { once: true });
+  });
+  timedOut.catch(() => undefined);
+
+  const { url, address } = await Promise.race([resolveTarget(rawUrl, options.allowInternal), timedOut]);
   const headers: Record<string, string> = {
     Accept: 'application/json',
     'User-Agent': 'InfraVault-Identity/2.0',
-    ...(options.headers || {}),
+    ...options.headers,
+    ...(options.body !== undefined ? { 'Content-Length': Buffer.byteLength(options.body).toString() } : {}),
   };
-  if (options.body !== undefined) {
-    headers['Content-Length'] = Buffer.byteLength(options.body).toString();
-  }
 
-  return new Promise((resolve, reject) => {
+  const answer = new Promise<{ status: number; bodyText: string }>((resolve, reject) => {
     const client = url.protocol === 'https:' ? https : http;
-    const req = client.request(
+    const request = client.request(
       url,
       {
-        method,
+        method: options.method || 'GET',
         headers,
         agent: false,
-        lookup: (_host, opts, cb) => {
-          if (opts.all) {
-            (cb as unknown as (e: null, addrs: typeof addresses) => void)(null, [pinned]);
+        signal,
+        // Connect to the address that was checked instead of asking DNS again
+        lookup: (_host, lookupOptions, callback) => {
+          if (lookupOptions.all) {
+            (callback as unknown as (err: null, addresses: ResolvedAddress[]) => void)(null, [address]);
           } else {
-            cb(null, pinned.address, pinned.family);
+            callback(null, address.address, address.family);
           }
         },
       },
-      res => {
-        const status = res.statusCode || 0;
-        if (status >= 300 && status < 400) {
-          res.destroy();
-          reject(new ExternalAuthError('External identity endpoint attempted an unsafe redirect', 502));
-          return;
-        }
+      response => {
+        const status = response.statusCode || 0;
         const chunks: Buffer[] = [];
         let size = 0;
-        res.on('data', (chunk: Buffer) => {
+        if (status >= 300 && status < 400) {
+          reject(unreachable('The provider answered with a redirect, which is not followed'));
+          response.destroy();
+          return;
+        }
+        response.on('data', (chunk: Buffer) => {
           size += chunk.length;
           if (size > MAX_BODY_BYTES) {
-            res.destroy();
-            reject(new ExternalAuthError('External identity endpoint response exceeded 512KB limit', 502));
+            reject(unreachable('The answer is larger than 512 KB'));
+            response.destroy();
             return;
           }
           chunks.push(chunk);
         });
-        res.on('end', () => {
-          resolve({ status, bodyText: Buffer.concat(chunks).toString('utf8') });
-        });
+        response.on('end', () => resolve({ status, bodyText: Buffer.concat(chunks).toString('utf8') }));
+        response.on('error', err => reject(unreachable(err.message)));
       },
     );
-
-    req.setTimeout(REQUEST_TIMEOUT_MS, () => {
-      req.destroy(new ExternalAuthError('External identity endpoint timed out', 504));
-    });
-    req.on('error', err => {
-      if (err instanceof ExternalAuthError) reject(err);
-      else reject(new ExternalAuthError(`Failed to reach external identity endpoint: ${err.message}`, 502));
-    });
-
-    if (options.body !== undefined) req.write(options.body);
-    req.end();
+    request.on('error', err => reject(unreachable(err.message)));
+    request.end(options.body);
   });
+  answer.catch(() => undefined);
+  return Promise.race([answer, timedOut]);
+}
+
+function parseJson<T>(bodyText: string): T {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(bodyText);
+  } catch {
+    throw unreachable('The answer is not JSON');
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw unreachable('The answer is not a JSON object');
+  }
+  return parsed as T;
 }
 
 export async function safeFetchJson<T = Record<string, unknown>>(
   rawUrl: string,
   options: { allowInternal: boolean; headers?: Record<string, string> },
 ): Promise<T> {
-  const { status, bodyText } = await safeHttpRequest(rawUrl, {
-    method: 'GET',
-    headers: options.headers,
-    allowInternal: options.allowInternal,
-  });
-  if (status < 200 || status >= 300) {
-    throw new ExternalAuthError(`External endpoint returned HTTP ${status}`, 502);
-  }
-  try {
-    return JSON.parse(bodyText) as T;
-  } catch {
-    throw new ExternalAuthError('External endpoint returned invalid JSON', 502);
-  }
+  const { status, bodyText } = await safeHttpRequest(rawUrl, options);
+  if (status < 200 || status >= 300) throw unreachable(`The provider answered with HTTP ${status}`);
+  return parseJson<T>(bodyText);
 }
 
 export async function safePostFormJson<T = Record<string, unknown>>(
@@ -230,50 +212,53 @@ export async function safePostFormJson<T = Record<string, unknown>>(
   params: Record<string, string>,
   options: { allowInternal: boolean; headers?: Record<string, string> },
 ): Promise<T> {
-  const body = new URLSearchParams(params).toString();
   const { status, bodyText } = await safeHttpRequest(rawUrl, {
     method: 'POST',
-    body,
-    headers: {
-      'Content-Type': 'application/x-www-form-urlencoded',
-      ...(options.headers || {}),
-    },
+    body: new URLSearchParams(params).toString(),
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', ...options.headers },
     allowInternal: options.allowInternal,
   });
   if (status < 200 || status >= 300) {
-    let detail = `HTTP ${status}`;
+    let reason = `HTTP ${status}`;
     try {
-      const parsed = JSON.parse(bodyText) as { error?: string; error_description?: string };
-      if (parsed.error_description || parsed.error) {
-        detail = String(parsed.error_description || parsed.error);
-      }
+      const { error, error_description } = JSON.parse(bodyText) as { error?: unknown; error_description?: unknown };
+      reason = String(error_description || error || reason).slice(0, 200);
     } catch {
-      // keep status text
+      // the status has to do
     }
-    throw new ExternalAuthError(`Token endpoint rejected exchange (${detail})`, 401);
+    throw new ExternalAuthError('The identity provider did not accept the sign-in.', 401, undefined, reason);
   }
-  try {
-    return JSON.parse(bodyText) as T;
-  } catch {
-    throw new ExternalAuthError('Token endpoint returned invalid JSON', 502);
-  }
+  return parseJson<T>(bodyText);
 }
 
-const jwksCache = new Map<string, { keys: JwkKey[]; fetchedAt: number }>();
-const JWKS_CACHE_TTL_MS = 5 * 60 * 1000;
+// ─── Signing keys ────────────────────────────────────────────────────────────
+
+const JWKS_CACHE_MS = 5 * 60 * 1000;
+/** Tokens with unknown key ids must not make this server ask the provider over and over. */
+const JWKS_REFRESH_PAUSE_MS = 30 * 1000;
+const MAX_CACHED_PROVIDERS = 500;
+const MAX_CANDIDATE_KEYS = 20;
+
+const jwksCache = new Map<string, { keys: JwkKey[]; fetchedAt: number; refreshedAt: number }>();
 
 export async function fetchJwksKeys(jwksUri: string, allowInternal: boolean, forceRefresh = false): Promise<JwkKey[]> {
   const cached = jwksCache.get(jwksUri);
-  if (!forceRefresh && cached && Date.now() - cached.fetchedAt < JWKS_CACHE_TTL_MS) {
-    return cached.keys;
+  const now = Date.now();
+  if (cached && now - cached.fetchedAt < JWKS_CACHE_MS) {
+    if (!forceRefresh || now - cached.refreshedAt < JWKS_REFRESH_PAUSE_MS) return cached.keys;
+    // Set before the request, so that tokens arriving at the same time share this one refresh
+    cached.refreshedAt = now;
   }
-  const data = await safeFetchJson<{ keys?: JwkKey[] }>(jwksUri, { allowInternal });
-  if (!Array.isArray(data?.keys) || data.keys.length === 0) {
-    throw new ExternalAuthError('JWKS endpoint returned no signing keys', 502);
-  }
-  jwksCache.set(jwksUri, { keys: data.keys, fetchedAt: Date.now() });
-  return data.keys;
+  const { keys } = await safeFetchJson<{ keys?: JwkKey[] }>(jwksUri, { allowInternal });
+  if (!Array.isArray(keys) || keys.length === 0) throw unreachable('The provider published no signing keys');
+
+  jwksCache.delete(jwksUri);
+  if (jwksCache.size >= MAX_CACHED_PROVIDERS) jwksCache.delete(jwksCache.keys().next().value as string);
+  jwksCache.set(jwksUri, { keys, fetchedAt: now, refreshedAt: forceRefresh ? now : 0 });
+  return keys;
 }
+
+const withoutTrailingSlash = (issuer: string): string => issuer.replace(/\/+$/, '');
 
 export async function verifyExternalOidcJwt(options: {
   token: string;
@@ -281,6 +266,8 @@ export async function verifyExternalOidcJwt(options: {
   issuer: string;
   audience: string;
   allowInternal: boolean;
+  /** For sign-ins: the client the token was issued to, if the provider names it. */
+  authorizedParty?: string;
 }): Promise<jwt.JwtPayload> {
   const decoded = jwt.decode(options.token, { complete: true });
   if (!decoded || typeof decoded === 'string' || !decoded.header) {
@@ -289,54 +276,54 @@ export async function verifyExternalOidcJwt(options: {
 
   const alg = String(decoded.header.alg || '');
   if (!ALLOWED_EXTERNAL_JWT_ALGS.includes(alg as jwt.Algorithm)) {
-    throw new ExternalAuthError(`Unsupported or insecure JWT signing algorithm "${alg || 'none'}"`, 401, 'JWT_INSECURE_ALG');
+    throw new ExternalAuthError('Unsupported or insecure JWT signing algorithm', 401, 'JWT_INSECURE_ALG');
   }
 
   const kid = typeof decoded.header.kid === 'string' ? decoded.header.kid : undefined;
-  let keys = await fetchJwksKeys(options.jwksUri, options.allowInternal);
+  const pickKeys = (keys: JwkKey[]): JwkKey[] =>
+    keys
+      .filter(
+        key =>
+          (!key.use || key.use === 'sig') && (!key.alg || key.alg === alg) && (kid === undefined || key.kid === kid),
+      )
+      .slice(0, MAX_CANDIDATE_KEYS);
 
-  const pickKeys = (list: JwkKey[]) => {
-    const signing = list.filter(k => !k.use || k.use === 'sig');
-    if (kid) {
-      return signing.filter(k => k.kid === kid);
-    }
-    return signing;
-  };
-
-  let candidates = pickKeys(keys);
-  if (kid && candidates.length === 0) {
-    // Key rotation: retry once bypassing cache
-    keys = await fetchJwksKeys(options.jwksUri, options.allowInternal, true);
-    candidates = pickKeys(keys);
-  }
-
+  let candidates = pickKeys(await fetchJwksKeys(options.jwksUri, options.allowInternal));
   if (candidates.length === 0) {
-    throw new ExternalAuthError('No matching signing key found in IdP JWKS', 401);
+    // The provider may have changed its keys since they were cached
+    candidates = pickKeys(await fetchJwksKeys(options.jwksUri, options.allowInternal, true));
   }
+  if (candidates.length === 0) throw new ExternalAuthError('No matching signing key found in IdP JWKS', 401);
 
-  // Normalize issuer matching (some IdPs include/omit trailing slash in discovery vs token)
-  const expectedIssuer = options.issuer.replace(/\/+$/, '');
-  let lastErr: Error | null = null;
-
+  let claims: jwt.JwtPayload | null = null;
+  let problem = 'invalid token';
   for (const jwk of candidates) {
     try {
-      const keyObj = crypto.createPublicKey({ key: jwk as unknown as crypto.JsonWebKey, format: 'jwk' });
-      const verified = jwt.verify(options.token, keyObj, {
-        algorithms: ALLOWED_EXTERNAL_JWT_ALGS,
+      const key = crypto.createPublicKey({ key: jwk as unknown as crypto.JsonWebKey, format: 'jwk' });
+      claims = jwt.verify(options.token, key, {
+        algorithms: [alg as jwt.Algorithm],
         audience: options.audience,
         clockTolerance: 30,
       }) as jwt.JwtPayload;
-
-      const tokenIss = String(verified.iss || '').replace(/\/+$/, '');
-      if (!tokenIss || tokenIss !== expectedIssuer) {
-        throw new ExternalAuthError(`JWT issuer mismatch (expected "${expectedIssuer}")`, 401);
-      }
-      return verified;
+      break;
     } catch (err) {
-      lastErr = err as Error;
+      problem = err instanceof Error ? err.message : problem;
     }
   }
+  const refuse = (detail: string) =>
+    new ExternalAuthError('The token of the identity provider is not valid here.', 401, 'EXTERNAL_TOKEN_INVALID', detail);
+  if (!claims) throw refuse(problem);
 
-  if (lastErr instanceof ExternalAuthError) throw lastErr;
-  throw new ExternalAuthError(`JWT signature or claim verification failed: ${lastErr?.message || 'invalid token'}`, 401);
+  // Some providers write their address with a slash at the end in one place and without in another
+  const issuer = typeof claims.iss === 'string' ? withoutTrailingSlash(claims.iss) : '';
+  if (!issuer || issuer !== withoutTrailingSlash(options.issuer)) throw refuse('issued by another provider');
+  if (typeof claims.exp !== 'number') throw refuse('it never expires');
+  if (options.authorizedParty !== undefined) {
+    const party: unknown = claims.azp;
+    const severalAudiences = Array.isArray(claims.aud) && claims.aud.length > 1;
+    if ((party !== undefined || severalAudiences) && party !== options.authorizedParty) {
+      throw refuse('issued to another application');
+    }
+  }
+  return claims;
 }

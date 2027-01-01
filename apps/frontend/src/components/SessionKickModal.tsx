@@ -1,7 +1,9 @@
 'use client';
 
 import CloseButton from '@/components/CloseButton';
+import Modal, { ModalOverlay } from '@/components/Modal';
 import UserAvatar from '@/components/UserAvatar';
+import { describeAuthMethod } from '@/lib/auth-method';
 import { summarizeUserAgent } from '@/lib/format-ua';
 import * as api from '@/lib/api';
 
@@ -22,15 +24,13 @@ export default function SessionKickModal({ target, busy, onCancel, onConfirm }: 
   if (!target) return null;
 
   return (
-    <div className="modal-overlay" onClick={() => !busy && onCancel()}>
-      <div
-        className="modal"
+    <ModalOverlay onClose={() => !busy && onCancel()}>
+      <Modal
         style={{
           maxWidth: 500,
           borderColor: 'rgba(244, 63, 94, 0.45)',
           background: 'linear-gradient(160deg, rgba(16, 22, 34, 0.98), rgba(30, 14, 24, 0.95))',
         }}
-        onClick={e => e.stopPropagation()}
       >
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.75rem', marginBottom: '0.85rem' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.7rem' }}>
@@ -130,7 +130,7 @@ export default function SessionKickModal({ target, busy, onCancel, onConfirm }: 
                 Device &amp; Auth
               </span>
               <span style={{ color: 'var(--on-surface)' }}>
-                💻 {summarizeUserAgent(target.session.userAgent)} · {target.session.authMethod}
+                💻 {summarizeUserAgent(target.session.userAgent)} · {describeAuthMethod(target.session.authMethod)}
               </span>
             </div>
             <div>
@@ -193,7 +193,7 @@ export default function SessionKickModal({ target, busy, onCancel, onConfirm }: 
                 : '👢 Confirm Kick Out'}
           </button>
         </div>
-      </div>
-    </div>
+      </Modal>
+    </ModalOverlay>
   );
 }

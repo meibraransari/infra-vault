@@ -1,212 +1,177 @@
+/**
+ * SCIM 2.0: the company directory creates, changes and deactivates the members of one organization.
+ *
+ * A token speaks for its organization only. Everybody can create an organization and a token for it,
+ * so nothing here may reach beyond the membership: whether somebody is active, their id in the
+ * directory and their groups all belong to it. The account itself is only touched by the
+ * organization that created it.
+ */
+
 import crypto from 'crypto';
-import bcrypt from 'bcryptjs';
+import { Prisma } from '@prisma/client';
 import prisma from '../lib/prisma';
+import { NO_LOCAL_PASSWORD } from '../utils/account-password';
+import { RequestError } from '../utils/client-error';
+import { parseAllowlistEntries, validateIpOrCidr } from '../utils/ip-allowlist';
+import {
+  ENTERPRISE_USER,
+  GROUP_SCHEMAS,
+  GroupChanges,
+  LIST_SCHEMAS,
+  readFilter,
+  readGroup,
+  readGroupPatch,
+  readPaging,
+  readUserChanges,
+  readUserEmail,
+  readUserPatch,
+  ScimBody,
+  ScimError,
+  ScimGroupResource,
+  ScimUserResource,
+  splitName,
+  USER_SCHEMAS,
+  UserChanges,
+} from '../utils/scim-protocol';
+import { loadMemberAuthority } from './access-policy';
 import { safeLogAuditEvent } from './audit.service';
-import { systemSettingsService } from './system-settings.service';
+import { normalizeEmail } from './external-account.service';
+import { isLastOwner, removeMember, withOwnerLock } from './membership.service';
 import { roleMappingService } from './role-mapping.service';
 import { sessionManagerService } from './session-manager.service';
 import { shareService } from './share.service';
-import { parseAllowlistEntries, validateIpOrCidr } from '../utils/ip-allowlist';
+import { systemSettingsService } from './system-settings.service';
 
-export class ScimError extends Error {
-  status: number;
-  scimType?: string;
+const BASE_PATH = '/api/v1/scim/v2';
+const MAX_TOKEN_DAYS = 3650;
+/** Members whose roles are worked out at the same time. */
+const PARALLEL_MEMBERS = 10;
 
-  constructor(status: number, message: string, scimType?: string) {
-    super(message);
-    this.status = status;
-    this.scimType = scimType;
-  }
+/** The caller: which organization a request is for, and with which token it was made. */
+export interface ScimCaller {
+  tenantId: string;
+  tokenId: string;
+  ipAddress?: string;
 }
 
-export interface ScimUserResource {
-  schemas: string[];
-  id: string;
-  externalId?: string;
-  userName: string;
-  displayName?: string;
-  name?: {
-    formatted?: string;
-    givenName?: string;
-    familyName?: string;
-  };
-  title?: string;
-  active: boolean;
-  emails: Array<{ value: string; type: string; primary: boolean }>;
-  groups?: Array<{ value: string; display: string }>;
-  'urn:ietf:params:scim:schemas:extension:enterprise:2.0:User'?: {
-    department?: string;
-  };
-  meta: {
-    resourceType: 'User';
-    created: string;
-    lastModified: string;
-    location: string;
-  };
-}
+export const hashScimToken = (raw: string): string => crypto.createHash('sha256').update(raw).digest('hex');
 
-export interface ScimGroupResource {
-  schemas: string[];
-  id: string;
-  displayName: string;
-  members: Array<{ value: string; display: string }>;
-  meta: {
-    resourceType: 'Group';
-    location: string;
-  };
-}
+const isUniqueConflict = (err: unknown): boolean =>
+  err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002';
 
-const SCIM_USER_SCHEMAS = [
-  'urn:ietf:params:scim:schemas:core:2.0:User',
-  'urn:ietf:params:scim:schemas:extension:enterprise:2.0:User',
-];
-const SCIM_GROUP_SCHEMAS = ['urn:ietf:params:scim:schemas:core:2.0:Group'];
-const SCIM_LIST_SCHEMA = ['urn:ietf:params:scim:api:messages:2.0:ListResponse'];
-
-function hashScimToken(raw: string): string {
-  return crypto.createHash('sha256').update(raw).digest('hex');
-}
-
-function toScimUser(
+const MEMBER_FIELDS = {
+  id: true,
+  role: true,
+  customRoleId: true,
+  suspendedAt: true,
+  scimExternalId: true,
+  scimGroups: { select: { group: { select: { id: true, displayName: true } } } },
   user: {
-    id: string;
-    email: string;
-    displayName: string | null;
-    jobTitle: string | null;
-    department: string | null;
-    externalSubject: string | null;
-    scimActive: boolean;
-    externalGroups: string[];
-    createdAt: Date;
-    updatedAt: Date;
-  },
-  basePath = '/api/v1/scim/v2',
-): ScimUserResource {
-  const display = user.displayName || user.email.split('@')[0];
-  const parts = display.trim().split(/\s+/);
-  return {
-    schemas: SCIM_USER_SCHEMAS,
-    id: user.id,
-    ...(user.externalSubject ? { externalId: user.externalSubject } : {}),
-    userName: user.email,
-    displayName: display,
-    name: {
-      formatted: display,
-      givenName: parts[0] || display,
-      ...(parts.length > 1 ? { familyName: parts.slice(1).join(' ') } : {}),
+    select: {
+      id: true,
+      email: true,
+      displayName: true,
+      jobTitle: true,
+      department: true,
+      scimActive: true,
+      isPlatformAdmin: true,
+      homeTenantId: true,
+      createdAt: true,
+      updatedAt: true,
     },
+  },
+} satisfies Prisma.UserTenantSelect;
+
+type Member = Prisma.UserTenantGetPayload<{ select: typeof MEMBER_FIELDS }>;
+
+const isActive = (member: Member): boolean => member.user.scimActive && !member.suspendedAt;
+
+const nameOf = ({ user }: Member): string => user.displayName || user.email.split('@')[0];
+
+function toScimUser(member: Member, active = isActive(member)): ScimUserResource {
+  const { user } = member;
+  const displayName = nameOf(member);
+  const { givenName, familyName } = splitName(displayName);
+  return {
+    schemas: USER_SCHEMAS,
+    id: user.id,
+    ...(member.scimExternalId ? { externalId: member.scimExternalId } : {}),
+    userName: user.email,
+    displayName,
+    name: { formatted: displayName, givenName, ...(familyName ? { familyName } : {}) },
     ...(user.jobTitle ? { title: user.jobTitle } : {}),
-    active: user.scimActive,
+    active,
     emails: [{ value: user.email, type: 'work', primary: true }],
-    groups: (user.externalGroups || []).map(g => ({ value: g, display: g })),
-    ...(user.department
-      ? {
-          'urn:ietf:params:scim:schemas:extension:enterprise:2.0:User': {
-            department: user.department,
-          },
-        }
-      : {}),
+    groups: member.scimGroups.map(({ group }) => ({ value: group.id, display: group.displayName })),
+    ...(user.department ? { [ENTERPRISE_USER]: { department: user.department } } : {}),
     meta: {
       resourceType: 'User',
       created: user.createdAt.toISOString(),
       lastModified: user.updatedAt.toISOString(),
-      location: `${basePath}/Users/${user.id}`,
+      location: `${BASE_PATH}/Users/${user.id}`,
     },
   };
 }
 
-/**
- * Parse simple RFC 7644 filter expressions safely (no raw SQL or arbitrary AST injection).
- * Supports: userName eq "...", emails.value eq "...", externalId eq "...", displayName eq "..."
- */
-function parseSimpleScimFilter(filterRaw?: string): { field: 'email' | 'externalSubject' | 'displayName'; value: string } | null {
-  if (!filterRaw) return null;
-  const trimmed = filterRaw.trim();
-  if (trimmed.length > 300) {
-    throw new ScimError(400, 'SCIM filter expression is too long', 'invalidFilter');
-  }
-  const m = trimmed.match(/^(userName|emails\.value|externalId|displayName)\s+eq\s+"([^"]{1,200})"$/i);
-  if (!m) {
-    throw new ScimError(400, `Unsupported SCIM filter: "${trimmed}". Supported: userName eq "...", externalId eq "...", emails.value eq "...".`, 'invalidFilter');
-  }
-  const attr = m[1].toLowerCase();
-  const val = m[2].trim();
-  if (attr === 'username' || attr === 'emails.value') {
-    return { field: 'email', value: val.toLowerCase() };
-  }
-  if (attr === 'externalid') {
-    return { field: 'externalSubject', value: val };
-  }
-  return { field: 'displayName', value: val };
-}
+const GROUP_FIELDS = {
+  id: true,
+  displayName: true,
+  externalId: true,
+  createdAt: true,
+  updatedAt: true,
+  members: { select: { membership: { select: { user: { select: { id: true, email: true, displayName: true } } } } } },
+} satisfies Prisma.ScimGroupSelect;
 
-function extractPrimaryEmail(body: Record<string, unknown>): string {
-  if (Array.isArray(body.emails)) {
-    const primary = body.emails.find(
-      e => e && typeof e === 'object' && (e as Record<string, unknown>).primary === true && typeof (e as Record<string, unknown>).value === 'string',
-    ) as Record<string, unknown> | undefined;
-    if (primary) return String(primary.value).trim().toLowerCase();
-    const first = body.emails.find(
-      e => e && typeof e === 'object' && typeof (e as Record<string, unknown>).value === 'string',
-    ) as Record<string, unknown> | undefined;
-    if (first) return String(first.value).trim().toLowerCase();
-  }
-  if (typeof body.userName === 'string' && body.userName.includes('@')) {
-    return body.userName.trim().toLowerCase();
-  }
-  throw new ScimError(400, 'Valid work email (userName or emails[0].value) is required', 'invalidValue');
-}
+type Group = Prisma.ScimGroupGetPayload<{ select: typeof GROUP_FIELDS }>;
 
-function extractProfileFields(body: Record<string, unknown>) {
-  const nameObj = body.name && typeof body.name === 'object' ? (body.name as Record<string, unknown>) : undefined;
-  const fullNameFromParts = [nameObj?.givenName, nameObj?.familyName]
-    .filter(v => typeof v === 'string' && v.trim())
-    .map(v => String(v).trim())
-    .join(' ');
-  const displayNameRaw =
-    (typeof body.displayName === 'string' && body.displayName.trim()) ||
-    (typeof nameObj?.formatted === 'string' && nameObj.formatted.trim()) ||
-    fullNameFromParts ||
-    undefined;
-  const enterprise = body['urn:ietf:params:scim:schemas:extension:enterprise:2.0:User'];
-  const department =
-    enterprise && typeof enterprise === 'object' && typeof (enterprise as Record<string, unknown>).department === 'string'
-      ? String((enterprise as Record<string, unknown>).department).trim().slice(0, 120)
-      : undefined;
-  const jobTitle = typeof body.title === 'string' ? body.title.trim().slice(0, 120) : undefined;
-  const externalSubject = typeof body.externalId === 'string' ? body.externalId.trim().slice(0, 200) : undefined;
-  const active = typeof body.active === 'boolean' ? body.active : undefined;
+const toScimGroup = (group: Group, withMembers = true): ScimGroupResource => ({
+  schemas: GROUP_SCHEMAS,
+  id: group.id,
+  ...(group.externalId ? { externalId: group.externalId } : {}),
+  displayName: group.displayName,
+  ...(withMembers
+    ? {
+        members: group.members.map(({ membership: { user } }) => ({
+          value: user.id,
+          display: user.displayName || user.email,
+        })),
+      }
+    : {}),
+  meta: {
+    resourceType: 'Group',
+    created: group.createdAt.toISOString(),
+    lastModified: group.updatedAt.toISOString(),
+    location: `${BASE_PATH}/Groups/${group.id}`,
+  },
+});
 
-  return {
-    ...(displayNameRaw ? { displayName: displayNameRaw.slice(0, 120) } : {}),
-    ...(department !== undefined ? { department: department || null } : {}),
-    ...(jobTitle !== undefined ? { jobTitle: jobTitle || null } : {}),
-    ...(externalSubject !== undefined ? { externalSubject: externalSubject || null } : {}),
-    ...(active !== undefined ? { active } : {}),
-  };
-}
+const toList = <T>(Resources: T[], totalResults: number, startIndex: number) => ({
+  schemas: LIST_SCHEMAS,
+  totalResults,
+  startIndex,
+  itemsPerPage: Resources.length,
+  Resources,
+});
+
+const TOKEN_FIELDS = {
+  id: true,
+  tenantId: true,
+  name: true,
+  tokenPrefix: true,
+  allowedIps: true,
+  isActive: true,
+  expiresAt: true,
+  lastUsedAt: true,
+  revokedAt: true,
+  createdByUserId: true,
+  createdAt: true,
+} satisfies Prisma.ScimTokenSelect;
 
 export class ScimService {
-  // ─── Admin SCIM Token Lifecycle ───────────────────────────────────────────
+  // ─── Tokens ────────────────────────────────────────────────────────────────
 
   async listTokens(tenantId: string) {
-    return prisma.scimToken.findMany({
-      where: { tenantId },
-      select: {
-        id: true,
-        tenantId: true,
-        name: true,
-        tokenPrefix: true,
-        allowedIps: true,
-        isActive: true,
-        expiresAt: true,
-        lastUsedAt: true,
-        revokedAt: true,
-        createdByUserId: true,
-        createdAt: true,
-      },
-      orderBy: { createdAt: 'desc' },
-    });
+    return prisma.scimToken.findMany({ where: { tenantId }, select: TOKEN_FIELDS, orderBy: { createdAt: 'desc' } });
   }
 
   async createToken(
@@ -214,48 +179,29 @@ export class ScimService {
     actorId: string,
     input: { name: string; allowedIps?: string[] | string; expiresInDays?: number },
   ) {
-    const cleanName = input.name.trim();
-    if (!cleanName || cleanName.length > 100) {
-      throw new Error('SCIM token name must be 1 to 100 characters');
-    }
-
-    const rawIps = parseAllowlistEntries(input.allowedIps);
-    const allowedIps: string[] = [];
-    for (const entry of rawIps) {
+    const name = input.name.trim();
+    if (!name || name.length > 100) throw new RequestError('SCIM token name must be 1 to 100 characters');
+    const allowedIps = parseAllowlistEntries(input.allowedIps).map(entry => {
       const check = validateIpOrCidr(entry);
-      if (!check.valid || !check.normalized) {
-        throw new Error(check.error || `Invalid CIDR entry: ${entry}`);
-      }
-      allowedIps.push(check.normalized);
-    }
+      if (!check.valid || !check.normalized) throw new RequestError(check.error || `Invalid CIDR entry: ${entry}`);
+      return check.normalized;
+    });
 
-    const rawToken = `scim_${crypto.randomBytes(32).toString('hex')}`;
-    const expiresAt =
-      typeof input.expiresInDays === 'number' && input.expiresInDays > 0
-        ? new Date(Date.now() + Math.min(input.expiresInDays, 3650) * 24 * 60 * 60 * 1000)
-        : null;
-
+    const token = `scim_${crypto.randomBytes(32).toString('hex')}`;
+    const days = Math.min(input.expiresInDays ?? 0, MAX_TOKEN_DAYS);
+    const expiresAt = days > 0 ? new Date(Date.now() + days * 24 * 60 * 60 * 1000) : null;
     const record = await prisma.scimToken.create({
       data: {
         tenantId,
-        name: cleanName,
-        tokenHash: hashScimToken(rawToken),
-        tokenPrefix: rawToken.slice(0, 14),
+        name,
+        tokenHash: hashScimToken(token),
+        tokenPrefix: token.slice(0, 14),
         allowedIps,
         isActive: true,
         expiresAt,
         createdByUserId: actorId,
       },
-      select: {
-        id: true,
-        tenantId: true,
-        name: true,
-        tokenPrefix: true,
-        allowedIps: true,
-        isActive: true,
-        expiresAt: true,
-        createdAt: true,
-      },
+      select: TOKEN_FIELDS,
     });
 
     await safeLogAuditEvent({
@@ -265,39 +211,32 @@ export class ScimService {
       action: 'SCIM_TOKEN_CREATE',
       resourceType: 'SCIM_TOKEN',
       resourceId: record.id,
-      metadata: {
-        name: record.name,
-        tokenPrefix: record.tokenPrefix,
-        allowedIps,
-        expiresAt: expiresAt?.toISOString() || null,
-      },
+      metadata: { name, tokenPrefix: record.tokenPrefix, allowedIps, expiresAt: expiresAt?.toISOString() ?? null },
     });
-
-    return { token: rawToken, record };
+    return { token, record };
   }
 
   async revokeToken(tenantId: string, tokenId: string, actorId: string) {
     const existing = await prisma.scimToken.findFirst({ where: { id: tokenId, tenantId } });
-    if (!existing) throw new Error('SCIM token not found');
-    const updated = await prisma.scimToken.update({
+    if (!existing) throw new RequestError('SCIM token not found', 404);
+    const revoked = await prisma.scimToken.update({
       where: { id: existing.id },
       data: { isActive: false, revokedAt: existing.revokedAt || new Date() },
       select: { id: true, name: true, revokedAt: true },
     });
-
     await safeLogAuditEvent({
       tenantId,
       actorId,
       actorType: 'USER',
       action: 'SCIM_TOKEN_REVOKE',
       resourceType: 'SCIM_TOKEN',
-      resourceId: updated.id,
-      metadata: { name: updated.name },
+      resourceId: revoked.id,
+      metadata: { name: revoked.name, tokenPrefix: existing.tokenPrefix },
     });
-    return updated;
+    return revoked;
   }
 
-  // ─── SCIM 2.0 Discovery Docs ──────────────────────────────────────────────
+  // ─── Description of the service ────────────────────────────────────────────
 
   getServiceProviderConfig() {
     return {
@@ -321,462 +260,468 @@ export class ScimService {
   }
 
   getResourceTypes() {
-    return {
-      schemas: SCIM_LIST_SCHEMA,
-      totalResults: 2,
-      Resources: [
-        {
-          schemas: ['urn:ietf:params:scim:schemas:core:2.0:ResourceType'],
-          id: 'User',
-          name: 'User',
-          endpoint: '/Users',
-          schema: 'urn:ietf:params:scim:schemas:core:2.0:User',
-        },
-        {
-          schemas: ['urn:ietf:params:scim:schemas:core:2.0:ResourceType'],
-          id: 'Group',
-          name: 'Group',
-          endpoint: '/Groups',
-          schema: 'urn:ietf:params:scim:schemas:core:2.0:Group',
-        },
-      ],
-    };
+    const describe = (name: string, endpoint: string, schema: string) => ({
+      schemas: ['urn:ietf:params:scim:schemas:core:2.0:ResourceType'],
+      id: name,
+      name,
+      endpoint,
+      schema,
+    });
+    return toList([describe('User', '/Users', USER_SCHEMAS[0]), describe('Group', '/Groups', GROUP_SCHEMAS[0])], 2, 1);
   }
 
   getSchemas() {
-    return {
-      schemas: SCIM_LIST_SCHEMA,
-      totalResults: 2,
-      Resources: [
-        { id: 'urn:ietf:params:scim:schemas:core:2.0:User', name: 'User' },
-        { id: 'urn:ietf:params:scim:schemas:core:2.0:Group', name: 'Group' },
+    return toList(
+      [
+        { id: USER_SCHEMAS[0], name: 'User' },
+        { id: ENTERPRISE_USER, name: 'EnterpriseUser' },
+        { id: GROUP_SCHEMAS[0], name: 'Group' },
       ],
-    };
+      3,
+      1,
+    );
   }
 
-  // ─── SCIM 2.0 Users (Strictly Tenant-Scoped, Zero-BOLA) ──────────────────
+  // ─── Users ─────────────────────────────────────────────────────────────────
 
-  async listUsers(tenantId: string, opts: { filter?: string; startIndex?: number; count?: number }) {
-    const startIndex = Math.max(1, opts.startIndex || 1);
-    const count = Math.min(200, Math.max(1, opts.count || 50));
-    const parsedFilter = parseSimpleScimFilter(opts.filter);
+  private audit(
+    caller: ScimCaller,
+    action: string,
+    resource: { type: 'USER' | 'SCIM_GROUP'; id: string },
+    metadata: Record<string, unknown>,
+  ): Promise<unknown> {
+    return safeLogAuditEvent({
+      tenantId: caller.tenantId,
+      actorId: `scim:${caller.tokenId}`,
+      actorType: 'SCIM',
+      action,
+      resourceType: resource.type,
+      resourceId: resource.id,
+      ipAddress: caller.ipAddress,
+      metadata,
+    });
+  }
 
-    const where = {
-      memberships: { some: { tenantId } },
-      ...(parsedFilter
-        ? parsedFilter.field === 'email'
-          ? { email: parsedFilter.value }
-          : parsedFilter.field === 'externalSubject'
-            ? { externalSubject: parsedFilter.value }
-            : { displayName: parsedFilter.value }
-        : {}),
+  private async findMember({ tenantId }: ScimCaller, userId: string): Promise<Member> {
+    const member = await prisma.userTenant.findUnique({
+      where: { userId_tenantId: { userId, tenantId } },
+      select: MEMBER_FIELDS,
+    });
+    if (!member) throw new ScimError(404, 'User not found in this organization');
+    return member;
+  }
+
+  async listUsers({ tenantId }: ScimCaller, query: { filter?: unknown; startIndex?: unknown; count?: unknown }) {
+    const { startIndex, count } = readPaging(query);
+    const filter = readFilter(query.filter, ['userName', 'externalId', 'emails.value', 'displayName']);
+    const where: Prisma.UserTenantWhereInput = {
+      tenantId,
+      ...(filter?.attribute === 'externalId'
+        ? { scimExternalId: filter.value }
+        : filter?.attribute === 'displayName'
+          ? { user: { displayName: filter.value } }
+          : filter
+            ? { user: { email: filter.value.toLowerCase() } }
+            : {}),
     };
-
-    const [totalResults, rows] = await Promise.all([
-      prisma.user.count({ where }),
-      prisma.user.findMany({
+    const [total, members] = await Promise.all([
+      prisma.userTenant.count({ where }),
+      prisma.userTenant.findMany({
         where,
         skip: startIndex - 1,
         take: count,
-        orderBy: { createdAt: 'asc' },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        select: MEMBER_FIELDS,
       }),
     ]);
-
-    return {
-      schemas: SCIM_LIST_SCHEMA,
-      totalResults,
-      startIndex,
-      itemsPerPage: rows.length,
-      Resources: rows.map(r => toScimUser(r)),
-    };
+    return toList(members.map(member => toScimUser(member)), total, startIndex);
   }
 
-  async getUser(tenantId: string, userId: string): Promise<ScimUserResource> {
-    const user = await prisma.user.findFirst({
-      where: { id: userId, memberships: { some: { tenantId } } },
-    });
-    if (!user) throw new ScimError(404, `SCIM user "${userId}" not found in this organization`);
-    return toScimUser(user);
+  async getUser(caller: ScimCaller, userId: string): Promise<ScimUserResource> {
+    return toScimUser(await this.findMember(caller, userId));
   }
 
-  async createUser(tenantId: string, tokenId: string, body: Record<string, unknown>): Promise<{ user: ScimUserResource; created: boolean }> {
-    const email = extractPrimaryEmail(body);
-    const profile = extractProfileFields(body);
-    const requestedActive = profile.active ?? true;
-
+  async createUser(caller: ScimCaller, body: ScimBody): Promise<ScimUserResource> {
+    const { tenantId } = caller;
+    const email = normalizeEmail(readUserEmail(body));
+    if (!email) {
+      throw new ScimError(400, 'Valid work email (userName or emails[0].value) is required', 'invalidValue');
+    }
+    const changes = readUserChanges(body);
     const existing = await prisma.user.findUnique({
       where: { email },
-      include: { memberships: { select: { tenantId: true, role: true } } },
-    });
-
-    if (existing) {
-      const alreadyInTenant = existing.memberships.some(m => m.tenantId === tenantId);
-      if (alreadyInTenant) {
-        throw new ScimError(409, `User "${email}" already exists in this organization`, 'uniqueness');
-      }
-      if (existing.isPlatformAdmin) {
-        throw new ScimError(403, 'Cannot provision or take over a Platform Administrator account via tenant SCIM');
-      }
-
-      // Attach existing global identity safely into this tenant without overwriting other organizations' metadata
-      await prisma.userTenant.create({
-        data: { userId: existing.id, tenantId, role: 'USER' },
-      });
-      if (profile.externalSubject && !existing.externalSubject) {
-        await prisma.user.update({
-          where: { id: existing.id },
-          data: {
-            externalSubject: profile.externalSubject,
-            externalProvider: existing.externalProvider || 'SCIM',
-            lastSyncedAt: new Date(),
-          },
-        });
-      }
-
-      await roleMappingService.applyMappingsForUser(
-        existing.id,
-        'SCIM',
-        { email: existing.email, externalId: profile.externalSubject || existing.externalSubject },
-        existing.externalGroups || [],
-      );
-
-      await safeLogAuditEvent({
-        tenantId,
-        actorId: `scim:${tokenId}`,
-        actorType: 'SCIM',
-        action: 'SCIM_USER_PROVISION',
-        resourceType: 'USER',
-        resourceId: existing.id,
-        metadata: { email, mode: 'linked_existing_user' },
-      });
-
-      const refreshed = await prisma.user.findUniqueOrThrow({ where: { id: existing.id } });
-      return { user: toScimUser(refreshed), created: true };
-    }
-
-    const unusableSecret = await bcrypt.hash(crypto.randomBytes(48).toString('hex'), 12);
-    const createdUser = await prisma.user.create({
-      data: {
-        email,
-        password: unusableSecret,
-        displayName: profile.displayName || email.split('@')[0],
-        jobTitle: profile.jobTitle ?? null,
-        department: profile.department ?? null,
-        externalSubject: profile.externalSubject ?? null,
-        externalProvider: 'SCIM',
-        authProviderId: 'scim-2.0',
-        scimActive: requestedActive,
-        lastSyncedAt: new Date(),
-        memberships: {
-          create: { tenantId, role: 'USER' },
-        },
+      select: {
+        id: true,
+        isPlatformAdmin: true,
+        homeTenantId: true,
+        externalSubject: true,
+        memberships: { where: { tenantId }, select: { id: true } },
       },
     });
+    if (existing) await this.refuseForeignAccount(caller, email, existing);
 
-    await roleMappingService.applyMappingsForUser(
-      createdUser.id,
-      'SCIM',
-      { email, department: profile.department, title: profile.jobTitle },
-      createdUser.externalGroups || [],
-    );
-
-    await safeLogAuditEvent({
+    const wantsActive = changes.active ?? true;
+    const membership = {
       tenantId,
-      actorId: `scim:${tokenId}`,
-      actorType: 'SCIM',
-      action: 'SCIM_USER_PROVISION',
-      resourceType: 'USER',
-      resourceId: createdUser.id,
-      metadata: { email, active: requestedActive },
+      role: 'USER' as const,
+      roleSource: 'SCIM',
+      scimExternalId: changes.externalId ?? null,
+      suspendedAt: wantsActive ? null : new Date(),
+    };
+    const { userId } = await (
+      existing
+        ? prisma.$transaction(async tx => {
+            // Somebody the directory had removed from their home organization comes back
+            if (wantsActive && existing.homeTenantId === tenantId) {
+              await tx.user.update({ where: { id: existing.id }, data: { scimActive: true, lastSyncedAt: new Date() } });
+            }
+            return tx.userTenant.create({ data: { userId: existing.id, ...membership }, select: { userId: true } });
+          })
+        : prisma.user
+            .create({
+              data: {
+                email,
+                // Nobody has a password for it: the person signs in through the identity provider
+                password: NO_LOCAL_PASSWORD,
+                homeTenantId: tenantId,
+                externalProvider: 'SCIM',
+                displayName: changes.displayName ?? email.split('@')[0],
+                jobTitle: changes.jobTitle ?? null,
+                department: changes.department ?? null,
+                lastSyncedAt: new Date(),
+                memberships: { create: membership },
+              },
+              select: { id: true },
+            })
+            .then(({ id }) => ({ userId: id }))
+    ).catch((err: unknown) => {
+      if (isUniqueConflict(err)) throw new ScimError(409, 'This user or externalId already exists', 'uniqueness');
+      throw err;
     });
 
-    return { user: toScimUser(createdUser), created: true };
+    await this.audit(caller, 'SCIM_USER_PROVISION', { type: 'USER', id: userId }, {
+      email,
+      active: wantsActive,
+      ...(existing ? { mode: 'linked_existing_user' } : {}),
+    });
+    await roleMappingService.applyForScim(tenantId, userId, `scim:${caller.tokenId}`);
+    return this.getUser(caller, userId);
   }
 
-  private async deprovisionOrSuspend(
-    tenantId: string,
-    tokenId: string,
-    targetUser: { id: string; email: string; isPlatformAdmin: boolean },
+  /**
+   * An account from outside can be in the hands of somebody else than its address says: any
+   * organization can create one for any address, with a password it knows. It only joins by itself
+   * when the identity provider has confirmed whose it is.
+   */
+  private async refuseForeignAccount(
+    caller: ScimCaller,
+    email: string,
+    account: {
+      id: string;
+      isPlatformAdmin: boolean;
+      homeTenantId: string | null;
+      externalSubject: string | null;
+      memberships: unknown[];
+    },
+  ): Promise<void> {
+    if (account.memberships.length > 0) {
+      throw new ScimError(409, `User "${email}" already exists in this organization`, 'uniqueness');
+    }
+    const isOwnAccount = account.homeTenantId === caller.tenantId || account.externalSubject !== null;
+    if (!account.isPlatformAdmin && isOwnAccount) return;
+    await this.audit(caller, 'SCIM_PREHIJACK_BLOCKED', { type: 'USER', id: account.id }, {
+      email,
+      reason: account.isPlatformAdmin ? 'platform administrator' : 'account was created outside this organization',
+    });
+    if (account.isPlatformAdmin) {
+      throw new ScimError(403, 'SCIM cannot add the account of a platform administrator. Add it under Members.');
+    }
+    throw new ScimError(
+      409,
+      `An account for "${email}" was created outside this organization. If it belongs to this person, add it under Members first.`,
+      'uniqueness',
+    );
+  }
+
+  async replaceUser(caller: ScimCaller, userId: string, body: ScimBody): Promise<ScimUserResource> {
+    const member = await this.findMember(caller, userId);
+    return this.updateUser(caller, member, readUserChanges(body, nameOf(member)), 'SCIM PUT active=false');
+  }
+
+  async patchUser(caller: ScimCaller, userId: string, body: ScimBody): Promise<ScimUserResource> {
+    const member = await this.findMember(caller, userId);
+    return this.updateUser(caller, member, readUserPatch(body, nameOf(member)), 'SCIM PATCH active=false');
+  }
+
+  private async updateUser(
+    caller: ScimCaller,
+    member: Member,
+    changes: UserChanges,
     reason: string,
-    mode: 'SUSPEND' | 'DELETE',
-  ) {
-    if (targetUser.isPlatformAdmin) {
-      throw new ScimError(403, 'Tenant-scoped SCIM cannot deactivate or delete a Platform Administrator');
+  ): Promise<ScimUserResource> {
+    const { user } = member;
+    if (changes.active === false && isActive(member)) {
+      const { isStillMember } = await this.deprovision(caller, member, reason);
+      if (!isStillMember) return toScimUser(member, false);
     }
 
-    const otherMembershipsCount = await prisma.userTenant.count({
-      where: { userId: targetUser.id, tenantId: { not: tenantId } },
-    });
-
-    const tenantProjects = await prisma.project.findMany({
-      where: { tenantId, isDeleted: false },
-      select: { id: true },
-    });
-    const projectIds = tenantProjects.map(p => p.id);
-
-    const revokedShares = await shareService.revokeAllSharesForUserInTenant(
-      tenantId,
-      targetUser.id,
-      `scim:${tokenId}`,
-      reason,
+    // The person belongs to several organizations. Only the one that created the account describes them.
+    const isHome = user.homeTenantId === caller.tenantId && !user.isPlatformAdmin;
+    const { displayName, jobTitle, department, externalId } = changes;
+    const profile = Object.fromEntries(
+      Object.entries(isHome ? { displayName, jobTitle, department } : {}).filter(
+        ([field, value]) => value !== undefined && value !== user[field as 'displayName' | 'jobTitle' | 'department'],
+      ),
     );
+    const newExternalId = externalId !== undefined && externalId !== member.scimExternalId;
+    const returns = changes.active === true && !isActive(member) && (isHome || user.scimActive);
 
-    const revokedSessions = await sessionManagerService.revokeAllActiveForUser(
-      targetUser.id,
-      `scim:${tokenId}`,
-      reason,
-      otherMembershipsCount === 0 ? undefined : { tenantId },
-    );
-
-    if (mode === 'DELETE') {
-      if (projectIds.length > 0) {
-        await prisma.projectMember.deleteMany({
-          where: { userId: targetUser.id, projectId: { in: projectIds } },
+    if (Object.keys(profile).length > 0 || newExternalId || returns) {
+      await prisma
+        .$transaction([
+          prisma.user.update({
+            where: { id: user.id },
+            data: { ...profile, ...(returns && isHome ? { scimActive: true } : {}), lastSyncedAt: new Date() },
+          }),
+          prisma.userTenant.update({
+            where: { id: member.id },
+            data: { ...(newExternalId ? { scimExternalId: externalId } : {}), ...(returns ? { suspendedAt: null } : {}) },
+          }),
+        ])
+        .catch((err: unknown) => {
+          if (isUniqueConflict(err)) throw new ScimError(409, 'Another user has this externalId', 'uniqueness');
+          throw err;
         });
-      }
-      await prisma.userTenant.deleteMany({
-        where: { tenantId, userId: targetUser.id },
+      await this.audit(caller, returns ? 'SCIM_USER_REACTIVATE' : 'SCIM_USER_UPDATE', { type: 'USER', id: user.id }, {
+        email: user.email,
+        changed: [...Object.keys(profile), ...(newExternalId ? ['externalId'] : []), ...(returns ? ['active'] : [])],
       });
-    }
-
-    if (otherMembershipsCount === 0) {
-      await prisma.user.update({
-        where: { id: targetUser.id },
-        data: { scimActive: false, lastSyncedAt: new Date() },
-      });
-    }
-
-    await safeLogAuditEvent({
-      tenantId,
-      actorId: `scim:${tokenId}`,
-      actorType: 'SCIM',
-      action: mode === 'DELETE' ? 'SCIM_USER_DELETE' : 'SCIM_USER_DEPROVISION',
-      resourceType: 'USER',
-      resourceId: targetUser.id,
-      metadata: {
-        email: targetUser.email,
-        mode,
-        revokedSessions,
-        revokedShares: revokedShares.totalRevoked,
-        preservedOtherOrgs: otherMembershipsCount > 0,
-      },
-    });
-  }
-
-  async replaceUser(tenantId: string, tokenId: string, userId: string, body: Record<string, unknown>): Promise<ScimUserResource> {
-    const existing = await prisma.user.findFirst({
-      where: { id: userId, memberships: { some: { tenantId } } },
-    });
-    if (!existing) throw new ScimError(404, `SCIM user "${userId}" not found in this organization`);
-
-    const profile = extractProfileFields(body);
-    const otherOrgs = await prisma.userTenant.count({
-      where: { userId: existing.id, tenantId: { not: tenantId } },
-    });
-
-    if (profile.active === false) {
-      const mode = systemSettingsService.get('SCIM_DEPROVISION_MODE') === 'DELETE' ? 'DELETE' : 'SUSPEND';
-      await this.deprovisionOrSuspend(tenantId, tokenId, existing, 'SCIM PUT active=false', mode);
-    }
-
-    // Only update global profile attributes when the user belongs solely to this org or was SCIM-provisioned, and never touch Platform Admins' active state
-    const canMutateGlobalProfile = !existing.isPlatformAdmin && (otherOrgs === 0 || existing.externalProvider === 'SCIM');
-    const updated = canMutateGlobalProfile
-      ? await prisma.user.update({
-          where: { id: existing.id },
-          data: {
-            ...(profile.displayName ? { displayName: profile.displayName } : {}),
-            ...(profile.jobTitle !== undefined ? { jobTitle: profile.jobTitle } : {}),
-            ...(profile.department !== undefined ? { department: profile.department } : {}),
-            ...(profile.externalSubject !== undefined ? { externalSubject: profile.externalSubject } : {}),
-            ...(profile.active === true ? { scimActive: true } : {}),
-            lastSyncedAt: new Date(),
-          },
-        })
-      : existing;
-
-    await safeLogAuditEvent({
-      tenantId,
-      actorId: `scim:${tokenId}`,
-      actorType: 'SCIM',
-      action: 'SCIM_USER_UPDATE',
-      resourceType: 'USER',
-      resourceId: existing.id,
-      metadata: { email: existing.email, active: profile.active },
-    });
-
-    return toScimUser(updated);
-  }
-
-  async patchUser(tenantId: string, tokenId: string, userId: string, body: Record<string, unknown>): Promise<ScimUserResource> {
-    const existing = await prisma.user.findFirst({
-      where: { id: userId, memberships: { some: { tenantId } } },
-    });
-    if (!existing) throw new ScimError(404, `SCIM user "${userId}" not found in this organization`);
-
-    const ops = Array.isArray(body.Operations) ? (body.Operations as Array<Record<string, unknown>>) : [];
-    const patchBody: Record<string, unknown> = {};
-
-    for (const op of ops) {
-      const action = String(op.op || 'replace').toLowerCase();
-      const path = typeof op.path === 'string' ? op.path.trim() : '';
-      if (action !== 'replace' && action !== 'add' && action !== 'remove') continue;
-
-      if (!path && op.value && typeof op.value === 'object' && !Array.isArray(op.value)) {
-        const valObj = op.value as Record<string, unknown>;
-        for (const allowedKey of ['active', 'displayName', 'title', 'externalId', 'name']) {
-          if (Object.prototype.hasOwnProperty.call(valObj, allowedKey)) {
-            patchBody[allowedKey] = action === 'remove' ? null : valObj[allowedKey];
-          }
-        }
-        const entKey = 'urn:ietf:params:scim:schemas:extension:enterprise:2.0:User';
-        if (Object.prototype.hasOwnProperty.call(valObj, entKey)) {
-          patchBody[entKey] = valObj[entKey];
-        }
-        continue;
-      }
-
-      const lowerPath = path.toLowerCase();
-      if (lowerPath === 'active') patchBody.active = Boolean(op.value);
-      else if (lowerPath === 'displayname') patchBody.displayName = action === 'remove' ? '' : String(op.value ?? '');
-      else if (lowerPath === 'title') patchBody.title = action === 'remove' ? '' : String(op.value ?? '');
-      else if (lowerPath === 'externalid') patchBody.externalId = action === 'remove' ? '' : String(op.value ?? '');
-      else if (lowerPath === 'name.formatted') {
-        patchBody.name = { ...(patchBody.name as object), formatted: String(op.value ?? '') };
-      } else if (lowerPath === 'name.givenname') {
-        patchBody.name = { ...(patchBody.name as object), givenName: String(op.value ?? '') };
-      } else if (lowerPath === 'name.familyname') {
-        patchBody.name = { ...(patchBody.name as object), familyName: String(op.value ?? '') };
-      } else if (lowerPath === 'urn:ietf:params:scim:schemas:extension:enterprise:2.0:user:department') {
-        patchBody['urn:ietf:params:scim:schemas:extension:enterprise:2.0:User'] = {
-          department: action === 'remove' ? '' : String(op.value ?? ''),
-        };
+      if (newExternalId || returns) {
+        await roleMappingService.applyForScim(caller.tenantId, user.id, `scim:${caller.tokenId}`);
       }
     }
-
-    return this.replaceUser(tenantId, tokenId, userId, patchBody);
+    return this.getUser(caller, user.id);
   }
 
-  async deleteUser(tenantId: string, tokenId: string, userId: string): Promise<void> {
-    const existing = await prisma.user.findFirst({
-      where: { id: userId, memberships: { some: { tenantId } } },
-    });
-    if (!existing) throw new ScimError(404, `SCIM user "${userId}" not found in this organization`);
-
-    const configuredMode = systemSettingsService.get('SCIM_DEPROVISION_MODE') === 'DELETE' ? 'DELETE' : 'SUSPEND';
-    await this.deprovisionOrSuspend(tenantId, tokenId, existing, 'SCIM DELETE /Users', configuredMode);
+  /** What SCIM may not do to a member, whatever the directory says. */
+  private async findObstacle({ tenantId, tokenId }: ScimCaller, member: Member): Promise<string | null> {
+    if (member.user.isPlatformAdmin) return 'SCIM cannot deactivate a platform administrator';
+    if (member.role !== 'OWNER' || member.customRoleId) return null;
+    // By hand, only an owner can do this to another one
+    const token = await prisma.scimToken.findUnique({ where: { id: tokenId }, select: { createdByUserId: true } });
+    const creator = token?.createdByUserId ? await loadMemberAuthority(token.createdByUserId, tenantId) : null;
+    return creator?.role === 'OWNER' && !creator.customRoleId
+      ? null
+      : 'This token was not created by an owner, so it cannot deactivate one';
   }
 
-  // ─── SCIM 2.0 Groups (Syncs User.externalGroups + RoleMappingRules) ───────
+  /** Ends the access of somebody the directory has deactivated, in this organization. */
+  private async deprovision(caller: ScimCaller, member: Member, reason: string): Promise<{ isStillMember: boolean }> {
+    const { tenantId } = caller;
+    const { user } = member;
+    const actorId = `scim:${caller.tokenId}`;
+    const target = { type: 'USER', id: user.id } as const;
+    const removes = systemSettingsService.get('SCIM_DEPROVISION_MODE') === 'REMOVE_FROM_ORG';
 
-  async listGroups(tenantId: string): Promise<{ schemas: string[]; totalResults: number; Resources: ScimGroupResource[] }> {
-    const users = await prisma.user.findMany({
-      where: { memberships: { some: { tenantId } } },
-      select: { id: true, displayName: true, email: true, externalGroups: true },
-    });
-    const groupMap = new Map<string, Array<{ value: string; display: string }>>();
-    for (const u of users) {
-      for (const g of u.externalGroups || []) {
-        const list = groupMap.get(g) || [];
-        list.push({ value: u.id, display: u.displayName || u.email });
-        groupMap.set(g, list);
-      }
-    }
-    const rules = await prisma.roleMappingRule.findMany({
-      where: { tenantId, claimName: 'groups', matchType: 'EXACT' },
-      select: { claimValue: true },
-    });
-    for (const r of rules) {
-      if (!groupMap.has(r.claimValue)) groupMap.set(r.claimValue, []);
-    }
-
-    const resources: ScimGroupResource[] = Array.from(groupMap.entries()).map(([name, members]) => ({
-      schemas: SCIM_GROUP_SCHEMAS,
-      id: encodeURIComponent(name),
-      displayName: name,
-      members,
-      meta: { resourceType: 'Group', location: `/api/v1/scim/v2/Groups/${encodeURIComponent(name)}` },
-    }));
-
-    return {
-      schemas: SCIM_LIST_SCHEMA,
-      totalResults: resources.length,
-      Resources: resources,
+    const refuse = async (obstacle: string): Promise<never> => {
+      await this.audit(caller, 'SCIM_USER_DEPROVISION_REFUSED', target, { email: user.email, reason: obstacle });
+      throw new ScimError(403, obstacle);
     };
+    const obstacle = await this.findObstacle(caller, member);
+    if (obstacle) return refuse(obstacle);
+
+    const ended = removes
+      ? await removeMember({ tenantId, userId: user.id, removedBy: { id: actorId, email: 'SCIM directory' }, reason })
+      : await this.suspend(tenantId, member, actorId, reason);
+    if (!ended) return refuse('SCIM cannot deactivate the last owner of an organization');
+
+    // The account as a whole is only locked by the organization that created it, and when nobody else needs it
+    const activeElsewhere = await prisma.userTenant.count({
+      where: { userId: user.id, tenantId: { not: tenantId }, suspendedAt: null },
+    });
+    const locksAccount = activeElsewhere === 0 && user.homeTenantId === tenantId;
+    await prisma.user.update({
+      where: { id: user.id },
+      data: { ...(locksAccount ? { scimActive: false } : {}), lastSyncedAt: new Date() },
+    });
+    if (activeElsewhere === 0) await sessionManagerService.revokeAllActiveForUser(user.id, actorId, reason);
+
+    await this.audit(caller, removes ? 'SCIM_USER_DELETE' : 'SCIM_USER_DEPROVISION', target, {
+      email: user.email,
+      mode: removes ? 'REMOVE_FROM_ORG' : 'DISABLE',
+      reason,
+      previousRole: member.role,
+      revokedShares: ended.revokedShares,
+      preservedOtherOrgs: activeElsewhere > 0,
+    });
+    return { isStillMember: !removes };
   }
 
-  async syncGroupMembership(
+  /** Keeps the membership without any access. Returns null for the last owner. */
+  private async suspend(
     tenantId: string,
-    tokenId: string,
-    groupNameRaw: string,
-    memberUserIds: string[],
-    mode: 'replace' | 'add' | 'remove',
+    member: Member,
+    actorId: string,
+    reason: string,
+  ): Promise<{ revokedShares: number } | null> {
+    const userId = member.user.id;
+    const isSuspended = await withOwnerLock(tenantId, async tx => {
+      if (await isLastOwner(tx, tenantId, userId)) return false;
+      await tx.userTenant.updateMany({ where: { id: member.id, suspendedAt: null }, data: { suspendedAt: new Date() } });
+      return true;
+    });
+    if (!isSuspended) return null;
+    await sessionManagerService.revokeAllActiveForUser(userId, actorId, reason, { tenantId });
+    const { totalRevoked } = await shareService.revokeAllSharesForUserInTenant(tenantId, userId, actorId, reason);
+    return { revokedShares: totalRevoked };
+  }
+
+  async deleteUser(caller: ScimCaller, userId: string): Promise<void> {
+    await this.deprovision(caller, await this.findMember(caller, userId), 'SCIM DELETE /Users');
+  }
+
+  // ─── Groups ────────────────────────────────────────────────────────────────
+
+  /** By id, or by the name that earlier versions used as the id. */
+  private async findGroup({ tenantId }: ScimCaller, idOrName: string): Promise<Group> {
+    const group = await prisma.scimGroup.findFirst({
+      where: { tenantId, OR: [{ id: idOrName }, { displayName: idOrName }] },
+      select: GROUP_FIELDS,
+    });
+    if (!group) throw new ScimError(404, 'Group not found in this organization');
+    return group;
+  }
+
+  async listGroups(
+    { tenantId }: ScimCaller,
+    query: { filter?: unknown; startIndex?: unknown; count?: unknown; excludedAttributes?: unknown },
+  ) {
+    const { startIndex, count } = readPaging(query);
+    const filter = readFilter(query.filter, ['displayName', 'externalId']);
+    const where = { tenantId, ...(filter ? { [filter.attribute]: filter.value } : {}) };
+    const [total, groups] = await Promise.all([
+      prisma.scimGroup.count({ where }),
+      prisma.scimGroup.findMany({
+        where,
+        skip: startIndex - 1,
+        take: count,
+        orderBy: [{ displayName: 'asc' }, { id: 'asc' }],
+        select: GROUP_FIELDS,
+      }),
+    ]);
+    const withMembers = !String(query.excludedAttributes ?? '').toLowerCase().includes('members');
+    return toList(groups.map(group => toScimGroup(group, withMembers)), total, startIndex);
+  }
+
+  async getGroup(caller: ScimCaller, idOrName: string): Promise<ScimGroupResource> {
+    return toScimGroup(await this.findGroup(caller, idOrName));
+  }
+
+  async createGroup(caller: ScimCaller, body: ScimBody): Promise<ScimGroupResource> {
+    const { displayName = '', externalId, members } = readGroup(body);
+    const group = await prisma.scimGroup
+      .create({ data: { tenantId: caller.tenantId, displayName, externalId }, select: GROUP_FIELDS })
+      .catch((err: unknown) => {
+        if (isUniqueConflict(err)) throw new ScimError(409, `The group "${displayName}" already exists`, 'uniqueness');
+        throw err;
+      });
+    return this.updateGroup(caller, group, { members }, 'create');
+  }
+
+  async replaceGroup(caller: ScimCaller, idOrName: string, body: ScimBody): Promise<ScimGroupResource> {
+    const group = await this.findGroup(caller, idOrName);
+    return this.updateGroup(caller, group, readGroup(body, group.displayName), 'replace');
+  }
+
+  async patchGroup(caller: ScimCaller, idOrName: string, body: ScimBody): Promise<ScimGroupResource> {
+    return this.updateGroup(caller, await this.findGroup(caller, idOrName), readGroupPatch(body), 'patch');
+  }
+
+  private async updateGroup(
+    caller: ScimCaller,
+    group: Group,
+    changes: GroupChanges,
+    mode: 'create' | 'replace' | 'patch',
   ): Promise<ScimGroupResource> {
-    const groupName = decodeURIComponent(groupNameRaw).trim();
-    if (!groupName || groupName.length > 120) {
-      throw new ScimError(400, 'Group displayName must be 1 to 120 characters');
-    }
-
-    const tenantUsers = await prisma.user.findMany({
-      where: { memberships: { some: { tenantId } } },
-      select: { id: true, email: true, displayName: true, externalGroups: true },
+    const { tenantId } = caller;
+    const before = group.members.map(({ membership }) => membership.user.id);
+    const named = Array.from(new Set(changes.members.flatMap(({ userIds }) => (userIds === 'everybody' ? [] : userIds))));
+    // Only members of this organization count
+    const memberships = await prisma.userTenant.findMany({
+      where: { tenantId, userId: { in: named } },
+      select: { id: true, userId: true },
     });
-    const allowedSet = new Set(tenantUsers.map(u => u.id));
-    const targetIds = memberUserIds.filter(id => allowedSet.has(id));
+    const isRenamed = changes.displayName !== undefined && changes.displayName !== group.displayName;
 
-    const updatedMembers: Array<{ value: string; display: string }> = [];
-    for (const u of tenantUsers) {
-      const current = new Set(u.externalGroups || []);
-      const isListed = targetIds.includes(u.id);
-      let changed = false;
-
-      if (mode === 'replace') {
-        if (isListed && !current.has(groupName)) {
-          current.add(groupName);
-          changed = true;
-        } else if (!isListed && current.has(groupName)) {
-          current.delete(groupName);
-          changed = true;
-        }
-      } else if (mode === 'add' && isListed && !current.has(groupName)) {
-        current.add(groupName);
-        changed = true;
-      } else if (mode === 'remove' && isListed && current.has(groupName)) {
-        current.delete(groupName);
-        changed = true;
-      }
-
-      if (current.has(groupName)) {
-        updatedMembers.push({ value: u.id, display: u.displayName || u.email });
-      }
-
-      if (changed) {
-        const nextGroups = Array.from(current);
-        await prisma.user.update({
-          where: { id: u.id },
-          data: { externalGroups: nextGroups, lastSyncedAt: new Date() },
+    await prisma
+      .$transaction(async tx => {
+        await tx.scimGroup.update({
+          where: { id: group.id },
+          data: {
+            ...(isRenamed ? { displayName: changes.displayName } : {}),
+            ...(changes.externalId !== undefined ? { externalId: changes.externalId } : {}),
+            updatedAt: new Date(),
+          },
         });
-        await roleMappingService.applyMappingsForUser(u.id, 'SCIM', { email: u.email }, nextGroups);
-      }
+        for (const { action, userIds } of changes.members) {
+          const ids = memberships.filter(({ userId }) => userIds !== 'everybody' && userIds.includes(userId)).map(({ id }) => id);
+          if (action === 'remove') {
+            await tx.scimGroupMember.deleteMany({
+              where: { groupId: group.id, ...(userIds === 'everybody' ? {} : { membershipId: { in: ids } }) },
+            });
+            continue;
+          }
+          if (action === 'replace') {
+            await tx.scimGroupMember.deleteMany({ where: { groupId: group.id, membershipId: { notIn: ids } } });
+          }
+          await tx.scimGroupMember.createMany({
+            data: ids.map(membershipId => ({ groupId: group.id, membershipId })),
+            skipDuplicates: true,
+          });
+        }
+      })
+      .catch((err: unknown) => {
+        if (isUniqueConflict(err)) throw new ScimError(409, 'Another group has this displayName', 'uniqueness');
+        throw err;
+      });
+
+    const updated = await this.findGroup(caller, group.id);
+    const after = updated.members.map(({ membership }) => membership.user.id);
+    const added = after.filter(id => !before.includes(id));
+    const removed = before.filter(id => !after.includes(id));
+    if (mode === 'create' || isRenamed || added.length > 0 || removed.length > 0) {
+      await this.audit(caller, 'SCIM_GROUP_SYNC', { type: 'SCIM_GROUP', id: group.id }, {
+        groupName: updated.displayName,
+        ...(isRenamed ? { previousName: group.displayName } : {}),
+        mode,
+        added,
+        removed,
+        memberCount: after.length,
+      });
     }
+    // Everybody the request names, so that repeating it completes what an interrupted one has left out
+    await this.syncRoles(caller, [...memberships.map(({ userId }) => userId), ...removed, ...(isRenamed ? after : [])]);
+    return toScimGroup(updated);
+  }
 
-    await safeLogAuditEvent({
-      tenantId,
-      actorId: `scim:${tokenId}`,
-      actorType: 'SCIM',
-      action: 'SCIM_GROUP_SYNC',
-      resourceType: 'SCIM_GROUP',
-      resourceId: groupName,
-      metadata: { groupName, mode, memberCount: updatedMembers.length },
+  async deleteGroup(caller: ScimCaller, idOrName: string): Promise<void> {
+    const group = await this.findGroup(caller, idOrName);
+    const members = group.members.map(({ membership }) => membership.user.id);
+    await prisma.scimGroup.delete({ where: { id: group.id } });
+    await this.audit(caller, 'SCIM_GROUP_DELETE', { type: 'SCIM_GROUP', id: group.id }, {
+      groupName: group.displayName,
+      removed: members,
     });
+    await this.syncRoles(caller, members);
+  }
 
-    return {
-      schemas: SCIM_GROUP_SCHEMAS,
-      id: encodeURIComponent(groupName),
-      displayName: groupName,
-      members: updatedMembers,
-      meta: { resourceType: 'Group', location: `/api/v1/scim/v2/Groups/${encodeURIComponent(groupName)}` },
-    };
+  /** Works out the roles again for people whose groups have changed. */
+  private async syncRoles({ tenantId, tokenId }: ScimCaller, userIds: string[]): Promise<void> {
+    const pending = Array.from(new Set(userIds));
+    while (pending.length > 0) {
+      const batch = pending.splice(0, PARALLEL_MEMBERS);
+      await Promise.all(batch.map(userId => roleMappingService.applyForScim(tenantId, userId, `scim:${tokenId}`)));
+    }
   }
 }
 

@@ -2,12 +2,12 @@
 layout: default
 title: Settings, Profile, Backup & Key Rotation
 section: Operations, Reference & Support
-description: Complete guide to 49 PostgreSQL system_setting controls, 7 SMTP email relays, Session Management, Operator Profile & TOTP 2FA, .ivbackup.json snapshots, pg_dump backups, and Master Key rotation.
+description: Complete guide to 90 PostgreSQL system_setting controls, 7 SMTP email relays, Session Management, Operator Profile & TOTP 2FA, .ivbackup.json snapshots, pg_dump backups, and Master Key rotation.
 ---
 
 # ⚙️ System Settings, Profile, Backups & Master Key Rotation
 
-All **49 runtime governance controls** are stored in PostgreSQL (`system_setting` table) and **hot-reload immediately in RAM** without container restarts via **Settings (`/settings`)** *(restricted strictly to appointed Platform Administrators)*.
+All **90 runtime governance controls** are stored in PostgreSQL (`system_setting` table) and **hot-reload immediately in RAM** without container restarts via **Settings (`/settings`)** *(restricted strictly to appointed Platform Administrators)*.
 
 ---
 
@@ -20,7 +20,8 @@ Every category card includes live setting count badges and edits stage cleanly i
 | **🧭 General & Hub** | `APP_NAME`, `APP_BASE_URL`, `CORS_ORIGINS`, **`MAINTENANCE_BANNER_TEXT`** *(dismissible platform-wide top alert)*, synchronized container **`LOG_LEVEL`** (`DEBUG`/`INFO`/`WARN`/`ERROR`) & **`ENABLE_CONSOLE_LOG`** |
 | **📘 Swagger OpenAPI** | **`ENABLE_SWAGGER`** toggle + authenticated **`Open /api-docs ↗`** button (`POST /api/v1/auth/swagger-session` minting a 15m `HttpOnly` docs cookie logged as `SWAGGER_DOCS_ACCESS`) |
 | **📧 Email Delivery** | Single-active **`SMTP_PROVIDER`** preset switcher (**Custom SMTP**, **☁️ AWS SES** with quick regional pills, **SendGrid**, **Mailgun**, **Postmark**, **Gmail**, **Microsoft 365**), AES-256-GCM encrypted `SMTP_PASS` *(with `Reveal`)*, `OTP_CONSOLE_FALLBACK`, **`🔌 Test Connection`** & **`📧 Send Test Email`** (`SMTP_TEST`) |
-| **🔐 Security & Auth** | Independent **`ALLOW_PASSWORD_LOGIN`** & **`ALLOW_OTP_LOGIN`** toggles *(both can be turned OFF once **OIDC SSO** or **LDAP/AD** is configured for **🪪 SSO-Only Mode**, while blocking disabling every method simultaneously; disabled password/OTP endpoints return `403` & log `PASSWORD_LOGIN_BLOCKED` / `OTP_LOGIN_BLOCKED`)*, **`REQUIRE_TOTP_2FA`** (*📱 Force TOTP 2FA for All Users*), `MIN_PASSWORD_LENGTH`, **`REQUIRE_STRONG_PASSWORD`**, `MAX_FAILED_LOGIN_ATTEMPTS`, `LOCKOUT_MINUTES`, **`CREDENTIAL_EXPORT_MODE`** (`ENCRYPTED_ONLY` / `ALLOW_PLAINTEXT` / `DISABLED`), burn-link governance (`ALLOW_EXTERNAL_SHARE_LINKS`, `REQUIRE_EXTERNAL_SHARE_PIN`, `MAX_EXTERNAL_SHARE_VIEWS`, `MAX_EXTERNAL_SHARE_HOURS`), plus **OIDC SSO** & **LDAP / Active Directory** configuration |
+| **🔐 Security & Auth** | Independent **`ALLOW_PASSWORD_LOGIN`** & **`ALLOW_OTP_LOGIN`** toggles *(both can be turned OFF once **OIDC SSO** or **LDAP/AD** is configured for **🆔 SSO-Only Mode**, while blocking disabling every method simultaneously; disabled password/OTP endpoints return `403` & log `PASSWORD_LOGIN_BLOCKED` / `OTP_LOGIN_BLOCKED`)*, **`REQUIRE_TOTP_2FA`** (*📱 Force TOTP 2FA for All Users*), `MIN_PASSWORD_LENGTH`, **`REQUIRE_STRONG_PASSWORD`**, `MAX_FAILED_LOGIN_ATTEMPTS`, `LOCKOUT_MINUTES`, **`CREDENTIAL_EXPORT_MODE`** (`ENCRYPTED_ONLY` / `ALLOW_PLAINTEXT` / `DISABLED`), burn-link governance (`ALLOW_EXTERNAL_SHARE_LINKS`, `REQUIRE_EXTERNAL_SHARE_PIN`, `MAX_EXTERNAL_SHARE_VIEWS`, `MAX_EXTERNAL_SHARE_HOURS`), plus **OIDC SSO** & **LDAP / Active Directory** configuration |
+| **🆔 Single Sign-On, LDAP & SCIM** | `OIDC_*` (20 settings), `LDAP_*` (15), **`SSO_AUTO_JOIN_ORGANIZATIONS`** *(whose role mapping rules may add new people; empty = only the organization the installation was set up with)*, `SCIM_ENABLED`, `SCIM_DEPROVISION_MODE`, `FEDERATION_ENABLED`, `FEDERATION_MAX_TOKEN_TTL`. Details: [**OIDC SSO, LDAP, SCIM & Workloads**](./enterprise-identity.html) |
 | **💻 Session Management** | **`ACCESS_TOKEN_TTL_MINUTES`**, **`SESSION_IDLE_TIMEOUT_MINUTES`**, **`SESSION_ABSOLUTE_TIMEOUT_HOURS`**, **`INVALIDATE_SESSIONS_ON_RESTART`** *(default `true` — revokes prior sessions automatically when the API restarts so browsers re-authenticate cleanly)*, **`MAX_ACTIVE_SESSIONS_PER_USER`**, live active session inspection/kickout, plus **🚨 Emergency Purge All Globally** (`"REVOKE ALL SESSIONS"`) |
 | **🌐 Network & IP Access** | **`TRUSTED_PROXIES`** *(hot-reloaded Express proxy trust)*, **`ENABLE_GLOBAL_IP_RESTRICTION`**, **`GLOBAL_ALLOWED_IPS`** *(IPv4/IPv6 & CIDRs)*, `ALLOW_INTERNAL_WEBHOOK_URLS`, `OIDC_ALLOW_INTERNAL_ISSUER` |
 | **🚧 Vault Guardrails** | `DEFAULT_ROTATION_DAYS`, `MAX_INTERNAL_SHARE_DAYS`, `MAX_JIT_DURATION_HOURS`, `ALLOW_SELF_JIT_APPROVAL`, `REQUIRE_PASSPORT_IP_ALLOWLIST`, `MAX_PASSPORT_TOKEN_TTL`, **`TRASH_RETENTION_DAYS`**, `CLIPBOARD_CLEAR_SECONDS`, **`VAULT_READ_ONLY_MODE`** (*❄️ Incident Read-Only Freeze returning `423` on writes/shares*), `AUDIT_AUTO_PRUNE_ENABLED`, `ENABLE_SCHEDULED_SECURITY_DIGEST`, **`🧹 Run Retention Cleanup Now`** |
@@ -97,3 +98,5 @@ docker compose up -d
 shred -u old-key.tmp
 ```
 Verify the command prints **`"unreadable": 0`** *(seeing an initial note about `SMTP_PASS` re-wrapping is normal)*.
+
+> 🛑 **Wrong Key? The API Does Not Start.** At every start it checks whether `ENCRYPTION_MASTER_KEY` opens the stored credentials. If it opens none of them, the API stops and says so in `docker compose logs api`, because new credentials would otherwise be encrypted with a key that does not belong to this database. Put the right key back into `.env`, or finish the rotation with `rotate-key` (step 4).

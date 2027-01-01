@@ -18,6 +18,7 @@ import { evaluateUiAccess } from '@/lib/access-control';
 import { useAuth } from '@/lib/auth-context';
 import { useToast } from '@/lib/toast-context';
 import * as api from '@/lib/api';
+import { shellArgument } from '@/lib/connection-command';
 import { useResetOnChange } from '@/lib/use-reset-on-change';
 import Link from 'next/link';
 import { useEffect, useMemo, useState } from 'react';
@@ -115,7 +116,7 @@ export default function RuntimeCliPage() {
   }, [vaultEnvs, effectiveProject]);
 
   const effectiveApiUrl = (customApiUrl.trim() || api.getApiBase() || 'https://localhost:8443').replace(/\/+$/, '');
-  const cleanEnv = selectedEnv || 'production';
+  const cleanEnv = availableEnvs.some(env => env.value === selectedEnv) ? selectedEnv : availableEnvs[0].value;
   const cleanFolder = folderPath.trim();
   const cleanSecretName = secretNameInput.trim() || 'DATABASE_URL';
   const cleanField = secretFieldInput.trim();
@@ -143,7 +144,7 @@ export default function RuntimeCliPage() {
           `  --url ${effectiveApiUrl} \\`,
           `  --project ${effectiveProjectId} \\`,
           `  --env ${cleanEnv} \\`,
-          ...(cleanFolder ? [`  --folder ${cleanFolder} \\`] : []),
+          ...(cleanFolder ? [`  --folder ${shellArgument(cleanFolder)} \\`] : []),
         ];
 
     if (useApiLoginFlag) {
@@ -162,9 +163,9 @@ export default function RuntimeCliPage() {
     if (cliSubcommand === 'get') {
       return [
         TOKEN_HINT,
-        `bash scripts/iv-run.sh get ${cleanSecretName} \\`,
+        `bash scripts/iv-run.sh get ${shellArgument(cleanSecretName)} \\`,
         ...baseFlags,
-        ...(cleanField ? [`  --field ${cleanField} \\`] : []),
+        ...(cleanField ? [`  --field ${shellArgument(cleanField)} \\`] : []),
         `  --format raw`,
       ].join('\n');
     }
@@ -251,22 +252,23 @@ spec:
                   key: token`;
     }
     if (prodTemplate === 'github') {
-      return `# .github/workflows/deploy.yml — Inject secrets cleanly in CI/CD
+      return `# .github/workflows/deploy.yml — the secrets exist only in the memory of your deploy command.
+# Do not write them to $GITHUB_ENV: every later step prints that in its log.
 jobs:
   deploy:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Load Infra Vault secrets into job environment (masked)
+      - name: Deploy with the secrets of Infra Vault
         env:
           INFRA_VAULT_TOKEN: \${{ secrets.INFRA_VAULT_TOKEN }}
         run: |
-          bash scripts/iv-run.sh export \\
+          bash scripts/iv-run.sh run \\
             --url "${effectiveApiUrl}" \\
             --project "${effectiveProjectId}" \\
             --env "${cleanEnv}" \\
             --api-login \\
-            --format dotenv >> "$GITHUB_ENV"`;
+            -- ./deploy.sh`;
     }
     return `// Node.js 18+ Production Boot Loader (zero external dependencies)
 async function loadInfraVaultSecrets() {
@@ -406,9 +408,10 @@ async function loadInfraVaultSecrets() {
           activeOrganization={activeOrganization}
           activeProject={effectiveProject || null}
           projects={projects}
+          canSeePassports={uiAccess.accessTabs.passports}
         />
       ) : (
-        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(290px, 360px) minmax(0, 1fr)', gap: 'var(--space-lg)', alignItems: 'start' }}>
+        <div className="split-layout">
           {/* Active Workspace Card */}
           <div className="card">
             <div className="section-header">
@@ -576,8 +579,8 @@ async function loadInfraVaultSecrets() {
             {/* Interactive Target Parameters */}
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '0.55rem', marginBottom: 'var(--space-md)' }}>
               <div>
-                <label className="form-label">Project</label>
-                <SmoothSelect
+                <label htmlFor="cli-project" className="form-label">Project</label>
+                <SmoothSelect id="cli-project"
                   value={selectedProjId}
                   onChange={val => {
                     setSelectedProjId(val);
@@ -592,17 +595,17 @@ async function loadInfraVaultSecrets() {
               </div>
 
               <div>
-                <label className="form-label">Environment</label>
-                <SmoothSelect
-                  value={selectedEnv}
+                <label htmlFor="cli-environment" className="form-label">Environment</label>
+                <SmoothSelect id="cli-environment"
+                  value={cleanEnv}
                   onChange={setSelectedEnv}
                   options={availableEnvs}
                 />
               </div>
 
               <div>
-                <label className="form-label">Folder (Optional)</label>
-                <input
+                <label htmlFor="cli-folder" className="form-label">Folder (Optional)</label>
+                <input id="cli-folder"
                   className="form-input"
                   style={{ fontFamily: 'var(--font-mono)', fontSize: '0.78rem' }}
                   placeholder="server-9/db"
@@ -612,8 +615,8 @@ async function loadInfraVaultSecrets() {
               </div>
 
               <div>
-                <label className="form-label">Passport Token</label>
-                <input
+                <label htmlFor="cli-passport-token" className="form-label">Passport Token</label>
+                <input id="cli-passport-token"
                   className="form-input"
                   style={{ fontFamily: 'var(--font-mono)', fontSize: '0.78rem' }}
                   placeholder="bv_xxxxxxxx"
@@ -627,8 +630,8 @@ async function loadInfraVaultSecrets() {
               <div style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem', marginBottom: 'var(--space-md)' }}>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '0.55rem' }}>
                   <div>
-                    <label className="form-label">Subcommand</label>
-                    <SmoothSelect
+                    <label htmlFor="cli-subcommand" className="form-label">Subcommand</label>
+                    <SmoothSelect id="cli-subcommand"
                       value={cliSubcommand}
                       onChange={v => setCliSubcommand(v as CliSubcommand)}
                       options={[
@@ -640,8 +643,8 @@ async function loadInfraVaultSecrets() {
                   </div>
                   {cliSubcommand === 'run' && (
                     <div>
-                      <label className="form-label">Target Process Command</label>
-                      <input
+                      <label htmlFor="cli-target-process-command" className="form-label">Target Process Command</label>
+                      <input id="cli-target-process-command"
                         className="form-input"
                         style={{ fontFamily: 'var(--font-mono)', fontSize: '0.78rem' }}
                         placeholder="node server.js"
@@ -652,8 +655,8 @@ async function loadInfraVaultSecrets() {
                   )}
                   {cliSubcommand === 'export' && (
                     <div>
-                      <label className="form-label">Export Format</label>
-                      <SmoothSelect
+                      <label htmlFor="cli-export-format" className="form-label">Export Format</label>
+                      <SmoothSelect id="cli-export-format"
                         value={exportFormat}
                         onChange={v => setExportFormat(v as ExportFormat)}
                         options={[
@@ -667,8 +670,8 @@ async function loadInfraVaultSecrets() {
                   {cliSubcommand === 'get' && (
                     <>
                       <div>
-                        <label className="form-label">Credential Name</label>
-                        <input
+                        <label htmlFor="cli-credential-name" className="form-label">Credential Name</label>
+                        <input id="cli-credential-name"
                           className="form-input"
                           style={{ fontFamily: 'var(--font-mono)', fontSize: '0.78rem' }}
                           placeholder="DATABASE_URL"
@@ -677,8 +680,8 @@ async function loadInfraVaultSecrets() {
                         />
                       </div>
                       <div>
-                        <label className="form-label">JSON Field (Optional)</label>
-                        <input
+                        <label htmlFor="cli-json-field" className="form-label">JSON Field (Optional)</label>
+                        <input id="cli-json-field"
                           className="form-input"
                           style={{ fontFamily: 'var(--font-mono)', fontSize: '0.78rem' }}
                           placeholder="password"
@@ -690,8 +693,8 @@ async function loadInfraVaultSecrets() {
                   )}
                   {cliSubcommand === 'run' && watchMode && (
                     <div>
-                      <label className="form-label">Watch Interval (Sec)</label>
-                      <input
+                      <label htmlFor="cli-watch-interval" className="form-label">Watch Interval (Sec)</label>
+                      <input id="cli-watch-interval"
                         type="number"
                         min={5}
                         className="form-input"
@@ -725,8 +728,8 @@ async function loadInfraVaultSecrets() {
             {mode === 'api' && (
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '0.55rem', marginBottom: 'var(--space-md)' }}>
                 <div>
-                  <label className="form-label">Credential Name</label>
-                  <input
+                  <label htmlFor="cli-api-credential-name" className="form-label">Credential Name</label>
+                  <input id="cli-api-credential-name"
                     className="form-input"
                     style={{ fontFamily: 'var(--font-mono)', fontSize: '0.78rem' }}
                     placeholder="DATABASE_URL"
@@ -735,8 +738,8 @@ async function loadInfraVaultSecrets() {
                   />
                 </div>
                 <div>
-                  <label className="form-label">Bearer JWT Expiry</label>
-                  <SmoothSelect
+                  <label htmlFor="cli-api-bearer-jwt-expiry" className="form-label">Bearer JWT Expiry</label>
+                  <SmoothSelect id="cli-api-bearer-jwt-expiry"
                     value={tokenTtl}
                     onChange={val => setTokenTtl(val as '15m' | '1h' | '4h' | '12h' | '24h')}
                     options={[

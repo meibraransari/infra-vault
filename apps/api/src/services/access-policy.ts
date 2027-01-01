@@ -12,7 +12,7 @@ import {
   computeEffectivePermissions,
   normalizePermissionOverrides,
 } from '../config/permissions';
-import { assertCanGrantProjectRole } from '../utils/project-access';
+import { assertCoversProjectMembership, PROJECT_MEMBERSHIP_FIELDS } from '../utils/project-access';
 import { builtinRolesService } from './builtin-roles.service';
 import { getEffectiveRoleRank } from './session-manager.service';
 
@@ -108,6 +108,13 @@ export async function loadMemberAuthority(userId: string, tenantId: string): Pro
 
 const isOwner = (authority: OrgAuthority) => authority.role === 'OWNER' && !authority.customRoleId;
 
+/**
+ * A plain member, whose access depends on their projects. An organization can give the role USER
+ * more than that, and then it is a grant like any other.
+ */
+const isPlainMember = ({ role, customRoleId, permissions }: OrgAuthority): boolean =>
+  role === 'USER' && !customRoleId && permissions.every(held => BUILTIN_ROLE_PERMISSIONS.USER.some(usual => usual === held));
+
 /** May the actor give this level of access to somebody? */
 export function canGrantAccess(actor: OrgAuthority | null, grant: OrgAuthority): PolicyDecision {
   if (!actor) return deny('You are not a member of this organization');
@@ -115,8 +122,7 @@ export function canGrantAccess(actor: OrgAuthority | null, grant: OrgAuthority):
   if (grant.role === 'OWNER') return deny('Only an organization OWNER can assign the OWNER role');
   if (!actor.permissions.includes('invite_users')) return deny('Requires the invite_users permission');
 
-  // A plain project-scoped user gets nothing beyond default USER unless per-user grants or a custom role are added.
-  if (grant.role === 'USER' && !grant.customRoleId && grant.grantedPermissions.length === 0) return ALLOWED;
+  if (isPlainMember(grant)) return ALLOWED;
 
   if (getEffectiveRoleRank(grant.role) > getEffectiveRoleRank(actor.role)) {
     return deny(`You cannot assign a role above your own (${grant.customRoleName || grant.role})`);
@@ -161,7 +167,7 @@ export function canManageMember(actor: OrgAuthority | null, target: OrgAuthority
   if (getEffectiveRoleRank(target.role) > getEffectiveRoleRank(actor.role)) {
     return deny('You cannot manage a member with a higher role than your own');
   }
-  if (target.role === 'USER' && !target.customRoleId && target.grantedPermissions.length === 0) return ALLOWED;
+  if (isPlainMember(target)) return ALLOWED;
   // Two roles of the same rank can hold very different permissions
   return holdsAllPermissions(actor, target.permissions).allowed
     ? ALLOWED
@@ -205,6 +211,7 @@ export async function canResetMemberPassword(
       select: {
         isPlatformAdmin: true,
         homeTenantId: true,
+        externalSubject: true,
         _count: {
           select: {
             memberships: { where: { tenantId: { not: tenantId } } },
@@ -213,7 +220,7 @@ export async function canResetMemberPassword(
             receivedScopeShares: { where: { tenantId: { not: tenantId }, revokedAt: null } },
           },
         },
-        projectMemberships: { where: { project: { tenantId } }, select: { projectId: true, role: true, jitExpiresAt: true } },
+        projectMemberships: { where: { project: { tenantId } }, select: { projectId: true, ...PROJECT_MEMBERSHIP_FIELDS } },
       },
     }),
   ]);
@@ -224,6 +231,10 @@ export async function canResetMemberPassword(
   const manage = canManageMember(actorAuthority, targetAuthority);
   if (!manage.allowed) return manage;
 
+  if (target.externalSubject) {
+    // A password would be a second way into an account that belongs to an identity at the provider
+    return deny('This person signs in through single sign-on or the company directory, which manages the password.');
+  }
   const foreignTies = Object.values(target._count).some(count => count > 0);
   if (target.isPlatformAdmin || target.homeTenantId !== tenantId || foreignTies) {
     return deny(
@@ -234,11 +245,10 @@ export async function canResetMemberPassword(
 
   const refusal = deny('You cannot reset the password of a member who has access you do not have');
   for (const membership of target.projectMemberships) {
-    const grant = await assertCanGrantProjectRole(
+    const grant = await assertCoversProjectMembership(
       { actorType: 'USER', actorId: actor.userId, tenantId },
       membership.projectId,
-      membership.role,
-      membership.jitExpiresAt,
+      membership,
     );
     if (!grant.allowed && grant.status !== 404) return refusal;
   }

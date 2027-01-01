@@ -20,142 +20,8 @@ import { getAuditActionBadgeClass } from '@/lib/badge-styles';
 import { useToast } from '@/lib/toast-context';
 import { useResetOnChange } from '@/lib/use-reset-on-change';
 import * as api from '@/lib/api';
+import { AUDIT_EVENTS } from '@/lib/audit-events';
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
-
-const ACTION_OPTIONS = [
-  'REGISTER',
-  'LOGIN',
-  'LOGIN_FAILED',
-  'LOGIN_LOCKED',
-  'LOGOUT',
-  'OTP_SEND',
-  'OTP_LOGIN_BLOCKED',
-  'PASSWORD_LOGIN_BLOCKED',
-  'SIGNUP_OTP_SEND',
-  'PASSWORD_CHANGE',
-  'RECOVERY_CODES_REGENERATE',
-  'TOTP_SETUP_INITIATED',
-  'TOTP_ENABLED',
-  'TOTP_DISABLED',
-  'SESSIONS_REVOKED_ALL',
-  'SESSIONS_REVOKED_GLOBAL',
-  'SESSIONS_INVALIDATED_ON_RESTART',
-  'SESSION_CONCURRENCY_EVICT',
-  'SESSION_KICK',
-  'SESSION_KICK_USER_ALL',
-  'OFFBOARD_SHARES_REVOKED',
-  'PASSPORT_LOGIN',
-  'PASSPORT_LOGIN_FAILED',
-  'PASSPORT_IP_DENIED',
-  'PASSPORT_IP_ALLOWLIST_REQUIRED',
-  'PASSPORT_TTL_DENIED',
-  'PASSPORT_VIEW',
-  'EXTERNAL_LINK_DISABLED_BLOCKED',
-  'SECRET_TRASH_AUTO_PURGE',
-  'RBAC_DENIED',
-  'GLOBAL_IP_DENIED',
-  'VAULT_READ_ONLY_BLOCKED',
-  'ORG_CREATE',
-  'ORG_UPDATE',
-  'ORG_DELETE',
-  'ORG_SWITCH',
-  'ORG_SETTINGS_UPDATE',
-  'SYSTEM_SETTINGS_LIST',
-  'SYSTEM_SETTINGS_UPDATE',
-  'SYSTEM_SETTING_REVEAL',
-  'SYSTEM_BACKUP_EXPORT',
-  'SYSTEM_BACKUP_RESTORE',
-  'KEK_REWRAP',
-  'DEMO_DATA_LOAD',
-  'DANGER_CLEAN_ALL_DATA',
-  'PROJECT_CREATE',
-  'PROJECT_UPDATE',
-  'PROJECT_DELETE',
-  'ENV_CREATE',
-  'ENV_UPDATE',
-  'ENV_RENAME',
-  'ENV_DELETE',
-  'FOLDER_CREATE',
-  'FOLDER_UPDATE',
-  'FOLDER_RENAME',
-  'FOLDER_DELETE',
-  'MEMBER_INVITE',
-  'MEMBER_ROLE_UPDATE',
-  'MEMBER_PERMISSIONS_UPDATE',
-  'ROLE_CREATE',
-  'ROLE_UPDATE',
-  'ROLE_DELETE',
-  'BUILTIN_ROLE_UPDATE',
-  'BUILTIN_ROLE_RESET',
-  'MEMBER_PASSWORD_RESET',
-  'MEMBER_REMOVE',
-  'PROJECT_MEMBER_ADD',
-  'PROJECT_MEMBER_UPDATE',
-  'PROJECT_MEMBER_REMOVE',
-  'JIT_REQUEST_CREATE',
-  'JIT_DURATION_EXCEEDED',
-  'JIT_APPROVE',
-  'JIT_DENY',
-  'JIT_EXPIRE',
-  'CREATE',
-  'LIST',
-  'ACCESS_VALUE',
-  'UPDATE',
-  'ROTATE',
-  'VERSION_ACTIVATE',
-  'ROLLBACK',
-  'DELETE',
-  'SECRET_RESTORE',
-  'SECRET_PURGE',
-  'CREDENTIAL_EXPORT',
-  'CREDENTIAL_EXPORT_DENIED',
-  'CREDENTIAL_IMPORT',
-  'CREDENTIAL_IMPORT_PREVIEW',
-  'CREDENTIAL_IMPORT_DENIED',
-  'BULK_IMPORT',
-  'BULK_MOVE',
-  'BULK_DELETE',
-  'SHARE_RECIPIENTS_QUERY',
-  'SHARES_VIEW_RECEIVED',
-  'SHARE_CREATE',
-  'SHARE_ACCESS',
-  'SHARE_UPDATE',
-  'SHARE_REVOKE',
-  'RUNTIME_BUNDLE_FETCH',
-  'FOLDER_SHARES_VIEW_RECEIVED',
-  'FOLDER_SHARE_CREATE',
-  'FOLDER_SHARE_ACCESS',
-  'FOLDER_SHARE_UPDATE',
-  'FOLDER_SHARE_WRITE',
-  'FOLDER_SHARE_REVOKE',
-  'SCOPE_SHARES_VIEW_RECEIVED',
-  'SCOPE_SHARE_CREATE',
-  'SCOPE_SHARE_ACCESS',
-  'SCOPE_SHARE_UPDATE',
-  'SCOPE_SHARE_WRITE',
-  'SCOPE_SHARE_REVOKE',
-  'EXTERNAL_LINK_CREATE',
-  'EXTERNAL_LINK_ACCESS',
-  'EXTERNAL_LINK_ACKNOWLEDGED',
-  'EXTERNAL_LINK_BLOCKED',
-  'EXTERNAL_LINK_PIN_FAILED',
-  'EXTERNAL_LINK_REVOKE',
-  'AUDIT_VERIFY',
-  'AUDIT_EXPORT',
-  'VAULT_DIFF',
-  'VAULT_INVENTORY_EXPORT',
-  'VAULT_TRASH_LIST',
-  'SECRET_VERSION_LIST',
-  'TENANT_SECRET_LIST',
-  'SSH_KEYGEN',
-  'SMTP_TEST',
-  'MAINTENANCE_RUN_MANUAL',
-  'WEBHOOK_CREATE',
-  'WEBHOOK_UPDATE',
-  'WEBHOOK_PING',
-  'WEBHOOK_PREVIEW',
-  'WEBHOOK_DELETE',
-];
 
 type AuditColKey = 'timestamp' | 'actor' | 'ip' | 'action' | 'resource' | 'project' | 'metadata' | 'details';
 
@@ -276,6 +142,7 @@ export default function AuditPage() {
   const [auditTotalPages, setAuditTotalPages] = useState(1);
   const [logs, setLogs] = useState<api.AuditEntry[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [chainStatus, setChainStatus] = useState<'present' | 'empty'>('empty');
   const [verifyResult, setVerifyResult] = useState<{
     valid: boolean;
@@ -321,7 +188,7 @@ export default function AuditPage() {
 
   useEffect(() => {
     let cancelled = false;
-    if (!accessToken || !activeOrganization?.id || !uiAccess.canAccessAudit) {
+    if (!accessToken || !activeOrganization?.id || !uiAccess.canReadAudit) {
       void Promise.resolve().then(() => {
         if (!cancelled) setLoading(false);
       });
@@ -333,13 +200,15 @@ export default function AuditPage() {
       .listOrgAudit(accessToken, activeOrganization.id, auditPageSize, { ...filters, page: auditPage })
       .then(res => {
         if (cancelled) return;
+        setLoadError('');
         setLogs(res.data || []);
         setAuditTotal(res.pagination?.total ?? (res.data || []).length);
         setAuditTotalPages(res.pagination?.totalPages ?? 1);
         setChainStatus(res.chainStatus || 'empty');
       })
-      .catch(() => {
+      .catch((err: unknown) => {
         if (cancelled) return;
+        setLoadError((err as Error).message);
         setLogs([]);
         setAuditTotal(0);
         setAuditTotalPages(1);
@@ -351,7 +220,7 @@ export default function AuditPage() {
     return () => {
       cancelled = true;
     };
-  }, [accessToken, activeOrganization?.id, filters, auditPage, auditPageSize, uiAccess.canAccessAudit]);
+  }, [accessToken, activeOrganization?.id, filters, auditPage, auditPageSize, uiAccess.canReadAudit]);
 
   async function handleVerifyChain() {
     if (!accessToken || !activeOrganization?.id) return;
@@ -524,7 +393,7 @@ export default function AuditPage() {
               onChange={setAction}
               options={[
                 { value: '', label: 'All Actions' },
-                ...ACTION_OPTIONS.map(act => ({ value: act, label: act })),
+                ...AUDIT_EVENTS.map(({ name, description, group }) => ({ value: name, label: name, description, group })),
               ]}
             />
           </div>
@@ -538,6 +407,7 @@ export default function AuditPage() {
                 { value: '', label: 'All Actor Types' },
                 { value: 'USER', label: 'USER' },
                 { value: 'MACHINE_IDENTITY', label: 'MACHINE_IDENTITY' },
+                { value: 'SCIM', label: 'SCIM' },
                 { value: 'EXTERNAL_LINK', label: 'EXTERNAL_LINK' },
                 { value: 'SYSTEM', label: 'SYSTEM' },
               ]}
@@ -582,6 +452,14 @@ export default function AuditPage() {
       <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
         {loading ? (
           <LoadingState label="Loading audit stream…" />
+        ) : !uiAccess.canReadAudit ? (
+          <EmptyState
+            icon="🔏"
+            title="You can verify and export this audit trail"
+            description="Browsing the entries here needs the permission read_audit. The buttons above check the chain and export the entries that match the filters."
+          />
+        ) : loadError ? (
+          <EmptyState icon="⚠️" title="The audit trail could not be loaded" description={loadError} />
         ) : logs.length === 0 ? (
           <EmptyState
             icon="📜"
@@ -599,7 +477,7 @@ export default function AuditPage() {
                     <span style={{ fontSize: '0.7rem', fontFamily: 'var(--font-mono)', color: 'var(--outline)' }}>{entry.actorType}</span>
                   </div>
                   <div style={{ fontWeight: 600, color: '#fff', fontSize: '0.82rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {entry.actorEmail || entry.actorType}
+                    {entry.actorName || entry.actorType}
                   </div>
                   <div style={{ fontSize: '0.74rem', fontFamily: 'var(--font-mono)', color: 'var(--on-surface-variant)' }}>
                     {entry.resourceType}: {entry.resourceId}
@@ -811,7 +689,7 @@ export default function AuditPage() {
                           </td>
                           <td style={{ padding: '0.7rem', fontSize: '0.77rem', ...(colWidths ? { overflow: 'hidden' } : {}) }}>
                             <div
-                              title={entry.actorEmail || entry.actorId || 'system'}
+                              title={entry.actorName || entry.actorId || 'system'}
                               style={{
                                 fontWeight: 500,
                                 whiteSpace: 'nowrap',
@@ -820,7 +698,7 @@ export default function AuditPage() {
                                 maxWidth: colWidths ? undefined : 190,
                               }}
                             >
-                              {entry.actorEmail || entry.actorId?.slice(0, 14) || 'system'}
+                              {entry.actorName || entry.actorId?.slice(0, 14) || 'system'}
                             </div>
                             <div style={{ fontSize: '0.67rem', color: 'var(--outline)', whiteSpace: 'nowrap' }}>
                               {entry.actorType}
@@ -1011,7 +889,7 @@ export default function AuditPage() {
                               <div className="surface-item" style={{ padding: '0.6rem 0.75rem' }}>
                                 <div className="form-label" style={{ marginBottom: 2 }}>Actor</div>
                                 <div style={{ fontSize: '0.78rem', fontWeight: 600, wordBreak: 'break-all' }}>
-                                  {entry.actorEmail || 'system'}
+                                  {entry.actorName || entry.actorType}
                                 </div>
                                 <div style={{ fontSize: '0.7rem', fontFamily: 'var(--font-mono)', color: 'var(--outline)', marginTop: 2, wordBreak: 'break-all' }}>
                                   {entry.actorType}
@@ -1160,7 +1038,7 @@ export default function AuditPage() {
               Showing <strong style={{ color: '#fff' }}>{(auditPage - 1) * auditPageSize + 1}–{Math.min(auditPage * auditPageSize, auditTotal)}</strong> of <strong style={{ color: '#fff' }}>{auditTotal}</strong> events
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
-              <SmoothSelect
+              <SmoothSelect ariaLabel="Entries per page"
                 compact
                 value={String(auditPageSize)}
                 onChange={v => {

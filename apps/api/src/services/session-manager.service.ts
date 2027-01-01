@@ -133,6 +133,8 @@ class SessionManagerService {
       tenantId?: string | null;
       authMethod: string;
       epoch: number;
+      /** When the credentials were last checked. Null when nobody can say. */
+      reauthenticatedAt?: Date | null;
     } & ClientInfo,
   ): Promise<{ session: UserSession; refreshJti: string }> {
     const now = new Date();
@@ -146,7 +148,7 @@ class SessionManagerService {
         authMethod: params.authMethod,
         epoch: params.epoch,
         refreshedAt: now,
-        reauthenticatedAt: now,
+        reauthenticatedAt: params.reauthenticatedAt === undefined ? now : params.reauthenticatedAt,
         lastActiveAt: now,
         expiresAt: new Date(now.getTime() + sessionLimits().absoluteMs),
         ...clientFields(params),

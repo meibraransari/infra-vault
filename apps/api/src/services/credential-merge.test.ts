@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { CredentialType } from '../schemas/secret-schema';
 import type { FileCredential } from '../utils/credential-file';
-import { mergeSecret, newSecret, readSecret, sizeOf } from './credential-merge';
-import { StoredSecret, withMainValue } from './secret-service';
+import { changeSecret, ContentChange, mergeSecret, newSecret, readSecret, sizeOf } from './credential-merge';
+import { StoredSecret, withMainValue } from './secret-content';
 
 const LOGIN = { username: 'me', password: 'old', url: 'https://x' };
 const CLOUD = { clientId: 'id', clientSecret: 'old' };
@@ -104,5 +104,38 @@ describe('an update from a file', () => {
     expect(sizes('short')).toEqual(sizes('a password of forty characters, or nearly'));
     expect(sizeOf(text('x'.repeat(5_000)))).toBeGreaterThanOrEqual(5_000);
     expect(sizeOf(allOf({ password: 'x'.repeat(5_000) }))).toBeGreaterThanOrEqual(10_000);
+  });
+});
+
+describe('a change by a request', () => {
+  const NEW = { ...LOGIN, password: 'new' };
+  const cases: Array<[string, CredentialType, StoredSecret, ContentChange, StoredSecret]> = [
+    ['a new text', 'PASSWORD', text('old'), { value: 'new' }, text('new')],
+    ['the text of a form with fields', 'GENERIC', text('old'), { payload: { value: 'new', notes: 'n' } }, fields({ value: 'new', notes: 'n' }, 'new')],
+    ['fields instead of a text', 'PASSWORD', text('old'), { payload: NEW }, fields(NEW)],
+    ['fields next to a text', 'PASSWORD', text('old'), { value: 'old', payload: NEW }, fields(NEW, 'old')],
+    ['new fields', 'PASSWORD', fields(LOGIN), { payload: NEW }, fields(NEW)],
+    ['fields without the ones that were removed', 'PASSWORD', fields(LOGIN), { payload: { password: 'new' } }, fields({ password: 'new' })],
+    ['a value that repeats a field', 'PASSWORD', fields(LOGIN, 'old'), { payload: NEW }, fields(NEW, 'new')],
+    ['a value that repeats all fields', 'PASSWORD', allOf(LOGIN), { payload: NEW }, allOf(NEW)],
+    ['a value of its own', 'PASSWORD', fields(LOGIN, 'own'), { payload: NEW }, fields(NEW, 'own')],
+    ['a value of its own that was emptied', 'PASSWORD', fields(LOGIN, 'own'), { value: '', payload: NEW }, fields(NEW)],
+    ['a value for the main field', 'PASSWORD', fields(LOGIN), { value: 'new' }, fields(NEW)],
+    ['a value for the main field and its copy', 'PASSWORD', fields(LOGIN, 'old'), { value: 'new' }, fields(NEW, 'new')],
+    ['a value next to the fields', 'PASSWORD', fields(LOGIN, 'own'), { value: 'new' }, fields(LOGIN, 'new')],
+  ];
+  it.each(cases)('stores %s', (_name, type, stored, change, expected) => {
+    expect(changeSecret(type, stored, change)).toEqual(expected);
+  });
+
+  it('never leaves the old secret where programs find it', () => {
+    for (const [name, type, stored, change] of cases.filter(([, , before]) => withMainValue(before).value.includes('old'))) {
+      if (change.value === 'old') continue;
+      expect(withMainValue(changeSecret(type, stored, change)).value, name).toContain('new');
+    }
+  });
+
+  it('refuses a value if nobody can say which field it belongs to', () => {
+    expect(() => changeSecret('OAUTH', fields(CLOUD), { value: 'new' })).toThrow(/consists of several fields/);
   });
 });

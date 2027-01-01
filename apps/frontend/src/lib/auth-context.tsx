@@ -32,6 +32,8 @@ interface User {
   mustChangePassword?: boolean;
   /** Operates the whole installation: system settings, backups, global sessions. */
   isPlatformAdmin?: boolean;
+  /** How this person can confirm who they are before a sensitive action */
+  identityProofs?: api.IdentityProof[];
 }
 
 interface AuthState {
@@ -195,13 +197,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         avatarUrl: me.avatarUrl ?? null,
         totpEnabled: me.totpEnabled ?? false,
         mustSetupTotp: me.mustSetupTotp ?? false,
-        role: me.role,
+        // The API says "viewer" for the organization role USER, but that is the name of a project role
+        role: me.role === 'viewer' ? 'user' : me.role,
         customRoleId: me.customRoleId ?? null,
         customRoleName: me.customRoleName ?? null,
         permissions: me.permissions ?? [],
         tenantId: me.tenantId,
         mustChangePassword: me.mustChangePassword ?? false,
         isPlatformAdmin: me.isPlatformAdmin ?? false,
+        identityProofs: me.identityProofs ?? ['password'],
       },
       organizations,
       activeProjectId: projects.some(p => p.id === projectId) ? projectId : null,

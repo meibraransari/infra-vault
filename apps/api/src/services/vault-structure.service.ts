@@ -65,6 +65,51 @@ const toEnvSlug = (raw: string): string =>
     .replace(/[^a-z0-9-_]+/g, '-')
     .replace(/^-+|-+$/g, '');
 
+/**
+ * Members, passports and workloads can be limited to environments by name. The limit follows a rename.
+ * Otherwise they would be locked out, and could open whatever gets the old name next.
+ */
+async function renameInLimits(tx: Prisma.TransactionClient, projectId: string, from: string, to: string) {
+  const rename = (name: string) => (name.trim().toLowerCase() === from ? to : name);
+  const renameScope = (scope: string) => {
+    const [name, ...action] = scope.split(':');
+    return [rename(name), ...action].join(':');
+  };
+  const changes = (before: string[], renameOne: (entry: string) => string): string[] | null => {
+    const after = [...new Set(before.map(renameOne))];
+    return after.join() === before.join() ? null : after;
+  };
+
+  const [members, passports, workloads] = await Promise.all([
+    tx.projectMember.findMany({
+      where: { projectId, allowedEnvironments: { isEmpty: false } },
+      select: { id: true, allowedEnvironments: true },
+    }),
+    tx.machineIdentity.findMany({ where: { projectId, isActive: true }, select: { id: true, scopes: true } }),
+    tx.federatedCredentialPolicy.findMany({ where: { projectId }, select: { id: true, scopes: true } }),
+  ]);
+  const followed = { members: 0, passports: 0, workloads: 0 };
+  for (const { id, allowedEnvironments: before } of members) {
+    const allowedEnvironments = changes(before, rename);
+    if (!allowedEnvironments) continue;
+    await tx.projectMember.update({ where: { id }, data: { allowedEnvironments } });
+    followed.members += 1;
+  }
+  for (const { id, scopes: before } of passports) {
+    const scopes = changes(before, renameScope);
+    if (!scopes) continue;
+    await tx.machineIdentity.update({ where: { id }, data: { scopes } });
+    followed.passports += 1;
+  }
+  for (const { id, scopes: before } of workloads) {
+    const scopes = changes(before, renameScope);
+    if (!scopes) continue;
+    await tx.federatedCredentialPolicy.update({ where: { id }, data: { scopes } });
+    followed.workloads += 1;
+  }
+  return followed;
+}
+
 /** The content of a folder cannot move to the folder above, because a name would exist there twice. */
 export class NameConflictError extends Error {
   constructor(names: string[]) {
@@ -458,7 +503,7 @@ export class VaultStructureService {
       }
     }
 
-    const updated = await prisma.$transaction(async tx => {
+    const { updated, limitsFollowed } = await prisma.$transaction(async tx => {
       const envRow = await tx.vaultEnvironment.update({
         where: { id: existing.id },
         data: {
@@ -490,7 +535,10 @@ export class VaultStructureService {
         });
       }
 
-      return envRow;
+      return {
+        updated: envRow,
+        limitsFollowed: nextSlug !== oldSlug ? await renameInLimits(tx, projectId, oldSlug, nextSlug) : null,
+      };
     }, LONG_TRANSACTION);
 
     await this.syncProjectEnvironmentDefaults(projectId);
@@ -508,6 +556,7 @@ export class VaultStructureService {
         slug: updated.slug,
         name: updated.name,
         isProtected: updated.isProtected,
+        ...(limitsFollowed && { limitsFollowed }),
       },
     });
 

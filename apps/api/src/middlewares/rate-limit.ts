@@ -10,7 +10,7 @@
 import { Request, Response, NextFunction } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import { getRedisClient } from '../config/redis';
-import { extractRequestClientIp } from '../utils/ip-allowlist';
+import { clientNetwork } from '../utils/ip-allowlist';
 import { logger } from '../utils/logger';
 
 const KEY_PREFIX = 'infravault:ratelimit:';
@@ -20,8 +20,10 @@ const KEY_PREFIX = 'infravault:ratelimit:';
  *
  * @param max - Maximum requests per window
  * @param windowStr - Window duration (e.g. '60s', '300s')
+ * @param bucket - Counts everything with this name together, instead of each path on its own. Needed
+ *   where the path contains an id: otherwise every id would get a limit of its own.
  */
-export const rateLimitMiddleware = (max: number, windowStr: string) => {
+export const rateLimitMiddleware = (max: number, windowStr: string, bucket?: string) => {
   const windowMs = parseInt(windowStr.replace('s', '')) * 1000;
   const windowS = isNaN(windowMs) ? 60 : windowMs / 1000;
 
@@ -29,7 +31,7 @@ export const rateLimitMiddleware = (max: number, windowStr: string) => {
   const fallback = rateLimit({
     windowMs: isNaN(windowMs) ? 60000 : windowMs,
     max,
-    keyGenerator: req => getIdentifier(req),
+    keyGenerator: req => getIdentifier(req, bucket),
     message: { error: 'Too Many Requests' },
     standardHeaders: true,
     legacyHeaders: false,
@@ -44,7 +46,7 @@ export const rateLimitMiddleware = (max: number, windowStr: string) => {
     }
 
     try {
-      const identifier = getIdentifier(req);
+      const identifier = getIdentifier(req, bucket);
       const key = `${KEY_PREFIX}${identifier}`;
       const now = Date.now();
       const windowStart = now - (windowS * 1000);
@@ -93,16 +95,17 @@ export const rateLimitMiddleware = (max: number, windowStr: string) => {
 };
 
 /**
- * One bucket per client address and endpoint. Public share links are counted per route instead of
+ * One bucket per client and endpoint. Public share links are counted per route instead of
  * per token: otherwise every guessed token would get a bucket of its own, and the token itself
  * would end up as a key in Redis.
  */
-function getIdentifier(req: Request): string {
-  const ip = extractRequestClientIp(req) || req.ip || req.socket.remoteAddress || 'unknown';
+function getIdentifier(req: Request, bucket?: string): string {
+  const client = clientNetwork(req);
+  if (bucket) return `${client}:${bucket}`;
   // Routes ignore upper and lower case and a trailing slash, so the bucket has to as well
   const base = req.baseUrl.toLowerCase();
   const path = base.endsWith('/public') && req.route ? req.route.path : req.path;
-  return `${ip}:${base}${path.toLowerCase().replace(/\/+$/, '')}`;
+  return `${client}:${base}${path.toLowerCase().replace(/\/+$/, '')}`;
 }
 
 export default rateLimitMiddleware;

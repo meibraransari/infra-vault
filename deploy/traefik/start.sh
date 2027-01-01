@@ -33,6 +33,7 @@ esac
 open_files=$((memory / 40000))
 [ "$open_files" -le 65536 ] || open_files=65536
 # Fails only where the limit is lower already
+# shellcheck disable=SC3045 # not part of POSIX, but the shell of this image (Alpine) has it
 ulimit -n "$open_files" 2>/dev/null || true
 export GOMEMLIMIT=$((memory / 100 * 80))
 

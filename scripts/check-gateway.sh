@@ -33,8 +33,9 @@ check "The app answers" 200 "$(ask -H "Host: $HOST" "https://127.0.0.1:$PORT/log
 check "Addresses that are not in SITE_ORIGINS are refused" 404 "$(ask -H 'Host: unknown.example' "https://127.0.0.1:$PORT/")"
 check "Plain HTTP is sent to HTTPS" 302 "$(ask -H "Host: $HOST" "http://127.0.0.1:$PORT/login")"
 check "Nothing can be sent to the web app" 404 "$(ask -X POST -d x -H "Host: $HOST" "https://127.0.0.1:$PORT/login")"
-# Through standard input, because a command line on Windows cannot be that long
-check "Very long headers are refused" 431 "$(printf 'X-Fill: %040000d\n' 0 | ask -H "Host: $HOST" -H @- "https://127.0.0.1:$PORT/health")"
+# Through standard input, because a command line on Windows cannot be that long. Over HTTP/1.1, because
+# over HTTP/2 the gateway closes the connection instead, and there is no answer to check.
+check "Very long headers are refused" 431 "$(printf 'X-Fill: %040000d\n' 0 | ask --http1.1 -H "Host: $HOST" -H @- "https://127.0.0.1:$PORT/health")"
 
 ID="chosen-by-a-client-$RANDOM"
 ANSWER="$(curl -sk -D - -o /dev/null --max-time 20 -H "Host: $HOST" -H "X-Request-Id: $ID" "https://127.0.0.1:$PORT/health" | tr -d '\r' || true)"

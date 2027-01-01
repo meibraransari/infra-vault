@@ -3,6 +3,7 @@
 import { useEffect, useEffectEvent, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { IconCheck, IconChevronDown, IconSearch } from '@/components/kv-icons';
+import { handleMenuKeys } from '@/lib/menu-keys';
 import { useResetOnChange } from '@/lib/use-reset-on-change';
 
 export interface SmoothSelectOption {
@@ -27,6 +28,9 @@ interface SmoothSelectProps {
   onSearchChange?: (query: string) => void;
   allowCustomValue?: boolean;
   customValueLabel?: (query: string) => string;
+  /** Offer what was typed only if it can be a value; until then `customValueHint` says what is expected */
+  isCustomValue?: (query: string) => boolean;
+  customValueHint?: string;
   minWidth?: number | string;
   compact?: boolean;
   className?: string;
@@ -46,6 +50,8 @@ export default function SmoothSelect({
   onSearchChange,
   allowCustomValue = false,
   customValueLabel,
+  isCustomValue,
+  customValueHint,
   compact = false,
   className = '',
   style,
@@ -80,19 +86,20 @@ export default function SmoothSelect({
             (o.description && o.description.toLowerCase().includes(q)) ||
             (o.group && o.group.toLowerCase().includes(q)),
         );
-    if (allowCustomValue && raw && !options.some(o => o.value.toLowerCase() === q)) {
+    const isNew = allowCustomValue && raw && !options.some(o => o.value.toLowerCase() === q);
+    if (isNew && (isCustomValue?.(raw) ?? true)) {
       return [
+        ...base,
         {
           value: raw,
           label: customValueLabel ? customValueLabel(raw) : `➕ Use "${raw}"`,
           description: 'Use this email address',
           group: 'Custom / New Email',
         },
-        ...base,
       ];
     }
     return base;
-  }, [options, search, allowCustomValue, customValueLabel]);
+  }, [options, search, allowCustomValue, customValueLabel, isCustomValue]);
 
   const groupedSections = useMemo(() => {
     const groups: Array<{ group: string | null; items: SmoothSelectOption[] }> = [];
@@ -140,12 +147,11 @@ export default function SmoothSelect({
       if (triggerRef.current?.contains(target) || menuRef.current?.contains(target)) return;
       setOpen(false);
     };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+    const onKeyDown = (e: KeyboardEvent) =>
+      handleMenuKeys(e, menuRef.current, () => {
         setOpen(false);
         triggerRef.current?.focus();
-      }
-    };
+      });
     window.addEventListener('resize', onResizeOrScroll);
     window.addEventListener('scroll', onResizeOrScroll, true);
     document.addEventListener('mousedown', onMouseDown);
@@ -170,6 +176,11 @@ export default function SmoothSelect({
         aria-label={ariaLabel}
         disabled={disabled}
         onClick={() => !disabled && setOpen(prev => !prev)}
+        onKeyDown={e => {
+          if (open || e.key !== 'ArrowDown') return;
+          e.preventDefault();
+          setOpen(true);
+        }}
         className={`smooth-select-trigger ${compact ? 'is-compact' : ''} ${open ? 'is-open' : ''} ${className}`}
         style={style}
       >
@@ -226,7 +237,9 @@ export default function SmoothSelect({
             )}
             <div className="smooth-select-list">
               {filteredOptions.length === 0 ? (
-                <div className="smooth-select-empty">No matching options</div>
+                <div className="smooth-select-empty">
+                  {allowCustomValue && customValueHint ? customValueHint : 'No matching options'}
+                </div>
               ) : (
                 groupedSections.map((sec, sIdx) => (
                   <div key={sec.group ?? `grp-${sIdx}`}>
@@ -245,6 +258,7 @@ export default function SmoothSelect({
                             if (opt.disabled) return;
                             onChange(opt.value);
                             setOpen(false);
+                            triggerRef.current?.focus();
                           }}
                         >
                           <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', minWidth: 0, textAlign: 'left' }}>

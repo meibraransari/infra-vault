@@ -46,7 +46,10 @@ export interface DocsTokenClaims extends BaseClaims {
   tenantId: string;
   epoch: number;
 }
-export type TotpEnrollTokenClaims = BaseClaims;
+export interface TotpEnrollTokenClaims extends BaseClaims {
+  /** How the first factor was proven (PASSWORD, OTP, OIDC or LDAP). */
+  method?: string;
+}
 
 interface ClaimsByKind {
   access: AccessTokenClaims;

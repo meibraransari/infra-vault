@@ -8,6 +8,9 @@
 #
 # When "certs.sh watch" runs in background, any renewed or replaced certificate updates /tls and
 # touches /tmp/dynamic/tls.yml so Traefik hot-reloads with zero downtime.
+#
+# Runs as root. Traefik (uid 1001) can read the certificate and its key, but not the key of the
+# authority: devices that trust this authority would accept every certificate made with that key.
 set -eu
 umask 077
 
@@ -39,13 +42,17 @@ publish() { # <certificate chain> <key>
     || fail "The certificate and the private key do not belong together"
   cp "$1" "$OUT/server.crt.new"
   cp "$2" "$OUT/server.key.new"
-  chmod 444 "$OUT/server.crt.new"
-  chmod 400 "$OUT/server.key.new"
-  if [ "$(id -u)" -eq 0 ]; then
-    chown "$TRAEFIK_USER" "$OUT/server.key.new" "$OUT/server.crt.new"
-  fi
+  protect "$OUT/server.crt.new" "$OUT/server.key.new"
   mv "$OUT/server.key.new" "$OUT/server.key"
   mv "$OUT/server.crt.new" "$OUT/server.crt"
+}
+
+# Traefik may read the key, but not change it
+protect() { # <certificate chain> <key>
+  chown 0:0 "$1"
+  chmod 444 "$1"
+  chown "0:${TRAEFIK_USER#*:}" "$2"
+  chmod 440 "$2"
 }
 
 config="${TLS_CONFIG:-self-signed}"
@@ -54,7 +61,6 @@ if [ "$config" = "letsencrypt" ]; then
   exit 0
 fi
 
-[ -w "$OUT" ] && chmod 755 "$OUT" 2>/dev/null || true
 hosts="$(site_hosts)"
 
 if [ "$config" != "internal" ] && [ "$config" != "self-signed" ]; then
@@ -73,8 +79,8 @@ if [ "$config" != "internal" ] && [ "$config" != "self-signed" ]; then
   openssl x509 -in "$cert_path" -noout -checkend $((14 * 24 * 3600)) >/dev/null \
     || echo "[traefik] WARNING: certificate $cert_path expires in less than 14 days" >&2
   rm -f "$OUT/ca.crt" "$OUT/names"
-  publish "$cert_path" "$key_path"
-  if [ "$MODE" = "init" ]; then
+  if [ "$MODE" = "init" ] || ! cmp -s "$cert_path" "$OUT/server.crt" || ! cmp -s "$key_path" "$OUT/server.key"; then
+    publish "$cert_path" "$key_path"
     echo "[traefik] Using custom/managed certificate $cert_path, valid until $(openssl x509 -in "$cert_path" -noout -enddate | cut -d= -f2)"
   fi
   exit 0
@@ -87,13 +93,13 @@ if [ ! -s /ca/ca.key ] || [ ! -s /ca/ca.crt ]; then
     -addext 'basicConstraints=critical,CA:TRUE,pathlen:0' -addext 'keyUsage=critical,keyCertSign,cRLSign'
   cp "$work/ca.key" /ca/ca.key
   cp "$work/ca.crt" /ca/ca.crt
-  chmod 400 /ca/ca.key
-  chmod 444 /ca/ca.crt
-  if [ "$(id -u)" -eq 0 ]; then
-    chown "$TRAEFIK_USER" /ca/ca.key /ca/ca.crt
-  fi
   echo "[traefik] Created a new self-signed Root CA. Import infra-vault-ca.crt on every device."
 fi
+
+# Also for an authority from before, when its key belonged to Traefik
+chown 0:0 /ca/ca.key /ca/ca.crt
+chmod 400 /ca/ca.key
+chmod 444 /ca/ca.crt
 
 names=""
 for host in $hosts; do
@@ -110,6 +116,7 @@ done
 if [ -s "$OUT/server.crt" ] && [ -s "$OUT/server.key" ] && [ "$(cat "$OUT/names" 2>/dev/null)" = "$names" ] \
   && openssl x509 -in "$OUT/server.crt" -noout -checkend "$RENEW_BEFORE_SECONDS" >/dev/null \
   && openssl verify -CAfile /ca/ca.crt "$OUT/server.crt" >/dev/null 2>&1; then
+  protect "$OUT/server.crt" "$OUT/server.key"
   [ "$MODE" = "init" ] && echo "[traefik] Keeping active self-signed SAN certificate for $names"
 else
   openssl ecparam -name prime256v1 -genkey -noout -out "$work/server.key"
@@ -128,6 +135,4 @@ cp /ca/ca.crt "$OUT/ca.crt"
 chmod 444 "$OUT/ca.crt"
 printf '%s' "$names" > "$OUT/names"
 chmod 644 "$OUT/names"
-if [ "$(id -u)" -eq 0 ]; then
-  chown "$TRAEFIK_USER" "$OUT/ca.crt" "$OUT/names"
-fi
+chown 0:0 "$OUT/ca.crt" "$OUT/names"

@@ -2,6 +2,7 @@
 
 import AppPageHeader from '@/components/AppPageHeader';
 import CloseButton from '@/components/CloseButton';
+import Modal, { ModalOverlay } from '@/components/Modal';
 import ConfirmActionModal from '@/components/ConfirmActionModal';
 import FederationWorkspacePanel from '@/components/FederationWorkspacePanel';
 import PasswordInput from '@/components/PasswordInput';
@@ -30,17 +31,21 @@ import {
   VaultFolderIcon,
 } from '@/components/kv-icons';
 import {
+  canVisitHref,
   CLIENT_PERMISSION_CATALOG,
   computeEffectivePermissionsClient,
   describePermissionsGuiAccess,
   evaluateUiAccess,
 } from '@/lib/access-control';
 import { useAuth } from '@/lib/auth-context';
+import { describeAuthMethod } from '@/lib/auth-method';
+import { listScopeOptions, parseCustomScope } from '@/lib/scope-options';
 import { summarizeUserAgent } from '@/lib/format-ua';
 import { useToast } from '@/lib/toast-context';
 import { useLatestRequest } from '@/lib/use-latest-request';
 import { useNow } from '@/lib/use-now';
 import { useResetOnChange } from '@/lib/use-reset-on-change';
+import { useSecretClipboard } from '@/lib/use-secret-clipboard';
 import { useMinPasswordLength } from '@/lib/use-min-password-length';
 import * as api from '@/lib/api';
 import Link from 'next/link';
@@ -63,6 +68,37 @@ function PassportProject({ passport }: { passport: api.MachineIdentity }) {
   );
 }
 
+/** Whether a directory decides about this member: it gave the role, or it deactivated the account. */
+function DirectoryState({ member }: { member: api.OrgMember }) {
+  if (member.suspendedAt) {
+    return (
+      <span
+        className="badge badge-error"
+        style={{ fontSize: '0.64rem' }}
+        title={`Deactivated by the directory on ${new Date(member.suspendedAt).toLocaleString()}. The member has no access until the directory activates the account again.`}
+      >
+        Deactivated
+      </span>
+    );
+  }
+  if (!member.roleSource || member.roleSource === 'MANUAL') return null;
+  return (
+    <span
+      className="badge"
+      style={{ fontSize: '0.64rem' }}
+      title={`A role mapping rule gave this role (${member.roleSource}) and can change it again. If you set the role here, it stays as you set it.`}
+    >
+      🔁 {member.roleSource}
+    </span>
+  );
+}
+
+/** What a role in a project gives to a plain USER on top of the organization role, and a revocation takes away again. */
+const PROJECT_ROLE_PERMISSIONS = ['manage_secrets', 'rotate_secrets', 'delete_secrets', 'export_secrets', 'share_secrets'];
+
+/** Enough to tell a finished address from a half-typed one; the server checks it properly */
+const looksLikeEmail = (text: string) => /^[^\s@]+@[^\s@.]+(\.[^\s@.]+)+$/.test(text);
+
 const ACCESS_TABS = ['org', 'roles', 'project', 'jit', 'passports', 'sessions', 'federation'] as const;
 type AccessTab = (typeof ACCESS_TABS)[number];
 
@@ -79,6 +115,7 @@ function AccessManagement() {
   const minPasswordLength = useMinPasswordLength();
   const { accessToken, activeOrganization, activeProject, projects, user, hasPermission, refreshOrganizations } = useAuth();
   const { addToast } = useToast();
+  const { copySecret } = useSecretClipboard();
   const now = useNow();
   const orgId = activeOrganization?.id;
   const projectId = activeProject?.id;
@@ -168,10 +205,12 @@ function AccessManagement() {
   const [vaultEnvs, setVaultEnvs] = useState<api.VaultEnvironmentItem[]>([]);
   const [passportName, setPassportName] = useState('');
   const [passportProjectId, setPassportProjectId] = useState('');
-  const [passportScopes, setPassportScopes] = useState<string[]>(['development:read', 'production:read']);
+  const [passportScopes, setPassportScopes] = useState<string[]>([]);
+  const [passportEnvs, setPassportEnvs] = useState<api.VaultEnvironmentItem[]>([]);
   const [passportAllowedIps, setPassportAllowedIps] = useState('');
   const [currentClientIp, setCurrentClientIp] = useState('');
   const [maxJitDurationHours, setMaxJitDurationHours] = useState(168);
+  const [allowSelfJitApproval, setAllowSelfJitApproval] = useState(false);
   const [requirePassportIpAllowlist, setRequirePassportIpAllowlist] = useState(false);
   const [maxPassportTokenTtl, setMaxPassportTokenTtl] = useState('24h');
   const [editingPassportIps, setEditingPassportIps] = useState<api.MachineIdentity | null>(null);
@@ -198,6 +237,8 @@ function AccessManagement() {
 
   const isOwner = uiAccess.isUnrestrictedOwner;
   const isOrgAdmin = uiAccess.accessTabs.org;
+  /** Without rights of an administrator the page is only the form to ask for temporary access */
+  const onlyRequestsAccess = !uiAccess.canAccessAccessRoles;
   const canManageRoles = isOwner || hasPermission('manage_roles');
   const canManageProjectMembers = uiAccess.accessTabs.project;
   const canManagePassports = uiAccess.accessTabs.passports;
@@ -206,7 +247,7 @@ function AccessManagement() {
 
   const fetchAll = useCallback(() => {
     const isLatest = startRequest();
-    if (!accessToken || !orgId || !uiAccess.canAccessAccessRoles) {
+    if (!accessToken || !orgId) {
       void Promise.resolve().then(() => {
         if (isLatest()) setLoadingSessions(false);
       });
@@ -380,50 +421,31 @@ function AccessManagement() {
     return [...available, ...assigned];
   }, [orgMembers, projMembers, activeProject?.name]);
 
+  // A passport belongs to one project, so only the environments of that project are offered
+  useResetOnChange(passportProjectId, () => {
+    setPassportScopes([]);
+    setPassportEnvs([]);
+  });
+  const startPassportEnvs = useLatestRequest();
+  useEffect(() => {
+    if (!accessToken || !passportProjectId || !canManagePassports) return;
+    const isLatest = startPassportEnvs();
+    api
+      .listVaultEnvironments(accessToken, passportProjectId)
+      .then(r => {
+        if (isLatest()) setPassportEnvs(r.data || []);
+      })
+      .catch(() => undefined);
+  }, [accessToken, passportProjectId, canManagePassports, startPassportEnvs]);
+
   const passportScopeOptions = useMemo<SmoothMultiSelectOption[]>(() => {
-    const opts: SmoothMultiSelectOption[] = [
-      { value: '*:read', label: '*:read', description: 'Read secrets across all environments', group: 'Global Wildcards' },
-      { value: '*:write', label: '*:write', description: 'Write & rotate secrets across all environments', group: 'Global Wildcards' },
-      { value: '*:*', label: '*:*', description: 'Full read & write access across all environments', group: 'Global Wildcards' },
-    ];
-
-    const envMetaMap = new Map<string, { name: string; icon?: string }>();
-    for (const ve of vaultEnvs) {
-      envMetaMap.set(ve.slug, { name: ve.name, icon: ve.icon });
-    }
-    const orderedSlugs: string[] = [];
-    const pushSlug = (slug: string) => {
-      if (slug && !orderedSlugs.includes(slug)) orderedSlugs.push(slug);
-    };
-    vaultEnvs.forEach(v => pushSlug(v.slug));
-    projects.forEach(p => (p.environmentDefaults || []).forEach(pushSlug));
-    ['development', 'quality', 'staging', 'production'].forEach(pushSlug);
-
-    for (const slug of orderedSlugs) {
-      const meta = envMetaMap.get(slug);
-      const displayName = meta ? `${meta.icon ? `${meta.icon} ` : ''}${meta.name}` : slug;
-      const groupTitle = `${displayName} (${slug})`;
-      opts.push(
-        { value: `${slug}:read`, label: `${slug}:read`, description: `Read secrets in ${displayName}`, group: groupTitle },
-        { value: `${slug}:write`, label: `${slug}:write`, description: `Write & rotate secrets in ${displayName}`, group: groupTitle },
-        { value: `${slug}:*`, label: `${slug}:*`, description: `Full read & write in ${displayName}`, group: groupTitle },
-      );
-    }
-
-    // Keep any already-selected custom scopes visible in the dropdown
-    const existing = new Set(opts.map(o => o.value));
-    for (const s of passportScopes) {
-      if (!existing.has(s)) {
-        opts.push({ value: s, label: s, description: 'Custom environment scope', group: 'Custom Scopes' });
-      }
-    }
-
-    return opts;
-  }, [vaultEnvs, projects, passportScopes]);
+    const defaults = projects.find(p => p.id === passportProjectId)?.environmentDefaults || [];
+    return listScopeOptions([...passportEnvs, ...defaults.map(slug => ({ slug }))], passportScopes);
+  }, [passportEnvs, projects, passportProjectId, passportScopes]);
 
   const passportScopeQuickActions = useMemo(() => {
     const knownReadScopes = passportScopeOptions
-      .filter(o => o.group !== 'Global Wildcards' && o.value.endsWith(':read'))
+      .filter(o => o.value.endsWith(':read') && !o.value.startsWith('*'))
       .map(o => o.value);
     return [
       { label: '*:read (All Envs)', values: ['*:read'] },
@@ -447,6 +469,7 @@ function AccessManagement() {
       if (typeof pub.maxJitDurationHours === 'number' && pub.maxJitDurationHours > 0) {
         setMaxJitDurationHours(pub.maxJitDurationHours);
       }
+      setAllowSelfJitApproval(Boolean(pub.allowSelfJitApproval));
       if (pub.requirePassportIpAllowlist) {
         setRequirePassportIpAllowlist(true);
       }
@@ -478,7 +501,7 @@ function AccessManagement() {
     setRoleDesc('');
     setRoleBase('USER');
     setRoleColor('#2dd4bf');
-    setRolePermissions(['read_secrets', 'access_all_projects']);
+    setRolePermissions(['read_secrets']);
     setRoleModalOpen(true);
   }
 
@@ -941,7 +964,7 @@ function AccessManagement() {
         s.ipAddress.toLowerCase().includes(q) ||
         s.orgRole.toLowerCase().includes(q) ||
         (s.customRoleName || '').toLowerCase().includes(q) ||
-        s.authMethod.toLowerCase().includes(q) ||
+        `${s.authMethod} ${describeAuthMethod(s.authMethod)}`.toLowerCase().includes(q) ||
         s.userAgent.toLowerCase().includes(q),
     );
   }, [sessions, sessionSearch]);
@@ -950,31 +973,42 @@ function AccessManagement() {
 
   return (
     <RoutePermissionGuard
-      allowed={uiAccess.canAccessAccessRoles}
+      allowed={canVisitHref('/access', uiAccess)}
       pageTitle="Users, Roles, JIT & Passports"
       requiredHint="invite_users, manage_roles, manage_projects, or manage_identities"
     >
-      <AppPageHeader
-        kicker="Access Control & RBAC"
-        title="Users, Roles, JIT & Passports"
-        icon={<IconShield size={20} />}
-        description="Manage organization members, per-project roles, Just-In-Time access approvals, and machine identity passports."
-      />
+      {onlyRequestsAccess ? (
+        <AppPageHeader
+          kicker="Just-In-Time Access"
+          title="Temporary Access"
+          icon={<IconClock size={20} />}
+          description="Ask for a higher role in one of your projects for a limited time. An administrator decides, and the role ends by itself."
+        />
+      ) : (
+        <>
+          <AppPageHeader
+            kicker="Access Control & RBAC"
+            title="Users, Roles, JIT & Passports"
+            icon={<IconShield size={20} />}
+            description="Manage organization members, per-project roles, Just-In-Time access approvals, and machine identity passports."
+          />
 
-      <PageModeTabs
-        mode={pageMode}
-        onChange={setPageMode}
-        observer={pageTabObserver}
-        primaryLabel="Access & Roles"
-        primaryIcon={<IconShield size={15} />}
-        rightSlot={
-          pageMode === 'workspace' && (activeTab === 'org' || activeTab === 'passports' || activeTab === 'sessions') ? (
-            <ViewModeToggle value={accessViewMode} onChange={setAccessViewMode} />
-          ) : undefined
-        }
-      />
+          <PageModeTabs
+            mode={pageMode}
+            onChange={setPageMode}
+            observer={pageTabObserver}
+            primaryLabel="Access & Roles"
+            primaryIcon={<IconShield size={15} />}
+            rightSlot={
+              pageMode === 'workspace' && (activeTab === 'org' || activeTab === 'passports' || activeTab === 'sessions') ? (
+                <ViewModeToggle value={accessViewMode} onChange={setAccessViewMode} />
+              ) : undefined
+            }
+          />
+        </>
+      )}
 
-      {pageMode === 'dashboard' ? (
+      {pageMode === 'dashboard' && !onlyRequestsAccess ? (
         <AccessPageDashboard
           accessToken={accessToken}
           activeOrganization={activeOrganization}
@@ -986,6 +1020,7 @@ function AccessManagement() {
       ) : (
         <>
 
+      {!onlyRequestsAccess && (
       <div className="tab-strip" role="tablist" aria-label="Access sections">
         {uiAccess.accessTabs.org && (
           <button type="button" role="tab" aria-selected={activeTab === 'org'} className={`tab-pill ${activeTab === 'org' ? 'active' : ''}`} onClick={() => setTab('org')}>
@@ -1034,6 +1069,7 @@ function AccessManagement() {
           </button>
         )}
       </div>
+      )}
 
       {activeTab === 'roles' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-lg)' }}>
@@ -1062,7 +1098,7 @@ function AccessManagement() {
                 </p>
               </div>
             ) : (
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(310px, 1fr))', gap: 'var(--space-md)' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(310px, 100%), 1fr))', gap: 'var(--space-md)' }}>
                 {customRoles.map(role => (
                   <div
                     key={role.id}
@@ -1121,7 +1157,7 @@ function AccessManagement() {
                 </p>
               </div>
             </div>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))', gap: 'var(--space-md)' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(300px, 100%), 1fr))', gap: 'var(--space-md)' }}>
               {builtinRoles.map(role => {
                 const canEditThisBuiltin = canManageRoles && (role.id !== 'OWNER' || isOwner);
                 return (
@@ -1287,7 +1323,7 @@ function AccessManagement() {
         <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-lg)' }}>
           <div className="card" style={{ padding: '0.85rem var(--space-lg)', background: 'var(--surface-container-low)' }}>
             <div style={{ fontSize: '0.78rem', color: 'var(--on-surface-variant)', display: 'flex', gap: '1rem', flexWrap: 'wrap' }}>
-              <span><strong>OWNER:</strong> Full org lifecycle, delete org, manage OWNERs, system settings, audit &amp; shares</span>
+              <span><strong>OWNER:</strong> Full org lifecycle, delete org, manage OWNERs, audit &amp; shares</span>
               <span><strong>ADMIN:</strong> Manage members, projects, shares &amp; webhooks</span>
               <span><strong>AUDITOR:</strong> Read-only audit verification &amp; export (cannot modify/share secrets)</span>
               <span><strong>USER:</strong> Scoped to assigned Project roles or micro-shared credentials only</span>
@@ -1298,10 +1334,10 @@ function AccessManagement() {
             <h3 style={{ fontSize: '1rem', marginBottom: 'var(--space-md)' }}>
               Add or Provision User into {activeOrganization?.name}
             </h3>
-            <form onSubmit={handleInviteOrgMember} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 'var(--space-sm)', alignItems: 'end' }}>
-              <div style={{ minWidth: 240 }}>
-                <label className="form-label">User Email *</label>
-                <SmoothSelect
+            <form onSubmit={handleInviteOrgMember} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(220px, 100%), 1fr))', gap: 'var(--space-sm)', alignItems: 'end' }}>
+              <div>
+                <label htmlFor="org-member-user-email" className="form-label">User Email *</label>
+                <SmoothSelect id="org-member-user-email"
                   ariaLabel="Organization Member Email"
                   value={inviteEmail}
                   onChange={setInviteEmail}
@@ -1309,13 +1345,15 @@ function AccessManagement() {
                   searchable
                   allowCustomValue
                   customValueLabel={q => `➕ Provision / Add "${q}"`}
+                  isCustomValue={looksLikeEmail}
+                  customValueHint="Nobody found. Type the complete email address to add a new user."
                   placeholder="Select user or type new email…"
                   searchPlaceholder="Search existing users or type new email…"
                 />
               </div>
               <div>
-                <label className="form-label">Organization Role *</label>
-                <SmoothSelect
+                <label htmlFor="org-member-organization-role" className="form-label">Organization Role *</label>
+                <SmoothSelect id="org-member-organization-role"
                   value={inviteRoleSelection}
                   onChange={setInviteRoleSelection}
                   options={[
@@ -1333,8 +1371,8 @@ function AccessManagement() {
                 />
               </div>
               <div>
-                <label className="form-label">Initial Password (if new user)</label>
-                <PasswordInput placeholder={`Min ${minPasswordLength} chars (optional)`} value={invitePassword} onChange={e => setInvitePassword(e.target.value)} />
+                <label htmlFor="org-member-initial-password" className="form-label">Initial Password (if new user)</label>
+                <PasswordInput id="org-member-initial-password" placeholder={`Min ${minPasswordLength} chars (optional)`} value={invitePassword} onChange={e => setInvitePassword(e.target.value)} />
               </div>
               <button type="submit" className="btn btn-primary" disabled={inviting || !inviteEmail.trim()}>
                 {inviting ? 'Adding…' : '+ Add / Create User'}
@@ -1374,8 +1412,9 @@ function AccessManagement() {
                       <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap' }}>
                         {isSelf && <span className="badge">You</span>}
                         <span className="badge badge-primary">{m.customRoleName || m.role}</span>
+                        <DirectoryState member={m} />
                         <span className="badge" style={{ fontSize: '0.64rem', fontFamily: 'var(--font-mono)' }}>
-                          {(m.effectivePermissions || m.permissions || []).length}/16 perms
+                          {(m.effectivePermissions || m.permissions || []).length}/{CLIENT_PERMISSION_CATALOG.length} perms
                         </span>
                         {(m.grantedPermissions?.length || 0) > 0 && (
                           <span className="badge badge-success" style={{ fontSize: '0.64rem' }}>
@@ -1392,7 +1431,7 @@ function AccessManagement() {
                         </span>
                       </div>
                       <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem', marginTop: 'auto' }}>
-                        <SmoothSelect
+                        <SmoothSelect ariaLabel={`Role of ${m.email}`}
                           compact
                           value={m.customRoleId ? `custom:${m.customRoleId}` : `builtin:${m.role}`}
                           disabled={!canEditRole}
@@ -1494,6 +1533,7 @@ function AccessManagement() {
                                 {m.displayName || m.email}
                               </span>
                               {isSelf && <span className="badge" style={{ fontSize: '0.66rem' }}>You</span>}
+                              <DirectoryState member={m} />
                               {m.customRoleName && (
                                 <span
                                   className="badge"
@@ -1518,7 +1558,7 @@ function AccessManagement() {
                         </div>
                       </td>
                       <td>
-                        <SmoothSelect
+                        <SmoothSelect ariaLabel={`Role of ${m.email}`}
                           compact
                           value={m.customRoleId ? `custom:${m.customRoleId}` : `builtin:${m.role}`}
                           disabled={!canEditRole}
@@ -1540,7 +1580,7 @@ function AccessManagement() {
                       <td>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '0.3rem', flexWrap: 'wrap' }}>
                           <span className="badge" style={{ fontFamily: 'var(--font-mono)', fontSize: '0.68rem' }}>
-                            {(m.effectivePermissions || m.permissions || []).length}/16
+                            {(m.effectivePermissions || m.permissions || []).length}/{CLIENT_PERMISSION_CATALOG.length}
                           </span>
                           {(m.grantedPermissions?.length || 0) > 0 && (
                             <span className="badge badge-success" style={{ fontSize: '0.64rem' }} title={`Extra granted: ${m.grantedPermissions?.join(', ')}`}>
@@ -1622,8 +1662,8 @@ function AccessManagement() {
                   </h3>
                   <form onSubmit={handleAssignProjectMember} style={{ display: 'flex', gap: 'var(--space-sm)', flexWrap: 'wrap', alignItems: 'flex-end' }}>
                     <div style={{ flex: '1 1 260px', minWidth: 240 }}>
-                      <label className="form-label">User Email *</label>
-                      <SmoothSelect
+                      <label htmlFor="project-member-user-email" className="form-label">User Email *</label>
+                      <SmoothSelect id="project-member-user-email"
                         ariaLabel="Project Member Email"
                         value={projEmail}
                         onChange={setProjEmail}
@@ -1631,13 +1671,15 @@ function AccessManagement() {
                         searchable
                         allowCustomValue
                         customValueLabel={q => `➕ Assign "${q}"`}
+                        isCustomValue={looksLikeEmail}
+                        customValueHint="Nobody found. Type the complete email address."
                         placeholder="Select organization member or type email…"
                         searchPlaceholder="Search user by email, name, or role…"
                       />
                     </div>
                     <div style={{ minWidth: 195 }}>
-                      <label className="form-label">Project Role</label>
-                      <SmoothSelect
+                      <label htmlFor="project-member-project-role" className="form-label">Project Role</label>
+                      <SmoothSelect id="project-member-project-role"
                         value={projRole}
                         onChange={val => setProjRole(val as 'ADMIN' | 'EDITOR' | 'VIEWER')}
                         options={[
@@ -1648,7 +1690,7 @@ function AccessManagement() {
                       />
                     </div>
                     <div style={{ minWidth: 250, flex: '1 1 250px' }}>
-                      <label className="form-label">Environment Role</label>
+                      <div className="form-label">Environment Role</div>
                       <SmoothMultiSelect
                         ariaLabel="Environment Role"
                         values={projEnvironments}
@@ -1670,7 +1712,7 @@ function AccessManagement() {
                 </div>
               )}
 
-              <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
+              <div className="card" style={{ padding: 0, overflowX: 'auto' }}>
                 <table className="data-table">
                   <thead>
                     <tr>
@@ -1692,9 +1734,19 @@ function AccessManagement() {
                                 ⏳ Temporary JIT elevation · Expires {new Date(pm.jitExpiresAt).toLocaleString()}
                               </div>
                             )}
+                            {pm.elevatedRole && pm.elevatedUntil && (
+                              <div style={{ fontSize: '0.7rem', color: 'var(--tertiary)', marginTop: 2 }}>
+                                ⏳ Temporarily {pm.elevatedRole} until {new Date(pm.elevatedUntil).toLocaleString()}, then {pm.role} again
+                              </div>
+                            )}
+                            {pm.source && pm.source !== 'MANUAL' && (
+                              <div style={{ fontSize: '0.7rem', color: 'var(--outline)', marginTop: 2 }}>
+                                🔁 Given by a role mapping rule ({pm.source})
+                              </div>
+                            )}
                           </td>
                           <td>
-                            <SmoothSelect
+                            <SmoothSelect ariaLabel={`Project role of ${pm.email}`}
                               compact
                               value={pm.role}
                               disabled={!canManageProjectMembers}
@@ -1770,7 +1822,7 @@ function AccessManagement() {
                   ⏳ How to Use Just-In-Time (JIT) Access
                 </h3>
                 <p style={{ fontSize: '0.82rem', color: 'var(--on-surface-variant)', margin: 0, lineHeight: 1.55 }}>
-                  JIT Access grants temporary, time-boxed project permissions (<code>VIEWER</code>, <code>EDITOR</code>, or <code>ADMIN</code> for 1–168 hours) instead of standing access.
+                  JIT Access grants temporary, time-boxed project permissions (<code>VIEWER</code>, <code>EDITOR</code>, or <code>ADMIN</code> for 1–{maxJitDurationHours} hours) instead of standing access.
                 </p>
                 <div
                   style={{
@@ -1811,10 +1863,15 @@ function AccessManagement() {
 
           <div className="card">
             <h3 style={{ fontSize: '1rem', marginBottom: 'var(--space-md)' }}>Request Temporary Project Access (JIT)</h3>
+            {projects.length === 0 && (
+              <p style={{ margin: '0 0 var(--space-md)', fontSize: '0.82rem', color: 'var(--outline)' }}>
+                You are not in a project of {activeOrganization?.name || 'this organization'} yet. Ask an administrator to add you to one first.
+              </p>
+            )}
             <form onSubmit={handleCreateJitRequest} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 'var(--space-sm)', alignItems: 'end' }}>
               <div>
-                <label className="form-label">Project</label>
-                <SmoothSelect
+                <label htmlFor="access-request-project" className="form-label">Project</label>
+                <SmoothSelect id="access-request-project"
                   value={jitProjectId || activeProject?.id || ''}
                   onChange={setJitProjectId}
                   options={projects.map(p => ({
@@ -1829,8 +1886,8 @@ function AccessManagement() {
                 />
               </div>
               <div>
-                <label className="form-label">Requested Role</label>
-                <SmoothSelect
+                <label htmlFor="access-request-requested-role" className="form-label">Requested Role</label>
+                <SmoothSelect id="access-request-requested-role"
                   value={jitRole}
                   onChange={val => setJitRole(val as 'VIEWER' | 'EDITOR' | 'ADMIN')}
                   options={[
@@ -1841,15 +1898,15 @@ function AccessManagement() {
                 />
               </div>
               <div>
-                <label className="form-label">Duration (hours, max {maxJitDurationHours}h)</label>
-                <input className="form-input" type="number" min={1} max={maxJitDurationHours} value={jitHours} onChange={e => setJitHours(Number(e.target.value) || 4)} />
+                <label htmlFor="access-request-duration" className="form-label">Duration (hours, max {maxJitDurationHours}h)</label>
+                <input id="access-request-duration" className="form-input" type="number" min={1} max={maxJitDurationHours} value={jitHours} onChange={e => setJitHours(Number(e.target.value) || 4)} />
               </div>
               <div style={{ gridColumn: '1 / -1', display: 'flex', gap: 'var(--space-sm)', alignItems: 'flex-end', flexWrap: 'wrap' }}>
                 <div style={{ flex: '1 1 260px' }}>
-                  <label className="form-label">Reason / Incident Ticket *</label>
-                  <input className="form-input" placeholder="Need prod DB access for INC-402 hotfix" value={jitReason} onChange={e => setJitReason(e.target.value)} required />
+                  <label htmlFor="access-request-reason-incident-ticket" className="form-label">Reason / Incident Ticket *</label>
+                  <input id="access-request-reason-incident-ticket" className="form-input" placeholder="Need prod DB access for INC-402 hotfix" value={jitReason} onChange={e => setJitReason(e.target.value)} required />
                 </div>
-                <button type="submit" className="btn btn-primary" disabled={submittingJit}>
+                <button type="submit" className="btn btn-primary" disabled={submittingJit || projects.length === 0}>
                   {submittingJit ? 'Submitting…' : 'Submit Request'}
                 </button>
               </div>
@@ -1905,7 +1962,7 @@ function AccessManagement() {
             )}
           </div>
 
-          <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
+          <div className="card" style={{ padding: 0, overflowX: 'auto' }}>
             <table className="data-table">
               <thead>
                 <tr>
@@ -1977,11 +2034,17 @@ function AccessManagement() {
                                 <IconCopy size={12} />
                                 <span>Copy Review URL</span>
                               </button>
-                              {(isOrgAdmin || canManageProjectMembers) && (
+                              {isOrgAdmin && (
                                 <>
-                                  <button type="button" className="btn btn-primary" style={{ padding: '0.25rem 0.65rem', fontSize: '0.74rem' }} onClick={() => handleReviewJit(req.id, 'APPROVED')}>
-                                    Approve
-                                  </button>
+                                  {req.requesterUser.id === user?.id && !allowSelfJitApproval ? (
+                                    <span style={{ fontSize: '0.72rem', color: 'var(--outline)' }} title="ALLOW_SELF_JIT_APPROVAL is off: nobody approves their own request">
+                                      Another administrator approves
+                                    </span>
+                                  ) : (
+                                    <button type="button" className="btn btn-primary" style={{ padding: '0.25rem 0.65rem', fontSize: '0.74rem' }} onClick={() => handleReviewJit(req.id, 'APPROVED')}>
+                                      Approve
+                                    </button>
+                                  )}
                                   <button type="button" className="vault-scope-btn danger" onClick={() => handleReviewJit(req.id, 'DENIED')}>
                                     Deny
                                   </button>
@@ -2050,12 +2113,12 @@ function AccessManagement() {
               <h3 style={{ fontSize: '1rem', marginBottom: 'var(--space-md)' }}>Create Machine Identity Passport</h3>
               <form onSubmit={handleCreatePassport} style={{ display: 'flex', gap: 'var(--space-sm)', flexWrap: 'wrap', alignItems: 'flex-end' }}>
                 <div style={{ flex: '1 1 200px' }}>
-                  <label className="form-label">Service Name *</label>
-                  <input className="form-input" placeholder="k8s-prod-worker" value={passportName} onChange={e => setPassportName(e.target.value)} required />
+                  <label htmlFor="passport-service-name" className="form-label">Service Name *</label>
+                  <input id="passport-service-name" className="form-input" placeholder="k8s-prod-worker" value={passportName} onChange={e => setPassportName(e.target.value)} required />
                 </div>
                 <div style={{ flex: '1 1 200px' }}>
-                  <label className="form-label">Project *</label>
-                  <SmoothSelect
+                  <label htmlFor="passport-project" className="form-label">Project *</label>
+                  <SmoothSelect id="passport-project"
                     ariaLabel="Passport Project"
                     value={passportProjectId}
                     onChange={setPassportProjectId}
@@ -2063,7 +2126,7 @@ function AccessManagement() {
                   />
                 </div>
                 <div style={{ flex: '1.5 1 260px' }}>
-                  <label className="form-label">Scopes *</label>
+                  <div className="form-label">Scopes *</div>
                   <SmoothMultiSelect
                     ariaLabel="Passport Scopes"
                     values={passportScopes}
@@ -2072,21 +2135,12 @@ function AccessManagement() {
                     placeholder="Select environment scopes…"
                     searchPlaceholder="Search or type custom env:action (e.g. uat:read)…"
                     quickActions={passportScopeQuickActions}
-                    customOptionValidator={query => {
-                      const cleaned = query.trim();
-                      if (!/^(\*|[\w-]+):(read|write|\*)$/.test(cleaned)) return null;
-                      return {
-                        value: cleaned,
-                        label: cleaned,
-                        description: 'Custom environment:action scope',
-                        group: 'Custom Scopes',
-                      };
-                    }}
+                    customOptionValidator={parseCustomScope}
                   />
                 </div>
                 <div style={{ flex: '1.4 1 250px' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-                    <label className="form-label" style={{ margin: 0 }}>
+                    <label htmlFor="passport-allowed-ips" className="form-label" style={{ margin: 0 }}>
                       {requirePassportIpAllowlist
                         ? `Allowed IPs / Subnets * (Required · JWT ≤ ${maxPassportTokenTtl})`
                         : `Allowed IPs / Subnets (Optional · JWT ≤ ${maxPassportTokenTtl})`}
@@ -2106,7 +2160,7 @@ function AccessManagement() {
                       </button>
                     )}
                   </div>
-                  <input
+                  <input id="passport-allowed-ips"
                     className="form-input"
                     style={{ fontFamily: 'var(--font-mono)', fontSize: '0.78rem' }}
                     placeholder={requirePassportIpAllowlist ? '192.168.1.0/24, 10.0.0.5' : '192.168.1.0/24, 10.0.0.5 (blank = any allowed IP)'}
@@ -2323,8 +2377,8 @@ function AccessManagement() {
                       <span className="badge badge-primary" style={{ fontFamily: 'var(--font-mono)', fontSize: '0.71rem' }}>
                         🌐 {s.ipAddress}
                       </span>
-                      <span className="badge" style={{ fontSize: '0.68rem' }}>
-                        {s.authMethod}
+                      <span className="badge" style={{ fontSize: '0.68rem' }} title={s.authMethod}>
+                        {describeAuthMethod(s.authMethod)}
                       </span>
                       {s.isCurrent && (
                         <span className="badge badge-success" style={{ fontSize: '0.68rem' }}>
@@ -2443,8 +2497,8 @@ function AccessManagement() {
                           </div>
                         </td>
                         <td>
-                          <span className="badge" style={{ fontFamily: 'var(--font-mono)', fontSize: '0.7rem' }}>
-                            {s.authMethod}
+                          <span className="badge" style={{ fontSize: '0.7rem' }} title={s.authMethod}>
+                            {describeAuthMethod(s.authMethod)}
                           </span>
                           {s.totpEnabled && (
                             <div style={{ fontSize: '0.68rem', color: 'var(--primary)', marginTop: 2 }}>📱 TOTP 2FA</div>
@@ -2504,8 +2558,8 @@ function AccessManagement() {
       {activeTab === 'federation' && <FederationWorkspacePanel />}
 
       {editingPassportIps && (
-        <div className="modal-overlay" onClick={() => setEditingPassportIps(null)}>
-          <div className="modal" style={{ maxWidth: 480 }} onClick={e => e.stopPropagation()}>
+        <ModalOverlay onClose={() => setEditingPassportIps(null)}>
+          <Modal style={{ maxWidth: 480 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', marginBottom: 6 }}>
               <h3 style={{ margin: 0 }}>🌐 Passport Project &amp; IP Binding</h3>
               <CloseButton onClick={() => setEditingPassportIps(null)} />
@@ -2515,8 +2569,8 @@ function AccessManagement() {
             </p>
             <form onSubmit={handleSavePassportIps} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-sm)' }}>
               <div>
-                <label className="form-label">Project</label>
-                <SmoothSelect
+                <label htmlFor="edit-passport-project" className="form-label">Project</label>
+                <SmoothSelect id="edit-passport-project"
                   ariaLabel="Passport Project"
                   value={editPassportProjectId}
                   onChange={setEditPassportProjectId}
@@ -2525,7 +2579,7 @@ function AccessManagement() {
               </div>
               <div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-                  <label className="form-label" style={{ margin: 0 }}>Allowed IPs / CIDR Subnets</label>
+                  <label htmlFor="edit-passport-allowed-ips-cidr-subnets" className="form-label" style={{ margin: 0 }}>Allowed IPs / CIDR Subnets</label>
                   {currentClientIp && (
                     <button
                       type="button"
@@ -2541,7 +2595,7 @@ function AccessManagement() {
                     </button>
                   )}
                 </div>
-                <textarea
+                <textarea id="edit-passport-allowed-ips-cidr-subnets"
                   className="form-input"
                   rows={3}
                   style={{ fontFamily: 'var(--font-mono)', fontSize: '0.78rem', resize: 'vertical' }}
@@ -2557,13 +2611,14 @@ function AccessManagement() {
                 </button>
               </div>
             </form>
-          </div>
-        </div>
+          </Modal>
+        </ModalOverlay>
       )}
 
       {createdPassport && (
-        <div className="modal-overlay" onClick={() => setCreatedPassport(null)}>
-          <div className="modal" style={{ maxWidth: 540 }} onClick={e => e.stopPropagation()}>
+        // Not closed by a click beside it: the token cannot be shown again
+        <ModalOverlay>
+          <Modal style={{ maxWidth: 540 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', marginBottom: 6 }}>
               <h3 style={{ margin: 0 }}>🔑 Passport Token (Shown Once)</h3>
               <CloseButton onClick={() => setCreatedPassport(null)} />
@@ -2583,10 +2638,7 @@ function AccessManagement() {
               <button
                 type="button"
                 className="btn btn-ghost"
-                onClick={() => {
-                  navigator.clipboard.writeText(createdPassport.token);
-                  addToast('Passport copied');
-                }}
+                onClick={() => copySecret(createdPassport.token, 'Passport')}
               >
                 Copy Token
               </button>
@@ -2594,13 +2646,13 @@ function AccessManagement() {
                 Done
               </button>
             </div>
-          </div>
-        </div>
+          </Modal>
+        </ModalOverlay>
       )}
 
       {resetTarget && (
-        <div className="modal-overlay" onClick={() => setResetTarget(null)}>
-          <div className="modal" style={{ maxWidth: 460 }} onClick={e => e.stopPropagation()}>
+        <ModalOverlay onClose={() => setResetTarget(null)}>
+          <Modal style={{ maxWidth: 460 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', marginBottom: 6 }}>
               <h3 style={{ margin: 0 }}>🔑 Reset Temporary Password</h3>
               <CloseButton onClick={() => setResetTarget(null)} />
@@ -2610,8 +2662,8 @@ function AccessManagement() {
             </p>
             <form onSubmit={handleResetMemberPassword} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-sm)' }}>
               <div>
-                <label className="form-label">New Temporary Password (min {minPasswordLength} chars)</label>
-                <PasswordInput
+                <label htmlFor="reset-new-temporary-password" className="form-label">New Temporary Password (min {minPasswordLength} chars)</label>
+                <PasswordInput id="reset-new-temporary-password"
                   minLength={minPasswordLength}
                   value={resetTempPass}
                   onChange={e => setResetTempPass(e.target.value)}
@@ -2625,13 +2677,13 @@ function AccessManagement() {
                 </button>
               </div>
             </form>
-          </div>
-        </div>
+          </Modal>
+        </ModalOverlay>
       )}
 
       {viewingRole && (
-        <div className="modal-overlay" onClick={() => setViewingRole(null)}>
-          <div className="modal" style={{ maxWidth: 660, maxHeight: '88vh', overflowY: 'auto' }} onClick={e => e.stopPropagation()}>
+        <ModalOverlay onClose={() => setViewingRole(null)}>
+          <Modal style={{ maxWidth: 660, maxHeight: '88vh', overflowY: 'auto' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.75rem', marginBottom: 'var(--space-md)' }}>
               <div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
@@ -2689,7 +2741,7 @@ function AccessManagement() {
               <div className="form-label" style={{ marginBottom: '0.5rem' }}>
                 Effective Permission Matrix
               </div>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '0.45rem' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(260px, 100%), 1fr))', gap: '0.45rem' }}>
                 {permissionCatalog.map(perm => {
                   const granted = viewingRole.permissions.includes(perm.key);
                   return (
@@ -2737,13 +2789,13 @@ function AccessManagement() {
               )}
               <button type="button" className="btn btn-ghost" onClick={() => setViewingRole(null)}>Close</button>
             </div>
-          </div>
-        </div>
+          </Modal>
+        </ModalOverlay>
       )}
 
       {roleModalOpen && (
-        <div className="modal-overlay" onClick={() => setRoleModalOpen(false)}>
-          <div className="modal" style={{ maxWidth: 660, maxHeight: '88vh', overflowY: 'auto' }} onClick={e => e.stopPropagation()}>
+        <ModalOverlay onClose={() => setRoleModalOpen(false)}>
+          <Modal style={{ maxWidth: 660, maxHeight: '88vh', overflowY: 'auto' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.75rem', marginBottom: 6 }}>
               <h3 style={{ margin: 0 }}>
                 {editingRole?.isSystem
@@ -2762,12 +2814,12 @@ function AccessManagement() {
             <form onSubmit={handleSaveCustomRole} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-sm)' }}>
               <div style={{ display: 'grid', gridTemplateColumns: '1.5fr 1fr 90px', gap: '0.5rem' }}>
                 <div>
-                  <label className="form-label">Role Name *</label>
-                  <input className="form-input" placeholder="e.g. DevOps Lead" value={roleName} onChange={e => setRoleName(e.target.value)} required />
+                  <label htmlFor="role-name" className="form-label">Role Name *</label>
+                  <input id="role-name" className="form-input" placeholder="e.g. DevOps Lead" value={roleName} onChange={e => setRoleName(e.target.value)} required />
                 </div>
                 <div>
-                  <label className="form-label">Base Role Tier</label>
-                  <SmoothSelect
+                  <label htmlFor="role-base-role-tier" className="form-label">Base Role Tier</label>
+                  <SmoothSelect id="role-base-role-tier"
                     value={editingRole?.isSystem ? editingRole.id : roleBase}
                     disabled={!!editingRole?.isSystem}
                     onChange={val => setRoleBase(val as 'USER' | 'AUDITOR' | 'ADMIN')}
@@ -2780,14 +2832,14 @@ function AccessManagement() {
                   />
                 </div>
                 <div>
-                  <label className="form-label">Color</label>
-                  <input className="form-input" type="color" value={roleColor} onChange={e => setRoleColor(e.target.value)} style={{ height: 38, padding: 4 }} />
+                  <label htmlFor="role-color" className="form-label">Color</label>
+                  <input id="role-color" className="form-input" type="color" value={roleColor} onChange={e => setRoleColor(e.target.value)} style={{ height: 38, padding: 4 }} />
                 </div>
               </div>
 
               <div>
-                <label className="form-label">Description</label>
-                <input className="form-input" placeholder="What this role owns and can manage" value={roleDesc} onChange={e => setRoleDesc(e.target.value)} />
+                <label htmlFor="role-description" className="form-label">Description</label>
+                <input id="role-description" className="form-input" placeholder="What this role owns and can manage" value={roleDesc} onChange={e => setRoleDesc(e.target.value)} />
               </div>
 
               {editingRole?.isSystem && editingRole.id === 'OWNER' && (
@@ -2798,7 +2850,7 @@ function AccessManagement() {
 
               <div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-                  <label className="form-label" style={{ margin: 0 }}>Granular Permissions ({rolePermissions.length} selected)</label>
+                  <div className="form-label" id="role-permissions" style={{ margin: 0 }}>Granular Permissions ({rolePermissions.length} selected)</div>
                   <div style={{ display: 'flex', gap: '0.35rem' }}>
                     <button
                       type="button"
@@ -2833,7 +2885,7 @@ function AccessManagement() {
                   ))}
                 </div>
 
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '0.45rem' }}>
+                <div role="group" aria-labelledby="role-permissions" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(260px, 100%), 1fr))', gap: '0.45rem' }}>
                   {permissionCatalog.map(perm => {
                     const lockedOwnerPerm = Boolean(editingRole?.isSystem && editingRole.id === 'OWNER' && OWNER_LOCKED_PERMS.includes(perm.key));
                     const checked = lockedOwnerPerm || rolePermissions.includes(perm.key);
@@ -2893,8 +2945,8 @@ function AccessManagement() {
                 </div>
               </div>
             </form>
-          </div>
-        </div>
+          </Modal>
+        </ModalOverlay>
       )}
 
       {permTarget && (() => {
@@ -2916,8 +2968,8 @@ function AccessManagement() {
           : catalog;
 
         return (
-          <div className="modal-overlay" onClick={() => setPermTarget(null)}>
-            <div className="modal" style={{ maxWidth: 780, maxHeight: '90vh', overflowY: 'auto' }} onClick={e => e.stopPropagation()}>
+          <ModalOverlay onClose={() => setPermTarget(null)}>
+            <Modal style={{ maxWidth: 780, maxHeight: '90vh', overflowY: 'auto' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.75rem', marginBottom: 8 }}>
                 <div>
                   <h3 style={{ margin: 0 }}>🛡️ User Micro-Level Permissions &amp; GUI Access</h3>
@@ -2954,6 +3006,11 @@ function AccessManagement() {
                     </span>
                   ))}
                 </div>
+                {permTarget.role === 'USER' && !permTarget.customRoleId && (
+                  <p style={{ fontSize: '0.74rem', color: 'var(--outline)', margin: '0.5rem 0 0' }}>
+                    A role in a project adds the Vault Explorer for it. EDITOR and ADMIN also add the Recycle Bin and Runtime CLI.
+                  </p>
+                )}
               </div>
 
               <form onSubmit={handleSaveMemberPermissions}>
@@ -2987,6 +3044,8 @@ function AccessManagement() {
                     const mode: 'default' | 'grant' | 'revoke' = isGranted ? 'grant' : isRevoked ? 'revoke' : 'default';
                     const isEffective = !isRevoked && (inBase || isGranted);
                     const actorHolds = isOwner || hasPermission(perm.key);
+                    const comesWithProjects =
+                      !inBase && permTarget.role === 'USER' && !permTarget.customRoleId && PROJECT_ROLE_PERMISSIONS.includes(perm.key);
 
                     return (
                       <div
@@ -3021,7 +3080,7 @@ function AccessManagement() {
                           <div style={{ fontSize: '0.72rem', color: 'var(--on-surface-variant)', marginTop: 2 }}>
                             {perm.description} ·{' '}
                             <span style={{ color: 'var(--outline)' }}>
-                              Role default: {inBase ? 'Allowed' : 'Denied'}
+                              Role default: {inBase ? 'Allowed' : comesWithProjects ? 'Only through a project role' : 'Denied'}
                             </span>
                           </div>
                         </div>
@@ -3048,12 +3107,12 @@ function AccessManagement() {
                                 + Grant
                               </button>
                             )}
-                            {inBase && (
+                            {(inBase || comesWithProjects) && (
                               <button
                                 type="button"
                                 className={`vault-scope-btn ${mode === 'revoke' ? 'danger' : ''}`}
                                 onClick={() => setMemberPermState(perm.key, 'revoke')}
-                                title="Explicitly revoke from this user"
+                                title={inBase ? 'Explicitly revoke from this user' : 'Take it away in every project, whatever role the user has there'}
                               >
                                 - Revoke
                               </button>
@@ -3080,8 +3139,8 @@ function AccessManagement() {
                   )}
                 </div>
               </form>
-            </div>
-          </div>
+            </Modal>
+          </ModalOverlay>
         );
       })()}
 

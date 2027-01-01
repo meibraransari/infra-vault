@@ -2,13 +2,15 @@ import { randomUUID } from 'crypto';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { config, findKeyProblems } from '../../src/config/env';
 import * as redis from '../../src/config/redis';
+import appDatabase from '../../src/lib/prisma';
 import {
   createSetupToken,
   listPlatformAdmins,
   resetAuthenticator,
   revokePlatformAdmin,
 } from '../../src/services/platform-admin.service';
-import { EmailService } from '../../src/services/user-auth';
+import { maintenanceService } from '../../src/services/maintenance.service';
+import { AuthService, EmailService } from '../../src/services/user-auth';
 import { generateTotpCode } from '../../src/utils/totp';
 import { signToken, verifyToken } from '../../src/utils/tokens';
 import { resetDatabase } from '../helpers/seed';
@@ -112,8 +114,10 @@ describe('IV-013: a refresh token works once', () => {
   it.each([true, false])('lets exactly one of several simultaneous renewals succeed (cache available: %s)', async cache => {
     const signedIn = await login(await createPerson(world.tenant.id, 'USER'));
     if (!cache) vi.spyOn(redis, 'getRedisClient').mockResolvedValue(null);
-    // Open the database connections first; this test is about the renewals, not about a cold pool
-    await Promise.allSettled(Array.from({ length: 8 }, () => prisma.$queryRaw`SELECT 1`));
+    // Open the connections of the app first; this test is about the renewals, not about a cold pool
+    await vi.waitFor(() =>
+      Promise.all(Array.from({ length: 8 }, () => appDatabase.$queryRaw`SELECT 1 FROM pg_sleep(0.05)`)),
+    );
     const cookie = cookiePair(signedIn);
     const results = await Promise.all(Array.from({ length: 8 }, () => refresh(cookie)));
     const statuses = results.map(r => r.status).sort();
@@ -132,9 +136,9 @@ describe('IV-013: a refresh token works once', () => {
   });
 });
 
-describe('IV-018: the server ends idle and old sessions', () => {
-  const MINUTE = 60_000;
+const MINUTE = 60_000;
 
+describe('IV-018: the server ends idle and old sessions', () => {
   it('counts activity, not background requests', async () => {
     const signedIn = await login(await createPerson(world.tenant.id, 'USER'));
     const start = Date.now();
@@ -172,6 +176,39 @@ describe('IV-018: the server ends idle and old sessions', () => {
     }
     vi.setSystemTime(start + end * MINUTE + 5000);
     expect((await refresh(cookie)).status).toBe(401);
+  });
+});
+
+describe('What is kept about attempts and sessions', () => {
+  it('locks an account without the cache too, however many other names are tried', async () => {
+    vi.spyOn(redis, 'getRedisClient').mockResolvedValue(null);
+    const service = new AuthService();
+    const target = 'owner@infravault.test';
+    const tryUntilLocked = async (name: string) => {
+      while (!(await service.recordFailedLogin(name)).lockedNow);
+    };
+    await tryUntilLocked(target);
+    for (let index = 0; index < 10_050; index++) await service.recordFailedLogin(`invented-${index}@infravault.test`);
+    expect(await service.getLockoutRemainingSeconds(target)).toBeGreaterThan(0);
+  });
+
+  it('is deleted 90 days after a session ended', async () => {
+    const person = await createPerson(world.tenant.id, 'USER');
+    const daysAgo = (days: number) => new Date(Date.now() - days * 24 * 60 * MINUTE);
+    const inOneDay = daysAgo(-1);
+    const sessions = {
+      'expired long ago': { expiresAt: daysAgo(91) },
+      'expired lately': { expiresAt: daysAgo(89) },
+      'signed out long ago': { expiresAt: inOneDay, revokedAt: daysAgo(91) },
+      'signed out lately': { expiresAt: inOneDay, revokedAt: daysAgo(1) },
+    };
+    for (const [userAgent, times] of Object.entries(sessions)) {
+      await prisma.userSession.create({ data: { userId: person.id, tenantId: world.tenant.id, jti: randomUUID(), userAgent, ...times } });
+    }
+    expect(await maintenanceService.runScheduledSessionCleanup()).toBe(2);
+    const left = await prisma.userSession.findMany({ where: { userId: person.id, userAgent: { in: Object.keys(sessions) } } });
+    expect(left.map(session => session.userAgent).sort()).toEqual(['expired lately', 'signed out lately']);
+    expect((await me(person.token)).status).toBe(200);
   });
 });
 

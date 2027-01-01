@@ -19,6 +19,7 @@ import { getRequestContext, runWithRequestContext } from './utils/request-contex
 import { verifyToken } from './utils/tokens';
 import { getDynamicLogLevel, logger } from './utils/logger';
 import routes from './routes';
+import { MAX_BODY, limitBodyMemory } from './middlewares/body-memory';
 import { assertFewValues, assertStorable, errorHandler } from './middlewares/error-handler';
 import { usualTimeLimit } from './middlewares/time-limit';
 
@@ -90,7 +91,7 @@ const swaggerHelmet = helmet({
   contentSecurityPolicy: {
     directives: {
       defaultSrc: ["'self'"],
-      scriptSrc: ["'self'", "'unsafe-inline'"],
+      scriptSrc: ["'self'"],
       styleSrc: ["'self'", "'unsafe-inline'"],
       imgSrc: ["'self'", 'data:'],
       connectSrc: ["'self'"],
@@ -241,14 +242,14 @@ const LARGE_BODY_PATHS = new Set([
   '/api/v1/transfers/import/preview',
 ]);
 // Anybody can send these. Compressed ones are refused, because a kilobyte can contain a megabyte.
-const bodyLimits = { limit: '1mb', inflate: false };
+const bodyLimits = { limit: MAX_BODY, inflate: false };
 const jsonParser = express.json({
   ...bodyLimits,
   type: ['application/json', 'application/scim+json', 'application/*+json'],
   verify: (_req, _res, body, charset) => assertFewValues(body, charset),
 });
-app.use((req, res, next) => (LARGE_BODY_PATHS.has(req.path) ? next() : jsonParser(req, res, next)));
-app.use(express.urlencoded({ ...bodyLimits, extended: false }));
+const readBody = express.Router().use(limitBodyMemory, jsonParser, express.urlencoded({ ...bodyLimits, extended: false }));
+app.use((req, res, next) => (LARGE_BODY_PATHS.has(req.path) ? next() : readBody(req, res, next)));
 app.use((req, _res, next) => {
   assertStorable(req, req.body);
   next();
@@ -334,6 +335,11 @@ app.get('/health', (_req, res) => {
 
 // Routes
 app.use('/api/v1', routes);
+
+// The answer of the framework would name it and quote the address
+app.use((_req, res) => {
+  res.status(404).json({ error: 'Not found' });
+});
 
 // Error handling
 app.use(errorHandler);

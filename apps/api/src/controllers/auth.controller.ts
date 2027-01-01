@@ -6,15 +6,25 @@
  */
 
 import { Request, Response } from 'express';
-import { authService, IssuedTokens, SessionMeta } from '../services/user-auth';
+import { authService, IssuedTokens, listIdentityProofs, SessionMeta } from '../services/user-auth';
 import { machineIdentityService } from '../services/machine-identity.service';
 import { sessionLimits, sessionManagerService } from '../services/session-manager.service';
 import { systemSettingsService } from '../services/system-settings.service';
 import { safeLogAuditEvent } from '../services/audit.service';
 import { extractRequestClientIp, isIpAllowed } from '../utils/ip-allowlist';
-import { clearSessionCookies, DOCS_COOKIE, readCookie, REFRESH_COOKIE, setCookie } from '../utils/cookies';
+import {
+  clearCookie,
+  clearSessionCookies,
+  DOCS_COOKIE,
+  readCookie,
+  REFRESH_COOKIE,
+  setCookie,
+  SSO_STATE_COOKIE,
+  SSO_TICKET_COOKIE,
+} from '../utils/cookies';
 import { getAuthContext } from '../utils/request';
-import { config } from '../config/env';
+import { isFreshlyAuthenticated } from '../middlewares/rbac';
+import { logger } from '../utils/logger';
 import { signToken, verifyToken } from '../utils/tokens';
 import { oidcService } from '../services/oidc.service';
 import { ldapService } from '../services/ldap.service';
@@ -22,12 +32,14 @@ import { federationService } from '../services/federation.service';
 import { ExternalAuthError } from '../utils/safe-http';
 import {
   changePasswordSchema,
+  directoryLoginSchema,
   inviteUserRequestSchema,
   loginRequestSchema,
   otpSendRequestSchema,
   reauthenticateSchema,
   refreshRequestSchema,
   registerRequestSchema,
+  ssoExchangeSchema,
   switchTenantRequestSchema,
   totpDisableSchema,
   totpForcedEnrollSchema,
@@ -53,6 +65,38 @@ export function sendSession(req: Request, res: Response, result: Partial<IssuedT
     setCookie(req, res, REFRESH_COOKIE, refreshToken, sessionExpiresAt);
   }
   res.json(body);
+}
+
+/** The end of any way to sign in: a session, or what is still missing for one. */
+function sendSignIn(
+  req: Request,
+  res: Response,
+  result: Partial<IssuedTokens> & {
+    success: boolean;
+    message?: string;
+    forbidden?: boolean;
+    requiresTotp?: boolean;
+    requiresTotpSetup?: boolean;
+    totpSetup?: unknown;
+    ssoCode?: string;
+  },
+): void {
+  if (result.success) {
+    sendSession(req, res, result);
+    return;
+  }
+  res.status(result.forbidden ? 403 : 400).json({
+    error: result.message,
+    ...(result.requiresTotp ? { requiresTotp: true } : {}),
+    ...(result.requiresTotpSetup ? { requiresTotpSetup: true, totpSetup: result.totpSetup } : {}),
+    ...(result.ssoCode ? { ssoCode: result.ssoCode } : {}),
+  });
+}
+
+/** Refusals of an identity provider or directory carry their own message. Everything else is an error of this server. */
+function sendExternalRefusal(res: Response, err: unknown): void {
+  if (!(err instanceof ExternalAuthError)) throw err;
+  res.status(err.status).json({ error: err.message, ...(err.code ? { code: err.code } : {}) });
 }
 
 /** GET /setup-status */
@@ -125,15 +169,7 @@ export async function login(req: Request, res: Response): Promise<void> {
     userAgent: userAgent || undefined,
   });
 
-  if (!result.success) {
-    res.status(result.forbidden ? 403 : 400).json({
-      error: result.message,
-      ...(result.requiresTotp ? { requiresTotp: true } : {}),
-      ...(result.requiresTotpSetup ? { requiresTotpSetup: true, totpSetup: result.totpSetup } : {}),
-    });
-    return;
-  }
-  sendSession(req, res, result);
+  sendSignIn(req, res, result);
 }
 
 /** POST /totp/enroll-complete — Verify forced 2FA QR enrollment during login */
@@ -178,18 +214,10 @@ export async function passportLogin(req: Request, res: Response): Promise<void> 
   const clientIp = extractRequestClientIp(req);
   const identity = await machineIdentityService.validatePassport(rawToken);
   if (!identity) {
-    await safeLogAuditEvent({
-      tenantId: null,
-      actorId: 'unknown-passport',
-      actorType: 'MACHINE_IDENTITY',
-      action: 'PASSPORT_LOGIN_FAILED',
-      resourceType: 'MACHINE_IDENTITY',
-      resourceId: 'unknown',
-      ipAddress: clientIp || null,
-      metadata: {
-        path: '/api/v1/auth/passport-login',
-        reason: 'Invalid, revoked, or expired Machine Identity Passport',
-      },
+    await machineIdentityService.reportRefusal(rawToken, {
+      path: '/api/v1/auth/passport-login',
+      ipAddress: clientIp,
+      isLogin: true,
     });
     res.status(401).json({ error: 'Invalid, revoked, or expired Machine Identity Passport' });
     return;
@@ -327,7 +355,7 @@ export async function recordActivity(req: Request, res: Response): Promise<void>
 export async function reauthenticate(req: Request, res: Response): Promise<void> {
   const parsed = reauthenticateSchema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: 'Enter your password (and the 6-digit authenticator code, if enabled)' });
+    res.status(400).json({ error: 'Enter your password or code (and the 6-digit authenticator code, if enabled)' });
     return;
   }
   const authCtx = getAuthContext(req);
@@ -387,6 +415,8 @@ export async function getMe(req: Request, res: Response): Promise<void> {
         bio: true,
         avatarIcon: true,
         avatarUrl: true,
+        password: true,
+        externalProvider: true,
         totpEnabled: true,
         recoveryCodes: true,
         createdAt: true,
@@ -395,6 +425,7 @@ export async function getMe(req: Request, res: Response): Promise<void> {
     }),
     sessionTimeLeft(authCtx.sessionId),
   ]);
+  const identityProofs = dbUser ? listIdentityProofs(dbUser) : [];
 
   res.json({
     id: authCtx.actorId,
@@ -411,6 +442,8 @@ export async function getMe(req: Request, res: Response): Promise<void> {
     totpEnabled: dbUser?.totpEnabled || false,
     mustSetupTotp: systemSettingsService.getBoolean('REQUIRE_TOTP_2FA') && !dbUser?.totpEnabled,
     recoveryCodesRemaining: dbUser?.recoveryCodes?.length ?? 0,
+    // How this person can confirm who they are, for the dialog before sensitive actions
+    identityProofs,
     createdAt: dbUser?.createdAt || null,
     updatedAt: dbUser?.updatedAt || null,
     role: user.role,
@@ -620,12 +653,13 @@ export async function disableTotp(req: Request, res: Response): Promise<void> {
   }
   const result = await authService.disableTotp(
     authCtx.actorId,
-    parsed.data,
+    { ...parsed.data, confirmed: isFreshlyAuthenticated(authCtx) },
     authCtx.tenantId || '',
     sessionMeta(req),
   );
   if (!result.success) {
-    res.status(400).json({ error: result.message });
+    if (result.needsConfirmation) res.status(403).json({ error: result.message, code: 'REAUTH_REQUIRED' });
+    else res.status(400).json({ error: result.message });
     return;
   }
   sendSession(req, res, result);
@@ -686,161 +720,110 @@ export async function inviteUser(req: Request, res: Response): Promise<void> {
   res.json(result);
 }
 
-const OIDC_STATE_COOKIE = 'iv_oidc_state';
+const SSO_COOKIE_MS = 10 * 60 * 1000;
+
+/** What the login page can explain. Whatever else happens there is a problem with the provider. */
+const SSO_ERRORS = new Set([
+  'state_invalid',
+  'not_allowed',
+  'unverified_email',
+  'account_exists',
+  'account_deactivated',
+  'link_needs_authenticator',
+  'no_account',
+]);
 
 function resolvePublicOrigin(req: Request): string {
-  const configured = systemSettingsService.get('APP_BASE_URL').trim().replace(/\/+$/, '');
-  if (configured) {
-    try {
-      const u = new URL(configured);
-      if (u.protocol === 'https:' || u.protocol === 'http:') return u.origin;
-    } catch {
-      // fall through
-    }
+  try {
+    const configured = new URL(systemSettingsService.get('APP_BASE_URL').trim());
+    if (configured.protocol === 'https:' || configured.protocol === 'http:') return configured.origin;
+  } catch {
+    // Not configured: the address this request came in on
   }
-  const protoHeader = req.headers['x-forwarded-proto'];
-  const proto =
-    typeof protoHeader === 'string' && (protoHeader.split(',')[0].trim() === 'https' || protoHeader.split(',')[0].trim() === 'http')
-      ? protoHeader.split(',')[0].trim()
-      : req.protocol || 'http';
-  const host = req.get('host') || 'localhost:8443';
-  return `${proto}://${host}`;
+  return `${req.protocol}://${req.get('host') || 'localhost:8443'}`;
 }
 
-/** GET /oidc/login — Initiate Authorization Code + PKCE redirect to enterprise IdP */
-export async function oidcLogin(req: Request, res: Response): Promise<void> {
-  const origin = resolvePublicOrigin(req);
-  try {
-    const redirectPath = typeof req.query.redirect === 'string' ? req.query.redirect : '/dashboard';
-    const callbackUrl = `${origin}/api/v1/auth/oidc/callback`;
-    const { authorizationUrl, stateBindingCookieValue } = await oidcService.beginLogin({
-      callbackUrl,
-      redirectPath,
-    });
+/** Back to the login page. It gets a code instead of a text, or anybody could make it show theirs. */
+function redirectToLogin(req: Request, res: Response, err: unknown): void {
+  const code = err instanceof ExternalAuthError && err.code && SSO_ERRORS.has(err.code) ? err.code : 'provider_error';
+  res.redirect(302, `${resolvePublicOrigin(req)}/login?sso_error=${code}`);
+}
 
-    res.cookie(OIDC_STATE_COOKIE, stateBindingCookieValue, {
-      httpOnly: true,
-      sameSite: 'lax',
-      secure: config.COOKIE_SECURE || req.secure || origin.startsWith('https://'),
-      path: '/api/v1/auth/oidc',
-      maxAge: 5 * 60 * 1000,
+/** GET /oidc/login — Send the browser to the identity provider. `reauth=1` asks it to check the credentials again. */
+export async function oidcLogin(req: Request, res: Response): Promise<void> {
+  try {
+    const { authorizationUrl, stateCookie } = await oidcService.beginLogin({
+      callbackUrl: `${resolvePublicOrigin(req)}/api/v1/auth/oidc/callback`,
+      redirectPath: typeof req.query.redirect === 'string' ? req.query.redirect : undefined,
+      isConfirmation: req.query.reauth === '1',
     });
+    setCookie(req, res, SSO_STATE_COOKIE, stateCookie, new Date(Date.now() + SSO_COOKIE_MS));
     res.redirect(302, authorizationUrl);
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Unable to start SSO login';
-    res.redirect(302, `${origin}/login?sso_error=${encodeURIComponent(msg)}`);
+    logger.warn('[OIDC] A sign-in could not be started', {
+      error: err instanceof ExternalAuthError ? (err.detail ?? err.message) : 'internal error',
+    });
+    redirectToLogin(req, res, err);
   }
 }
 
-/** GET /oidc/callback — Validate PKCE, state cookie, ID token & mint single-use ticket */
+/** GET /oidc/callback — The identity provider sends the browser back here. */
 export async function oidcCallback(req: Request, res: Response): Promise<void> {
-  const origin = resolvePublicOrigin(req);
-  const stateCookieValue = readCookie(req, OIDC_STATE_COOKIE);
-  res.clearCookie(OIDC_STATE_COOKIE, { path: '/api/v1/auth/oidc', httpOnly: true, sameSite: 'lax' });
-
-  const idpError = typeof req.query.error_description === 'string'
-    ? req.query.error_description
-    : typeof req.query.error === 'string'
-      ? req.query.error
-      : '';
-  if (idpError) {
-    res.redirect(302, `${origin}/login?sso_error=${encodeURIComponent(idpError)}`);
-    return;
-  }
-
-  const code = typeof req.query.code === 'string' ? req.query.code : '';
-  const state = typeof req.query.state === 'string' ? req.query.state : '';
-  if (!code || !state) {
-    res.redirect(302, `${origin}/login?sso_error=${encodeURIComponent('Missing OIDC authorization code or state')}`);
-    return;
-  }
-
+  const text = (name: string): string => (typeof req.query[name] === 'string' ? (req.query[name] as string) : '');
+  const stateCookie = readCookie(req, SSO_STATE_COOKIE);
+  clearCookie(req, res, SSO_STATE_COOKIE);
   try {
     const result = await oidcService.handleCallback({
-      code,
-      state,
-      stateCookieValue,
-      callbackUrl: `${origin}/api/v1/auth/oidc/callback`,
+      code: text('code'),
+      state: text('state'),
+      providerError: text('error'),
+      stateCookie,
+      callbackUrl: `${resolvePublicOrigin(req)}/api/v1/auth/oidc/callback`,
       ipAddress: extractRequestClientIp(req),
     });
-    res.redirect(
-      302,
-      `${origin}/auth/oidc/callback?sso_code=${encodeURIComponent(result.ssoCode)}&redirect=${encodeURIComponent(result.redirectPath)}`,
-    );
+    setCookie(req, res, SSO_TICKET_COOKIE, result.ticketCookie, new Date(Date.now() + SSO_COOKIE_MS));
+    const query = new URLSearchParams({ sso_code: result.ssoCode, redirect: result.redirectPath });
+    res.redirect(302, `${resolvePublicOrigin(req)}/auth/oidc/callback?${query}`);
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'OIDC authentication failed';
-    res.redirect(302, `${origin}/login?sso_error=${encodeURIComponent(msg)}`);
+    redirectToLogin(req, res, err);
   }
 }
 
-/** POST /oidc/exchange — Exchange single-use ssoCode for Vault access token + HttpOnly refresh cookie */
+/** POST /oidc/exchange — Turn the one-time code of the callback into a session */
 export async function oidcExchange(req: Request, res: Response): Promise<void> {
-  const ssoCode = typeof req.body?.ssoCode === 'string' ? req.body.ssoCode.trim() : '';
-  if (!ssoCode) {
-    res.status(400).json({ error: 'ssoCode is required' });
+  const parsed = ssoExchangeSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'A valid ssoCode is required' });
     return;
   }
   try {
-    const meta = sessionMeta(req);
-    const result = await oidcService.exchangeSsoTicket(ssoCode, {
-      ipAddress: meta.ipAddress || undefined,
-      userAgent: meta.userAgent ?? undefined,
-    });
-    if (!result.success || !('accessToken' in result)) {
-      if ('requiresTotpSetup' in result && result.requiresTotpSetup) {
-        res.status(200).json({
-          requiresTotpSetup: true,
-          totpSetup: result.totpSetup,
-          error: result.message,
-        });
-        return;
-      }
-      res.status('forbidden' in result && result.forbidden ? 403 : 401).json({ error: result.message });
-      return;
+    const result = await oidcService.exchangeSsoTicket(
+      { ...parsed.data, ticketCookie: readCookie(req, SSO_TICKET_COOKIE) },
+      sessionMeta(req),
+    );
+    if (result.success) {
+      clearCookie(req, res, SSO_TICKET_COOKIE);
+      // This browser moves on to the new session, so nobody would ever end the one it had
+      await authService.logout(readCookie(req, REFRESH_COOKIE));
     }
-    sendSession(req, res, result);
+    sendSignIn(req, res, result);
   } catch (err) {
-    if (err instanceof ExternalAuthError) {
-      res.status(err.status).json({ error: err.message, ...(err.code ? { code: err.code } : {}) });
-      return;
-    }
-    res.status(401).json({ error: err instanceof Error ? err.message : 'SSO exchange failed' });
+    sendExternalRefusal(res, err);
   }
 }
 
-/** POST /ldap/login — Authenticate user directly against LDAP / Active Directory */
+/** POST /ldap/login — Sign in with the name and password of the company directory */
 export async function ldapLogin(req: Request, res: Response): Promise<void> {
-  const username = typeof req.body?.username === 'string' ? req.body.username.trim() : '';
-  const password = typeof req.body?.password === 'string' ? req.body.password : '';
-  if (!username || !password) {
+  const parsed = directoryLoginSchema.safeParse(req.body);
+  if (!parsed.success) {
     res.status(400).json({ error: 'Directory username and password are required' });
     return;
   }
+  const { username, password, totpCode } = parsed.data;
   try {
-    const meta = sessionMeta(req);
-    const result = await ldapService.authenticateAndSignIn(username, password, {
-      ipAddress: meta.ipAddress || undefined,
-      userAgent: meta.userAgent ?? undefined,
-    });
-    if (!result.success || !('accessToken' in result)) {
-      if ('requiresTotpSetup' in result && result.requiresTotpSetup) {
-        res.status(200).json({
-          requiresTotpSetup: true,
-          totpSetup: result.totpSetup,
-          error: result.message,
-        });
-        return;
-      }
-      res.status('forbidden' in result && result.forbidden ? 403 : 401).json({ error: result.message });
-      return;
-    }
-    sendSession(req, res, result);
+    sendSignIn(req, res, await ldapService.authenticateAndSignIn(username, password, sessionMeta(req), totpCode));
   } catch (err) {
-    if (err instanceof ExternalAuthError) {
-      res.status(err.status).json({ error: err.message, ...(err.code ? { code: err.code } : {}) });
-      return;
-    }
-    res.status(401).json({ error: err instanceof Error ? err.message : 'LDAP authentication failed' });
+    sendExternalRefusal(res, err);
   }
 }
 
@@ -867,10 +850,6 @@ export async function federatedLogin(req: Request, res: Response): Promise<void>
     });
     res.json(out);
   } catch (err) {
-    if (err instanceof ExternalAuthError) {
-      res.status(err.status).json({ error: err.message, ...(err.code ? { code: err.code } : {}) });
-      return;
-    }
-    res.status(401).json({ error: err instanceof Error ? err.message : 'Federated token exchange failed' });
+    sendExternalRefusal(res, err);
   }
 }

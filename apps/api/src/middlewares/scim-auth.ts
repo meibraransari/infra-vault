@@ -1,110 +1,73 @@
-import crypto from 'crypto';
 import type { NextFunction, Request, Response } from 'express';
 import prisma from '../lib/prisma';
-import { systemSettingsService } from '../services/system-settings.service';
 import { safeLogAuditEvent } from '../services/audit.service';
+import { hashScimToken, ScimCaller } from '../services/scim.service';
+import { systemSettingsService } from '../services/system-settings.service';
 import { extractRequestClientIp, isIpAllowed } from '../utils/ip-allowlist';
-
-export interface ScimAuthContext {
-  tenantId: string;
-  tokenId: string;
-  tokenName: string;
-  ipAddress: string;
-}
+import { sendScimError } from '../utils/scim-protocol';
 
 declare global {
   namespace Express {
     interface Request {
-      scimContext?: ScimAuthContext;
+      scimContext?: ScimCaller;
     }
   }
 }
 
-export function sendScimError(res: Response, status: number, detail: string, scimType?: string): void {
-  res.status(status).type('application/scim+json').json({
-    schemas: ['urn:ietf:params:scim:api:messages:2.0:Error'],
-    status: String(status),
-    ...(scimType ? { scimType } : {}),
-    detail,
-  });
-}
+/** How often the time of the last use is stored. A directory can send thousands of requests in a row. */
+const LAST_USE_PRECISION_MS = 60_000;
 
-function hashScimToken(raw: string): string {
-  return crypto.createHash('sha256').update(raw).digest('hex');
-}
+const TOKEN_FORMAT = /^Bearer\s+(scim_[0-9a-f]{64})$/i;
 
 export async function authenticateScim(req: Request, res: Response, next: NextFunction): Promise<void> {
-  try {
-    const authHeader = req.headers.authorization || '';
-    if (!authHeader.startsWith('Bearer ')) {
-      sendScimError(res, 401, 'Missing Bearer SCIM token.');
-      return;
-    }
-
-    const rawToken = authHeader.slice(7).trim();
-    if (!rawToken.startsWith('scim_') || rawToken.length < 32) {
-      sendScimError(res, 401, 'Invalid SCIM bearer token format.');
-      return;
-    }
-
-    if (!systemSettingsService.getBoolean('SCIM_ENABLED')) {
-      sendScimError(res, 503, 'SCIM 2.0 directory provisioning is disabled by System Settings.');
-      return;
-    }
-
-    const tokenRecord = await prisma.scimToken.findUnique({
-      where: { tokenHash: hashScimToken(rawToken) },
-      include: { tenant: { select: { id: true } } },
-    });
-
-    const ipAddress = extractRequestClientIp(req);
-
-    if (
-      !tokenRecord ||
-      !tokenRecord.isActive ||
-      tokenRecord.revokedAt ||
-      !tokenRecord.tenant
-    ) {
-      sendScimError(res, 401, 'Invalid or revoked SCIM token.');
-      return;
-    }
-
-    if (tokenRecord.expiresAt && tokenRecord.expiresAt <= new Date()) {
-      sendScimError(res, 401, 'SCIM token has expired.');
-      return;
-    }
-
-    if (tokenRecord.allowedIps.length > 0 && !isIpAllowed(ipAddress, tokenRecord.allowedIps)) {
-      await safeLogAuditEvent({
-        tenantId: tokenRecord.tenantId,
-        actorId: `scim:${tokenRecord.id}`,
-        actorType: 'SCIM',
-        action: 'SCIM_IP_REJECTED',
-        resourceType: 'SCIM_TOKEN',
-        resourceId: tokenRecord.id,
-        ipAddress,
-        metadata: { tokenName: tokenRecord.name, path: req.originalUrl },
-      });
-      sendScimError(res, 403, `Source IP (${ipAddress || 'unknown'}) is not in this SCIM token's IP allowlist.`);
-      return;
-    }
-
-    req.scimContext = {
-      tenantId: tokenRecord.tenantId,
-      tokenId: tokenRecord.id,
-      tokenName: tokenRecord.name,
-      ipAddress,
-    };
-
-    void prisma.scimToken
-      .update({
-        where: { id: tokenRecord.id },
-        data: { lastUsedAt: new Date() },
-      })
-      .catch(() => {});
-
-    next();
-  } catch (err) {
-    next(err);
+  const [, token] = TOKEN_FORMAT.exec(req.headers.authorization?.trim() ?? '') ?? [];
+  if (!token) {
+    sendScimError(res, 401, 'A SCIM bearer token is needed.');
+    return;
   }
+  if (!systemSettingsService.getBoolean('SCIM_ENABLED')) {
+    sendScimError(res, 503, 'SCIM 2.0 directory provisioning is disabled by System Settings.');
+    return;
+  }
+
+  const record = await prisma.scimToken.findUnique({ where: { tokenHash: hashScimToken(token) } });
+  if (!record) {
+    sendScimError(res, 401, 'Invalid or revoked SCIM token.');
+    return;
+  }
+
+  const ipAddress = extractRequestClientIp(req);
+  const now = new Date();
+  const problem =
+    !record.isActive || record.revokedAt
+      ? 'revoked'
+      : record.expiresAt && record.expiresAt <= now
+        ? 'expired'
+        : record.allowedIps.length > 0 && !isIpAllowed(ipAddress, record.allowedIps)
+          ? 'address'
+          : null;
+  if (problem) {
+    await safeLogAuditEvent({
+      tenantId: record.tenantId,
+      actorId: `scim:${record.id}`,
+      actorType: 'SCIM',
+      action: problem === 'address' ? 'SCIM_IP_REJECTED' : 'SCIM_TOKEN_REJECTED',
+      resourceType: 'SCIM_TOKEN',
+      resourceId: record.id,
+      ipAddress,
+      metadata: { tokenName: record.name, reason: problem, method: req.method, path: `${req.baseUrl}${req.path}`.slice(0, 120) },
+    });
+    if (problem === 'address') {
+      sendScimError(res, 403, `Source IP (${ipAddress || 'unknown'}) is not in this SCIM token's IP allowlist.`);
+    } else {
+      sendScimError(res, 401, problem === 'expired' ? 'SCIM token has expired.' : 'Invalid or revoked SCIM token.');
+    }
+    return;
+  }
+
+  if (!record.lastUsedAt || now.getTime() - record.lastUsedAt.getTime() > LAST_USE_PRECISION_MS) {
+    await prisma.scimToken.updateMany({ where: { id: record.id }, data: { lastUsedAt: now } });
+  }
+  req.scimContext = { tenantId: record.tenantId, tokenId: record.id, ipAddress };
+  next();
 }

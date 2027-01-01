@@ -116,3 +116,25 @@ INFRA_VAULT_TOKEN="bv_..." bash scripts/iv-run.sh run -- node dist/server.js
 3. **`ETag` / `304 Not Modified` Caching:** Repeated `--watch` polls send `If-None-Match`, avoiding redundant decryption CPU and noise (`RUNTIME_BUNDLE_FETCH` logs on initial or changed fetches).
 4. **32 MB Bundle Ceiling (`422 BUNDLE_TOO_LARGE`):** Keeps container memory predictable — pass `--folder <subfolder>` to slice massive projects cleanly.
 5. **In-App Code Generator (`/runtime-cli`):** Open **Runtime CLI** in the UI for ready-to-paste **Docker**, **Kubernetes**, **GitHub Actions**, and **Node.js** integration snippets pre-filled with your selected project & environment.
+
+---
+
+## 🏗️ 5. Secrets in CI/CD Jobs
+
+<!-- {% raw %} -->
+
+```yaml
+# GitHub Actions: only this one step, and only the process it starts, gets the secrets
+- name: Deploy
+  env:
+    INFRA_VAULT_TOKEN: ${{ secrets.INFRA_VAULT_TOKEN }}
+  run: |
+    bash scripts/iv-run.sh run \
+      --url https://vault.company.com --project <PROJECT_ID> --env production --api-login \
+      -- ./deploy.sh
+```
+
+<!-- {% endraw %} -->
+
+- ⚠️ **Never write secrets to `$GITHUB_ENV` or print them.** Every later step prints that block in its log, and logs are kept for months. GitHub hides only values it knows, and it does not know these.
+- 🆔 **Better without any stored token:** [Workload identities](./enterprise-identity.html) let the job prove who it is with a signed token of GitHub, GitLab or Kubernetes.

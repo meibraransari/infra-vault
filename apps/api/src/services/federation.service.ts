@@ -1,9 +1,11 @@
 import jwt from 'jsonwebtoken';
-import { Prisma } from '@prisma/client';
+import { FederatedCredentialPolicy, Prisma } from '@prisma/client';
 import prisma from '../lib/prisma';
 import { safeLogAuditEvent } from './audit.service';
 import { systemSettingsService } from './system-settings.service';
+import { RequestError } from '../utils/client-error';
 import { isIpAllowed, parseAllowlistEntries, validateIpOrCidr } from '../utils/ip-allowlist';
+import { logger } from '../utils/logger';
 import { ExternalAuthError, safeFetchJson, verifyExternalOidcJwt } from '../utils/safe-http';
 import { signToken } from '../utils/tokens';
 
@@ -102,6 +104,54 @@ function readClaimPath(claims: Record<string, unknown>, path: string): string | 
   return undefined;
 }
 
+/** Issuers that sign tokens for everybody who has an account there, not just for one company. */
+const SHARED_ISSUERS = new Set([
+  'token.actions.githubusercontent.com',
+  'gitlab.com',
+  'app.terraform.io',
+  'agent.buildkite.com',
+  'accounts.google.com',
+]);
+/** Claims that say whose workload it is, for the issuers above. */
+const OWNER_CLAIMS = new Set([
+  'repository_owner',
+  'repository_owner_id',
+  'repository',
+  'repository_id',
+  'namespace_id',
+  'namespace_path',
+  'project_id',
+  'project_path',
+  'terraform_organization_id',
+  'organization_id',
+]);
+
+const hasWildcard = (pattern: string): boolean => /[*?]/.test(pattern);
+const isOnlyWildcards = (pattern: string): boolean => /^[*?]+$/.test(pattern);
+
+function checkUrl(raw: string, label: string): URL {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new RequestError(`${label} is not a valid address`);
+  }
+  const allowsHttp = systemSettingsService.getBoolean('FEDERATION_ALLOW_INTERNAL_JWKS');
+  if (url.protocol !== 'https:' && !(allowsHttp && url.protocol === 'http:')) {
+    throw new RequestError(`${label} must use https://`);
+  }
+  if (url.username || url.password) throw new RequestError(`${label} must not contain a user name or password`);
+  return url;
+}
+
+/** Everybody can get a token from a shared issuer, so the policy has to say whose workloads it means. */
+function namesAnOwner(subjectPattern: string, conditions: Record<string, string>): boolean {
+  if (!hasWildcard(subjectPattern)) return true;
+  // The owner comes right after the type: "repo:<owner>/…", "project_path:<group>/…", "organization:<name>:…"
+  if (/^[\w-]+:[^*?:/]+[:/]/.test(subjectPattern)) return true;
+  return Object.entries(conditions).some(([claim, expected]) => OWNER_CLAIMS.has(claim) && !hasWildcard(expected));
+}
+
 function validatePolicyInputs(input: {
   issuerUrl: string;
   jwksUri?: string | null;
@@ -109,56 +159,93 @@ function validatePolicyInputs(input: {
   claimConditions?: Record<string, string> | null;
 }) {
   const issuer = input.issuerUrl.trim().replace(/\/+$/, '');
-  let parsedIssuer: URL;
-  try {
-    parsedIssuer = new URL(issuer);
-  } catch {
-    throw new Error('Invalid Federation Issuer URL');
-  }
-  if (parsedIssuer.protocol !== 'https:' && parsedIssuer.protocol !== 'http:') {
-    throw new Error('Issuer URL must use https:// or http://');
-  }
+  const { hostname } = checkUrl(issuer, 'The issuer URL');
+  const cleanJwks = input.jwksUri?.trim() || null;
+  if (cleanJwks) checkUrl(cleanJwks, 'The JWKS URI');
 
-  let cleanJwks: string | null = null;
-  if (input.jwksUri && input.jwksUri.trim()) {
-    cleanJwks = input.jwksUri.trim();
-    try {
-      const parsedJ = new URL(cleanJwks);
-      if (parsedJ.protocol !== 'https:' && parsedJ.protocol !== 'http:') {
-        throw new Error('JWKS URI must use https:// or http://');
-      }
-    } catch {
-      throw new Error('Invalid JWKS URI');
+  // A condition that would silently not count is worse than none
+  const safeConditions: Record<string, string> = {};
+  for (const [name, expected] of Object.entries(input.claimConditions ?? {})) {
+    const claim = name.trim();
+    if (!claim || claim.split('.').some(part => !part || FORBIDDEN_KEYS.has(part)) || !expected.trim()) {
+      throw new RequestError(`The claim condition "${name}" needs a claim name and a value`);
     }
+    safeConditions[claim] = expected.trim();
   }
 
   const subPat = input.subjectPattern.trim();
-  const hasConditions = input.claimConditions && Object.keys(input.claimConditions).length > 0;
-  if (!subPat) {
-    throw new Error('Subject pattern (`sub`) is required');
-  }
-  // Prevent trivial allow-all wildcards with zero secondary claim constraints
-  if (/^[*?]+$/.test(subPat) && !hasConditions) {
-    throw new Error(
+  if (!subPat) throw new RequestError('Subject pattern (`sub`) is required');
+  if (isOnlyWildcards(subPat) && Object.values(safeConditions).every(isOnlyWildcards)) {
+    throw new RequestError(
       'Subject pattern cannot be a bare wildcard ("*") unless additional Claim Conditions are specified.',
     );
   }
-
-  const safeConditions: Record<string, string> = {};
-  if (input.claimConditions && typeof input.claimConditions === 'object') {
-    for (const [k, v] of Object.entries(input.claimConditions)) {
-      if (!k.trim() || FORBIDDEN_KEYS.has(k.trim())) continue;
-      if (typeof v !== 'string' || !v.trim()) continue;
-      safeConditions[k.trim()] = v.trim();
-    }
+  if (SHARED_ISSUERS.has(hostname.toLowerCase()) && !namesAnOwner(subPat, safeConditions)) {
+    throw new RequestError(
+      `${hostname} signs tokens for all its customers. Name yours in the subject pattern (for example "repo:your-org/*") or in a claim condition such as repository_owner.`,
+    );
   }
-
   return { issuer, cleanJwks, subPat, safeConditions };
 }
 
+/**
+ * Why a stored policy could not be saved today, or null. It may be older than a rule, or a setting it
+ * relied on has been switched off since.
+ */
+function findPolicyProblem(
+  policy: Pick<FederatedCredentialPolicy, 'issuerUrl' | 'jwksUri' | 'subjectPattern' | 'claimConditions'>,
+): string | null {
+  try {
+    validatePolicyInputs({ ...policy, claimConditions: policy.claimConditions as Record<string, string> | null });
+    return null;
+  } catch (err) {
+    if (err instanceof RequestError) return err.message;
+    throw err;
+  }
+}
+
+function normalizeAllowlist(raw: string[] | string | undefined): string[] {
+  return parseAllowlistEntries(raw).map(entry => {
+    const check = validateIpOrCidr(entry);
+    if (!check.valid || !check.normalized) throw new RequestError(check.error || `Invalid IP/CIDR: ${entry}`);
+    return check.normalized;
+  });
+}
+
+const cleanScopes = (scopes: string[]): string[] => {
+  const cleaned = Array.from(new Set(scopes.map(scope => scope.trim()).filter(Boolean)));
+  if (cleaned.length === 0) {
+    throw new RequestError('At least one vault environment scope (e.g. "production:read") is required');
+  }
+  return cleaned;
+};
+
+/** The name of a policy is unique in its project. */
+function translateConflict(err: unknown): never {
+  if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+    throw new RequestError('This project already has a federated credential policy with that name', 409);
+  }
+  throw err;
+}
+
+/** The parts of a policy that decide who gets in and what they can do, for the audit log. */
+const describePolicy = (policy: FederatedCredentialPolicy) => ({
+  name: policy.name,
+  providerPreset: policy.providerPreset,
+  issuerUrl: policy.issuerUrl,
+  jwksUri: policy.jwksUri,
+  audience: policy.audience,
+  subjectPattern: policy.subjectPattern,
+  claimConditions: policy.claimConditions,
+  scopes: policy.scopes,
+  allowedIps: policy.allowedIps,
+  maxTokenTtl: policy.maxTokenTtl,
+  isActive: policy.isActive,
+});
+
 export class FederationService {
   async listPolicies(tenantId: string, projectId?: string) {
-    return prisma.federatedCredentialPolicy.findMany({
+    const policies = await prisma.federatedCredentialPolicy.findMany({
       where: {
         tenantId,
         ...(projectId ? { projectId } : {}),
@@ -169,6 +256,11 @@ export class FederationService {
       },
       orderBy: { createdAt: 'desc' },
     });
+    return policies.map(policy => ({ ...policy, problem: findPolicyProblem(policy) }));
+  }
+
+  async getPolicy(tenantId: string, policyId: string): Promise<FederatedCredentialPolicy | null> {
+    return prisma.federatedCredentialPolicy.findFirst({ where: { id: policyId, tenantId, project: { isDeleted: false } } });
   }
 
   async createPolicy(
@@ -191,26 +283,18 @@ export class FederationService {
     },
   ) {
     const cleanName = input.name.trim();
-    if (!cleanName || cleanName.length > 100) throw new Error('Policy name must be 1 to 100 characters');
+    if (!cleanName || cleanName.length > 100) throw new RequestError('Policy name must be 1 to 100 characters');
 
     const project = await prisma.project.findFirst({
       where: { id: input.projectId, tenantId, isDeleted: false },
       select: { id: true, name: true },
     });
-    if (!project) throw new Error('Target project not found in this organization');
+    if (!project) throw new RequestError('Target project not found in this organization', 404);
 
     const { issuer, cleanJwks, subPat, safeConditions } = validatePolicyInputs(input);
 
-    const rawIps = parseAllowlistEntries(input.allowedIps);
-    const allowedIps: string[] = [];
-    for (const entry of rawIps) {
-      const check = validateIpOrCidr(entry);
-      if (!check.valid || !check.normalized) throw new Error(check.error || `Invalid IP/CIDR: ${entry}`);
-      allowedIps.push(check.normalized);
-    }
-
-    const scopes = Array.from(new Set((input.scopes || []).map(s => s.trim()).filter(Boolean)));
-    if (scopes.length === 0) throw new Error('At least one vault environment scope (e.g. "production:read") is required');
+    const allowedIps = normalizeAllowlist(input.allowedIps);
+    const scopes = cleanScopes(input.scopes);
 
     const policy = await prisma.federatedCredentialPolicy.create({
       data: {
@@ -231,7 +315,7 @@ export class FederationService {
         createdByUserId: actorId,
       },
       include: { project: { select: { id: true, name: true, slug: true } } },
-    });
+    }).catch(translateConflict);
 
     await safeLogAuditEvent({
       tenantId,
@@ -241,15 +325,7 @@ export class FederationService {
       action: 'FEDERATED_POLICY_CREATE',
       resourceType: 'FEDERATED_CREDENTIAL_POLICY',
       resourceId: policy.id,
-      metadata: {
-        name: policy.name,
-        providerPreset: policy.providerPreset,
-        issuerUrl: policy.issuerUrl,
-        audience: policy.audience,
-        subjectPattern: policy.subjectPattern,
-        scopes: policy.scopes,
-        allowedIps: policy.allowedIps,
-      },
+      metadata: describePolicy(policy),
     });
 
     return policy;
@@ -262,6 +338,7 @@ export class FederationService {
     patch: Partial<{
       name: string;
       description: string | null;
+      providerPreset: FederatedPreset;
       issuerUrl: string;
       jwksUri: string | null;
       audience: string;
@@ -273,10 +350,8 @@ export class FederationService {
       isActive: boolean;
     }>,
   ) {
-    const existing = await prisma.federatedCredentialPolicy.findFirst({
-      where: { id: policyId, tenantId },
-    });
-    if (!existing) throw new Error('Federated credential policy not found');
+    const existing = await this.getPolicy(tenantId, policyId);
+    if (!existing) throw new RequestError('Federated credential policy not found', 404);
 
     const nextIssuer = patch.issuerUrl ?? existing.issuerUrl;
     const nextJwks = patch.jwksUri !== undefined ? patch.jwksUri : existing.jwksUri;
@@ -286,43 +361,44 @@ export class FederationService {
         ? patch.claimConditions
         : (existing.claimConditions as Record<string, string> | null);
 
-    const validated = validatePolicyInputs({
-      issuerUrl: nextIssuer,
-      jwksUri: nextJwks,
-      subjectPattern: nextSubject,
-      claimConditions: nextConditions,
-    });
+    // A policy from before today's rules must be easy to switch off, so that alone is not checked
+    const onlySwitchesOff = patch.isActive === false && Object.keys(patch).length === 1;
+    const validated = onlySwitchesOff
+      ? null
+      : validatePolicyInputs({
+          issuerUrl: nextIssuer,
+          jwksUri: nextJwks,
+          subjectPattern: nextSubject,
+          claimConditions: nextConditions,
+        });
 
-    let allowedIps = existing.allowedIps;
-    if (patch.allowedIps !== undefined) {
-      const rawIps = parseAllowlistEntries(patch.allowedIps);
-      allowedIps = [];
-      for (const entry of rawIps) {
-        const check = validateIpOrCidr(entry);
-        if (!check.valid || !check.normalized) throw new Error(check.error || `Invalid IP/CIDR: ${entry}`);
-        allowedIps.push(check.normalized);
-      }
-    }
+    const allowedIps = patch.allowedIps === undefined ? existing.allowedIps : normalizeAllowlist(patch.allowedIps);
 
     const updated = await prisma.federatedCredentialPolicy.update({
       where: { id: existing.id },
       data: {
         ...(patch.name !== undefined ? { name: patch.name.trim() } : {}),
         ...(patch.description !== undefined ? { description: patch.description?.trim() || null } : {}),
-        issuerUrl: validated.issuer,
-        jwksUri: validated.cleanJwks,
+        ...(patch.providerPreset !== undefined ? { providerPreset: patch.providerPreset } : {}),
+        ...(validated
+          ? { issuerUrl: validated.issuer, jwksUri: validated.cleanJwks, subjectPattern: validated.subPat }
+          : {}),
         ...(patch.audience !== undefined ? { audience: patch.audience.trim() } : {}),
-        subjectPattern: validated.subPat,
-        ...(patch.claimConditions !== undefined
+        ...(validated && patch.claimConditions !== undefined
           ? { claimConditions: Object.keys(validated.safeConditions).length > 0 ? validated.safeConditions : Prisma.DbNull }
           : {}),
-        ...(patch.scopes !== undefined ? { scopes: Array.from(new Set(patch.scopes.map(s => s.trim()).filter(Boolean))) } : {}),
+        ...(patch.scopes !== undefined ? { scopes: cleanScopes(patch.scopes) } : {}),
         allowedIps,
         ...(patch.maxTokenTtl !== undefined ? { maxTokenTtl: patch.maxTokenTtl.trim() } : {}),
         ...(patch.isActive !== undefined ? { isActive: patch.isActive } : {}),
       },
       include: { project: { select: { id: true, name: true, slug: true } } },
-    });
+    }).catch(translateConflict);
+    const before = describePolicy(existing);
+    const after = describePolicy(updated);
+    const changed = (Object.keys(after) as Array<keyof typeof after>).filter(
+      key => JSON.stringify(before[key]) !== JSON.stringify(after[key]),
+    );
 
     await safeLogAuditEvent({
       tenantId,
@@ -332,20 +408,15 @@ export class FederationService {
       action: 'FEDERATED_POLICY_UPDATE',
       resourceType: 'FEDERATED_CREDENTIAL_POLICY',
       resourceId: updated.id,
-      metadata: {
-        name: updated.name,
-        isActive: updated.isActive,
-        scopes: updated.scopes,
-        subjectPattern: updated.subjectPattern,
-      },
+      metadata: { ...after, previous: Object.fromEntries(changed.map(key => [key, before[key]])) },
     });
 
     return updated;
   }
 
   async deletePolicy(tenantId: string, policyId: string, actorId: string): Promise<void> {
-    const existing = await prisma.federatedCredentialPolicy.findFirst({ where: { id: policyId, tenantId } });
-    if (!existing) throw new Error('Federated credential policy not found');
+    const existing = await this.getPolicy(tenantId, policyId);
+    if (!existing) throw new RequestError('Federated credential policy not found', 404);
     await prisma.federatedCredentialPolicy.delete({ where: { id: existing.id } });
 
     await safeLogAuditEvent({
@@ -356,10 +427,11 @@ export class FederationService {
       action: 'FEDERATED_POLICY_DELETE',
       resourceType: 'FEDERATED_CREDENTIAL_POLICY',
       resourceId: existing.id,
-      metadata: { name: existing.name, issuerUrl: existing.issuerUrl },
+      metadata: describePolicy(existing),
     });
   }
 
+  /** Exchanges the signed token of a workload for a short-lived access token of its policy. */
   async exchangeWorkloadJwt(input: {
     token: string;
     policyId?: string;
@@ -370,153 +442,70 @@ export class FederationService {
     if (!systemSettingsService.getBoolean('FEDERATION_ENABLED')) {
       throw new ExternalAuthError('Federated workload credential exchange is disabled by System Settings.', 503);
     }
-
     const decoded = jwt.decode(input.token, { complete: true });
-    if (!decoded || typeof decoded === 'string' || !decoded.payload || typeof decoded.payload === 'string') {
+    if (!decoded || typeof decoded.payload === 'string') {
       throw new ExternalAuthError('Malformed OIDC workload JWT', 401);
     }
 
-    const untrustedIss = typeof decoded.payload.iss === 'string' ? decoded.payload.iss.replace(/\/+$/, '') : '';
-    const untrustedAud = Array.isArray(decoded.payload.aud)
-      ? decoded.payload.aud.map(String)
-      : typeof decoded.payload.aud === 'string'
-        ? [decoded.payload.aud]
-        : [];
-
-    let policy = input.policyId
-      ? await prisma.federatedCredentialPolicy.findFirst({
-          where: { id: input.policyId, isActive: true, project: { isDeleted: false } },
-        })
-      : null;
-
-    if (!policy && input.projectId && untrustedIss && untrustedAud.length > 0) {
-      const candidates = await prisma.federatedCredentialPolicy.findMany({
-        where: {
-          projectId: input.projectId,
-          issuerUrl: untrustedIss,
-          audience: { in: untrustedAud },
-          isActive: true,
-          project: { isDeleted: false },
-        },
-      });
-      // Prefer candidate whose subjectPattern matches untrusted sub before running cryptographic JWKS verify
-      const untrustedSub = typeof decoded.payload.sub === 'string' ? decoded.payload.sub : '';
-      policy = candidates.find(c => matchGlob(c.subjectPattern, untrustedSub)) || candidates[0] || null;
-    }
-
+    const policy = await this.findPolicyFor(decoded.payload, input);
     if (!policy) {
       throw new ExternalAuthError('No active federated credential policy matched this token', 401, 'FEDERATED_POLICY_NOT_FOUND');
     }
-
-    if (policy.allowedIps.length > 0 && !isIpAllowed(input.ipAddress || '', policy.allowedIps)) {
+    // What does not fit is only told to the people who can read the audit log
+    const refuse = async (status: 401 | 403, metadata: Record<string, unknown>): Promise<never> => {
       await safeLogAuditEvent({
         tenantId: policy.tenantId,
         projectId: policy.projectId,
-        actorId: `federated:${policy.id}`,
-        actorType: 'MACHINE',
+        actorId: policy.id,
+        actorType: 'MACHINE_IDENTITY',
         action: 'FEDERATED_TOKEN_DENIED',
         resourceType: 'FEDERATED_CREDENTIAL_POLICY',
         resourceId: policy.id,
         ipAddress: input.ipAddress,
-        metadata: { reason: 'ip_not_allowed', policyName: policy.name },
-      });
-      throw new ExternalAuthError('Caller IP is not authorized for this federated credential policy', 403);
-    }
-
-    const allowInternal = systemSettingsService.getBoolean('FEDERATION_ALLOW_INTERNAL_JWKS');
-
-    let jwksUri = policy.jwksUri;
-    if (!jwksUri) {
-      const discovery = await safeFetchJson<{ jwks_uri?: string }>(
-        `${policy.issuerUrl.replace(/\/+$/, '')}/.well-known/openid-configuration`,
-        { allowInternal },
-      );
-      if (!discovery?.jwks_uri) {
-        throw new ExternalAuthError('Workload OIDC discovery did not return a jwks_uri', 502);
-      }
-      jwksUri = discovery.jwks_uri;
-    }
-
-    let verified: jwt.JwtPayload;
-    try {
-      verified = await verifyExternalOidcJwt({
-        token: input.token,
-        jwksUri,
-        issuer: policy.issuerUrl,
-        audience: policy.audience,
-        allowInternal,
-      });
-    } catch (err) {
-      await safeLogAuditEvent({
-        tenantId: policy.tenantId,
-        projectId: policy.projectId,
-        actorId: `federated:${policy.id}`,
-        actorType: 'MACHINE',
-        action: 'FEDERATED_TOKEN_DENIED',
-        resourceType: 'FEDERATED_CREDENTIAL_POLICY',
-        resourceId: policy.id,
-        ipAddress: input.ipAddress,
-        metadata: {
-          reason: err instanceof Error ? err.message : 'jwt_verification_failed',
-          policyName: policy.name,
-        },
-      });
-      throw err;
-    }
-
-    const verifiedSub = typeof verified.sub === 'string' ? verified.sub : '';
-    if (!verifiedSub || !matchGlob(policy.subjectPattern, verifiedSub)) {
-      await safeLogAuditEvent({
-        tenantId: policy.tenantId,
-        projectId: policy.projectId,
-        actorId: `federated:${policy.id}`,
-        actorType: 'MACHINE',
-        action: 'FEDERATED_TOKEN_DENIED',
-        resourceType: 'FEDERATED_CREDENTIAL_POLICY',
-        resourceId: policy.id,
-        ipAddress: input.ipAddress,
-        metadata: { reason: 'subject_pattern_mismatch', sub: verifiedSub, expected: policy.subjectPattern },
+        metadata: { policyName: policy.name, ...metadata },
       });
       throw new ExternalAuthError(
-        `Token subject "${verifiedSub || 'missing'}" does not match policy pattern "${policy.subjectPattern}"`,
-        403,
+        'This token does not meet the federated credential policy. The audit log says why.',
+        status,
+        'FEDERATED_TOKEN_DENIED',
       );
+    };
+    // A policy from before today's rules must not keep a door open that nobody could open any more
+    const problem = findPolicyProblem(policy);
+    if (problem) return refuse(403, { reason: 'policy_not_allowed', problem });
+    if (policy.allowedIps.length > 0 && !isIpAllowed(input.ipAddress || '', policy.allowedIps)) {
+      return refuse(403, { reason: 'ip_not_allowed' });
     }
 
+    const verified = await this.verifyFor(policy, input.token).catch((err: unknown) => {
+      if (!(err instanceof ExternalAuthError)) throw err;
+      logger.warn('[Federation] A workload token was refused', { policyId: policy.id, error: err.detail ?? err.message });
+      // Which internal address answered, and how, is not for the people who write policies
+      const isTokenProblem = err.status === 401;
+      return refuse(401, { reason: isTokenProblem ? (err.detail ?? err.message) : 'the issuer could not be reached' });
+    });
+
+    const subject = typeof verified.sub === 'string' ? verified.sub : '';
+    if (!subject || !matchGlob(policy.subjectPattern, subject)) {
+      return refuse(403, { reason: 'subject_pattern_mismatch', sub: subject.slice(0, 300), expected: policy.subjectPattern });
+    }
     const conditions = (policy.claimConditions as Record<string, string> | null) || {};
-    for (const [claimPath, expectedPattern] of Object.entries(conditions)) {
+    for (const [claimPath, expected] of Object.entries(conditions)) {
       const actual = readClaimPath(verified as Record<string, unknown>, claimPath);
-      if (actual === undefined || !matchGlob(expectedPattern, actual)) {
-        await safeLogAuditEvent({
-          tenantId: policy.tenantId,
-          projectId: policy.projectId,
-          actorId: `federated:${policy.id}`,
-          actorType: 'MACHINE',
-          action: 'FEDERATED_TOKEN_DENIED',
-          resourceType: 'FEDERATED_CREDENTIAL_POLICY',
-          resourceId: policy.id,
-          ipAddress: input.ipAddress,
-          metadata: { reason: 'claim_condition_mismatch', claimPath, actual: actual ?? null, expected: expectedPattern },
-        });
-        throw new ExternalAuthError(`Workload claim "${claimPath}" failed policy verification`, 403);
+      if (actual === undefined || !matchGlob(expected, actual)) {
+        return refuse(403, { reason: 'claim_condition_mismatch', claimPath, actual: actual?.slice(0, 300) ?? null, expected });
       }
     }
 
-    const globalMaxSeconds = parseTtlSeconds(systemSettingsService.get('FEDERATION_MAX_TOKEN_TTL'), 3600);
-    const policyMaxSeconds = parseTtlSeconds(policy.maxTokenTtl, 900);
-    const maxAllowed = Math.min(globalMaxSeconds, policyMaxSeconds);
-    const ttlSeconds =
-      typeof input.requestedTtlSeconds === 'number' && input.requestedTtlSeconds >= 60
-        ? Math.min(Math.floor(input.requestedTtlSeconds), maxAllowed)
-        : maxAllowed;
-
+    const maxSeconds = Math.min(
+      parseTtlSeconds(systemSettingsService.get('FEDERATION_MAX_TOKEN_TTL'), 3600),
+      parseTtlSeconds(policy.maxTokenTtl, 900),
+    );
+    const requested = input.requestedTtlSeconds;
+    const ttlSeconds = requested && requested >= 60 ? Math.min(Math.floor(requested), maxSeconds) : maxSeconds;
     const { token: accessToken, jti } = signToken(
       'machine',
-      {
-        sub: policy.id,
-        tenantId: policy.tenantId,
-        federatedPolicyId: policy.id,
-      },
+      { sub: policy.id, tenantId: policy.tenantId, federatedPolicyId: policy.id },
       ttlSeconds,
     );
 
@@ -524,23 +513,16 @@ export class FederationService {
       where: { id: policy.id },
       data: { lastExchangedAt: new Date(), exchangeCount: { increment: 1 } },
     });
-
     await safeLogAuditEvent({
       tenantId: policy.tenantId,
       projectId: policy.projectId,
-      actorId: `federated:${policy.id}`,
-      actorType: 'MACHINE',
+      actorId: policy.id,
+      actorType: 'MACHINE_IDENTITY',
       action: 'FEDERATED_TOKEN_EXCHANGE',
       resourceType: 'FEDERATED_CREDENTIAL_POLICY',
       resourceId: policy.id,
       ipAddress: input.ipAddress,
-      metadata: {
-        policyName: policy.name,
-        subject: verifiedSub,
-        scopes: policy.scopes,
-        ttlSeconds,
-        jti,
-      },
+      metadata: { policyName: policy.name, subject, scopes: policy.scopes, ttlSeconds, jti },
     });
 
     return {
@@ -553,8 +535,42 @@ export class FederationService {
       tenantId: policy.tenantId,
       projectId: policy.projectId,
       scopes: policy.scopes,
-      subject: verifiedSub,
+      subject,
     };
+  }
+
+  /** The policy the caller names, or the one of the project that fits the token. Nothing is proven yet. */
+  private async findPolicyFor(
+    unverified: jwt.JwtPayload,
+    { policyId, projectId }: { policyId?: string; projectId?: string },
+  ): Promise<FederatedCredentialPolicy | null> {
+    const usable = { isActive: true, project: { isDeleted: false } };
+    if (policyId) return prisma.federatedCredentialPolicy.findFirst({ where: { id: policyId, ...usable } });
+
+    const issuer = typeof unverified.iss === 'string' ? unverified.iss.replace(/\/+$/, '') : '';
+    const audiences = [unverified.aud].flat().filter((name): name is string => typeof name === 'string');
+    if (!projectId || !issuer || audiences.length === 0) return null;
+    const candidates = await prisma.federatedCredentialPolicy.findMany({
+      where: { projectId, issuerUrl: issuer, audience: { in: audiences }, ...usable },
+    });
+    const subject = typeof unverified.sub === 'string' ? unverified.sub : '';
+    const fitting = candidates.filter(({ subjectPattern }) => matchGlob(subjectPattern, subject));
+    // One that lets nobody in any more must not stand in the way of another one that fits
+    return fitting.find(policy => !findPolicyProblem(policy)) ?? fitting[0] ?? candidates[0] ?? null;
+  }
+
+  private async verifyFor(policy: FederatedCredentialPolicy, token: string): Promise<jwt.JwtPayload> {
+    const allowInternal = systemSettingsService.getBoolean('FEDERATION_ALLOW_INTERNAL_JWKS');
+    let { jwksUri } = policy;
+    if (!jwksUri) {
+      const discovery = await safeFetchJson<{ jwks_uri?: string }>(
+        `${policy.issuerUrl}/.well-known/openid-configuration`,
+        { allowInternal },
+      );
+      if (typeof discovery.jwks_uri !== 'string') throw new ExternalAuthError('The issuer names no signing keys', 502);
+      jwksUri = discovery.jwks_uri;
+    }
+    return verifyExternalOidcJwt({ token, jwksUri, issuer: policy.issuerUrl, audience: policy.audience, allowInternal });
   }
 }
 

@@ -8,6 +8,7 @@ import { useToast } from '@/lib/toast-context';
 import * as api from '@/lib/api';
 import { useResetOnChange } from '@/lib/use-reset-on-change';
 import CloseButton from '@/components/CloseButton';
+import Modal, { ModalOverlay } from '@/components/Modal';
 import { IconSearch, VaultFolderIcon } from '@/components/kv-icons';
 
 interface CommandPaletteProps {
@@ -80,7 +81,7 @@ export default function CommandPalette({ open, onClose }: CommandPaletteProps) {
       if (!canVisitHref(nav.href, uiAccess)) continue;
       list.push({
         id: nav.id,
-        label: nav.label,
+        label: nav.href === '/access' && !uiAccess.canAccessAccessRoles ? 'Request Temporary Access' : nav.label,
         hint: nav.hint,
         emoji: nav.emoji,
         run: () => {
@@ -143,11 +144,10 @@ export default function CommandPalette({ open, onClose }: CommandPaletteProps) {
   if (!open) return null;
 
   return (
-    <div className="modal-overlay" onClick={onClose} style={{ alignItems: 'flex-start', paddingTop: '10vh' }}>
-      <div
-        className="modal"
+    <ModalOverlay onClose={onClose} style={{ alignItems: 'flex-start', paddingTop: '10vh' }}>
+      <Modal
+        label="Quick Jump"
         style={{ maxWidth: 620, padding: '1rem' }}
-        onClick={e => e.stopPropagation()}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.75rem' }}>
           <div className="search-input-wrap" style={{ flex: 1 }}>
@@ -202,7 +202,7 @@ export default function CommandPalette({ open, onClose }: CommandPaletteProps) {
             ))
           )}
         </div>
-      </div>
-    </div>
+      </Modal>
+    </ModalOverlay>
   );
 }

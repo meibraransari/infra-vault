@@ -8,7 +8,11 @@ import { pruneAuditChain, safeLogAuditEvent } from './audit.service';
 import { purgeFromRecycleBin } from './credential-moves';
 import { secretService } from './secret-service';
 import { webhookService } from './webhook.service';
+import { endExpiredAccess } from '../utils/project-access';
 import { logger } from '../utils/logger';
+
+/** Ended sessions contain addresses and devices. The sign-ins themselves stay in the audit log. */
+const ENDED_SESSION_DAYS = 90;
 
 export interface SecurityDigestSummary {
   tenantId: string;
@@ -21,6 +25,7 @@ export interface SecurityDigestSummary {
 
 export class MaintenanceService {
   private timer: NodeJS.Timeout | null = null;
+  private expiryTimer: NodeJS.Timeout | null = null;
   private lastDigestDate = '';
 
   async sendOrganizationSecurityDigest(
@@ -291,12 +296,43 @@ export class MaintenanceService {
     }
   }
 
+  async runScheduledSessionCleanup(): Promise<number> {
+    const cutoff = new Date(Date.now() - ENDED_SESSION_DAYS * 24 * 60 * 60 * 1000);
+    try {
+      const { count } = await prisma.userSession.deleteMany({
+        where: { OR: [{ expiresAt: { lt: cutoff } }, { revokedAt: { lt: cutoff } }] },
+      });
+      if (count > 0) logger.info('[Maintenance] Deleted ended sessions', { count, days: ENDED_SESSION_DAYS });
+      return count;
+    } catch (err) {
+      logger.warn('[Maintenance] Clean-up of ended sessions skipped', {
+        error: err instanceof Error ? err.message : 'unknown',
+      });
+      return 0;
+    }
+  }
+
+  /** Expired access is refused in any case. This ends it on time in the member lists and the audit log. */
+  async runScheduledAccessExpiry(): Promise<number> {
+    try {
+      return await endExpiredAccess();
+    } catch (err) {
+      logger.warn('[Maintenance] Clean-up of expired access skipped', {
+        error: err instanceof Error ? err.message : 'unknown',
+      });
+      return 0;
+    }
+  }
+
   startSchedulers(): void {
     if (this.timer) return;
-    // Check audit retention, Vault trash purge, and daily security digests every 6 hours
+    this.expiryTimer = setInterval(() => void this.runScheduledAccessExpiry(), 5 * 60 * 1000);
+    this.expiryTimer.unref();
+    // Check audit retention, Vault trash purge, ended sessions, and daily security digests every 6 hours
     this.timer = setInterval(() => {
       void this.runScheduledAuditRetentionPrune();
       void this.runScheduledTrashPurge();
+      void this.runScheduledSessionCleanup();
       void this.runScheduledSecurityDigest();
     }, 6 * 60 * 60 * 1000);
     this.timer.unref();

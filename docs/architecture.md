@@ -39,12 +39,12 @@ Five containers run continuously; two initialize database privileges and migrati
 | Container | Compose Service | Network(s) | Read-Only RootFS | Security Role |
 | :--- | :--- | :--- | :---: | :--- |
 | `infra_vault_traefik` | `traefik` | `edge` (`10.213.80.2`) | ✅ (`tmpfs /tmp`) | Sole external HTTPS ingress; terminates TLS (**Self-Signed / Let's Encrypt / Custom**), runs as `uid 1001` after cert init, never mounts Docker socket. |
-| `infra_vault_web` | `frontend` | `edge` | ✅ (`tmpfs /tmp, .next/cache`) | Serves pre-built Next.js 16 standalone UI + offline `@fontsource` WOFF2 fonts; strict CSP; proxies nothing unauthenticated. |
+| `infra_vault_web` | `frontend` | `edge` | ✅ (`tmpfs /tmp, .next/cache`) | Serves pre-built Next.js 16 standalone UI + offline `@fontsource` WOFF2 fonts; a strict Content-Security-Policy with a one-time value for every page view (section 4); proxies nothing unauthenticated. |
 | `infra_vault_api` | `api` | `edge` + `data` | ✅ (`tmpfs /tmp`) | Enforces JWT/Passport/SSO authentication, 16-permission RBAC, AES-256-GCM cryptography in RAM, HMAC audit chaining, alerts & backups. |
 | `infra_vault_db` | `postgres` | `data` *(internal)* | Persistent volume | PostgreSQL 18 holding encrypted ciphertexts, metadata, `system_setting`, audit log chains, and sessions. Zero external route. |
 | `infra_vault_redis` | `redis` | `data` *(internal)* | ✅ (`appendonly /data`) | Redis 8.12 storing rate-limit buckets, brute-force lockouts, JWT blocklist JTIs, single-use OIDC/SSO states, and metadata cache. Password injected via `stdin`. |
 | `infra_vault_db_roles` | `db-roles` | `data` *(internal)* | ✅ | Runs at startup to create least-privilege `infravault_migrator` & `infravault_app` Postgres roles (`Exited 0`). |
-| `infra_vault_migrate` | `migrate` | `data` *(internal)* | ✅ (`tmpfs /tmp`) | Runs `prisma migrate deploy` across all **16 tracked migrations** as `infravault_migrator` before `api` starts (`Exited 0`). |
+| `infra_vault_migrate` | `migrate` | `data` *(internal)* | ✅ (`tmpfs /tmp`) | Runs `prisma migrate deploy` across all **17 tracked migrations** as `infravault_migrator` before `api` starts (`Exited 0`). |
 
 ---
 
@@ -68,6 +68,9 @@ Five containers run continuously; two initialize database privileges and migrati
   - Every read, write, login, share, export, and system mutation appends a row linked via `previousHash` + `entryHash` signed with HMAC-SHA256 (`AUDIT_HMAC_SECRET`, or a domain-separated HKDF subkey of `ENCRYPTION_MASTER_KEY`).
 - **100% Air-Gapped Assets:**
   - Zero external script, font, CSS, or icon CDN requests (`@fontsource/space-grotesk`, `@fontsource/inter`, `@fontsource/roboto-mono`, `swagger-ui-dist`, and static SVGs are all bundled inside the images).
+- **Planted Scripts Do Not Run (Content-Security-Policy):**
+  - Every page view gets a new one-time value, and the browser runs only scripts that carry it. Text somebody managed to plant into a page (XSS) therefore stays text.
+  - Pages can only talk to Infra Vault itself (`connect-src`), so even a script that did run could not send credentials to another server. Other sites cannot show Infra Vault in a frame (`frame-ancestors 'none'`).
 - **Session & Cookie Hardening:**
   - Refresh tokens live strictly in `HttpOnly; SameSite=Strict; Secure` cookies (never exposed to browser JavaScript or JSON responses) and state-mutating cookie endpoints require `X-InfraVault-CSRF: 1`.
   - Every API request validates the active `UserSession` row (`user_session`), `tokenEpoch`, live `UserTenant` role, custom role, and per-user permission overrides directly against PostgreSQL.

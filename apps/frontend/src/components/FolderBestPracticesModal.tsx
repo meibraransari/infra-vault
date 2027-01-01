@@ -1,6 +1,7 @@
 'use client';
 
 import CloseButton from '@/components/CloseButton';
+import Modal, { ModalOverlay } from '@/components/Modal';
 import { IconFolderOpen, IconPlus, VaultFolderIcon } from '@/components/kv-icons';
 
 interface FolderBlueprint {
@@ -160,11 +161,9 @@ export default function FolderBestPracticesModal({
   if (!open) return null;
 
   return (
-    <div className="modal-overlay" onClick={onClose}>
-      <div
-        className="modal"
+    <ModalOverlay onClose={onClose}>
+      <Modal
         style={{ maxWidth: 940, width: '96vw', maxHeight: '90vh', overflowY: 'auto' }}
-        onClick={e => e.stopPropagation()}
       >
         <div
           style={{
@@ -358,7 +357,7 @@ export default function FolderBestPracticesModal({
             Got It — Back to Vault Explorer
           </button>
         </div>
-      </div>
-    </div>
+      </Modal>
+    </ModalOverlay>
   );
 }

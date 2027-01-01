@@ -1,6 +1,7 @@
 'use client';
 
 import CloseButton from '@/components/CloseButton';
+import Modal, { ModalOverlay } from '@/components/Modal';
 import { useToast } from '@/lib/toast-context';
 
 interface RecoveryCodesModalProps {
@@ -57,16 +58,15 @@ export default function RecoveryCodesModal({
 
   if (codes && codes.length > 0) {
     return (
-      <div className="modal-overlay" onClick={onCloseCodes}>
-        <div
-          className="modal"
+      // Not closed by a click beside it: the codes cannot be shown again
+      <ModalOverlay>
+        <Modal
           style={{
             maxWidth: 460,
             background: 'var(--surface-container)',
             borderColor: 'var(--border-strong)',
             boxShadow: '0 24px 80px rgba(0, 0, 0, 0.55)',
           }}
-          onClick={e => e.stopPropagation()}
         >
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.75rem', marginBottom: '0.9rem' }}>
             <div>
@@ -150,20 +150,18 @@ export default function RecoveryCodesModal({
           >
             I Have Saved These Codes →
           </button>
-        </div>
-      </div>
+        </Modal>
+      </ModalOverlay>
     );
   }
 
   return (
-    <div className="modal-overlay" onClick={() => !busy && onCancelConfirm()}>
-      <div
-        className="modal"
+    <ModalOverlay onClose={() => !busy && onCancelConfirm()}>
+      <Modal
         style={{
           maxWidth: 460,
           borderColor: 'rgba(245, 158, 11, 0.4)',
         }}
-        onClick={e => e.stopPropagation()}
       >
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', marginBottom: '0.65rem' }}>
           <h3 style={{ margin: 0, color: '#fbbf24' }}>🔄 Regenerate Backup Recovery Codes?</h3>
@@ -202,7 +200,7 @@ export default function RecoveryCodesModal({
             {busy ? 'Generating…' : '🔑 Generate 8 New Codes'}
           </button>
         </div>
-      </div>
-    </div>
+      </Modal>
+    </ModalOverlay>
   );
 }

@@ -3,6 +3,7 @@
 import AppPageHeader from '@/components/AppPageHeader';
 import CalendarPicker from '@/components/CalendarPicker';
 import CloseButton from '@/components/CloseButton';
+import Modal, { ModalOverlay } from '@/components/Modal';
 import ConfirmActionModal from '@/components/ConfirmActionModal';
 import FolderBestPracticesModal from '@/components/FolderBestPracticesModal';
 import FolderTreePicker from '@/components/FolderTreePicker';
@@ -25,11 +26,15 @@ import ExportCredentialsModal, { type ExportChoice } from '@/components/transfer
 import ImportCredentialsModal, { type ImportPlace } from '@/components/transfer/ImportCredentialsModal';
 import { useAuth } from '@/lib/auth-context';
 import { useToast } from '@/lib/toast-context';
-import { CREDENTIAL_TYPE_CATALOG, getCredentialTypeDef } from '@/lib/credential-types';
+import { buildConnectionCommand } from '@/lib/connection-command';
+import { fromFormTexts, listFields, OWN_VALUE, OWN_VALUE_LABEL, toFormTexts, type CredentialContent } from '@/lib/credential-fields';
+import { CREDENTIAL_TYPE_CATALOG, getCredentialTypeDef, type CredentialFieldDef } from '@/lib/credential-types';
 import { countOf } from '@/lib/transfer-file';
 import { useLatestRequest } from '@/lib/use-latest-request';
 import { useNow } from '@/lib/use-now';
 import { useResetOnChange } from '@/lib/use-reset-on-change';
+import { listShareLevels, mayGiveShares } from '@/lib/share-rights';
+import { useSecretClipboard } from '@/lib/use-secret-clipboard';
 import * as api from '@/lib/api';
 import { Suspense, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
@@ -211,38 +216,6 @@ function getRotationBadge(
   return null;
 }
 
-function buildConnectionSnippet(
-  credentialType: string,
-  payload: Record<string, unknown> | null,
-): { label: string; command: string } | null {
-  if (!payload) return null;
-  if (credentialType === 'POSTGRES' && payload.host && payload.username && payload.database) {
-    return {
-      label: 'psql command',
-      command: `psql "postgresql://${payload.username}:${payload.password || '<PASS>'}@${payload.host}:${payload.port || 5432}/${payload.database}"`,
-    };
-  }
-  if (credentialType === 'MYSQL' && payload.host && payload.username && payload.database) {
-    return {
-      label: 'mysql command',
-      command: `mysql -h ${payload.host} -P ${payload.port || 3306} -u ${payload.username} -p'${payload.password || ''}' ${payload.database}`,
-    };
-  }
-  if (credentialType === 'REDIS' && payload.host) {
-    return {
-      label: 'redis-cli command',
-      command: `redis-cli -h ${payload.host} -p ${payload.port || 6379}${payload.password ? ` -a '${payload.password}'` : ''}`,
-    };
-  }
-  if (credentialType === 'SSH_KEY' && payload.host && payload.username) {
-    return {
-      label: 'ssh command',
-      command: `ssh ${payload.username}@${payload.host}${payload.port && payload.port !== '22' ? ` -p ${payload.port}` : ''}`,
-    };
-  }
-  return null;
-}
-
 export default function VaultExplorerPage() {
   // useSearchParams needs a Suspense boundary
   return (
@@ -255,7 +228,6 @@ export default function VaultExplorerPage() {
 function VaultExplorer() {
   const {
     accessToken,
-    user,
     hasPermission,
     organizations,
     activeOrganization,
@@ -270,56 +242,20 @@ function VaultExplorer() {
   const activeProjectId = activeProject?.id;
   const hasActiveProject = Boolean(accessToken && activeProjectId);
 
-  const isUnrestrictedOwner =
-    (user?.role === 'owner' || activeOrganization?.role === 'OWNER') && !user?.customRoleId;
-  const isAuditorRole = !user?.customRoleId && activeOrganization?.role === 'AUDITOR';
-  const isCustomOrOrgAdmin = Boolean(user?.customRoleId) || activeOrganization?.role === 'ADMIN';
-  const projRole = activeProject?.role;
-
-  const canRevealCreds = isUnrestrictedOwner
-    ? true
-    : isAuditorRole || isCustomOrOrgAdmin
-      ? hasPermission('read_secrets')
-      : Boolean(projRole);
-  const canManageCreds = isUnrestrictedOwner
-    ? true
-    : isAuditorRole
-      ? false
-      : isCustomOrOrgAdmin
-        ? hasPermission('manage_secrets')
-        : projRole === 'ADMIN' || projRole === 'EDITOR';
-  const canRotateCreds = isUnrestrictedOwner
-    ? true
-    : isAuditorRole
-      ? false
-      : isCustomOrOrgAdmin
-        ? hasPermission('rotate_secrets') || hasPermission('manage_secrets')
-        : projRole === 'ADMIN' || projRole === 'EDITOR';
-  const canDeleteCreds = isUnrestrictedOwner
-    ? true
-    : isAuditorRole
-      ? false
-      : isCustomOrOrgAdmin
-        ? hasPermission('delete_secrets')
-        : projRole === 'ADMIN';
-  const canShareCreds = Boolean(activeProject?.canShare);
-  const canManageEnvs = isUnrestrictedOwner
-    ? true
-    : isAuditorRole
-      ? false
-      : isCustomOrOrgAdmin
-        ? hasPermission('manage_projects') || hasPermission('manage_secrets')
-        : projRole === 'ADMIN';
-  const canDeleteEnvs = isUnrestrictedOwner
-    ? true
-    : isAuditorRole
-      ? false
-      : isCustomOrOrgAdmin
-        ? hasPermission('manage_projects') || hasPermission('delete_secrets')
-        : projRole === 'ADMIN';
-  const canExportCreds = Boolean(activeProject?.canExport);
-  const canManageFolders = canManageEnvs || canManageCreds;
-  const canDeleteFolders = canDeleteEnvs || canManageCreds;
+  const canRevealCreds = activeProject?.canReveal;
+  const canManageCreds = activeProject?.canEdit;
+  // The form shows what is stored
+  const canEditCreds = canManageCreds && canRevealCreds;
+  const canRotateCreds = activeProject?.canRotate;
+  const canDeleteCreds = activeProject?.canDelete;
+  const canShareCreds = activeProject?.canShare;
+  const canGiveShares = mayGiveShares(activeProject);
+  const canExportCreds = activeProject?.canExport;
+  const canManageEnvs = activeProject?.canManageEnvironments;
+  const canAddEnvs = canManageEnvs && !activeProject?.allowedEnvironments?.length;
+  const canDeleteEnvs = activeProject?.canDeleteEnvironments;
+  const canManageFolders = activeProject?.canManageFolders;
+  const canDeleteFolders = canManageFolders || canDeleteEnvs;
 
   // Deep link from an approved JIT request: /vault?orgId=…&projectId=…&jitRequestId=…
   const searchParams = useSearchParams();
@@ -354,7 +290,13 @@ function VaultExplorer() {
   }, [searchParams, organizations, activeOrganization?.id, projects, activeProject?.id, switchOrganization, selectProject, refreshOrganizations]);
   const [envDetails, setEnvDetails] = useState<api.VaultEnvironmentItem[]>([]);
   const [folderDetails, setFolderDetails] = useState<api.VaultFolderItem[]>([]);
-  const [activeEnv, setActiveEnv] = useState('development');
+  // Somebody can be limited to some environments. The server refuses all others, and records the attempt.
+  const pickOwnEnv = (env: string) => {
+    const own = activeProject?.environmentDefaults ?? [];
+    return own.length === 0 || own.includes(env) ? env : own[0];
+  };
+  const [activeEnv, setActiveEnv] = useState(() => pickOwnEnv('development'));
+  useResetOnChange(activeProjectId, () => setActiveEnv(pickOwnEnv));
   const [customEnvInput, setCustomEnvInput] = useState('');
   const [activeFolder, setActiveFolder] = useState<string>('__ALL__');
   const [typeFilter, setTypeFilter] = useState<string>('__ALL__');
@@ -368,7 +310,6 @@ function VaultExplorer() {
   const [credViewMode, setCredViewMode] = useViewMode('infravault_view_vault_creds', 'row');
   const [diffMatrix, setDiffMatrix] = useState<api.DiffMatrixResponse | null>(null);
   const [loadingDiff, setLoadingDiff] = useState(false);
-  const [clipboardClearSeconds, setClipboardClearSeconds] = useState(30);
   const [vaultReadOnlyMode, setVaultReadOnlyMode] = useState(false);
   const [allowExternalShareLinks, setAllowExternalShareLinks] = useState(true);
   const [requireExternalSharePin, setRequireExternalSharePin] = useState(false);
@@ -409,7 +350,8 @@ function VaultExplorer() {
   const [folderFormNotes, setFolderFormNotes] = useState('');
   const [savingFolder, setSavingFolder] = useState(false);
   const [deleteFolderTarget, setDeleteFolderTarget] = useState<api.VaultFolderItem | null>(null);
-  const [deleteFolderMode, setDeleteFolderMode] = useState<'unlink' | 'purge'>('unlink');
+  const [chosenDeleteFolderMode, setDeleteFolderMode] = useState<'unlink' | 'purge'>('unlink');
+  const deleteFolderMode = !canManageFolders ? 'purge' : !canDeleteEnvs ? 'unlink' : chosenDeleteFolderMode;
 
   // Create / Edit Modal
   const [editorMode, setEditorMode] = useState<'closed' | 'create' | 'edit'>('closed');
@@ -426,6 +368,7 @@ function VaultExplorer() {
   const [formDescription, setFormDescription] = useState('');
   const [formVersionNote, setFormVersionNote] = useState('');
   const [formFields, setFormFields] = useState<Record<string, string>>({});
+  const [editingContent, setEditingContent] = useState<(CredentialContent & { credentialType: string }) | null>(null);
   const [maskedInputs, setMaskedInputs] = useState<Record<string, boolean>>({});
   const [envPairs, setEnvPairs] = useState<Array<{ key: string; value: string }>>([{ key: '', value: '' }]);
   const [generatingSsh, setGeneratingSsh] = useState(false);
@@ -443,8 +386,7 @@ function VaultExplorer() {
     payload: Record<string, unknown> | null;
   } | null>(null);
   const [resolveRefs, setResolveRefs] = useState(false);
-  const [clipboardTimer, setClipboardTimer] = useState(0);
-  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const { copySecret, secondsLeft } = useSecretClipboard();
 
   // Version History & Activation Modal
   const [historyTarget, setHistoryTarget] = useState<api.SecretMeta | null>(null);
@@ -461,6 +403,8 @@ function VaultExplorer() {
   const [shareTarget, setShareTarget] = useState<api.SecretMeta | null>(null);
   const [shareTab, setShareTab] = useState<'user' | 'external'>('user');
   const [existingShares, setExistingShares] = useState<api.CredentialShareItem[]>([]);
+  /** Shares of its folder, environment, project or organization, which include the credential as well */
+  const [widerShareCount, setWiderShareCount] = useState(0);
   const [shareEmail, setShareEmail] = useState('');
   const [sharePermission, setSharePermission] = useState<'READ' | 'WRITE'>('READ');
   const [shareExpiry, setShareExpiry] = useState(() =>
@@ -617,19 +561,10 @@ function VaultExplorer() {
   }
 
   useEffect(() => {
-    return () => {
-      if (timerRef.current) clearInterval(timerRef.current);
-    };
-  }, []);
-
-  useEffect(() => {
     if (!accessToken) return;
     api
       .getPublicSystemSettings(accessToken)
       .then(pub => {
-        if (typeof pub.clipboardClearSeconds === 'number') {
-          setClipboardClearSeconds(pub.clipboardClearSeconds);
-        }
         if (pub.vaultReadOnlyMode) {
           setVaultReadOnlyMode(true);
         }
@@ -648,8 +583,8 @@ function VaultExplorer() {
 
   const environments = useMemo(() => {
     if (envDetails.length > 0) return envDetails.map(e => e.slug);
-    return summary?.environments || ['development', 'quality', 'staging', 'production'];
-  }, [envDetails, summary?.environments]);
+    return summary?.environments || activeProject?.environmentDefaults || [];
+  }, [envDetails, summary?.environments, activeProject?.environmentDefaults]);
 
   async function loadDiffMatrix() {
     if (!accessToken || !activeProject?.id) return;
@@ -1063,6 +998,21 @@ function VaultExplorer() {
   }, [formTypeCategory]);
 
   const activeTypeDef = useMemo(() => getCredentialTypeDef(formType), [formType]);
+  // One variable has a single value. Imported ones can consist of several, which must not get lost.
+  const isSingleValue = formType === 'ENV_VAR' && !(editingContent?.credentialType === 'ENV_VAR' && editingContent.payload);
+  const formFieldDefs = useMemo((): CredentialFieldDef[] => {
+    if (isSingleValue || !editingContent) return activeTypeDef.fields;
+    const ofType = formType === 'ENV_VAR' ? [] : activeTypeDef.fields;
+    const others = Object.keys(formFields).filter(name => !ofType.some(field => field.key === name));
+    return [
+      ...ofType,
+      ...others.map(name => ({
+        key: name,
+        label: name === OWN_VALUE ? `${OWN_VALUE_LABEL} (separate from the fields, so change it together with them)` : name,
+        type: formFields[name].includes('\n') ? ('textarea' as const) : ('password' as const),
+      })),
+    ];
+  }, [activeTypeDef, editingContent, formFields, formType, isSingleValue]);
 
   function applyFolderSelectionState(targetPath: string) {
     const clean = targetPath.trim().replace(/^\/+|\/+$/g, '');
@@ -1093,6 +1043,7 @@ function VaultExplorer() {
     setFormDescription('');
     setFormVersionNote('');
     setFormFields({});
+    setEditingContent(null);
     setMaskedInputs({});
     setEnvPairs([{ key: '', value: '' }]);
     setShowInlineEnvImport(false);
@@ -1110,6 +1061,7 @@ function VaultExplorer() {
     setFormDescription('');
     setFormVersionNote('');
     setFormFields({});
+    setEditingContent(null);
     setMaskedInputs({});
     setEnvPairs([{ key: targetName, value: '' }]);
     setShowInlineEnvImport(false);
@@ -1132,15 +1084,8 @@ function VaultExplorer() {
       setMaskedInputs({});
       setShowInlineEnvImport(false);
       setImportText('');
-      if (detail.payload) {
-        const next: Record<string, string> = {};
-        for (const [k, v] of Object.entries(detail.payload)) {
-          next[k] = v == null ? '' : String(v);
-        }
-        setFormFields(next);
-      } else {
-        setFormFields({ value: detail.value });
-      }
+      setEditingContent({ credentialType: detail.credentialType, value: detail.value, payload: detail.payload });
+      setFormFields(toFormTexts(detail, getCredentialTypeDef(detail.credentialType).fields.some(({ key }) => key === 'value')));
     } catch (err: unknown) {
       addToast((err as Error).message, 'error');
     }
@@ -1217,21 +1162,16 @@ function VaultExplorer() {
       return;
     }
 
-    const cleanFields: Record<string, string> = {};
-    for (const [k, v] of Object.entries(formFields)) {
-      if (v !== undefined && v !== '') cleanFields[k] = v;
-    }
+    // An emptied field is removed. The value next to the fields is no field, so it has to be sent as empty.
+    const cleanFields = Object.fromEntries(
+      Object.entries(formFields).filter(
+        ([name, text]) => (text !== '' || name === OWN_VALUE) && (editingContent || activeTypeDef.fields.some(({ key }) => key === name)),
+      ),
+    );
+    const content = isSingleValue ? { value: formFields.value ?? '' } : fromFormTexts(cleanFields, editingContent?.payload ?? null);
 
-    const isSimpleEnv = formType === 'ENV_VAR';
-    const valueStr = isSimpleEnv ? cleanFields.value || '' : undefined;
-    const payloadObj = isSimpleEnv ? undefined : cleanFields;
-
-    if (isSimpleEnv && !valueStr) {
-      addToast('Credential value is required', 'error');
-      return;
-    }
-    if (!isSimpleEnv && Object.keys(cleanFields).length === 0) {
-      addToast('Fill in at least one credential field', 'error');
+    if (!content.value && !('payload' in content && content.payload)) {
+      addToast(isSingleValue ? 'Credential value is required' : 'Fill in at least one credential field', 'error');
       return;
     }
 
@@ -1245,7 +1185,7 @@ function VaultExplorer() {
           credentialType: formType,
           folderPath: resolvedFormFolder,
           description: formDescription.trim() || undefined,
-          ...(isSimpleEnv ? { value: valueStr } : { payload: payloadObj }),
+          ...content,
         });
         addToast(`Credential "${formName}" stored in ${locLabel}`);
       } else if (editorMode === 'edit' && editingSecret) {
@@ -1255,7 +1195,7 @@ function VaultExplorer() {
           folderPath: resolvedFormFolder,
           description: formDescription.trim(),
           changeNote: formVersionNote.trim() || undefined,
-          ...(isSimpleEnv ? { value: valueStr } : { payload: payloadObj }),
+          ...content,
         });
         addToast(`Credential "${editingSecret.name}" saved as active v${res.secret.version} (${locLabel})`);
       }
@@ -1370,6 +1310,9 @@ function VaultExplorer() {
   async function openShareModal(item: api.SecretMeta) {
     if (!accessToken || !activeProject?.id) return;
     setShareTarget(item);
+    setExistingShares([]);
+    setExternalLinks([]);
+    setWiderShareCount(0);
     setShareTab('user');
     setShareEmail('');
     setSharePermission('READ');
@@ -1386,7 +1329,10 @@ function VaultExplorer() {
         api.listCredentialShares(accessToken, activeProject.id, item.id),
         api.listExternalLinks(accessToken, activeProject.id, item.id),
       ]);
-      setExistingShares(userRes.data || []);
+      const shares = userRes.data || [];
+      const active = shares.filter(s => !s.revokedAt && new Date(s.expiresAt).getTime() > Date.now());
+      setExistingShares(shares);
+      setWiderShareCount(Math.max(0, (item.sharedCount ?? 0) - active.length));
       setExternalLinks(extRes.data || []);
     } catch {
       setExistingShares([]);
@@ -1500,7 +1446,7 @@ function VaultExplorer() {
         environment: activeEnv,
         folderPath: activeFolder,
         email: folderShareEmail.trim(),
-        permission: folderSharePerm,
+        permission: canManageCreds ? folderSharePerm : 'READ',
         expiresAt: expDate.toISOString(),
         note: folderShareNote.trim() || undefined,
       });
@@ -1613,29 +1559,6 @@ function VaultExplorer() {
     void Promise.all([refreshStructure(), loadCredentials(), refreshOrganizations()]);
   }
 
-  function copyWithAutoClear(text: string, label: string) {
-    navigator.clipboard.writeText(text);
-    const secs = clipboardClearSeconds;
-    if (timerRef.current) clearInterval(timerRef.current);
-    if (secs <= 0) {
-      addToast(`${label} copied`);
-      setClipboardTimer(0);
-      return;
-    }
-    addToast(`${label} copied (auto-clears in ${secs}s)`);
-    setClipboardTimer(secs);
-    timerRef.current = setInterval(() => {
-      setClipboardTimer(prev => {
-        if (prev <= 1) {
-          if (timerRef.current) clearInterval(timerRef.current);
-          navigator.clipboard.writeText('').catch(() => {});
-          return 0;
-        }
-        return prev - 1;
-      });
-    }, 1000);
-  }
-
   const importDialog = importStart && (
     <ImportCredentialsModal
       projects={projects}
@@ -1647,8 +1570,7 @@ function VaultExplorer() {
 
   if (!activeProject) {
     // An import can create the project, so a newcomer does not need one first
-    const canImport =
-      isUnrestrictedOwner || hasPermission('manage_projects') || projects.some(project => project.role !== 'VIEWER');
+    const canImport = hasPermission('manage_projects') || projects.some(project => project.canEdit);
     return (
       <>
         <AppPageHeader
@@ -1699,7 +1621,9 @@ function VaultExplorer() {
     );
   }
 
-  const connectionSnippet = revealed ? buildConnectionSnippet(revealed.credentialType, revealed.payload) : null;
+  const connectionCommand = revealed ? buildConnectionCommand(revealed.credentialType, revealed.payload) : null;
+  const revealedFields = revealed && listFields(revealed);
+  const inspectedFields = inspectedVersion && listFields(inspectedVersion);
 
   function renderTreeFolderNodes(nodes: FolderTreeNode[], depth = 0): React.ReactNode {
     return nodes.map(node => {
@@ -2285,6 +2209,7 @@ function VaultExplorer() {
                                 <button
                                   type="button"
                                   className="vault-scope-btn"
+                                  style={{ whiteSpace: 'nowrap' }}
                                   title={`Add ${row.name} to ${e}`}
                                   onClick={() => openCreateModalForTarget(e, row.name, row.credentialType, row.folderPath)}
                                 >
@@ -2313,7 +2238,7 @@ function VaultExplorer() {
                   View metadata, rename slugs (cascades across secrets/folders), toggle protection, or delete.
                 </p>
               </div>
-              {canManageEnvs && (
+              {canAddEnvs && (
                 <div style={{ display: 'flex', gap: '0.35rem' }}>
                   <input
                     className="form-input"
@@ -2422,7 +2347,7 @@ function VaultExplorer() {
                 </p>
               </div>
               <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
-                <SmoothSelect
+                <SmoothSelect ariaLabel="Environment"
                   compact
                   value={activeEnv}
                   onChange={val => {
@@ -2521,7 +2446,7 @@ function VaultExplorer() {
               </div>
 
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
-                {canManageEnvs && (
+                {canAddEnvs && (
                   <>
                     <input
                       className="form-input"
@@ -2765,7 +2690,7 @@ function VaultExplorer() {
                   style={{ paddingLeft: 32, height: 38, width: '100%' }}
                 />
               </div>
-              <SmoothSelect
+              <SmoothSelect ariaLabel="Filter by credential type"
                 value={typeFilter}
                 onChange={setTypeFilter}
                 searchable
@@ -2902,7 +2827,7 @@ function VaultExplorer() {
                           <IconPencil size={13} /> Rename
                         </button>
                       )}
-                      {canShareCreds && (
+                      {canGiveShares && (
                         <button type="button" className="vault-scope-btn accent" onClick={() => setFolderShareOpen(true)}>
                           <IconShare size={13} /> Share
                         </button>
@@ -3133,7 +3058,7 @@ function VaultExplorer() {
                               <IconEye size={13} /> Reveal
                             </button>
                           )}
-                          {canManageCreds && (
+                          {canEditCreds && (
                             <button type="button" className="vault-scope-btn" onClick={() => openEditModal(item)}>
                               <IconPencil size={13} /> Edit
                             </button>
@@ -3290,7 +3215,7 @@ function VaultExplorer() {
                                     <IconEye size={13} /> Reveal
                                   </button>
                                 )}
-                                {canManageCreds && (
+                                {canEditCreds && (
                                   <button type="button" className="vault-scope-btn" style={{ whiteSpace: 'nowrap' }} onClick={() => openEditModal(item)}>
                                     <IconPencil size={13} /> Edit
                                   </button>
@@ -3342,7 +3267,7 @@ function VaultExplorer() {
                     of <strong style={{ color: '#fff' }}>{filteredCredentials.length}</strong> credentials
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
-                    <SmoothSelect
+                    <SmoothSelect ariaLabel="Credentials per page"
                       compact
                       value={String(vaultPageSize)}
                       onChange={v => setVaultPageSize(Number(v) || 25)}
@@ -3382,8 +3307,8 @@ function VaultExplorer() {
 
       {/* Create / Edit Typed Credential Modal */}
       {editorMode !== 'closed' && (
-        <div className="modal-overlay" onClick={() => setEditorMode('closed')}>
-          <div className="modal" style={{ maxWidth: 780 }} onClick={e => e.stopPropagation()}>
+        <ModalOverlay onClose={() => setEditorMode('closed')}>
+          <Modal style={{ maxWidth: 780 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '1rem', marginBottom: 'var(--space-md)' }}>
               <div>
                 <h3 style={{ marginBottom: 4 }}>
@@ -3401,14 +3326,15 @@ function VaultExplorer() {
             <form onSubmit={handleSaveCredential} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-md)' }}>
               <div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.4rem', marginBottom: 6 }}>
-                  <label className="form-label" style={{ margin: 0 }}>
+                  <div className="form-label" id="new-credential-type" style={{ margin: 0 }}>
                     Credential Type ({CREDENTIAL_TYPE_CATALOG.length} supported)
-                  </label>
+                  </div>
                   <div style={{ display: 'flex', gap: '0.25rem', flexWrap: 'wrap' }}>
                     {['ALL', 'Cloud', 'Database', 'DevOps', 'Access', 'App'].map(cat => (
                       <button
                         key={cat}
                         type="button"
+                        aria-pressed={formTypeCategory === cat}
                         onClick={() => setFormTypeCategory(cat)}
                         style={{
                           padding: '0.15rem 0.5rem',
@@ -3426,6 +3352,8 @@ function VaultExplorer() {
                   </div>
                 </div>
                 <div
+                  role="group"
+                  aria-labelledby="new-credential-type"
                   className="credential-type-scroll"
                   style={{
                     display: 'grid',
@@ -3443,6 +3371,7 @@ function VaultExplorer() {
                     <button
                       key={t.id}
                       type="button"
+                      aria-pressed={formType === t.id}
                       onClick={() => setFormType(t.id)}
                       style={{
                         padding: '0.4rem 0.5rem',
@@ -3468,8 +3397,8 @@ function VaultExplorer() {
               <div style={{ padding: '0.75rem', borderRadius: 'var(--radius-md)', background: 'var(--surface-container-low)', border: '1px solid var(--border-subtle)', display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '0.55rem' }}>
                   <div>
-                    <label className="form-label">Environment *</label>
-                    <SmoothSelect
+                    <label htmlFor="new-credential-environment" className="form-label">Environment *</label>
+                    <SmoothSelect id="new-credential-environment"
                       value={formEnv}
                       onChange={val => {
                         setFormEnv(val);
@@ -3487,8 +3416,8 @@ function VaultExplorer() {
                     />
                   </div>
                   <div>
-                    <label className="form-label">Folder / Subfolder</label>
-                    <FolderTreePicker
+                    <label htmlFor="new-credential-folder-subfolder" className="form-label">Folder / Subfolder</label>
+                    <FolderTreePicker id="new-credential-folder-subfolder"
                       disabled={loadingModalFolders}
                       paths={[
                         ...modalFolders.map(f => f.path),
@@ -3513,8 +3442,8 @@ function VaultExplorer() {
 
                 {formTopFolder === '__CUSTOM__' && (
                   <div>
-                    <label className="form-label">Custom Folder / Subfolder Path</label>
-                    <input
+                    <label htmlFor="new-credential-custom-folder-subfolder-path" className="form-label">Custom Folder / Subfolder Path</label>
+                    <input id="new-credential-custom-folder-subfolder-path"
                       className="form-input"
                       placeholder="e.g. server-9/db or aws/prod/rds"
                       value={formFolder}
@@ -3533,8 +3462,8 @@ function VaultExplorer() {
               {editorMode === 'create' && formType === 'ENV_VAR' ? (
                 <>
                   <div>
-                    <label className="form-label">Description (optional)</label>
-                    <textarea
+                    <label htmlFor="new-credential-description" className="form-label">Description (optional)</label>
+                    <textarea id="new-credential-description"
                       className="form-input"
                       rows={3}
                       style={{ resize: 'both', maxWidth: '100%', minHeight: '5rem' }}
@@ -3690,8 +3619,8 @@ function VaultExplorer() {
               ) : (
                 <>
                   <div>
-                    <label className="form-label">Credential Name *</label>
-                    <input
+                    <label htmlFor="credential-name" className="form-label">Credential Name *</label>
+                    <input id="credential-name"
                       className="form-input"
                       placeholder="e.g. DATABASE_URL or readonly-user"
                       value={formName}
@@ -3702,8 +3631,8 @@ function VaultExplorer() {
                   </div>
 
                   <div>
-                    <label className="form-label">Description (optional)</label>
-                    <textarea
+                    <label htmlFor="credential-description" className="form-label">Description (optional)</label>
+                    <textarea id="credential-description"
                       className="form-input"
                       rows={3}
                       style={{ resize: 'both', maxWidth: '100%', minHeight: '5rem' }}
@@ -3743,16 +3672,17 @@ function VaultExplorer() {
                       </div>
                     </div>
 
-                    {activeTypeDef.fields.map(field => {
+                    {formFieldDefs.map(field => {
                       const isSecret = field.type === 'password';
                       const showPlain = !!maskedInputs[field.key];
                       return (
                         <div key={field.key}>
-                          <label className="form-label">
+                          <label htmlFor={`credential-field-${field.key}`} className="form-label">
                             {field.label} {field.required ? '*' : ''}
                           </label>
                           {field.type === 'textarea' ? (
                             <textarea
+                              id={`credential-field-${field.key}`}
                               className="form-input"
                               rows={3}
                               placeholder={field.placeholder}
@@ -3763,6 +3693,7 @@ function VaultExplorer() {
                           ) : (
                             <div style={{ display: 'flex', gap: '0.4rem' }}>
                               <input
+                                id={`credential-field-${field.key}`}
                                 className="form-input"
                                 type={isSecret && !showPlain ? 'password' : field.type === 'number' ? 'number' : 'text'}
                                 placeholder={field.placeholder}
@@ -3802,12 +3733,12 @@ function VaultExplorer() {
                   {editorMode === 'edit' && editingSecret && (
                     <div className="surface-item" style={{ padding: '0.65rem 0.78rem', display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                        <label className="form-label" style={{ margin: 0 }}>Version Change Note (optional)</label>
+                        <label htmlFor="credential-version-change-note" className="form-label" style={{ margin: 0 }}>Version Change Note (optional)</label>
                         <span className="badge badge-primary" style={{ fontSize: '0.66rem', fontFamily: 'var(--font-mono)' }}>
                           Current Active: v{editingSecret.version} → Creates &amp; Activates New Version
                         </span>
                       </div>
-                      <input
+                      <input id="credential-version-change-note"
                         className="form-input"
                         placeholder="e.g. Rotated API token or updated staging DB host"
                         value={formVersionNote}
@@ -3827,14 +3758,14 @@ function VaultExplorer() {
                 </button>
               </div>
             </form>
-          </div>
-        </div>
+          </Modal>
+        </ModalOverlay>
       )}
 
       {/* Reveal Modal */}
       {revealed && (
-        <div className="modal-overlay" onClick={() => setRevealed(null)}>
-          <div className="modal" style={{ maxWidth: 620 }} onClick={e => e.stopPropagation()}>
+        <ModalOverlay onClose={() => setRevealed(null)}>
+          <Modal style={{ maxWidth: 620 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 'var(--space-md)' }}>
               <div>
                 <h3 style={{ margin: 0 }}>
@@ -3872,37 +3803,37 @@ function VaultExplorer() {
               </div>
             </div>
 
-            {clipboardTimer > 0 && (
+            {secondsLeft > 0 && (
               <div className="badge badge-warning" style={{ marginBottom: '0.75rem' }}>
-                ⏱️ Clipboard auto-clear in {clipboardTimer}s
+                ⏱️ Clipboard auto-clear in {secondsLeft}s
               </div>
             )}
 
-            {revealed.payload ? (
+            {revealedFields ? (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
-                {Object.entries(revealed.payload).map(([k, v]) => (
-                  <div key={k} style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border-subtle)', borderRadius: 'var(--radius-md)', padding: '0.6rem 0.75rem' }}>
+                {revealedFields.map(({ key, label, text }) => (
+                  <div key={key} style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border-subtle)', borderRadius: 'var(--radius-md)', padding: '0.6rem 0.75rem' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <span style={{ fontSize: '0.72rem', fontFamily: 'var(--font-mono)', color: 'var(--outline)' }}>{k}</span>
-                      <button type="button" className="btn btn-ghost" style={{ padding: '2px 8px', fontSize: '0.7rem' }} onClick={() => copyWithAutoClear(String(v ?? ''), k)}>
+                      <span style={{ fontSize: '0.72rem', fontFamily: 'var(--font-mono)', color: 'var(--outline)' }}>{label}</span>
+                      <button type="button" className="btn btn-ghost" style={{ padding: '2px 8px', fontSize: '0.7rem' }} onClick={() => copySecret(text, label)}>
                         Copy
                       </button>
                     </div>
                     <pre style={{ marginTop: 4, fontSize: '0.8rem', fontFamily: 'var(--font-mono)', color: 'var(--primary-fixed)', whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
-                      {String(v ?? '')}
+                      {text}
                     </pre>
                   </div>
                 ))}
-                {connectionSnippet && (
+                {connectionCommand && (
                   <div style={{ background: 'var(--surface-container-lowest)', border: '1px solid rgba(45, 212, 191, 0.25)', borderRadius: 'var(--radius-md)', padding: '0.6rem 0.75rem' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <span style={{ fontSize: '0.72rem', fontFamily: 'var(--font-mono)', color: 'var(--primary)' }}>⚡ {connectionSnippet.label}</span>
-                      <button type="button" className="btn btn-ghost" style={{ padding: '2px 8px', fontSize: '0.7rem' }} onClick={() => copyWithAutoClear(connectionSnippet.command, connectionSnippet.label)}>
+                      <span style={{ fontSize: '0.72rem', fontFamily: 'var(--font-mono)', color: 'var(--primary)' }}>⚡ {connectionCommand.label}</span>
+                      <button type="button" className="btn btn-ghost" style={{ padding: '2px 8px', fontSize: '0.7rem' }} onClick={() => copySecret(connectionCommand.command, connectionCommand.label)}>
                         Copy Snippet
                       </button>
                     </div>
                     <pre style={{ marginTop: 4, fontSize: '0.76rem', fontFamily: 'var(--font-mono)', color: 'var(--secondary)', whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
-                      {connectionSnippet.command}
+                      {connectionCommand.command}
                     </pre>
                   </div>
                 )}
@@ -3911,7 +3842,7 @@ function VaultExplorer() {
               <div style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border-subtle)', borderRadius: 'var(--radius-md)', padding: '0.75rem' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                   <span style={{ fontSize: '0.72rem', fontFamily: 'var(--font-mono)', color: 'var(--outline)' }}>VALUE</span>
-                  <button type="button" className="btn btn-ghost" style={{ padding: '2px 8px', fontSize: '0.7rem' }} onClick={() => copyWithAutoClear(revealed.value, revealed.name)}>
+                  <button type="button" className="btn btn-ghost" style={{ padding: '2px 8px', fontSize: '0.7rem' }} onClick={() => copySecret(revealed.value, revealed.name)}>
                     Copy
                   </button>
                 </div>
@@ -3926,14 +3857,14 @@ function VaultExplorer() {
                 Close &amp; Clear
               </button>
             </div>
-          </div>
-        </div>
+          </Modal>
+        </ModalOverlay>
       )}
 
       {/* Version History & Activation Modal */}
       {historyTarget && (
-        <div className="modal-overlay" onClick={() => setHistoryTarget(null)}>
-          <div className="modal" style={{ maxWidth: 660 }} onClick={e => e.stopPropagation()}>
+        <ModalOverlay onClose={() => setHistoryTarget(null)}>
+          <Modal style={{ maxWidth: 660 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.75rem', marginBottom: 'var(--space-md)' }}>
               <div>
                 <h3 style={{ marginBottom: 4 }}>Version History · {historyTarget.name}</h3>
@@ -4017,12 +3948,12 @@ function VaultExplorer() {
                           fontSize: '0.75rem',
                         }}
                       >
-                        {inspectedVersion.payload ? (
+                        {inspectedFields ? (
                           <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
-                            {Object.entries(inspectedVersion.payload).map(([k, val]) => (
-                              <div key={k} style={{ display: 'flex', justifyContent: 'space-between', gap: '0.5rem', wordBreak: 'break-all' }}>
-                                <span style={{ color: 'var(--outline)' }}>{k}:</span>
-                                <span style={{ color: 'var(--primary-fixed)' }}>{String(val ?? '')}</span>
+                            {inspectedFields.map(({ key, label, text }) => (
+                              <div key={key} style={{ display: 'flex', justifyContent: 'space-between', gap: '0.5rem', wordBreak: 'break-all' }}>
+                                <span style={{ color: 'var(--outline)' }}>{label}:</span>
+                                <span style={{ color: 'var(--primary-fixed)' }}>{text}</span>
                               </div>
                             ))}
                           </div>
@@ -4040,14 +3971,15 @@ function VaultExplorer() {
             <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 'var(--space-md)' }}>
               <button type="button" className="btn btn-ghost" onClick={() => setHistoryTarget(null)}>Close</button>
             </div>
-          </div>
-        </div>
+          </Modal>
+        </ModalOverlay>
       )}
 
       {/* Micro-Level Credential Share + External Burn Link Modal */}
       {shareTarget && (
-        <div className="modal-overlay" onClick={() => setShareTarget(null)}>
-          <div className="modal" style={{ maxWidth: 660 }} onClick={e => e.stopPropagation()}>
+        // A new link cannot be shown again, so a click beside the dialog no longer closes it
+        <ModalOverlay onClose={createdExtUrl ? undefined : () => setShareTarget(null)}>
+          <Modal style={{ maxWidth: 660 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.75rem', marginBottom: 'var(--space-md)' }}>
               <div>
                 <h3 style={{ margin: 0, marginBottom: 4 }}>🔗 Share Credential</h3>
@@ -4086,6 +4018,11 @@ function VaultExplorer() {
 
             {shareTab === 'user' ? (
               <>
+                {!canGiveShares ? (
+                  <p style={{ fontSize: '0.8rem', color: 'var(--on-surface-variant)', marginBottom: 'var(--space-lg)' }}>
+                    🔒 You can take back shares here. To give new ones, you also need the right to read this credential.
+                  </p>
+                ) : (
                 <form onSubmit={handleCreateShare} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-sm)', padding: 'var(--space-md)', borderRadius: 'var(--radius-md)', background: 'var(--surface-container-low)', border: '1px solid var(--border-subtle)', marginBottom: 'var(--space-lg)' }}>
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 'var(--space-sm)' }}>
                     <div style={{ minWidth: 0 }}>
@@ -4097,20 +4034,17 @@ function VaultExplorer() {
                       />
                     </div>
                     <div style={{ minWidth: 0 }}>
-                      <label className="form-label">Access Level *</label>
-                      <SmoothSelect
+                      <label htmlFor="share-access-level" className="form-label">Access Level *</label>
+                      <SmoothSelect id="share-access-level"
                         value={sharePermission}
                         onChange={val => setSharePermission(val as 'READ' | 'WRITE')}
-                        options={[
-                          { value: 'READ', label: '👁️ Read-Only' },
-                          { value: 'WRITE', label: '✏️ Read & Write' },
-                        ]}
+                        options={listShareLevels(canManageCreds)}
                       />
                     </div>
                   </div>
                   <div>
-                    <label className="form-label">Expires At (Date &amp; Time) *</label>
-                    <CalendarPicker
+                    <label htmlFor="share-expires-at" className="form-label">Expires At (Date &amp; Time) *</label>
+                    <CalendarPicker id="share-expires-at"
                       mode="datetime"
                       minNow
                       allowClear={false}
@@ -4119,8 +4053,8 @@ function VaultExplorer() {
                     />
                   </div>
                   <div>
-                    <label className="form-label">Note (optional)</label>
-                    <input className="form-input" placeholder="Temporary DB read access" value={shareNote} onChange={e => setShareNote(e.target.value)} />
+                    <label htmlFor="share-note" className="form-label">Note (optional)</label>
+                    <input id="share-note" className="form-input" placeholder="Temporary DB read access" value={shareNote} onChange={e => setShareNote(e.target.value)} />
                   </div>
                   <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 4 }}>
                     <button type="submit" className="btn btn-primary" disabled={sharing || !shareEmail}>
@@ -4128,9 +4062,17 @@ function VaultExplorer() {
                     </button>
                   </div>
                 </form>
+                )}
 
                 <div>
                   <h4 style={{ fontSize: '0.88rem', marginBottom: '0.5rem' }}>Active &amp; Historical User Shares</h4>
+                  {widerShareCount > 0 && (
+                    <p style={{ fontSize: '0.8rem', color: 'var(--on-surface-variant)', marginBottom: '0.5rem' }}>
+                      ⚠️ {widerShareCount === 1 ? 'One more share gives' : `${widerShareCount} more shares give`} access to this
+                      credential through its folder, environment, project or organization. Revoking a share below does not
+                      end that. You find it in <Link href="/shares">Shared With Me</Link> under “Granted”.
+                    </p>
+                  )}
                   {existingShares.length === 0 ? (
                     <p style={{ fontSize: '0.8rem', color: 'var(--outline)' }}>No user shares yet.</p>
                   ) : (
@@ -4164,7 +4106,11 @@ function VaultExplorer() {
               </>
             ) : (
               <>
-                {!allowExternalShareLinks ? (
+                {!canGiveShares ? (
+                  <p style={{ fontSize: '0.8rem', color: 'var(--on-surface-variant)', marginBottom: 'var(--space-lg)' }}>
+                    🔒 You can take back shares here. To give new ones, you also need the right to read this credential.
+                  </p>
+                ) : !allowExternalShareLinks ? (
                   <div style={{ padding: 'var(--space-md)', borderRadius: 'var(--radius-md)', background: 'rgba(244, 63, 94, 0.1)', border: '1px solid rgba(244, 63, 94, 0.3)', marginBottom: 'var(--space-lg)', fontSize: '0.82rem', color: '#fda4af' }}>
                     <strong>🚫 External Burn-After-Reading Links Disabled:</strong> System policy (<code>ALLOW_EXTERNAL_SHARE_LINKS=false</code>) blocks creating or revealing unauthenticated external share links. Use <strong>User Micro-Share</strong> for authenticated internal sharing.
                   </div>
@@ -4172,19 +4118,19 @@ function VaultExplorer() {
                 <form onSubmit={handleCreateExternalLink} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-sm)', padding: 'var(--space-md)', borderRadius: 'var(--radius-md)', background: 'var(--surface-container-low)', border: '1px solid var(--border-subtle)', marginBottom: 'var(--space-lg)' }}>
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 'var(--space-sm)' }}>
                     <div>
-                      <label className="form-label">Max Views (1 = Burn, max {maxExternalShareViews})</label>
-                      <input className="form-input" type="number" min={1} max={maxExternalShareViews} value={extMaxViews} onChange={e => setExtMaxViews(Number(e.target.value) || 1)} />
+                      <label htmlFor="link-max-views" className="form-label">Max Views (1 = Burn, max {maxExternalShareViews})</label>
+                      <input id="link-max-views" className="form-input" type="number" min={1} max={maxExternalShareViews} value={extMaxViews} onChange={e => setExtMaxViews(Number(e.target.value) || 1)} />
                     </div>
                     <div>
-                      <label className="form-label">
+                      <label htmlFor="link-pin" className="form-label">
                         {requireExternalSharePin ? 'Required PIN Code * (min 4 chars)' : 'Optional PIN Code (min 4 chars)'}
                       </label>
-                      <PasswordInput placeholder={requireExternalSharePin ? 'Required PIN (min 4 chars)' : 'Optional PIN'} required={requireExternalSharePin} minLength={requireExternalSharePin ? 4 : undefined} value={extPin} onChange={e => setExtPin(e.target.value)} />
+                      <PasswordInput id="link-pin" placeholder={requireExternalSharePin ? 'Required PIN (min 4 chars)' : 'Optional PIN'} required={requireExternalSharePin} minLength={requireExternalSharePin ? 4 : undefined} value={extPin} onChange={e => setExtPin(e.target.value)} />
                     </div>
                   </div>
                   <div>
-                    <label className="form-label">Expires At *</label>
-                    <CalendarPicker
+                    <label htmlFor="link-expires-at" className="form-label">Expires At *</label>
+                    <CalendarPicker id="link-expires-at"
                       mode="datetime"
                       minNow
                       allowClear={false}
@@ -4193,8 +4139,8 @@ function VaultExplorer() {
                     />
                   </div>
                   <div>
-                    <label className="form-label">Note for Recipient</label>
-                    <input className="form-input" placeholder="For contractor deployment window" value={extNote} onChange={e => setExtNote(e.target.value)} />
+                    <label htmlFor="link-note-for-recipient" className="form-label">Note for Recipient</label>
+                    <input id="link-note-for-recipient" className="form-input" placeholder="For contractor deployment window" value={extNote} onChange={e => setExtNote(e.target.value)} />
                   </div>
                   <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
                     <button type="submit" className="btn btn-primary" disabled={sharing}>
@@ -4211,7 +4157,7 @@ function VaultExplorer() {
                     </div>
                     <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
                       <code style={{ flex: 1, fontSize: '0.75rem', wordBreak: 'break-all' }}>{createdExtUrl}</code>
-                      <button type="button" className="btn btn-primary" style={{ padding: '0.25rem 0.65rem', fontSize: '0.74rem' }} onClick={() => copyWithAutoClear(createdExtUrl, 'External Share URL')}>
+                      <button type="button" className="btn btn-primary" style={{ padding: '0.25rem 0.65rem', fontSize: '0.74rem' }} onClick={() => copySecret(createdExtUrl, 'External Share URL')}>
                         Copy
                       </button>
                     </div>
@@ -4250,14 +4196,14 @@ function VaultExplorer() {
             <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 'var(--space-md)' }}>
               <button type="button" className="btn btn-ghost" onClick={() => setShareTarget(null)}>Close</button>
             </div>
-          </div>
-        </div>
+          </Modal>
+        </ModalOverlay>
       )}
 
       {/* Folder-Level Micro-Share Modal */}
       {folderShareOpen && activeFolder !== '__ALL__' && (
-        <div className="modal-overlay" onClick={() => setFolderShareOpen(false)}>
-          <div className="modal" style={{ maxWidth: 540 }} onClick={e => e.stopPropagation()}>
+        <ModalOverlay onClose={() => setFolderShareOpen(false)}>
+          <Modal style={{ maxWidth: 540 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.75rem', marginBottom: 'var(--space-md)' }}>
               <div>
                 <h3 style={{ margin: 0, marginBottom: 4 }}>🔗 Share Entire Folder</h3>
@@ -4280,19 +4226,16 @@ function VaultExplorer() {
                 />
               </div>
               <div>
-                <label className="form-label">Permission</label>
-                <SmoothSelect
-                  value={folderSharePerm}
+                <label htmlFor="edit-share-permission" className="form-label">Permission</label>
+                <SmoothSelect id="edit-share-permission"
+                  value={canManageCreds ? folderSharePerm : 'READ'}
                   onChange={val => setFolderSharePerm(val as 'READ' | 'WRITE')}
-                  options={[
-                    { value: 'READ', label: '👁️ Read-Only' },
-                    { value: 'WRITE', label: '✏️ Read & Write' },
-                  ]}
+                  options={listShareLevels(canManageCreds)}
                 />
               </div>
               <div>
-                <label className="form-label">Expires At *</label>
-                <CalendarPicker
+                <label htmlFor="edit-share-expires-at" className="form-label">Expires At *</label>
+                <CalendarPicker id="edit-share-expires-at"
                   mode="datetime"
                   minNow
                   allowClear={false}
@@ -4301,8 +4244,8 @@ function VaultExplorer() {
                 />
               </div>
               <div>
-                <label className="form-label">Note</label>
-                <input className="form-input" placeholder="Server 9 database cluster access" value={folderShareNote} onChange={e => setFolderShareNote(e.target.value)} />
+                <label htmlFor="edit-share-note" className="form-label">Note</label>
+                <input id="edit-share-note" className="form-input" placeholder="Server 9 database cluster access" value={folderShareNote} onChange={e => setFolderShareNote(e.target.value)} />
               </div>
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', marginTop: '0.5rem' }}>
                 <button type="button" className="btn btn-ghost" onClick={() => setFolderShareOpen(false)}>Cancel</button>
@@ -4311,14 +4254,14 @@ function VaultExplorer() {
                 </button>
               </div>
             </form>
-          </div>
-        </div>
+          </Modal>
+        </ModalOverlay>
       )}
 
       {/* View Environment Metadata Modal */}
       {viewEnvModal && (
-        <div className="modal-overlay" onClick={() => setViewEnvModal(null)}>
-          <div className="modal" style={{ maxWidth: 520 }} onClick={e => e.stopPropagation()}>
+        <ModalOverlay onClose={() => setViewEnvModal(null)}>
+          <Modal style={{ maxWidth: 520 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.75rem', marginBottom: 4 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
                 <span style={{ width: 14, height: 14, borderRadius: '50%', background: viewEnvModal.color, display: 'inline-block' }} />
@@ -4361,14 +4304,14 @@ function VaultExplorer() {
               </button>
               <button type="button" className="btn btn-primary" onClick={() => setViewEnvModal(null)}>Close</button>
             </div>
-          </div>
-        </div>
+          </Modal>
+        </ModalOverlay>
       )}
 
       {/* Edit / Rename Environment Modal */}
       {editEnvModal && (
-        <div className="modal-overlay" onClick={() => setEditEnvModal(null)}>
-          <div className="modal" style={{ maxWidth: 540 }} onClick={e => e.stopPropagation()}>
+        <ModalOverlay onClose={() => setEditEnvModal(null)}>
+          <Modal style={{ maxWidth: 540 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', marginBottom: 4 }}>
               <h3 style={{ margin: 0 }}>✏️ Edit / Rename Environment</h3>
               <CloseButton onClick={() => setEditEnvModal(null)} />
@@ -4379,21 +4322,22 @@ function VaultExplorer() {
             <form onSubmit={handleSaveEnvironment} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-sm)' }}>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 125px', gap: '0.75rem', alignItems: 'end' }}>
                 <div>
-                  <label className="form-label" style={{ whiteSpace: 'nowrap' }}>Environment Name / Slug *</label>
-                  <input className="form-input" value={envFormName} onChange={e => setEnvFormName(e.target.value)} style={{ height: 40 }} required />
+                  <label htmlFor="environment-name-slug" className="form-label" style={{ whiteSpace: 'nowrap' }}>Environment Name / Slug *</label>
+                  <input id="environment-name-slug" className="form-input" value={envFormName} onChange={e => setEnvFormName(e.target.value)} style={{ height: 40 }} required />
                 </div>
                 <div>
-                  <label className="form-label" style={{ whiteSpace: 'nowrap' }}>Badge Color</label>
-                  <input className="form-input" type="color" value={envFormColor} onChange={e => setEnvFormColor(e.target.value)} style={{ width: '100%', height: 40, padding: '4px 6px', cursor: 'pointer' }} />
+                  <label htmlFor="environment-badge-color" className="form-label" style={{ whiteSpace: 'nowrap' }}>Badge Color</label>
+                  <input id="environment-badge-color" className="form-input" type="color" value={envFormColor} onChange={e => setEnvFormColor(e.target.value)} style={{ width: '100%', height: 40, padding: '4px 6px', cursor: 'pointer' }} />
                 </div>
               </div>
               <div>
-                <label className="form-label">Icon / Emoji</label>
-                <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                <div className="form-label" id="environment-icon">Icon / Emoji</div>
+                <div role="group" aria-labelledby="environment-icon" style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap', alignItems: 'center' }}>
                   {ENV_ICON_PRESETS.map(emoji => (
                     <button
                       key={emoji}
                       type="button"
+                      aria-pressed={envFormIcon === emoji}
                       onClick={() => setEnvFormIcon(emoji)}
                       style={{
                         width: 32,
@@ -4419,8 +4363,8 @@ function VaultExplorer() {
                 </div>
               </div>
               <div>
-                <label className="form-label">Description</label>
-                <textarea className="form-input" rows={2} value={envFormDesc} onChange={e => setEnvFormDesc(e.target.value)} placeholder="Purpose or deployment tier notes" />
+                <label htmlFor="environment-description" className="form-label">Description</label>
+                <textarea id="environment-description" className="form-input" rows={2} value={envFormDesc} onChange={e => setEnvFormDesc(e.target.value)} placeholder="Purpose or deployment tier notes" />
               </div>
               <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.82rem', cursor: 'pointer' }}>
                 <input type="checkbox" checked={envFormProtected} onChange={e => setEnvFormProtected(e.target.checked)} />
@@ -4428,20 +4372,20 @@ function VaultExplorer() {
               </label>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.5rem' }}>
                 <div>
-                  <label className="form-label">Region</label>
-                  <input className="form-input" value={envFormRegion} onChange={e => setEnvFormRegion(e.target.value)} placeholder="us-east-1" />
+                  <label htmlFor="environment-region" className="form-label">Region</label>
+                  <input id="environment-region" className="form-input" value={envFormRegion} onChange={e => setEnvFormRegion(e.target.value)} placeholder="us-east-1" />
                 </div>
                 <div>
-                  <label className="form-label">Cluster / Host</label>
-                  <input className="form-input" value={envFormCluster} onChange={e => setEnvFormCluster(e.target.value)} placeholder="eks-prod-01" />
+                  <label htmlFor="environment-cluster-host" className="form-label">Cluster / Host</label>
+                  <input id="environment-cluster-host" className="form-input" value={envFormCluster} onChange={e => setEnvFormCluster(e.target.value)} placeholder="eks-prod-01" />
                 </div>
                 <div>
-                  <label className="form-label">Owner Team</label>
-                  <input className="form-input" value={envFormOwner} onChange={e => setEnvFormOwner(e.target.value)} placeholder="SRE / DevOps" />
+                  <label htmlFor="environment-owner-team" className="form-label">Owner Team</label>
+                  <input id="environment-owner-team" className="form-input" value={envFormOwner} onChange={e => setEnvFormOwner(e.target.value)} placeholder="SRE / DevOps" />
                 </div>
                 <div>
-                  <label className="form-label">Deployment URL</label>
-                  <input className="form-input" value={envFormUrl} onChange={e => setEnvFormUrl(e.target.value)} placeholder="https://api.example.com" />
+                  <label htmlFor="environment-deployment-url" className="form-label">Deployment URL</label>
+                  <input id="environment-deployment-url" className="form-input" value={envFormUrl} onChange={e => setEnvFormUrl(e.target.value)} placeholder="https://api.example.com" />
                 </div>
               </div>
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', marginTop: 'var(--space-md)' }}>
@@ -4451,14 +4395,14 @@ function VaultExplorer() {
                 </button>
               </div>
             </form>
-          </div>
-        </div>
+          </Modal>
+        </ModalOverlay>
       )}
 
       {/* View Folder Metadata Modal */}
       {viewFolderModal && (
-        <div className="modal-overlay" onClick={() => setViewFolderModal(null)}>
-          <div className="modal" style={{ maxWidth: 520 }} onClick={e => e.stopPropagation()}>
+        <ModalOverlay onClose={() => setViewFolderModal(null)}>
+          <Modal style={{ maxWidth: 520 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', marginBottom: 4 }}>
               <h3 style={{ margin: 0, display: 'inline-flex', alignItems: 'center', gap: '0.55rem' }}>
                 <span className="vault-folder-icon-wrap" style={{ width: 28, height: 28 }} aria-hidden="true">
@@ -4502,14 +4446,14 @@ function VaultExplorer() {
               </button>
               <button type="button" className="btn btn-primary" onClick={() => setViewFolderModal(null)}>Close</button>
             </div>
-          </div>
-        </div>
+          </Modal>
+        </ModalOverlay>
       )}
 
       {/* Create / Edit / Rename / Move Folder Modal */}
       {folderModalMode !== 'closed' && (
-        <div className="modal-overlay" onClick={() => setFolderModalMode('closed')}>
-          <div className="modal" style={{ maxWidth: 540 }} onClick={e => e.stopPropagation()}>
+        <ModalOverlay onClose={() => setFolderModalMode('closed')}>
+          <Modal style={{ maxWidth: 540 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.75rem', marginBottom: 4 }}>
               <h3 style={{ margin: 0, display: 'inline-flex', alignItems: 'center', gap: '0.55rem' }}>
                 <span className="vault-folder-icon-wrap" style={{ width: 28, height: 28 }} aria-hidden="true">
@@ -4530,8 +4474,8 @@ function VaultExplorer() {
             </p>
             <form onSubmit={handleSaveFolder} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-sm)' }}>
               <div>
-                <label className="form-label">Parent Folder</label>
-                <FolderTreePicker
+                <label htmlFor="folder-parent-folder" className="form-label">Parent Folder</label>
+                <FolderTreePicker id="folder-parent-folder"
                   paths={foldersInEnv.filter(
                     p => !editingFolder || (p !== editingFolder.path && !p.startsWith(`${editingFolder.path}/`)),
                   )}
@@ -4541,8 +4485,8 @@ function VaultExplorer() {
                 />
               </div>
               <div>
-                <label className="form-label">Folder Name *</label>
-                <input
+                <label htmlFor="folder-name" className="form-label">Folder Name *</label>
+                <input id="folder-name"
                   className="form-input"
                   value={folderFormName}
                   onChange={e => setFolderFormName(e.target.value)}
@@ -4557,26 +4501,26 @@ function VaultExplorer() {
                 )}
               </div>
               <div>
-                <label className="form-label">Description</label>
-                <input className="form-input" value={folderFormDesc} onChange={e => setFolderFormDesc(e.target.value)} placeholder="Database replica cluster credentials" />
+                <label htmlFor="folder-description" className="form-label">Description</label>
+                <input id="folder-description" className="form-input" value={folderFormDesc} onChange={e => setFolderFormDesc(e.target.value)} placeholder="Database replica cluster credentials" />
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.5rem' }}>
                 <div>
-                  <label className="form-label">Server / Host IP</label>
-                  <input className="form-input" value={folderFormHost} onChange={e => setFolderFormHost(e.target.value)} placeholder="192.168.1.90" />
+                  <label htmlFor="folder-server-host-ip" className="form-label">Server / Host IP</label>
+                  <input id="folder-server-host-ip" className="form-input" value={folderFormHost} onChange={e => setFolderFormHost(e.target.value)} placeholder="192.168.1.90" />
                 </div>
                 <div>
-                  <label className="form-label">Service Type</label>
-                  <input className="form-input" value={folderFormService} onChange={e => setFolderFormService(e.target.value)} placeholder="PostgreSQL 18 / Redis" />
+                  <label htmlFor="folder-service-type" className="form-label">Service Type</label>
+                  <input id="folder-service-type" className="form-input" value={folderFormService} onChange={e => setFolderFormService(e.target.value)} placeholder="PostgreSQL 18 / Redis" />
                 </div>
               </div>
               <div>
-                <label className="form-label">Owner Team</label>
-                <input className="form-input" value={folderFormOwner} onChange={e => setFolderFormOwner(e.target.value)} placeholder="Backend Infra" />
+                <label htmlFor="folder-owner-team" className="form-label">Owner Team</label>
+                <input id="folder-owner-team" className="form-input" value={folderFormOwner} onChange={e => setFolderFormOwner(e.target.value)} placeholder="Backend Infra" />
               </div>
               <div>
-                <label className="form-label">Operational Notes</label>
-                <textarea className="form-input" rows={2} value={folderFormNotes} onChange={e => setFolderFormNotes(e.target.value)} placeholder="Maintenance window or access instructions" />
+                <label htmlFor="folder-operational-notes" className="form-label">Operational Notes</label>
+                <textarea id="folder-operational-notes" className="form-input" rows={2} value={folderFormNotes} onChange={e => setFolderFormNotes(e.target.value)} placeholder="Maintenance window or access instructions" />
               </div>
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', marginTop: 'var(--space-md)' }}>
                 <button type="button" className="btn btn-ghost" onClick={() => setFolderModalMode('closed')}>Cancel</button>
@@ -4585,21 +4529,19 @@ function VaultExplorer() {
                 </button>
               </div>
             </form>
-          </div>
-        </div>
+          </Modal>
+        </ModalOverlay>
       )}
 
       {/* Delete Folder Confirmation Modal */}
       {deleteFolderTarget && (
-        <div className="modal-overlay" onClick={() => setDeleteFolderTarget(null)}>
-          <div
-            className="modal"
+        <ModalOverlay onClose={() => setDeleteFolderTarget(null)}>
+          <Modal
             style={{
               maxWidth: 500,
               borderColor: 'rgba(244, 63, 94, 0.45)',
               background: 'linear-gradient(160deg, rgba(16, 22, 34, 0.98), rgba(30, 14, 24, 0.95))',
             }}
-            onClick={e => e.stopPropagation()}
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.75rem', marginBottom: '0.85rem' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.7rem', minWidth: 0 }}>
@@ -4634,17 +4576,21 @@ function VaultExplorer() {
               {(deleteFolderTarget.subfolderCount ?? 0) > 0 && (
                 <> and <strong>{deleteFolderTarget.subfolderCount}</strong> nested subfolder(s)</>
               )}
-              . Choose how to handle stored credentials:
+              . {canManageFolders && canDeleteEnvs ? 'Choose how to handle stored credentials:' : 'This happens to them:'}
             </p>
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', marginBottom: 'var(--space-lg)' }}>
-              <label style={{ display: 'flex', gap: '0.55rem', alignItems: 'center', padding: '0.55rem 0.7rem', borderRadius: 'var(--radius-md)', background: 'rgba(15, 23, 42, 0.55)', border: '1px solid var(--border-subtle)', fontSize: '0.81rem', cursor: 'pointer' }}>
-                <input type="radio" name="delFolderMode" checked={deleteFolderMode === 'unlink'} onChange={() => setDeleteFolderMode('unlink')} />
-                Move credentials up to parent folder / root (safe — keeps all secrets)
-              </label>
-              <label style={{ display: 'flex', gap: '0.55rem', alignItems: 'center', padding: '0.55rem 0.7rem', borderRadius: 'var(--radius-md)', background: 'rgba(244, 63, 94, 0.1)', border: '1px solid rgba(244, 63, 94, 0.3)', fontSize: '0.81rem', color: '#fecdd3', cursor: 'pointer' }}>
-                <input type="radio" name="delFolderMode" checked={deleteFolderMode === 'purge'} onChange={() => setDeleteFolderMode('purge')} />
-                Move folder &amp; all inside credentials to Recycle Bin
-              </label>
+              {canManageFolders && (
+                <label style={{ display: 'flex', gap: '0.55rem', alignItems: 'center', padding: '0.55rem 0.7rem', borderRadius: 'var(--radius-md)', background: 'rgba(15, 23, 42, 0.55)', border: '1px solid var(--border-subtle)', fontSize: '0.81rem', cursor: 'pointer' }}>
+                  <input type="radio" name="delFolderMode" checked={deleteFolderMode === 'unlink'} onChange={() => setDeleteFolderMode('unlink')} />
+                  Move credentials up to parent folder / root (safe — keeps all secrets)
+                </label>
+              )}
+              {canDeleteEnvs && (
+                <label style={{ display: 'flex', gap: '0.55rem', alignItems: 'center', padding: '0.55rem 0.7rem', borderRadius: 'var(--radius-md)', background: 'rgba(244, 63, 94, 0.1)', border: '1px solid rgba(244, 63, 94, 0.3)', fontSize: '0.81rem', color: '#fecdd3', cursor: 'pointer' }}>
+                  <input type="radio" name="delFolderMode" checked={deleteFolderMode === 'purge'} onChange={() => setDeleteFolderMode('purge')} />
+                  Move folder &amp; all inside credentials to Recycle Bin
+                </label>
+              )}
             </div>
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', paddingTop: 'var(--space-sm)', borderTop: '1px solid var(--border-subtle)' }}>
               <button type="button" className="btn btn-ghost" onClick={() => setDeleteFolderTarget(null)}>Cancel</button>
@@ -4661,21 +4607,19 @@ function VaultExplorer() {
                 🗑️ Delete Folder
               </button>
             </div>
-          </div>
-        </div>
+          </Modal>
+        </ModalOverlay>
       )}
 
       {/* Delete Environment Confirmation Modal */}
       {deleteEnvTarget && (
-        <div className="modal-overlay" onClick={() => setDeleteEnvTarget(null)}>
-          <div
-            className="modal"
+        <ModalOverlay onClose={() => setDeleteEnvTarget(null)}>
+          <Modal
             style={{
               maxWidth: 500,
               borderColor: 'rgba(244, 63, 94, 0.45)',
               background: 'linear-gradient(160deg, rgba(16, 22, 34, 0.98), rgba(30, 14, 24, 0.95))',
             }}
-            onClick={e => e.stopPropagation()}
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.75rem', marginBottom: '0.85rem' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.7rem', minWidth: 0 }}>
@@ -4747,14 +4691,14 @@ function VaultExplorer() {
                 {deletingEnv ? 'Deleting…' : '🗑️ Delete Environment'}
               </button>
             </div>
-          </div>
-        </div>
+          </Modal>
+        </ModalOverlay>
       )}
 
       {/* Bulk Move Folder Modal */}
       {bulkMoveOpen && (
-        <div className="modal-overlay" onClick={() => !bulkBusy && setBulkMoveOpen(false)}>
-          <div className="modal" style={{ maxWidth: 460 }} onClick={e => e.stopPropagation()}>
+        <ModalOverlay onClose={() => !bulkBusy && setBulkMoveOpen(false)}>
+          <Modal style={{ maxWidth: 460 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 'var(--space-md)' }}>
               <h3 style={{ margin: 0, display: 'inline-flex', alignItems: 'center', gap: '0.55rem' }}>
                 <span className="vault-folder-icon-wrap" style={{ width: 28, height: 28 }} aria-hidden="true">
@@ -4766,8 +4710,8 @@ function VaultExplorer() {
             </div>
             <form onSubmit={handleBulkMove} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-sm)' }}>
               <div>
-                <label className="form-label">Destination Folder Path</label>
-                <FolderTreePicker
+                <label htmlFor="move-destination-folder-path" className="form-label">Destination Folder Path</label>
+                <FolderTreePicker id="move-destination-folder-path"
                   paths={foldersInEnv}
                   value={bulkMoveCustom ? '' : bulkMoveTarget}
                   customSelected={bulkMoveCustom}
@@ -4786,8 +4730,8 @@ function VaultExplorer() {
               </div>
               {bulkMoveCustom && (
                 <div>
-                  <label className="form-label">Custom Destination Path</label>
-                  <input
+                  <label htmlFor="move-custom-destination-path" className="form-label">Custom Destination Path</label>
+                  <input id="move-custom-destination-path"
                     className="form-input"
                     placeholder="e.g. server-9/db"
                     value={bulkMoveTarget}
@@ -4804,8 +4748,8 @@ function VaultExplorer() {
                 </button>
               </div>
             </form>
-          </div>
-        </div>
+          </Modal>
+        </ModalOverlay>
       )}
       <FolderBestPracticesModal
         open={bestPracticesOpen}

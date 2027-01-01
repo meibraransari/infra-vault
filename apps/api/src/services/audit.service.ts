@@ -21,6 +21,10 @@ export interface AuditEventInput {
   silent?: boolean;
 }
 
+/** Everything that was refused or went wrong is recognized by its name, so no new kind of it is missed. */
+export const isRefusal = (action: string): boolean =>
+  /(^|_)(DENIED|FAILED|BLOCKED|LOCKED|REJECTED|REFUSED|REUSE)(_|$)/.test(action);
+
 /** Chain for events that belong to the installation rather than to one organization. */
 export const PLATFORM_CHAIN = 'platform';
 const GENESIS = 'genesis';
@@ -194,6 +198,7 @@ const chainOf = (tenantId: string | null | undefined): string => tenantId || PLA
 /** An event as it is stored. Reads the current request, so it has to run while that is handled. */
 function toRecord(input: AuditEventInput) {
   const reqCtx = getRequestContext();
+  if (reqCtx && isRefusal(input.action)) reqCtx.refusalRecorded = true;
   return {
     tenantId: input.tenantId ?? null,
     projectId: input.projectId ?? null,

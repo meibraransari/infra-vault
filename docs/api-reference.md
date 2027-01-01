@@ -2,7 +2,7 @@
 layout: default
 title: Complete REST API Reference
 section: Operations, Reference & Support
-description: Complete REST API endpoint reference, permission matrices, schemas, headers, Traefik gateway limits, Machine Passport workflows, and 49 System Settings keys.
+description: Complete REST API endpoint reference, permission matrices, schemas, headers, Traefik gateway limits, Machine Passport workflows, and 90 System Settings keys.
 ---
 
 # 🔌 Complete REST API Reference
@@ -62,12 +62,12 @@ Traefik can answer before a request reaches the API (or when limits trigger):
 
 | Status | Meaning |
 | :---: | :--- |
-| `413` | The request is larger than 2 MB (`limit-body-2m`; the API itself allows 1 MB JSON). Exceptions: 12 MB (`limit-body-12m`) for `/api/v1/transfers/import` and `/api/v1/transfers/import/preview`, 64 MB (`limit-body-64m`) for `/api/v1/system-settings/backup/restore` |
-| `404` | The `Host` header is not listed in `SITE_ORIGINS` (rejected by Traefik router rules before touching the API or web app) |
-| `429` | More than 100 requests per second (`burst: 500`) or 300 concurrent in-flight requests from one client |
+| `431` | The headers are larger than 32 KB, usually because of too many cookies |
+| `404` | The `Host` header is not listed in `SITE_ORIGINS` (rejected by Traefik router rules before touching the API or web app). An address that the API does not have gives `404` with `{ "error": "Not found" }` |
+| `429` | More than 100 requests per second (`burst: 500`) or 300 concurrent in-flight requests from one client (IPv6: one `/64` network). The API answers `429` as well while a client has more than 16 MB of unfinished requests |
 | `502` / `503` / `504` | The upstream API or web server is starting or temporarily unreachable |
 
-The API and web server assign a unique `X-Request-Id` UUID to every request and response for trace correlation, while Traefik's JSON access logs drop `RequestPath`, query strings, and headers so share and session tokens are never logged. `GET /gateway-health` answers `200 OK` (`ping@internal`) while Traefik runs, without checking the API.
+The API and web server assign a unique `X-Request-Id` UUID to every request and response. It is `metadata.requestId` in the audit log and is also in Traefik's JSON access logs, which otherwise drop `RequestPath`, query strings, and headers so share and session tokens are never logged. An id sent by the client is ignored. `GET /gateway-health` answers `200 OK` (`ping@internal`) while Traefik runs, without checking the API.
 
 ---
 
@@ -101,7 +101,7 @@ The API and web server assign a unique `X-Request-Id` UUID to every request and 
 | `POST` | `/api/v1/auth/federated-login` | Public *(via OIDC Workload JWT)* | 60 / 60s | Exchanges external CI/Kubernetes signed OIDC JWT (`{ token, policyId \| projectId }`) verified via live JWKS + `sub` glob + `claimConditions` for ephemeral Vault Bearer JWT |
 | `POST` | `/api/v1/auth/refresh` | `iv_refresh_token` cookie + CSRF header | 20 / 300s | Rotates the refresh token once and returns a new `accessToken`. `401 NO_SESSION` / `SESSION_ENDED`; `409 REFRESH_SUPERSEDED` if another tab was faster (try again) |
 | `POST` | `/api/v1/auth/logout` | Bearer or cookie + CSRF header | — | Ends the session in the database, clears the cookie, and logs a `LOGOUT` audit event |
-| `GET` | `/api/v1/auth/me` | Bearer | — | Returns authenticated user profile (`displayName`, `jobTitle`, `department`, `phone`, `timezone`, `bio`, `avatarIcon`, `avatarUrl`, `totpEnabled`), organizations, visible projects, and live effective permissions |
+| `GET` | `/api/v1/auth/me` | Bearer | — | Returns authenticated user profile (`displayName`, `jobTitle`, `department`, `phone`, `timezone`, `bio`, `avatarIcon`, `avatarUrl`, `totpEnabled`), organizations, visible projects, and live effective permissions. Each project says what the person may do there: `canReveal`, `canEdit`, `canRotate`, `canDelete`, `canExport`, `canShare`, `canManageFolders`, `canManageEnvironments`, `canDeleteEnvironments`, and `allowedEnvironments` (`[]` = all) |
 | `GET` | `/api/v1/auth/profile` | Bearer | — | Fetches full operator profile, `totpEnabled` status, and remaining recovery codes count |
 | `PATCH` | `/api/v1/auth/profile` | Bearer | 20 / 60s | Updates `displayName`, `jobTitle`, `department`, `phone`, `timezone`, `bio`, `avatarIcon` (emoji), or `avatarUrl` (raster PNG/JPEG/WebP base64 only, ~300KB max; SVG & remote URLs blocked); audit logged `USER_PROFILE_UPDATE` |
 | `POST` | `/api/v1/auth/change-password` | Bearer | 10 / 300s | Updates `{ currentPassword, newPassword }`, clears `mustChangePassword`, bumps `token_epoch` (invalidating old JWTs), and returns fresh tokens |
@@ -226,8 +226,16 @@ The API and web server assign a unique `X-Request-Id` UUID to every request and 
 | `POST` | `/api/v1/vault/:projectId/secrets/bulk-move` | Bearer (`EDITOR`, 20/60s) | Moves up to 5,000 credentials `{ secretIds[], folderPath }` at once (`BULK_MOVE`). Those whose name is taken in the new folder stay where they are and are named in `skipped` |
 | `POST` | `/api/v1/vault/:projectId/secrets/bulk-delete` | Bearer (`ADMIN`, 20/60s) | Moves up to 5,000 credentials `{ secretIds[] }` into the Recycle Bin (`BULK_DELETE`, and one `DELETE` per credential). `404` if one of them does not exist (any more): nothing was changed |
 | `GET` | `/api/v1/vault/:projectId/secrets/:secretId/value` | Bearer (`VIEWER` + `read_secrets`, 60/60s) | Decrypts active credential value/payload in RAM (`?resolve=true` substitutes `${VAR}` placeholders; `AUDITOR` blocked unless `read_secrets` overridden) and logs `ACCESS_VALUE` for it and for every credential a placeholder refers to (`via: "REFERENCE"`) |
-| `PUT` | `/api/v1/vault/:projectId/secrets/:secretId` | Bearer (`EDITOR`, 30/60s) | Edits credential value/payload/location/description/note (`changeNote?`), creates next sequential `SecretVersion`, **activates it by default**, and logs `UPDATE` |
+| `PUT` | `/api/v1/vault/:projectId/secrets/:secretId` | Bearer (`EDITOR`, 30/60s) | Edits credential value/payload/location/description/note (`changeNote?`), creates next sequential `SecretVersion`, **activates it by default**, and logs `UPDATE`. See *What a change keeps* below |
 | `DELETE` | `/api/v1/vault/:projectId/secrets/:secretId` | Bearer (`ADMIN` / `delete_secrets`, 30/60s) | Soft-deletes credential (`isDeleted=true`, renames slug cleanly to free namespace) and logs `DELETE` |
+
+**What a change keeps** (`PUT …/secrets/:secretId`, rotation, and changes through `WRITE` shares):
+
+| Sent | Result |
+| :--- | :--- |
+| `value` only | A text is replaced. In a credential with fields, the value goes into the main field (`password`, `secretAccessKey`, `apiKey`, `token`, `privateKey`, `uri`), and all other fields stay. `400` if there is no such field |
+| `payload` only | The fields are replaced completely, so a missing one is removed. A separate value for programs stays, one that only repeats a field follows it. A text is replaced by the fields |
+| Both | Exactly this is stored |
 
 ### 📥📤 Import & Export of Credentials as Files (`/api/v1/transfers`)
 
@@ -315,10 +323,10 @@ In the tables of this section, **may share** stands for:
 
 - **🔎 Limited to some projects:** The lists contain only the shares of these projects. For any other share the answer is `404`, as for one that does not exist.
 - **⏳ Temporary project `ADMIN`:** Has the same rights until the access ends. No share can last longer than that.
-- **⚖️ Nobody gives more than they have:** Giving or changing a share also needs the right to read the credentials, and for `WRITE` the right to change them. Nobody can share with themselves, or extend a share they received or raise its permission (`403`).
+- **⚖️ Nobody gives more than they have:** Giving or changing a share also needs the right to read the credentials, and for `WRITE` the right to change them. A project `ADMIN` limited to some environments shares only what is in these, never the whole project. Nobody can share with themselves, or extend a share they received or raise its permission (`403`).
 - **❄️ Freeze mode:** Stops giving and changing shares (`423`). Listing and revoking keep working.
 - **📜 Audit log:** Records every share that is given, changed or revoked, and refused attempts as `RBAC_DENIED`.
-- **🖥️ For your own client:** `GET /api/v1/auth/me` and `GET /api/v1/organizations` contain `canShare` for each organization (the whole of it at once) and for each project.
+- **🖥️ For your own client:** `GET /api/v1/auth/me` and `GET /api/v1/organizations` contain `canShare` for each organization (the whole of it at once) and for each project. Offer giving a share only together with `canReveal`, `WRITE` only with `canEdit`, and a whole project only if `allowedEnvironments` is empty.
 
 ### Granting & Managing Shares (`/api/v1/vault/:projectId`)
 
@@ -376,7 +384,7 @@ Covers **Tenant (`TENANT`)**, **Project (`PROJECT`)**, **Environment (`ENVIRONME
 
 | Method | Path | Auth / Permission | Description |
 | :--- | :--- | :--- | :--- |
-| `GET` | `/api/v1/organizations/:tenantId/audit` | Bearer (`AUDITOR` / `read_audit`) | Queries paginated audit logs (`?page=1&limit=25&scope=all\|org&projectId=&action=&actorType=&resourceType=&from=&to=`) — `scope=all` unifies accessible organizations + global (`tenantId: null`) security events — returning `data`, `pagination`, `hmacHash`, `tenant`, `actorEmail`, and `chainStatus` |
+| `GET` | `/api/v1/organizations/:tenantId/audit` | Bearer (`AUDITOR` / `read_audit`) | Queries paginated audit logs (`?page=1&limit=25&scope=all\|org&projectId=&action=&actorType=&resourceType=&from=&to=`) — `scope=all` unifies accessible organizations + global (`tenantId: null`) security events — returning `data`, `pagination`, `hmacHash`, `tenant`, `actorName` (person, `Passport: …`, `Workload: …` or `Directory: …`), `actorEmail` (people only), and `chainStatus` |
 | `GET` | `/api/v1/organizations/:tenantId/audit/verify` | Bearer (`AUDITOR` / `verify_audit`) | Recomputes canonical SHA-256 HMAC chain from genesis entry to validate zero tampering and logs `AUDIT_VERIFY` |
 | `GET` | `/api/v1/organizations/:tenantId/audit/export` | Bearer (`AUDITOR` / `verify_audit`) | Downloads the entries that match the same filters as the list, newest first, as `.csv` or `.json` (`?format=csv\|json&limit=&scope=all\|org&projectId=&action=&actorType=&resourceType=&from=&to=`, 10/60s) and logs `AUDIT_EXPORT`. `limit` is at most, and by default, 100,000. The header `X-Left-Out` (in JSON also `leftOut`) says how many older entries did not fit. If the connection breaks off, the file is incomplete. With `scope=all`, `verify_audit` is needed in every organization whose log you may read, otherwise `403 AUDIT_EXPORT_NOT_ALLOWED` names the others |
 
@@ -427,8 +435,8 @@ Used by `scripts/iv-run.sh` and external apps via **either** `Authorization: Bea
 | `POST` | `/api/v1/projects/:projectId/environments/:environment/runtime-bundle` | Bearer / Passport (`read` scope, 30/60s) | Atomically decrypts & resolves all environment credentials in RAM in a single request (`{ folderPath?, resolve?, etag? }`), returns `{ projectId, environment, folderPath, etag, count, variables, credentials }` with `ETag` header, and supports `If-None-Match` (`304 Not Modified`, logs `RUNTIME_BUNDLE_FETCH` on initial/changed fetches). If two credentials give the same variable, the one that comes last by name, then by folder, counts. An answer of more than 32 MB is refused with `422 BUNDLE_TOO_LARGE`: load one folder at a time |
 | `GET` | `/api/v1/vault/:projectId/secrets/:secretId/value` | Bearer / Passport (`read` scope, 60/60s) | Decrypts any credential by exact `secretId` (supports all 35 types & `?resolve=true`) |
 | `POST` | `/api/v1/projects/:projectId/environments/:environment/secrets` | Bearer / Passport (`write` scope, 10/60s) | Creates credential in target project & environment |
-| `PUT` | `/api/v1/projects/:projectId/environments/:environment/secrets/:secretName/rotate` | Bearer (`ADMIN`, 30/60s) | Rotates secret DEK or value and increments active version |
-| `DELETE` | `/api/v1/projects/:projectId/environments/:environment/secrets/:secretName` | Bearer (`ADMIN`, 30/60s) | Soft-deletes secret |
+| `PUT` | `/api/v1/projects/:projectId/environments/:environment/secrets/:secretName/rotate` | Bearer (project `EDITOR` with `rotate_secrets` or `manage_secrets`, 30/60s) | `{ newValue? }`: without it, encrypts the content again with a fresh DEK. With it, changes the value or the main field and keeps all others; `400` if the credential has no main field. No passports (`403 MACHINE_NOT_ALLOWED`) |
+| `DELETE` | `/api/v1/projects/:projectId/environments/:environment/secrets/:secretName` | Bearer (project `ADMIN` with `delete_secrets`, 30/60s) | Soft-deletes secret. No passports (`403 MACHINE_NOT_ALLOWED`) |
 | `GET` | `/api/v1/secrets/:tenantId/envs/:environment/secrets` | Bearer / Passport (`VIEWER`, 120/60s) | Legacy tenant-scoped list |
 | `GET` | `/api/v1/secrets/:tenantId/envs/:environment/secrets/:secretName/value` | Bearer / Passport (`read` scope, 60/60s) | Legacy tenant-scoped plaintext retrieval with the same project checks; `409 AMBIGUOUS_SECRET` if the name exists in several projects you can read |
 
@@ -442,8 +450,8 @@ All runtime flags below live in PostgreSQL (`system_setting` table) and **hot-re
 | :--- | :--- | :--- | :--- |
 | `GET` | `/api/v1/system-settings/public` | Public *(expanded with DB-verified Bearer)* | Returns minimal pre-auth flags unauthenticated; full runtime policy flags + `clientIp` require a live DB-verified Bearer JWT |
 | `GET` | `/api/v1/system-settings/info` | Platform administrator | Live diagnostics of the API, web app, PostgreSQL and Redis with table counts and security posture |
-| `GET` | `/api/v1/system-settings` | Platform administrator | Lists all 49 `system_setting` rows grouped by `general`, `swagger`, `smtp`, `security`, `sessions`, `network` (secrets masked) |
-| `PUT` | `/api/v1/system-settings` | Platform administrator (30/60s) | Saves `{ settings: { KEY: value } }` to PostgreSQL (validating CIDR/IP & proxy rules, encrypting secrets with AES-256-GCM) and hot-reloads RAM |
+| `GET` | `/api/v1/system-settings` | Platform administrator | Lists all 90 `system_setting` rows grouped by `general`, `swagger`, `smtp`, `security`, `sessions`, `network`, `oidc`, `ldap`, `federation` (secrets masked) |
+| `PUT` | `/api/v1/system-settings` | Platform administrator (30/60s) | Saves `{ settings: { KEY: value } }` to PostgreSQL (validating CIDR/IP & proxy rules, encrypting secrets with AES-256-GCM) and hot-reloads RAM. One invalid value or a `KEY` that does not exist gives `400`, and nothing is saved |
 | `POST` | `/api/v1/system-settings/:key/reveal` | Platform administrator (20/60s) | Decrypts and reveals an encrypted system setting (audit logged `SYSTEM_SETTING_REVEAL`) |
 | `POST` | `/api/v1/system-settings/test-smtp` | Platform administrator | Verifies active `SMTP_PROVIDER` connection (or dispatches a live test email when `{ to }` is provided) with full `SMTP_TEST` audit logging |
 | `POST` | `/api/v1/system-settings/sessions/revoke-all-global` | Platform administrator (5/60s) | Emergency global session kill-switch requiring `{ confirmPhrase: "REVOKE ALL SESSIONS", keepCurrentSession?: boolean }`; revokes all active operator sessions, blacklists JTIs, increments `tokenEpoch`, and logs `SESSIONS_REVOKED_GLOBAL` |
@@ -454,7 +462,7 @@ All runtime flags below live in PostgreSQL (`system_setting` table) and **hot-re
 | `POST` | `/api/v1/system-settings/demo-data` | Platform administrator (5/60s) | Requires `{ confirmDemoLoad: true, confirmPhrase: "LOAD DEMO DATA" }` to prevent accidental seeding in production; creates 5 demo orgs, 15 projects, and 210+ typed credentials |
 | `POST` | `/api/v1/system-settings/danger/clean-all-data` | Platform administrator (5/60s) | Requires 2-step confirmation `{ confirmStepOne: true, confirmPhrase: "DELETE ALL DATA", resetToFactory?: boolean }` to permanently wipe all org/vault/audit data |
 
-### Managed `system_setting` Keys (49 Total)
+### Managed `system_setting` Keys (90 Total)
 
 - **General (`general`):** `APP_NAME`, `APP_BASE_URL`, `CORS_ORIGINS`, `ENABLE_CONSOLE_LOG`, `LOG_LEVEL`, `MAINTENANCE_BANNER_TEXT`
 - **Swagger (`swagger`):** `ENABLE_SWAGGER`
@@ -462,6 +470,9 @@ All runtime flags below live in PostgreSQL (`system_setting` table) and **hot-re
 - **Security (`security`):** `ALLOW_PASSWORD_LOGIN`, `ALLOW_OTP_LOGIN`, `REQUIRE_TOTP_2FA`, `OTP_EXPIRY_MINUTES`, `CLIPBOARD_CLEAR_SECONDS`, `AUDIT_RETENTION_DAYS`, `AUDIT_AUTO_PRUNE_ENABLED`, `TRASH_RETENTION_DAYS`, `DEFAULT_ROTATION_DAYS`, `ALLOW_EXTERNAL_SHARE_LINKS`, `REQUIRE_EXTERNAL_SHARE_PIN`, `MAX_EXTERNAL_SHARE_VIEWS`, `CREDENTIAL_EXPORT_MODE` (`ENCRYPTED_ONLY` | `ALLOW_PLAINTEXT` | `DISABLED`), `MAX_EXTERNAL_SHARE_HOURS`, `MAX_INTERNAL_SHARE_DAYS`, `MIN_PASSWORD_LENGTH`, `REQUIRE_STRONG_PASSWORD`, `MAX_FAILED_LOGIN_ATTEMPTS`, `LOCKOUT_MINUTES`, `ALLOW_SELF_JIT_APPROVAL`, `MAX_JIT_DURATION_HOURS`, `REQUIRE_PASSPORT_IP_ALLOWLIST`, `MAX_PASSPORT_TOKEN_TTL` (`15m` | `1h` | `4h` | `12h` | `24h`), `VAULT_READ_ONLY_MODE`, `ENABLE_SCHEDULED_SECURITY_DIGEST`
 - **Session Management (`sessions`):** `ACCESS_TOKEN_TTL_MINUTES`, `SESSION_IDLE_TIMEOUT_MINUTES`, `SESSION_ABSOLUTE_TIMEOUT_HOURS`, `INVALIDATE_SESSIONS_ON_RESTART`, `MAX_ACTIVE_SESSIONS_PER_USER`
 - **Network & IP Access (`network`):** `ENABLE_GLOBAL_IP_RESTRICTION`, `GLOBAL_ALLOWED_IPS` *(IPv4/IPv6 addresses & CIDR subnets)*, `TRUSTED_PROXIES`, `ALLOW_INTERNAL_WEBHOOK_URLS`
+- **OIDC Single Sign-On (`oidc`):** `OIDC_ENABLED`, `OIDC_PROVIDER_NAME`, `OIDC_ISSUER_URL`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` *(encrypted)*, `OIDC_SCOPES`, `OIDC_PKCE_ENABLED`, `OIDC_GROUPS_CLAIM`, `OIDC_EMAIL_CLAIM`, `OIDC_NAME_CLAIM`, `OIDC_REQUIRE_VERIFIED_EMAIL`, `OIDC_AUTO_PROVISION`, `OIDC_AUTO_MERGE_EXISTING`, `OIDC_SKIP_LOCAL_TOTP`, `OIDC_ALLOWED_DOMAINS`, `OIDC_ALLOW_INTERNAL_ISSUER`, `OIDC_AUTH_ENDPOINT_OVERRIDE`, `OIDC_TOKEN_ENDPOINT_OVERRIDE`, `OIDC_JWKS_URI_OVERRIDE`, `OIDC_USERINFO_ENDPOINT_OVERRIDE`
+- **LDAP / Active Directory (`ldap`):** `LDAP_ENABLED`, `LDAP_SERVER_URL`, `LDAP_STARTTLS`, `LDAP_TLS_REJECT_UNAUTHORIZED`, `LDAP_BIND_DN`, `LDAP_BIND_PASSWORD` *(encrypted)*, `LDAP_BASE_DN`, `LDAP_USER_FILTER`, `LDAP_EMAIL_ATTR`, `LDAP_NAME_ATTR`, `LDAP_GROUP_ATTR`, `LDAP_GROUP_BASE_DN`, `LDAP_AUTO_PROVISION`, `LDAP_AUTO_MERGE_EXISTING`, `LDAP_SYNC_GROUPS_ON_LOGIN`
+- **Provisioning & Workloads (`federation`):** `SSO_AUTO_JOIN_ORGANIZATIONS`, `SCIM_ENABLED`, `SCIM_DEPROVISION_MODE` (`DISABLE` | `REMOVE_FROM_ORG`), `FEDERATION_ENABLED`, `FEDERATION_ALLOW_INTERNAL_JWKS`, `FEDERATION_MAX_TOKEN_TTL`
 
 ---
 
@@ -480,7 +491,7 @@ Centralized soft-delete recovery & irreversible purge endpoints enforcing strict
 
 ---
 
-## 🪪 11. Enterprise Federation, Role Mapping & SCIM 2.0 (`/api/v1/federation`, `/api/v1/scim/v2`)
+## 🆔 11. Enterprise Federation, Role Mapping & SCIM 2.0 (`/api/v1/federation`, `/api/v1/scim/v2`)
 
 ### Identity Federation Management (`/api/v1/federation`)
 
@@ -490,16 +501,16 @@ Centralized soft-delete recovery & irreversible purge endpoints enforcing strict
 | `POST` | `/api/v1/federation/oidc/test` | Bearer (Platform Admin) | Tests OIDC `.well-known/openid-configuration` discovery and fetches live JWKS key count |
 | `POST` | `/api/v1/federation/ldap/test` | Bearer (Platform Admin) | Tests LDAP/AD service bind over LDAPS/StartTLS and optional user lookup |
 | `GET` | `/api/v1/federation/:tenantId/role-mappings` | Bearer (`ADMIN` / `manage_roles`) | Lists claim/group → Role Mapping rules for an organization |
-| `POST` | `/api/v1/federation/:tenantId/role-mappings` | Bearer (`ADMIN` / `manage_roles`; `OWNER` for `OWNER` target) | Creates rule (`ANY \| OIDC \| LDAP \| SCIM`, `EXACT \| PREFIX \| CONTAINS \| REGEX`); logged `ROLE_MAPPING_CREATE` |
-| `PATCH` / `DELETE` | `/api/v1/federation/:tenantId/role-mappings/:ruleId` | Bearer (`ADMIN` / `manage_roles`) | Updates or deletes a Role Mapping rule |
+| `POST` | `/api/v1/federation/:tenantId/role-mappings` | Bearer (`ADMIN` / `manage_roles`, and the right to give the roles of the rule by hand), recent sign-in | Creates rule (`ANY \| OIDC \| LDAP \| SCIM`, `EXACT \| PREFIX \| CONTAINS \| REGEX`); logged `ROLE_MAPPING_CREATE` |
+| `PATCH` / `DELETE` | `/api/v1/federation/:tenantId/role-mappings/:ruleId` | The same | Updates or deletes a Role Mapping rule. `PATCH` changes only what is sent |
 | `POST` | `/api/v1/federation/:tenantId/role-mappings/simulate` | Bearer (`ADMIN` / `manage_roles`) | Dry-run claim & group evaluator returning matched rules and resolved Org/Custom/Project roles |
-| `GET` / `POST` / `DELETE` | `/api/v1/federation/:tenantId/scim-tokens` | Bearer (`ADMIN` / `manage_identities`) | Lists, issues (with optional CIDR allowlist & expiry), or revokes org-scoped SHA-256 SCIM 2.0 Bearer tokens |
-| `GET` / `POST` / `PATCH` / `DELETE` | `/api/v1/federation/:tenantId/policies` | Bearer (`ADMIN` / `manage_identities` + project scope delegation) | Manages Federated Workload Credential Policies (blocks temporary JIT users from minting permanent workload policies) |
+| `GET` / `POST` / `DELETE` | `/api/v1/federation/:tenantId/scim-tokens` | Bearer (`ADMIN` / `manage_identities`); issuing also needs a recent sign-in and the right to give the roles of all SCIM rules by hand | Lists, issues (with optional CIDR allowlist & expiry), or revokes org-scoped SHA-256 SCIM 2.0 Bearer tokens |
+| `GET` / `POST` / `PATCH` / `DELETE` | `/api/v1/federation/:tenantId/policies` | Bearer (`ADMIN` / `manage_identities` + project scope delegation) | Manages Federated Workload Credential Policies (blocks temporary JIT users from minting permanent workload policies). In the list, `problem` says why a policy lets nobody in, for example because it is older than a rule; otherwise it is `null` |
 
 ### SCIM 2.0 Directory Provisioning (`/api/v1/scim/v2`)
 
 | Method | Path | Auth | Description |
 | :--- | :--- | :--- | :--- |
 | `GET` | `/api/v1/scim/v2/ServiceProviderConfig`, `/ResourceTypes`, `/Schemas` | SCIM Bearer (`scim_...`) | SCIM 2.0 RFC 7643/7644 capability discovery |
-| `GET` / `POST` / `PUT` / `PATCH` / `DELETE` | `/api/v1/scim/v2/Users` *(and `/:id`)* | SCIM Bearer (`scim_...`) + CIDR allowlist | Tenant-isolated user lifecycle; `active: false` or `DELETE` immediately revokes `UserSession`s & `OFFBOARD_SHARES_REVOKED` micro-shares |
-| `GET` / `POST` / `PUT` / `PATCH` / `DELETE` | `/api/v1/scim/v2/Groups` *(and `/:id`)* | SCIM Bearer (`scim_...`) + CIDR allowlist | Syncs Okta/Entra Push Groups to `User.externalGroups` and re-evaluates `RoleMappingRule`s |
+| `GET` / `POST` / `PUT` / `PATCH` / `DELETE` | `/api/v1/scim/v2/Users` *(and `/:id`)* | SCIM Bearer (`scim_...`) + CIDR allowlist | Tenant-isolated user lifecycle; `active: false` or `DELETE` immediately ends the sessions in this organization & all shares (`OFFBOARD_SHARES_REVOKED`). `GET /Users` can be filtered by `userName`, `externalId`, `emails.value` or `displayName`, `GET /Groups` by `displayName` or `externalId`, with `eq` |
+| `GET` / `POST` / `PUT` / `PATCH` / `DELETE` | `/api/v1/scim/v2/Groups` *(and `/:id`)* | SCIM Bearer (`scim_...`) + CIDR allowlist | Groups of this organization with their members. Every change applies the rules with the source `SCIM` or `ANY` again, for joining and for leaving a group |

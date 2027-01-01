@@ -43,9 +43,21 @@ Instead of stuffing multi-field credentials into unstructured strings, choose fr
 | **🔑 Access & Network** | 4 | `SSH_KEY`, `LOGIN`, `VPN`, `NETWORK_DEVICE` | Host/Port, Username, Password, Private/Public Keypair *(Ed25519 keygen)*, Passphrase, Enable Secret / SNMPv3 |
 | **🧩 Application** | 6 | `ENV_VAR`, `API_KEY`, `SMTP`, `WEBHOOK`, `OAUTH`, `LICENSE` | Multi-row `KEY=VALUE` `.env` editor, Client ID & Secret, Header Name, SMTP Host/Port, Webhook Signing Secret, License Key |
 
+### 🧩 Fields and the Value for Programs
+Programs that ask for the *value* of a credential with several fields get its main field (password, secret key, API key, token, private key or URI), or all fields as JSON if there is none. A credential can also have a **Value for programs** of its own next to the fields, such as a complete connection address from an imported file. The edit form shows it as a separate field.
+
+| What You Change | What Happens to the Rest |
+| :--- | :--- |
+| **Rotate** with a new value | Goes into the main field. Host, user name, notes and all other fields stay |
+| One field in the form | All other fields stay. A value that only repeats this field follows it |
+| The value for programs | The fields stay, so change them together with it |
+
+### 🖥️ Connection Commands
+**Reveal** shows a ready-made `psql`, `mysql`, `redis-cli` or `ssh` command. All values are quoted, so that a password or host name with special characters cannot start another command in your terminal. If a value cannot be quoted safely, the command asks for the password instead, or is left out.
+
 ### Built-In Security & Productivity Utilities
 - **🗝️ Server-Side Ed25519 SSH Keypair Generator:** Generates 256-bit Ed25519 public/private keys directly inside API RAM without spawning temporary disk files.
-- **🎲 CSPRNG Password Generator & Auto-Clearing Clipboard:** Creates high-entropy passwords client-side and wipes clipboard history automatically after `CLIPBOARD_CLEAR_SECONDS` (default `30s`).
+- **🎲 CSPRNG Password Generator & Auto-Clearing Clipboard:** Creates high-entropy passwords client-side and empties the clipboard after `CLIPBOARD_CLEAR_SECONDS` (default `30s`), wherever a secret was copied: vault, shared credentials, burn links, passport tokens, SCIM tokens and signing secrets, also after leaving the page.
 - **🔗 Dynamic `${KEY}` Secret Reference Resolution:** Reference sibling keys safely (e.g. `DATABASE_URL=postgresql://admin:${DB_PASS}@${DB_HOST}:5432/prod`). Passing `?resolve=true` (or running `iv-run.sh`) resolves references in RAM and writes an `ACCESS_VALUE` audit log entry for **each referenced secret**.
 - **⏳ Rotation Cadence Tracking (`rotationDays`):** Set expected rotation windows per secret; overdue credentials automatically appear on the **Executive Dashboard**, **Vault Dashboard**, and **Security Digest** alerts.
 - **⚖️ Compare Envs (`Diff Matrix`):** Inspect side-by-side diffs across any two environments (e.g. `Staging` vs `Production`) to spot missing keys or drifted values, and promote secrets cleanly with one click.

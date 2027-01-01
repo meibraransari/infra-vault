@@ -1,5 +1,5 @@
 /**
- * The two cookies this API sets. Neither can be read by scripts, and each is only sent to the
+ * The cookies this API sets. None of them can be read by scripts, and each is only sent to the
  * paths that need it.
  */
 
@@ -8,16 +8,23 @@ import { config } from '../config/env';
 
 export const REFRESH_COOKIE = 'iv_refresh_token';
 export const DOCS_COOKIE = 'infra_vault_docs_token';
+/** Ties the answer of the identity provider to the browser that started the sign-in. */
+export const SSO_STATE_COOKIE = 'iv_oidc_state';
+/** Ties the one-time code at the end of it to the same browser. */
+export const SSO_TICKET_COOKIE = 'iv_oidc_ticket';
 
 const COOKIE_PATH: Record<string, string> = {
   [REFRESH_COOKIE]: '/api/v1/auth',
   [DOCS_COOKIE]: '/api-docs',
+  [SSO_STATE_COOKIE]: '/api/v1/auth/oidc',
+  [SSO_TICKET_COOKIE]: '/api/v1/auth/oidc',
 };
 
 function options(req: Request, name: string): CookieOptions {
   return {
     httpOnly: true,
-    sameSite: 'strict',
+    // The identity provider sends the browser back from another site, where a strict cookie stays away
+    sameSite: name === SSO_STATE_COOKIE ? 'lax' : 'strict',
     secure: config.COOKIE_SECURE || req.secure,
     path: COOKIE_PATH[name],
   };
@@ -40,9 +47,13 @@ export function setCookie(req: Request, res: Response, name: string, value: stri
   res.cookie(name, value, { ...options(req, name), expires });
 }
 
+export function clearCookie(req: Request, res: Response, name: string): void {
+  res.clearCookie(name, options(req, name));
+}
+
 export function clearSessionCookies(req: Request, res: Response): void {
-  res.clearCookie(REFRESH_COOKIE, options(req, REFRESH_COOKIE));
-  res.clearCookie(DOCS_COOKIE, options(req, DOCS_COOKIE));
+  clearCookie(req, res, REFRESH_COOKIE);
+  clearCookie(req, res, DOCS_COOKIE);
   // Earlier versions set the docs cookie for the whole site
   res.clearCookie(DOCS_COOKIE, { httpOnly: true, sameSite: 'lax', path: '/' });
 }

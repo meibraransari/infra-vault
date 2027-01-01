@@ -10,7 +10,7 @@ import {
   encryptionService,
   isLegacyCiphertext,
 } from '../../src/services/encryption';
-import { encodeSecretPayload } from '../../src/services/secret-service';
+import { encodeSecretPayload } from '../../src/services/secret-content';
 import { MAX_PIN_ATTEMPTS, shareService } from '../../src/services/share.service';
 import { SYSTEM_SETTING_DEFINITIONS, systemSettingsService } from '../../src/services/system-settings.service';
 import type { ResolvedAddress, WebhookRequest } from '../../src/services/webhook-transport';
@@ -20,10 +20,12 @@ import {
   app,
   bearer,
   clearRateLimits,
+  createPassport,
   createPerson,
   createSecret,
   createWorld,
   newClient,
+  passport,
   prisma,
   request,
   useSettings,
@@ -255,6 +257,152 @@ describe('IV-016: ciphertext belongs to one record', () => {
       .get(`/api/v1/projects/${other.projectA.id}/environments/prod/secrets/BACKED_UP/value`)
       .set(bearer(other.owner.token));
     expect(res.body.value).toBe('backup-value');
+  });
+});
+
+describe('Changes of a credential with several fields', () => {
+  const FIELDS = { host: 'db.internal', port: 5432, username: 'app', password: 'old-password', tls: { ca: 'pem' } };
+  const CONNECTION = 'postgres://app:old-password@db.internal/shop';
+  const as = (person: { token: string }) => ({ ...bearer(person.token), ...newClient() });
+
+  async function createDatabaseLogin(extra: Record<string, unknown> = {}) {
+    const name = `DB_${randomUUID().slice(0, 8).toUpperCase()}`;
+    const res = await request(app)
+      .post(`/api/v1/vault/${world.projectA.id}/environments/dev/secrets`)
+      .set(as(world.owner))
+      .send({ name, credentialType: 'POSTGRES', payload: FIELDS, ...extra });
+    expect([res.status, res.body.error]).toEqual([201, undefined]);
+    return { name, id: (await prisma.secret.findFirstOrThrow({ where: { name } })).id };
+  }
+  const read = async (id: string) => {
+    const res = await request(app).get(`/api/v1/vault/${world.projectA.id}/secrets/${id}/value`).set(as(world.owner));
+    return { value: res.body.value, payload: res.body.payload };
+  };
+  const change = (id: string, body: object) =>
+    request(app).put(`/api/v1/vault/${world.projectA.id}/secrets/${id}`).set(as(world.owner)).send(body);
+
+  it('keeps every field that a new value or a rotation does not mention', async () => {
+    const { id, name } = await createDatabaseLogin();
+    const rotate = (person: { token: string }, projectId = world.projectA.id) =>
+      request(app)
+        .put(`/api/v1/projects/${projectId}/environments/dev/secrets/${name}/rotate`)
+        .set(as(person))
+        .send({ newValue: 'new-password' });
+    const rotated = await rotate(world.owner);
+    expect([rotated.status, rotated.body.error]).toEqual([200, undefined]);
+    expect(await read(id)).toEqual({ value: 'new-password', payload: { ...FIELDS, password: 'new-password' } });
+
+    // The address takes the id of the project, so it has to check the rights in that project
+    expect((await rotate(world.viewer)).status).toBe(403);
+    expect((await rotate((await createWorld()).owner)).status).toBe(404);
+    await prisma.projectMember.create({ data: { projectId: world.projectA.id, userId: world.viewer.id, role: 'EDITOR', allowedEnvironments: ['prod'] } });
+    expect((await rotate(world.viewer)).body.code).toBe('ENV_SCOPE_DENIED');
+    await prisma.projectMember.update({
+      where: { userId_projectId: { userId: world.viewer.id, projectId: world.projectA.id } },
+      data: { allowedEnvironments: ['dev'] },
+    });
+    expect((await rotate(world.viewer)).status).toBe(200);
+    const machine = await createPassport(world.tenant.id, world.projectA.id, ['*:*']);
+    const byMachine = await request(app)
+      .put(`/api/v1/projects/${world.projectA.id}/environments/dev/secrets/${name}/rotate`)
+      .set({ ...passport(machine.token), ...newClient() })
+      .send({ newValue: 'x' });
+    expect([byMachine.status, byMachine.body.code]).toEqual([403, 'MACHINE_NOT_ALLOWED']);
+    expect((await request(app).delete(`/api/v1/projects/${world.projectA.id}/environments/dev/secrets/${name}`).set(as(world.viewer))).status).toBe(403);
+    await prisma.projectMember.deleteMany({ where: { userId: world.viewer.id } });
+
+    expect((await change(id, { value: 'third-password' })).status).toBe(200);
+    expect(await read(id)).toEqual({ value: 'third-password', payload: { ...FIELDS, password: 'third-password' } });
+    expect((await change(id, { description: 'only a text' })).status).toBe(200);
+    expect((await read(id)).payload).toEqual({ ...FIELDS, password: 'third-password' });
+
+    // Another type has other fields
+    expect((await change(id, { credentialType: 'ENV_VAR', value: 'plain' })).status).toBe(200);
+    expect(await read(id)).toEqual({ value: 'plain', payload: null });
+  });
+
+  it('keeps a value of its own next to the fields, but no copy that would be out of date', async () => {
+    const own = await createDatabaseLogin({ value: CONNECTION });
+    expect((await change(own.id, { payload: { ...FIELDS, password: 'new' } })).status).toBe(200);
+    expect(await read(own.id)).toEqual({ value: CONNECTION, payload: { ...FIELDS, password: 'new' } });
+    expect((await change(own.id, { value: 'postgres://new' })).status).toBe(200);
+    expect(await read(own.id)).toEqual({ value: 'postgres://new', payload: { ...FIELDS, password: 'new' } });
+
+    const changed = { ...FIELDS, password: 'new' };
+    for (const [copy, updated] of [[FIELDS.password, 'new'], [JSON.stringify(FIELDS), JSON.stringify(changed)]]) {
+      const { id } = await createDatabaseLogin({ value: copy });
+      expect((await change(id, { payload: changed })).status).toBe(200);
+      expect(await read(id)).toEqual({ value: updated, payload: changed });
+    }
+  });
+
+  it('refuses a new value that belongs to no field, instead of leaving the old secret in place', async () => {
+    const payload = { clientId: 'id', clientSecret: 'old' };
+    const { id, name } = await createDatabaseLogin({ credentialType: 'OAUTH', payload });
+    const rotated = await request(app)
+      .put(`/api/v1/projects/${world.projectA.id}/environments/dev/secrets/${name}/rotate`)
+      .set(as(world.owner))
+      .send({ newValue: 'new' });
+    expect([rotated.status, rotated.body.error]).toEqual([400, expect.stringContaining('several fields')]);
+    expect((await change(id, { value: 'new' })).status).toBe(400);
+    expect((await change(id, { payload: {} })).status).toBe(400);
+    expect((await read(id)).payload).toEqual(payload);
+    // Fields replace a text completely, so programs do not go on getting the old one. The history keeps it
+    const text = await createDatabaseLogin({ credentialType: 'GENERIC', value: 'as text', payload: undefined });
+    expect((await change(text.id, { payload: { notes: 'n' } })).status).toBe(200);
+    expect(await read(text.id)).toEqual({ value: '{"notes":"n"}', payload: { notes: 'n' } });
+    const restored = await request(app)
+      .post(`/api/v1/vault/${world.projectA.id}/secrets/${text.id}/versions/1/rollback`)
+      .set(as(world.owner))
+      .send({});
+    expect(restored.status).toBe(200);
+    expect(await read(text.id)).toEqual({ value: 'as text', payload: null });
+  });
+
+  it('is saved the same way by somebody it is shared with, one change after the other', async () => {
+    const { id } = await createDatabaseLogin();
+    const { viewer: guest } = await createWorld();
+    const share = await prisma.credentialShare.create({
+      data: {
+        tenantId: world.tenant.id,
+        projectId: world.projectA.id,
+        secretId: id,
+        sharedByUserId: world.owner.id,
+        sharedWithUserId: guest.id,
+        permission: 'WRITE',
+        expiresAt: new Date(Date.now() + 3_600_000),
+      },
+    });
+    const answers = await Promise.all(
+      ['one', 'two', 'three'].map(value =>
+        request(app).put(`/api/v1/shares/received/${share.id}/value`).set(as(guest)).send({ value }),
+      ),
+    );
+    expect(answers.map(({ status }) => status)).toEqual([200, 200, 200]);
+    // No description or other details that were not shared
+    expect(Object.keys(answers[0].body.credential).sort()).toEqual(['credentialType', 'id', 'name', 'updatedAt', 'version']);
+    const { value, payload } = await read(id);
+    expect(payload).toEqual({ ...FIELDS, password: value });
+    const versions = await prisma.secretVersion.findMany({ where: { secretId: id }, orderBy: { version: 'asc' } });
+    expect(versions.map(({ version }) => version)).toEqual([1, 2, 3, 4]);
+    expect(versions.filter(({ isActive }) => isActive).map(({ version }) => version)).toEqual([4]);
+  });
+});
+
+describe('The master key', () => {
+  it('stops the start when it belongs to another database, but not because of a single broken record', async () => {
+    await resetDatabase();
+    await backupService.assertMasterKeyFits();
+    const { tenant, projectA } = await createWorld();
+    const otherKey = new EncryptionService(randomBytes(32).toString('hex'));
+    const foreign = await createSecret(tenant.id, projectA.id, 'dev', 'FOREIGN', 'x');
+    await prisma.secret.update({ where: { id: foreign.id }, data: otherKey.encrypt('x', encryptionContext.secret(tenant.id, foreign.id)) });
+    await prisma.user.updateMany({ data: { totpSecretEncrypted: null } });
+    await expect(backupService.assertMasterKeyFits()).rejects.toThrow('does not belong to this database');
+
+    await createSecret(tenant.id, projectA.id, 'dev', 'READABLE', 'y');
+    await backupService.assertMasterKeyFits();
+    world = await createWorld();
   });
 });
 

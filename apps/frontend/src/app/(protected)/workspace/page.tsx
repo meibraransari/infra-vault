@@ -501,7 +501,7 @@ export default function WorkspacePickerPage() {
             </table>
           </div>
         ) : (
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(330px, 1fr))', gap: 'var(--space-md)' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(330px, 100%), 1fr))', gap: 'var(--space-md)' }}>
             {filteredOrgs.map(org => {
               const isSelected = org.id === activeOrganization?.id;
               const orgProjects = org.projects || [];

@@ -751,6 +751,11 @@ textarea.form-input {
   animation: fadeIn var(--transition-fast) ease-out;
 }
 
+/* It has the focus while it is open, which needs no ring around the whole dialog */
+[role="dialog"]:focus {
+  outline: none;
+}
+
 .modal {
   background: var(--surface-container-highest);
   border: 1px solid var(--border-strong);
@@ -1471,6 +1476,23 @@ textarea.form-input {
   background: rgba(45, 212, 191, 0.06);
 }
 
+/* A narrow column next to a wide one */
+.split-layout {
+  display: grid;
+  grid-template-columns: minmax(290px, 360px) minmax(0, 1fr);
+  gap: var(--space-lg);
+  align-items: start;
+}
+
+/* What a setting does and, next to it, its value */
+.setting-row {
+  display: grid;
+  grid-template-columns: minmax(220px, 0.95fr) minmax(260px, 1.45fr);
+  gap: var(--space-md);
+  align-items: center;
+  padding: 0.85rem 0;
+}
+
 .empty-state {
   padding: var(--space-xl);
   border-radius: var(--radius-md);
@@ -1671,6 +1693,13 @@ textarea.form-input {
 }
 .smooth-select-option:hover:not(:disabled) {
   background: rgba(148, 163, 184, 0.12);
+}
+.smooth-select-option:focus-visible,
+.smooth-multi-footer .btn:focus-visible,
+.vault-tree-row button:focus-visible,
+.calendar-popover button:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
 }
 .smooth-select-option.is-selected {
   background: rgba(45, 212, 191, 0.14);
@@ -1991,7 +2020,17 @@ textarea.form-input {
   .stats-grid {
     grid-template-columns: repeat(2, 1fr);
   }
+  .split-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
   h1 { font-size: 1.65rem; }
+}
+
+@media (max-width: 600px) {
+  .setting-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-sm);
+  }
 }
 
 /* ─── Page Mode Tabs & Card/Row View Toggle ──────────────────────────────── */
@@ -2090,7 +2129,7 @@ textarea.form-input {
 /* ─── Charts & Analytics Grid ────────────────────────────────────────────── */
 .charts-grid-2 {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr));
   gap: var(--space-lg);
   margin-bottom: var(--space-lg);
 }

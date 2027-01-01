@@ -37,13 +37,13 @@ export class TenantService {
   }
 
   /**
-   * Check if a user belongs to an organization (via UserTenant junction).
+   * Check if a user belongs to an organization (via UserTenant junction) and was not deactivated in it.
    */
   async canUserAccessTenant(userId: string, tenantId: string): Promise<boolean> {
     const membership = await prisma.userTenant.findUnique({
       where: { userId_tenantId: { userId, tenantId } },
     });
-    return !!membership;
+    return membership !== null && membership.suspendedAt === null;
   }
 
   /**
@@ -51,7 +51,7 @@ export class TenantService {
    */
   async getUserTenants(userId: string) {
     return prisma.userTenant.findMany({
-      where: { userId },
+      where: { userId, suspendedAt: null },
       include: {
         tenant: {
           select: {

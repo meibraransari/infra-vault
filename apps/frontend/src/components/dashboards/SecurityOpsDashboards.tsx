@@ -301,7 +301,7 @@ export function AuditPageDashboard({
         <div className="stat-card">
           <div className="stat-label">🚨 Security Alerts (24h)</div>
           <div className="stat-value">{analytics?.audit.securityAlerts24h ?? 0}</div>
-          <div className="stat-delta neutral">Failed auth, IP blocks &amp; deletes</div>
+          <div className="stat-delta neutral">Failed sign-ins, denials &amp; deletes</div>
         </div>
         <div className="stat-card">
           <div className="stat-label">🛡️ HMAC Chain Status</div>
@@ -325,7 +325,7 @@ export function AuditPageDashboard({
       <div className="charts-grid-2">
         <DonutPieChart
           title="👤 Events by Actor Origin"
-          subtitle="USER vs MACHINE vs SYSTEM events (14d)"
+          subtitle="People, machines, directories (SCIM) and the system (14d)"
           data={actorPie}
           centerLabel="Events"
         />
@@ -369,7 +369,7 @@ export function AuditPageDashboard({
               </div>
             </div>
             <div className="surface-item" style={{ padding: '0.65rem' }}>
-              <div style={{ fontSize: '0.68rem', color: 'var(--outline)', textTransform: 'uppercase' }}>Machine Auth (24h)</div>
+              <div style={{ fontSize: '0.68rem', color: 'var(--outline)', textTransform: 'uppercase' }}>Machine Calls (24h)</div>
               <div style={{ fontSize: '1.15rem', fontWeight: 700, fontFamily: 'var(--font-mono)', color: '#34d399' }}>
                 {analytics?.audit.machineAuth24h ?? 0}
               </div>
@@ -393,7 +393,7 @@ export function AuditPageDashboard({
                   <span style={{ fontSize: '0.7rem', fontFamily: 'var(--font-mono)', color: 'var(--outline)' }}>{ev.actorType}</span>
                 </div>
                 <div style={{ fontSize: '0.8rem', fontWeight: 600, color: '#fff', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  {ev.actorEmail || ev.actorType}
+                  {ev.actorName || ev.actorType}
                 </div>
                 <div style={{ fontSize: '0.72rem', fontFamily: 'var(--font-mono)', color: 'var(--on-surface-variant)' }}>
                   {ev.resourceType} · {ev.project?.name || 'Org-wide'}
@@ -420,7 +420,7 @@ export function AuditPageDashboard({
                 {logs.slice(0, 15).map(ev => (
                   <tr key={ev.id} style={{ cursor: 'default' }}>
                     <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.73rem', color: 'var(--outline)' }}>{new Date(ev.createdAt).toLocaleString()}</td>
-                    <td style={{ fontSize: '0.78rem' }}>{ev.actorEmail || ev.actorType}</td>
+                    <td style={{ fontSize: '0.78rem' }}>{ev.actorName || ev.actorType}</td>
                     <td><span className="badge badge-primary">{ev.action}</span></td>
                     <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.75rem' }}>{ev.resourceType}</td>
                     <td style={{ fontSize: '0.76rem' }}>{ev.project?.name || 'Org-wide'}</td>
@@ -635,20 +635,22 @@ export function RuntimeCliPageDashboard({
   activeOrganization,
   activeProject,
   projects,
+  canSeePassports,
 }: {
   accessToken: string | null;
   activeOrganization: api.OrganizationSummary | null;
   activeProject: api.ProjectSummary | null;
   projects: api.ProjectSummary[];
+  canSeePassports: boolean;
 }) {
   const [viewMode, setViewMode] = useViewMode('infravault_view_cli_dash', 'card');
   const analytics = useOrgAnalytics(accessToken, activeOrganization?.id, activeProject?.id);
   const [passports, setPassports] = useState<api.MachineIdentity[]>([]);
 
   useEffect(() => {
-    if (!accessToken || !activeOrganization?.id) return;
+    if (!accessToken || !activeOrganization?.id || !canSeePassports) return;
     api.listPassports(accessToken, activeOrganization.id).then(r => setPassports(r.data || [])).catch(() => setPassports([]));
-  }, [accessToken, activeOrganization?.id]);
+  }, [accessToken, activeOrganization?.id, canSeePassports]);
 
   const passportSecurityPie = [
     { label: 'Active & IP-Bound', value: passports.filter(p => p.isActive && (p.allowedIps?.length || 0) > 0).length, color: '#2dd4bf' },
@@ -701,7 +703,7 @@ export function RuntimeCliPageDashboard({
           </div>
         </div>
         <div className="stat-card">
-          <div className="stat-label">⚡ Machine Auth (24h)</div>
+          <div className="stat-label">⚡ Machine Calls (24h)</div>
           <div className="stat-value">{analytics?.audit.machineAuth24h ?? 0}</div>
           <div className="stat-delta neutral">Max JWT TTL: {analytics?.governance?.maxPassportTokenTtl ?? '24h'}</div>
         </div>
@@ -737,11 +739,15 @@ export function RuntimeCliPageDashboard({
       <div className="card">
         <div className="section-header" style={{ marginBottom: 'var(--space-md)' }}>
           <h3 style={{ fontSize: '1rem', margin: 0 }}>🔑 Machine Identity Passports</h3>
-          <Link href="/access" className="btn btn-ghost" style={{ padding: '0.28rem 0.65rem', fontSize: '0.75rem' }}>
-            Manage Passports →
-          </Link>
+          {canSeePassports && (
+            <Link href="/access?tab=passports" className="btn btn-ghost" style={{ padding: '0.28rem 0.65rem', fontSize: '0.75rem' }}>
+              Manage Passports →
+            </Link>
+          )}
         </div>
-        {passports.length === 0 ? (
+        {!canSeePassports ? (
+          <div className="chart-empty">The list of Machine Passports needs the permission manage_identities.</div>
+        ) : passports.length === 0 ? (
           <div className="chart-empty">No Machine Passports created in {activeOrganization?.name || 'this organization'} yet.</div>
         ) : viewMode === 'card' ? (
           <div className="entity-cards-grid">

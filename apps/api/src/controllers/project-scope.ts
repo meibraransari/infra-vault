@@ -7,6 +7,8 @@
 import { Request, Response } from 'express';
 import prisma from '../lib/prisma';
 import { AuthContext } from '../middlewares/auth';
+import { auditDenial } from '../middlewares/rbac';
+import { safeLogAuditEvent } from '../services/audit.service';
 import { MachineAction } from '../services/machine-identity.service';
 import { environmentSchema, uuidSchema } from '../schemas/common-schema';
 import { assertProjectAccess, MachineRequirement, ProjectAccessLevel } from '../utils/project-access';
@@ -24,6 +26,45 @@ export function refuse(res: Response, denial: { status: number; error: string; c
   return null;
 }
 
+/** A passport wanted something in an environment that a check after assertProjectAccess() found it does not cover. */
+export async function auditScopeDenial(scope: ProjectScope, metadata: Record<string, unknown>): Promise<void> {
+  await safeLogAuditEvent({
+    tenantId: scope.tenantId,
+    projectId: scope.projectId,
+    actorId: scope.authCtx.actorId,
+    actorType: scope.authCtx.actorType,
+    action: 'PASSPORT_ACCESS_DENIED',
+    resourceType: 'PROJECT',
+    resourceId: scope.projectId,
+    metadata: { code: 'PASSPORT_SCOPE', scopes: scope.authCtx.scopes || [], ...metadata },
+  });
+}
+
+/**
+ * Answers a request that assertProjectAccess() has refused. Refused passports are in the audit log
+ * by then, and this adds the people.
+ */
+export async function refuseAccess(
+  req: Request,
+  res: Response,
+  authCtx: AuthContext,
+  projectId: string,
+  denial: { status: number; error: string; code?: string },
+  required: { level: ProjectAccessLevel; permissions?: string[]; environments?: string[] },
+): Promise<null> {
+  if (authCtx.actorType === 'USER' && denial.status === 403) {
+    const metadata = {
+      requiredProjectRole: required.level,
+      ...(required.permissions?.length ? { requiredAnyPermission: required.permissions } : {}),
+      ...(required.environments?.length ? { environments: required.environments } : {}),
+      code: denial.code ?? null,
+      reason: denial.error,
+    };
+    await auditDenial(req, authCtx, metadata, projectId);
+  }
+  return refuse(res, denial);
+}
+
 /** `machine` says what a passport needs. Without it the function is closed to machine identities. */
 export async function openProject(
   req: Request,
@@ -38,7 +79,7 @@ export async function openProject(
 
   const authCtx = getAuthContext(req);
   const access = await assertProjectAccess(authCtx, projectId.data, level, permissions, machine, environments);
-  if (!access.allowed) return refuse(res, access);
+  if (!access.allowed) return refuseAccess(req, res, authCtx, projectId.data, access, { level, permissions, environments });
   return {
     authCtx,
     tenantId: access.tenantId,
@@ -105,7 +146,9 @@ export async function openCredential(
     target ? [target.environment] : undefined,
   );
   if (!access.allowed) {
-    return refuse(res, access.code === 'PASSPORT_SCOPE' ? { status: 404, error: 'Credential not found' } : access);
+    const denial = access.code === 'PASSPORT_SCOPE' ? { status: 404, error: 'Credential not found' } : access;
+    const environments = target ? [target.environment] : [];
+    return refuseAccess(req, res, authCtx, projectId.data, denial, { level, permissions, environments });
   }
   return {
     authCtx,

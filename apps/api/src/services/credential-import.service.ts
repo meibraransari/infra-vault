@@ -31,18 +31,12 @@ import {
 import { ImportPreviewRequest, ImportRequest } from '../schemas/transfer-schema';
 import { CredentialFile, FileCredential, readCredentialFile, shorten, TransferError } from '../utils/credential-file';
 import { parentFolders } from '../utils/folder-path';
-import { listAccessibleProjectIds, listVisibleProjects } from '../utils/project-access';
+import { isEnvironmentAllowed, listProjectReach, listVisibleProjects, ProjectReach } from '../utils/project-access';
 import { EXECUTION_VARIABLES, flattenCredentialToEnvVars, sanitizeEnvVarKey } from '../utils/runtime-bundle';
 import { appendAuditEvents, AuditEventInput, safeLogAuditEvent } from './audit.service';
 import { findRepeated, isFilled, mergeSecret, newSecret, readSecret, sizeOf, sizeOfFields } from './credential-merge';
-import {
-  CredentialChange,
-  encodeSecretPayload,
-  findReferences,
-  NewCredential,
-  secretService,
-  StoredSecret,
-} from './secret-service';
+import { encodeSecretPayload, StoredSecret } from './secret-content';
+import { CredentialChange, findReferences, NewCredential, secretService } from './secret-service';
 import { vaultStructureService } from './vault-structure.service';
 
 const MAX_NEW_PROJECTS = 50;
@@ -100,50 +94,44 @@ interface ImportPlan {
   newReaderIds: string[];
   /** The rows that change something. */
   written: PlannedRow[];
-  /** Projects whose credentials the user may read. */
-  readable: Set<string>;
+  /** Projects whose credentials the user may read, and the environments in them. */
+  readable: Reach;
   digest: string;
 }
 
 // ─── Where credentials go ───────────────────────────────────────────────────
 
+/** Null as the environments of a project means all of them. */
+type Reach = Map<string, ProjectReach['environments']>;
+
+const toReach = (projects: ProjectReach[]): Reach =>
+  new Map(projects.map(({ projectId, environments }) => [projectId, environments]));
+
+const reaches = (reach: Reach, projectId: string, environment: string): boolean =>
+  reach.has(projectId) && isEnvironmentAllowed(reach.get(projectId), environment);
+
 /** Everything about the organization's projects that this user's import depends on. */
 async function loadDirectory(authCtx: AuthContext, tenantId: string) {
   const [visible, writable, structured, readable] = await Promise.all([
     listVisibleProjects(authCtx),
-    listAccessibleProjectIds(authCtx, 'EDITOR', ['manage_secrets']),
-    listAccessibleProjectIds(authCtx, 'ADMIN', ['manage_projects', 'manage_secrets']),
-    listAccessibleProjectIds(authCtx, 'VIEWER', ['read_secrets']),
+    listProjectReach(authCtx, 'EDITOR', ['manage_secrets']),
+    listProjectReach(authCtx, 'ADMIN', ['manage_projects', 'manage_secrets']),
+    listProjectReach(authCtx, 'VIEWER', ['read_secrets']),
   ]);
-  const [projects, environments, memberRows] = await Promise.all([
+  const [projects, environments] = await Promise.all([
     prisma.project.findMany({
       where: { tenantId, id: { in: visible.ids } },
       select: { id: true, name: true, slug: true },
     }),
-    vaultStructureService.describeEnvironments(tenantId, writable),
-    prisma.projectMember.findMany({
-      where: { userId: authCtx.actorId, project: { tenantId } },
-      select: { projectId: true, allowedEnvironments: true },
-    }),
+    vaultStructureService.describeEnvironments(tenantId, writable.map(({ projectId }) => projectId)),
   ]);
-  const projectAllowedEnvs = new Map<string, string[] | null>();
-  for (const row of memberRows) {
-    projectAllowedEnvs.set(
-      row.projectId,
-      row.allowedEnvironments && row.allowedEnvironments.length > 0
-        ? row.allowedEnvironments.map(e => e.trim().toLowerCase())
-        : null,
-    );
-  }
-  const hasOrgAllAccess = holdsPermission(authCtx, 'access_all_projects') || holdsPermission(authCtx, 'manage_projects');
   return {
     projects,
     environments,
-    writable: new Set(writable),
-    /** Projects in which the user may create environments. */
-    structured: new Set(structured),
-    readable: new Set(readable),
-    projectAllowedEnvs: hasOrgAllAccess ? new Map<string, string[] | null>() : projectAllowedEnvs,
+    writable: toReach(writable),
+    /** Projects in which the user may create environments. That takes access to all of them. */
+    structured: new Set(structured.filter(({ environments }) => environments === null).map(({ projectId }) => projectId)),
+    readable: toReach(readable),
     mayCreateProjects: holdsPermission(authCtx, 'manage_projects') && holdsPermission(authCtx, 'manage_secrets'),
   };
 }
@@ -223,12 +211,12 @@ function planPlaces(file: CredentialFile, request: ImportPreviewRequest, directo
     }
 
     if (project && slug && !(project.id && !directory.writable.has(project.id))) {
-      const restrictedEnvs = project.id ? directory.projectAllowedEnvs.get(project.id) ?? null : null;
-      if (restrictedEnvs && !restrictedEnvs.includes(slug)) {
-        problems.push(`Your environment access in this project is restricted to [${restrictedEnvs.join(', ')}]`);
+      if (project.id && !reaches(directory.writable, project.id, slug)) {
+        const own = directory.writable.get(project.id) ?? [];
+        problems.push(`Your environment access in this project is restricted to [${own.join(', ')}]`);
       } else {
         const isKnown = project.id !== null && directory.environments.get(project.id)?.has(slug);
-        if (!isKnown && project.id && (!directory.structured.has(project.id) || restrictedEnvs !== null)) {
+        if (!isKnown && project.id && !directory.structured.has(project.id)) {
           problems.push(`This project has no environment ${shorten(slug)}, and you may not create one there`);
         } else if (!isKnown) {
           newEnvironments.set(environmentKey({ project, environment: slug }), { project, environment: slug });
@@ -315,9 +303,8 @@ const FIELD_RULES = {
 /** Notes in the row what is not allowed. The value of an update can be a text of all fields, so only the one from the file counts. */
 function validateContent(row: PlannedRow, inFile: StoredSecret): void {
   const content = { ...row.content, name: row.name, value: inFile.value };
-  const secretShape = 'shape' in SecretSchema ? (SecretSchema as any).shape : (SecretSchema as any)._def.schema.shape;
   for (const [key, rule] of Object.entries(FIELD_RULES) as Array<[keyof typeof FIELD_RULES, string]>) {
-    if (!secretShape[key].safeParse(content[key]).success) row.problems.push(rule);
+    if (!SecretSchema.shape[key].safeParse(content[key]).success) row.problems.push(rule);
   }
   if (row.action === 'CREATE' && !inFile.value && !inFile.payload) row.problems.push('Neither a value nor a field is filled in');
   if (sizeOfFields(content.payload ?? null) > MAX_FIELDS_LENGTH) row.problems.push('The fields are too large');
@@ -444,7 +431,7 @@ async function planContents(
       continue;
     }
     const inFile = readSecret(type, row.file);
-    const mayRead = directory.readable.has(before.projectId as string);
+    const mayRead = reaches(directory.readable, before.projectId as string, before.environment);
     const merged = mergeSecret(type, secret, inFile, { isForPrograms: format === 'env', mayRead });
     if (merged.problem !== undefined) {
       row.problems.push(merged.problem);
@@ -575,11 +562,18 @@ async function describeVariables({ tenantId, written, readable }: ImportPlan): P
   }
 
   // The fields of a stored variable have names of their own, which are part of the secret
+  const used = new Map(written.map((row): [string, Place] => [environmentKey(row as Place), row as Place]));
+  const readablePlaces = [...used.values()].flatMap(({ project: { id }, environment }) =>
+    id && reaches(readable, id, environment) ? [{ id, environment }] : [],
+  );
   const withFields = await prisma.$queryRaw<Array<{ id: string; size: number }>>`
     SELECT "id", length("encryptedData") AS "size" FROM "Secret"
-    WHERE "tenant_id" = ${tenantId} AND "project_id" = ANY(${projectIds.filter(id => readable.has(id))})
-      AND "environment" = ANY(${environments}) AND "isDeleted" = false
-      AND "credential_type" = 'ENV_VAR' AND length("encryptedData") >= ${SHORTEST_FIELDS}
+    WHERE "tenant_id" = ${tenantId} AND ("project_id", "environment") IN (
+        SELECT * FROM unnest(
+          ${readablePlaces.map(({ id }) => id)}::text[], ${readablePlaces.map(({ environment }) => environment)}::text[]
+        )
+      )
+      AND "isDeleted" = false AND "credential_type" = 'ENV_VAR' AND length("encryptedData") >= ${SHORTEST_FIELDS}
     ORDER BY "id" LIMIT ${MAX_DECRYPTED + 1}`;
   let length = 0;
   const toDecrypt = withFields.slice(0, MAX_DECRYPTED).filter(({ size }) => (length += size) <= MAX_DECRYPTED_LENGTH);

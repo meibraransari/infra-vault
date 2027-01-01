@@ -303,7 +303,7 @@ export const CREDENTIAL_TYPE_CATALOG: CredentialTypeDef[] = [
     id: 'MINIO_S3',
     label: 'MinIO / S3 Object Storage',
     shortLabel: 'S3 / MinIO',
-    emoji: '🪣',
+    emoji: '🧺',
     category: 'Database',
     color: '#38dcc9',
     fields: [
@@ -491,7 +491,7 @@ export const CREDENTIAL_TYPE_CATALOG: CredentialTypeDef[] = [
     id: 'OAUTH',
     label: 'OAuth 2.0 / OIDC Client',
     shortLabel: 'OAuth',
-    emoji: '🪪',
+    emoji: '🆔',
     category: 'App',
     color: '#c084fc',
     fields: [

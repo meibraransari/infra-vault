@@ -114,6 +114,8 @@ jobs:
       - run: shellcheck --severity=warning --external-sources scripts/*.sh deploy/*.sh deploy/traefik/*.sh
       - name: Start the complete stack and open it over HTTPS
         run: bash scripts/start-lan.sh --ip 127.0.0.1
+      - name: The gateway protects itself and the services behind it
+        run: bash scripts/check-gateway.sh
       - name: The API's database role is not an administrator
         run: |
           DB_APP_PASSWORD="$(grep '^DB_APP_PASSWORD=' .env | head -n1 | cut -d= -f2- | tr -d '\r')"

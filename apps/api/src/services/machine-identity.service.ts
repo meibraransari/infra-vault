@@ -12,6 +12,7 @@
 import crypto from 'crypto';
 import { MachineIdentity } from '@prisma/client';
 import prisma from '../lib/prisma';
+import { safeLogAuditEvent } from './audit.service';
 
 export type MachineAction = 'read' | 'write';
 
@@ -126,6 +127,31 @@ export class MachineIdentityService {
     }).catch(() => { /* non-critical */ });
 
     return identity;
+  }
+
+  /**
+   * Records that a passport was refused. When it was revoked or has expired, its organization hears about
+   * it, because somebody still uses it. An unknown token belongs to nobody and only counts at the login.
+   */
+  async reportRefusal(rawToken: string, request: { path: string; ipAddress?: string | null; isLogin?: boolean }): Promise<void> {
+    const passport = await prisma.machineIdentity.findUnique({ where: { tokenHash: hashToken(rawToken) } });
+    if (!passport && !request.isLogin) return;
+    const isRevoked = passport && (!passport.isActive || passport.revokedAt);
+    await safeLogAuditEvent({
+      tenantId: passport?.tenantId ?? null,
+      projectId: passport?.projectId ?? null,
+      actorId: passport?.id ?? 'unknown-passport',
+      actorType: 'MACHINE_IDENTITY',
+      action: 'PASSPORT_LOGIN_FAILED',
+      resourceType: 'MACHINE_IDENTITY',
+      resourceId: passport?.id ?? 'unknown',
+      ipAddress: request.ipAddress || null,
+      metadata: {
+        path: request.path,
+        reason: !passport ? 'unknown token' : isRevoked ? 'revoked' : 'expired',
+        ...(passport ? { identityName: passport.name } : {}),
+      },
+    });
   }
 
   /** Instant kill switch: the next request with this token is rejected. */

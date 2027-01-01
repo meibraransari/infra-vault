@@ -16,12 +16,31 @@ Infra Vault uses a single hardened **Traefik v3 (`traefik:v3.8.3`)** container (
 | Control | Implementation in `deploy/traefik/` |
 | :--- | :--- |
 | **Zero Docker Socket Exposure** | Does **not** mount `/var/run/docker.sock`. Dynamically compiles an isolated File Provider configuration (`/tmp/traefik-static.yml` & `/tmp/dynamic/*.yml`) on boot. |
-| **Unprivileged Runtime** | Initializes cert permissions briefly at startup, then drops root privileges permanently (`exec su-exec traefik`, `uid 1001`) on a read-only root filesystem (`tmpfs /tmp`). |
+| **Unprivileged Runtime** | Initializes cert permissions briefly at startup, then drops root privileges permanently (`exec su-exec traefik`, `uid 1001`) on a read-only root filesystem (`tmpfs /tmp`). The rules, the certificate and the CA belong to root: the process that talks to the internet can **neither change its own rules nor read the private CA key**. |
 | **Modern TLS & Post-Quantum KEM** | TLS 1.2 & TLS 1.3 only, strict AEAD ECDHE cipher suites, and `X25519MLKEM768` post-quantum hybrid key exchange preferred before `X25519` / `CurveP384` / `CurveP256`. |
-| **Host Spoofing & Upgrade Protection** | Only hosts listed in `SITE_ORIGINS` reach backend services (unknown `Host` headers receive `404`). Drops client `X-Real-IP`, `Forwarded`, `Upgrade`, and `X-Powered-By`; enforces `aliasHeadersStrategy: reject` and `allowEncodedNullCharacter: false`. |
-| **Flood, Concurrency & Body Caps** | `rateLimit` (`100 req/s`, `burst: 500`), `inFlightReq` (`300`), and per-route `buffering` body limits (`2 MB` standard, `12 MB` imports, `64 MB` backup restore). |
-| **Zero-Token Access Logging** | JSON access logs explicitly drop `RequestPath`, `RequestLine`, query parameters, and headers so external burn-link tokens and session JWTs are never written to logs. |
+| **Host Spoofing & Upgrade Protection** | Only hosts listed in `SITE_ORIGINS` reach backend services (unknown `Host` headers receive `404`). Drops client `X-Real-IP`, `Forwarded`, `Upgrade`, `X-Request-Id`, `X-Middleware-Subrequest`, and `X-Powered-By`; enforces `aliasHeadersStrategy: reject` and `allowEncodedNullCharacter: false`. Only `GET` and `HEAD` reach the web app. |
+| **Flood & Concurrency Limits per Client** | Each client address (IPv6: each `/64` network) has its own limits: `500` open connections, `300` requests at the same time, `100 req/s` with `burst: 500`. One client that uses up its limits **cannot lock out anybody else**. |
+| **Nothing Is Collected in Memory** | The gateway passes requests and downloads on without storing them, so unfinished uploads cannot fill it up. Headers above `32 KB` are refused (`431`), and a request has to arrive within 3 minutes. The API limits the size itself (`1 MB` standard, `12 MB` import files, `64 MB` backup restore), and reads large files only for people who may send them. |
+| **Limits That Follow `TRAEFIK_MEMORY_LIMIT`** | The number of open connections and the memory target are worked out at the start from the memory of the container (about 6,700 connections with `256 MB`). |
+| **Zero-Token Access Logging** | JSON access logs explicitly drop `RequestPath`, `RequestLine`, query parameters, and headers so external burn-link tokens and session JWTs are never written to logs. The only header kept is `X-Request-Id`: it is the same id as `requestId` in the audit log, so an entry can be traced to its connection. |
 | **Zero Phone-Home Telemetry** | `global.checkNewVersion: false` and `global.sendAnonymousUsage: false` for strict air-gapped compliance. |
+
+### 🩺 Self-Check of the Running Gateway
+
+Run this after every change in `deploy/traefik/` or of the gateway settings in `.env` (CI runs it on every push). It only sends a few requests to this computer and changes nothing. It also checks that the pages of the web app run no scripts but their own, and that the health check of the gateway leaves no processes behind:
+
+```bash
+bash scripts/check-gateway.sh
+```
+
+### 🌊 Floods From Many Addresses
+
+The limits count each client on its own. If the server is open to the internet, add a limit for new connections at the firewall as well, or put a CDN / DDoS protection in front. A CDN may store `/_next/static/`, but never the pages: each page view has its own [one-time value for scripts](./architecture.html). Docker's published ports pass the `DOCKER-USER` chain, not `INPUT`:
+
+```bash
+sudo iptables -I DOCKER-USER -p tcp -m conntrack --ctorigdstport 443 --ctstate NEW -m hashlimit \
+  --hashlimit-name infravault --hashlimit-above 50/sec --hashlimit-burst 200 --hashlimit-mode srcip -j DROP
+```
 
 ---
 
@@ -49,6 +68,7 @@ Creates a persistent **ECDSA P-256 Private Root CA** (`infra_vault_traefik_ca` v
    SITE_ORIGINS=https://localhost:8443,https://192.168.1.11:8443
    TLS_CONFIG=self-signed
    ```
+   Separate the addresses with a comma. IPv6 addresses stand in brackets, as in `https://[fd00::12]:8443`.
    *(Or run `bash scripts/start-lan.sh` to auto-populate LAN IP & export the CA.)*
 2. Start the stack:
    ```bash
@@ -104,6 +124,13 @@ Uses Traefik's native ACME client (`infra_vault_traefik_acme:/letsencrypt/acme.j
    LETSENCRYPT_DNS_RESOLVERS=1.1.1.1:53,8.8.8.8:53
    CF_DNS_API_TOKEN=your_cloudflare_dns_edit_token
    ```
+   **Other providers** need other names, see the [list of Lego](https://go-acme.github.io/lego/dns/). Put them into `deploy/certs/dns.env` (git-ignored), one `NAME=value` per line. Only the gateway gets them:
+   ```ini
+   AWS_ACCESS_KEY_ID=...
+   AWS_SECRET_ACCESS_KEY=...
+   AWS_REGION=eu-central-1
+   ```
+   If a value is the path of a file, for example of a Google service account, put the file into `deploy/certs/` as well, name it as `/certs/<file>`, and make it readable for uid `1001`.
 2. Start standard Compose (only HTTPS `:443`/`:8443` is exposed):
    ```bash
    docker compose up -d --build
@@ -132,7 +159,8 @@ Use this when certificates are provided by:
    # Or specify custom filenames relative to /certs:
    # TLS_CONFIG=/certs/fullchain.pem /certs/privkey.pem
    ```
-3. Start or reload Traefik (`docker compose up -d --build`, or `docker compose restart traefik` whenever you rotate `.pem` files). Traefik checks key/certificate matching and expiry at startup and warns when fewer than 14 days remain.
+3. Start the stack (`docker compose up -d --build`). Key/certificate matching and expiry are checked at the start, with a warning when fewer than 14 days remain.
+4. **Renewing:** just replace the `.pem` files. The new certificate is picked up **without a restart** within 12 hours (`CERT_RENEW_SECONDS`), or at once with `docker compose restart traefik`. If certificate and key do not belong together, the old pair stays in use and the log says so.
 
 ---
 
@@ -140,9 +168,10 @@ Use this when certificates are provided by:
 
 Traefik's real-time dashboard shows routers, middlewares, TLS status, and backend service health on port **`8088`**:
 
-- **Default Production Safe Binding:** `TRAEFIK_DASHBOARD_BIND=127.0.0.1` (`http://127.0.0.1:8088/dashboard/`) — accessible only on loopback or over SSH tunnel (`ssh -L 8088:127.0.0.1:8088 user@server`).
-- **Private LAN Access:** When using `bash scripts/start-lan.sh` or setting `TRAEFIK_DASHBOARD_BIND=0.0.0.0` (or your LAN IP) in `.env`, open `http://<LAN_IP>:8088/dashboard/`.
+- **Default Production Safe Binding:** `TRAEFIK_DASHBOARD_BIND=127.0.0.1` (`http://127.0.0.1:8088/dashboard/`) — accessible only on loopback or over SSH tunnel (`ssh -L 8088:127.0.0.1:8088 user@server`). No login needed.
+- **Private LAN Access:** With `TRAEFIK_DASHBOARD_BIND=0.0.0.0` (or your LAN IP) in `.env`, other devices can reach the dashboard. It then **needs a login and is served over HTTPS only**: open `https://<LAN_IP>:8088/dashboard/` and sign in as `admin` with `TRAEFIK_DASHBOARD_PASSWORD`. `bash scripts/start-lan.sh` generates this password in `.env`. Without one, the dashboard stays off and the log of the gateway says why.
 - **Defense-in-Depth IP & Auth Protection:**
   - By default (when `TRAEFIK_DASHBOARD_ALLOW_IPS` is empty), Traefik attaches `ipAllowList` permitting **only** loopback & private RFC1918 local subnets (`127.0.0.1/32`, `::1/128`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`).
   - **Strict Single-IP / Admin Allowlist:** Set `TRAEFIK_DASHBOARD_ALLOW_IPS=192.168.1.50` (or comma-separated IPs/CIDRs) in `.env` and restart Traefik — wide LAN subnets are replaced so **only** loopback + your listed IP(s) can open the dashboard. Any other LAN or public IP receives **`403 Forbidden`**.
-  - Optional BasicAuth: generate a bcrypt pair (`htpasswd -nbB admin 'strong-pass'`) and set `TRAEFIK_DASHBOARD_USERS` in `.env`.
+  - **More users:** generate a bcrypt pair for each (`htpasswd -nbB ops 'strong-pass'`) and set `TRAEFIK_DASHBOARD_USERS='ops:$2y$05$...'` in `.env`, comma-separated. Keep the **single quotes**: without them Docker Compose replaces everything after a `$`.
+  - The dashboard answers only to `localhost` and the hosts in `SITE_ORIGINS`, so a website somebody opens cannot read it through a DNS name of its own (DNS rebinding).

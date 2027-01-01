@@ -1,26 +1,24 @@
 /**
- * Enterprise OpenID Connect (OIDC) SSO Service
+ * Single sign-on with OpenID Connect: authorization code flow with PKCE.
  *
- * Implements Authorization Code Flow + PKCE (SHA-256), cryptographic `state` & `nonce`
- * replay protection in Redis (with single-use consume), Login-CSRF cookie binding,
- * SSRF-guarded Discovery & JWKS verification, strict `email_verified` & anti-pre-hijack
- * guards, Arcane-compatible group/claim extraction, and Role Mapping application.
+ * 1. beginLogin() sends the browser to the provider. A state, a nonce and a cookie tie the answer to
+ *    this browser and this attempt.
+ * 2. handleCallback() exchanges the code, checks the signed answer and stores who it was for a short
+ *    moment. The browser gets a one-time code for it, and another cookie that has to come along.
+ * 3. exchangeSsoTicket() turns that into a session, after the authenticator if there is one.
  */
 
 import crypto from 'crypto';
-import bcrypt from 'bcryptjs';
-import prisma from '../lib/prisma';
-import { getRedisClient, isRedisConnected } from '../config/redis';
+import type { JwtPayload } from 'jsonwebtoken';
+import { logger } from '../utils/logger';
+import { OneTimeStore, sha256Hex } from '../utils/one-time-store';
+import { ExternalAuthError, safeFetchJson, safePostFormJson, verifyExternalOidcJwt } from '../utils/safe-http';
 import { safeLogAuditEvent } from './audit.service';
+import { externalAccountService, normalizeEmail, OutsideIdentity, SignInRefusal } from './external-account.service';
+import { extractClaimValues, roleMappingService } from './role-mapping.service';
+import type { ClientInfo } from './session-manager.service';
 import { systemSettingsService } from './system-settings.service';
-import { roleMappingService } from './role-mapping.service';
 import { authService } from './user-auth';
-import {
-  ExternalAuthError,
-  safeFetchJson,
-  safePostFormJson,
-  verifyExternalOidcJwt,
-} from '../utils/safe-http';
 
 export interface OidcDiscoveryDocument {
   issuer: string;
@@ -31,533 +29,404 @@ export interface OidcDiscoveryDocument {
   scopes_supported?: string[];
 }
 
-interface PendingOidcState {
+type Claims = Record<string, unknown>;
+
+interface PendingLogin {
   nonce: string;
   codeVerifier: string;
-  stateCookieHash: string;
+  cookieHash: string;
   redirectPath: string;
-  createdAt: number;
+  /** Started to confirm an identity: the provider was told to ask for the credentials again. */
+  isConfirmation: boolean;
 }
 
-interface PendingSsoTicket {
-  userId: string;
-  authMethod: string;
-  skipTotpPolicyCheck: boolean;
+interface PendingTicket {
+  identity: OutsideIdentity;
+  claims: Claims;
+  /** When the provider last saw the credentials, in milliseconds. */
+  provenAt: number | null;
+  cookieHash: string;
+  attempts: number;
 }
 
-const STATE_TTL_SECONDS = 300;
-const TICKET_TTL_SECONDS = 60;
-const memoryStateStore = new Map<string, { data: PendingOidcState; expiresAt: number }>();
-const memoryTicketStore = new Map<string, { data: PendingSsoTicket; expiresAt: number }>();
-
-const discoveryCache = new Map<string, { doc: OidcDiscoveryDocument; fetchedAt: number }>();
+const MAX_TICKET_ATTEMPTS = 5;
+const MAX_GROUPS = 1_000;
 const DISCOVERY_CACHE_MS = 10 * 60 * 1000;
 
-function sha256Hex(raw: string): string {
-  return crypto.createHash('sha256').update(raw).digest('hex');
-}
+const pendingLogins = new OneTimeStore<PendingLogin>('oidc:state:', 10 * 60);
+// Long enough to look up a code in an authenticator app
+const tickets = new OneTimeStore<PendingTicket>('oidc:ticket:', 5 * 60);
+const discoveryCache = new Map<string, { doc: OidcDiscoveryDocument; fetchedAt: number }>();
 
-function base64UrlEncode(buf: Buffer): string {
-  return buf.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
-}
+const randomToken = (bytes = 32): string => crypto.randomBytes(bytes).toString('base64url');
 
-function extractNestedClaim(obj: Record<string, unknown>, pathExpr: string): unknown {
-  const clean = pathExpr.trim();
-  if (!clean) return undefined;
-  let cur: unknown = obj;
-  for (const part of clean.split('.')) {
-    if (!part || part === '__proto__' || part === 'constructor' || part === 'prototype') return undefined;
-    if (!cur || typeof cur !== 'object' || !Object.prototype.hasOwnProperty.call(cur, part)) return undefined;
-    cur = (cur as Record<string, unknown>)[part];
+const sameText = (a: string, b: string): boolean =>
+  crypto.timingSafeEqual(Buffer.from(sha256Hex(a)), Buffer.from(sha256Hex(b)));
+
+const cleanIssuer = (raw: string): string =>
+  raw
+    .trim()
+    .replace(/\/\.well-known\/openid-configuration\/?$/i, '')
+    .replace(/\/+$/, '');
+
+/** Only addresses inside this web app. Everything a browser could read as another site is refused. */
+export function sanitizePostLoginRedirect(raw: string | undefined | null): string {
+  const fallback = '/dashboard';
+  if (typeof raw !== 'string' || !raw.startsWith('/') || raw.length > 2048) return fallback;
+  // Browsers drop control characters, and read a backslash as a slash
+  if (Array.from(raw).some(char => char <= ' ' || char === '\u007f' || char === '\\')) return fallback;
+  const base = 'http://this-app.invalid';
+  try {
+    const { origin, pathname, search, hash } = new URL(raw, base);
+    // "/.//other.site" stays on this site, but what is left of it names another one
+    return origin === base && !pathname.startsWith('//') ? `${pathname}${search}${hash}` : fallback;
+  } catch {
+    return fallback;
   }
-  return cur;
 }
 
-function extractGroupsArray(claims: Record<string, unknown>, groupsClaimName: string): string[] {
-  const raw = extractNestedClaim(claims, groupsClaimName);
-  if (Array.isArray(raw)) return raw.map(v => String(v).trim()).filter(Boolean);
-  if (typeof raw === 'string') return raw.split(/[\s,]+/).map(s => s.trim()).filter(Boolean);
-  return [];
+const isTrue = (value: unknown): boolean => value === true || value === 1 || value === 'true' || value === '1';
+
+const signInError = (refusal: SignInRefusal, message: string, status: number, detail?: string) =>
+  new ExternalAuthError(message, status, refusal, detail);
+
+function readSettings() {
+  const text = (key: string): string => systemSettingsService.get(key).trim();
+  const isOn = (key: string): boolean => systemSettingsService.getBoolean(key);
+  return {
+    enabled: isOn('OIDC_ENABLED'),
+    issuerUrl: cleanIssuer(text('OIDC_ISSUER_URL')),
+    clientId: text('OIDC_CLIENT_ID'),
+    clientSecret: systemSettingsService.get('OIDC_CLIENT_SECRET'),
+    scopes: text('OIDC_SCOPES') || 'openid email profile groups',
+    usesPkce: isOn('OIDC_PKCE_ENABLED'),
+    groupsClaim: text('OIDC_GROUPS_CLAIM') || 'groups',
+    emailClaim: text('OIDC_EMAIL_CLAIM') || 'email',
+    nameClaim: text('OIDC_NAME_CLAIM') || 'name',
+    requiresVerifiedEmail: isOn('OIDC_REQUIRE_VERIFIED_EMAIL'),
+    autoProvision: isOn('OIDC_AUTO_PROVISION'),
+    mergeExisting: isOn('OIDC_AUTO_MERGE_EXISTING'),
+    skipLocalTotp: isOn('OIDC_SKIP_LOCAL_TOTP'),
+    allowInternal: isOn('OIDC_ALLOW_INTERNAL_ISSUER'),
+    allowedDomains: text('OIDC_ALLOWED_DOMAINS')
+      .toLowerCase()
+      .split(/[\s,;]+/)
+      .filter(Boolean),
+    authOverride: text('OIDC_AUTH_ENDPOINT_OVERRIDE'),
+    tokenOverride: text('OIDC_TOKEN_ENDPOINT_OVERRIDE'),
+    jwksOverride: text('OIDC_JWKS_URI_OVERRIDE'),
+    userinfoOverride: text('OIDC_USERINFO_ENDPOINT_OVERRIDE'),
+  };
 }
 
-/** Only permit relative application paths (`/...`) for post-SSO redirects — blocks Open Redirect. */
-export function sanitizePostLoginRedirect(raw?: string | null): string {
-  const val = String(raw || '').trim();
-  if (!val || !val.startsWith('/') || val.startsWith('//') || val.includes('\\')) {
-    return '/dashboard';
-  }
-  return val;
-}
+type OidcSettings = ReturnType<typeof readSettings>;
 
-async function storeOidcState(stateToken: string, payload: PendingOidcState): Promise<void> {
-  const key = `oidc:state:${sha256Hex(stateToken)}`;
-  if (isRedisConnected()) {
-    try {
-      const client = await getRedisClient();
-      if (client) {
-        await client.set(key, JSON.stringify(payload), { EX: STATE_TTL_SECONDS });
-        return;
-      }
-    } catch {
-      // fall through to memory fallback
+/**
+ * The email address, and whether the provider vouches for it. "email_verified" speaks about the claim
+ * "email" of the same document. It says nothing about names such as preferred_username, which people
+ * can often choose themselves.
+ */
+function readEmail(sources: Claims[], emailClaim: string): { email: string; isVerified: boolean } | null {
+  for (const claim of new Set([emailClaim, 'email', 'preferred_username', 'upn'])) {
+    for (const source of sources) {
+      const email = normalizeEmail(extractClaimValues(source, claim, [])[0]);
+      if (!email) continue;
+      const isVouchedFor = isTrue(source.email_verified) || isTrue(source.xms_edov);
+      return { email, isVerified: isVouchedFor && normalizeEmail(source.email) === email };
     }
   }
-  memoryStateStore.set(key, { data: payload, expiresAt: Date.now() + STATE_TTL_SECONDS * 1000 });
-}
-
-async function consumeOidcState(stateToken: string): Promise<PendingOidcState | null> {
-  const key = `oidc:state:${sha256Hex(stateToken)}`;
-  if (isRedisConnected()) {
-    try {
-      const client = await getRedisClient();
-      if (client) {
-        const raw = await client.get(key);
-        if (raw) {
-          const deleted = await client.del(key);
-          if (deleted > 0) return JSON.parse(raw) as PendingOidcState;
-        }
-        return null;
-      }
-    } catch {
-      // check memory fallback below
-    }
-  }
-  const entry = memoryStateStore.get(key);
-  memoryStateStore.delete(key);
-  if (!entry || entry.expiresAt < Date.now()) return null;
-  return entry.data;
-}
-
-async function storeSsoTicket(ticket: string, payload: PendingSsoTicket): Promise<void> {
-  const key = `oidc:ticket:${sha256Hex(ticket)}`;
-  if (isRedisConnected()) {
-    try {
-      const client = await getRedisClient();
-      if (client) {
-        await client.set(key, JSON.stringify(payload), { EX: TICKET_TTL_SECONDS });
-        return;
-      }
-    } catch {
-      // fall back cleanly
-    }
-  }
-  memoryTicketStore.set(key, { data: payload, expiresAt: Date.now() + TICKET_TTL_SECONDS * 1000 });
-}
-
-async function consumeSsoTicket(ticket: string): Promise<PendingSsoTicket | null> {
-  const key = `oidc:ticket:${sha256Hex(ticket)}`;
-  if (isRedisConnected()) {
-    try {
-      const client = await getRedisClient();
-      if (client) {
-        const raw = await client.get(key);
-        if (raw) {
-          const deleted = await client.del(key);
-          if (deleted > 0) return JSON.parse(raw) as PendingSsoTicket;
-        }
-        return null;
-      }
-    } catch {
-      // fallback
-    }
-  }
-  const entry = memoryTicketStore.get(key);
-  memoryTicketStore.delete(key);
-  if (!entry || entry.expiresAt < Date.now()) return null;
-  return entry.data;
+  return null;
 }
 
 export class OidcService {
-  private getConfig() {
-    const enabled = systemSettingsService.getBoolean('OIDC_ENABLED');
-    const providerName = systemSettingsService.get('OIDC_PROVIDER_NAME') || 'Single Sign-On (OIDC)';
-    const issuerUrl = systemSettingsService
-      .get('OIDC_ISSUER_URL')
-      .trim()
-      .replace(/\/\.well-known\/openid-configuration\/?$/i, '')
-      .replace(/\/+$/, '');
-    const clientId = systemSettingsService.get('OIDC_CLIENT_ID').trim();
-    const clientSecret = systemSettingsService.get('OIDC_CLIENT_SECRET');
-    const scopes = systemSettingsService.get('OIDC_SCOPES').trim() || 'openid email profile groups';
-    const pkceEnabled = systemSettingsService.getBoolean('OIDC_PKCE_ENABLED');
-    const groupsClaim = systemSettingsService.get('OIDC_GROUPS_CLAIM').trim() || 'groups';
-    const emailClaim = systemSettingsService.get('OIDC_EMAIL_CLAIM').trim() || 'email';
-    const nameClaim = systemSettingsService.get('OIDC_NAME_CLAIM').trim() || 'name';
-    const requireVerifiedEmail = systemSettingsService.getBoolean('OIDC_REQUIRE_VERIFIED_EMAIL');
-    const autoProvision = systemSettingsService.getBoolean('OIDC_AUTO_PROVISION');
-    const autoMergeExisting = systemSettingsService.getBoolean('OIDC_AUTO_MERGE_EXISTING');
-    const skipLocalTotp = systemSettingsService.getBoolean('OIDC_SKIP_LOCAL_TOTP');
-    const allowInternalIssuer = systemSettingsService.getBoolean('OIDC_ALLOW_INTERNAL_ISSUER');
-    const allowedDomains = systemSettingsService
-      .get('OIDC_ALLOWED_DOMAINS')
-      .split(/[\s,;]+/)
-      .map(d => d.trim().toLowerCase())
-      .filter(Boolean);
-
-    return {
-      enabled,
-      providerName,
-      issuerUrl,
-      clientId,
-      clientSecret,
-      scopes,
-      pkceEnabled,
-      groupsClaim,
-      emailClaim,
-      nameClaim,
-      requireVerifiedEmail,
-      autoProvision,
-      autoMergeExisting,
-      skipLocalTotp,
-      allowInternalIssuer,
-      allowedDomains,
-      authOverride: systemSettingsService.get('OIDC_AUTH_ENDPOINT_OVERRIDE').trim(),
-      tokenOverride: systemSettingsService.get('OIDC_TOKEN_ENDPOINT_OVERRIDE').trim(),
-      jwksOverride: systemSettingsService.get('OIDC_JWKS_URI_OVERRIDE').trim(),
-      userinfoOverride: systemSettingsService.get('OIDC_USERINFO_ENDPOINT_OVERRIDE').trim(),
-    };
-  }
-
+  /** The addresses of the provider. They are only used when the document really belongs to it. */
   async discover(issuerUrl: string, allowInternal: boolean, force = false): Promise<OidcDiscoveryDocument> {
-    const cleanIssuer = issuerUrl
-      .trim()
-      .replace(/\/\.well-known\/openid-configuration\/?$/i, '')
-      .replace(/\/+$/, '');
-    if (!cleanIssuer) throw new ExternalAuthError('OIDC_ISSUER_URL is not configured', 400);
+    const issuer = cleanIssuer(issuerUrl);
+    if (!issuer) throw signInError('provider_error', 'Single sign-on is not set up completely.', 503, 'OIDC_ISSUER_URL is empty');
 
-    const cached = discoveryCache.get(cleanIssuer);
-    if (!force && cached && Date.now() - cached.fetchedAt < DISCOVERY_CACHE_MS) {
-      return cached.doc;
-    }
+    const cached = discoveryCache.get(issuer);
+    if (!force && cached && Date.now() - cached.fetchedAt < DISCOVERY_CACHE_MS) return cached.doc;
 
-    const doc = await safeFetchJson<OidcDiscoveryDocument>(`${cleanIssuer}/.well-known/openid-configuration`, {
-      allowInternal,
-    });
+    const doc = await safeFetchJson<OidcDiscoveryDocument>(`${issuer}/.well-known/openid-configuration`, { allowInternal });
+    const refuse = (detail: string) =>
+      signInError('provider_error', 'The identity provider could not be reached or gave an unexpected answer.', 502, detail);
     if (!doc.authorization_endpoint || !doc.token_endpoint || !doc.jwks_uri) {
-      throw new ExternalAuthError('OIDC discovery document missing required endpoints', 502);
+      throw refuse('The discovery document does not name all endpoints');
     }
-    discoveryCache.set(cleanIssuer, { doc, fetchedAt: Date.now() });
+    if (typeof doc.issuer !== 'string' || cleanIssuer(doc.issuer) !== issuer) {
+      throw refuse(`The discovery document belongs to another issuer (${String(doc.issuer).slice(0, 200)}). Use exactly that address as OIDC_ISSUER_URL.`);
+    }
+    discoveryCache.clear();
+    discoveryCache.set(issuer, { doc, fetchedAt: Date.now() });
     return doc;
   }
 
+  /** For the administrator who sets up the connection. */
   async testConnection(issuerOverride?: string, allowInternalOverride?: boolean) {
-    const cfg = this.getConfig();
-    const targetIssuer = (issuerOverride ?? cfg.issuerUrl)
-      .trim()
-      .replace(/\/\.well-known\/openid-configuration\/?$/i, '')
-      .replace(/\/+$/, '');
-    const allowInternal = allowInternalOverride ?? cfg.allowInternalIssuer;
-    if (!targetIssuer) throw new ExternalAuthError('Enter OIDC Issuer Base URL first', 400);
+    const settings = readSettings();
+    const allowInternal = allowInternalOverride ?? settings.allowInternal;
+    const issuer = cleanIssuer(issuerOverride ?? settings.issuerUrl);
+    if (!issuer) throw new ExternalAuthError('Enter OIDC Issuer Base URL first', 400);
 
-    const doc = await this.discover(targetIssuer, allowInternal, true);
-    const jwks = await safeFetchJson<{ keys?: unknown[] }>(cfg.jwksOverride || doc.jwks_uri, { allowInternal });
-
+    const doc = await this.discover(issuer, allowInternal, true);
+    const jwksUri = settings.jwksOverride || doc.jwks_uri;
+    const { keys } = await safeFetchJson<{ keys?: unknown[] }>(jwksUri, { allowInternal });
     return {
       ok: true,
       issuer: doc.issuer,
-      authorizationEndpoint: cfg.authOverride || doc.authorization_endpoint,
-      tokenEndpoint: cfg.tokenOverride || doc.token_endpoint,
-      jwksUri: cfg.jwksOverride || doc.jwks_uri,
-      userinfoEndpoint: cfg.userinfoOverride || doc.userinfo_endpoint || null,
-      jwksKeyCount: Array.isArray(jwks?.keys) ? jwks.keys.length : 0,
+      authorizationEndpoint: settings.authOverride || doc.authorization_endpoint,
+      tokenEndpoint: settings.tokenOverride || doc.token_endpoint,
+      jwksUri,
+      userinfoEndpoint: settings.userinfoOverride || doc.userinfo_endpoint || null,
+      jwksKeyCount: Array.isArray(keys) ? keys.length : 0,
       scopesSupported: doc.scopes_supported || [],
     };
   }
 
-  async beginLogin(options: { callbackUrl: string; redirectPath?: string }): Promise<{
-    authorizationUrl: string;
-    stateBindingCookieValue: string;
-  }> {
-    const cfg = this.getConfig();
-    if (!cfg.enabled) throw new ExternalAuthError('OIDC Single Sign-On is disabled in System Settings', 403);
-    if (!cfg.issuerUrl || !cfg.clientId) {
-      throw new ExternalAuthError('OIDC Issuer URL and Client ID must be configured by administrator', 400);
+  private requireSettings(): OidcSettings {
+    const settings = readSettings();
+    if (!settings.enabled) throw signInError('not_allowed', 'OIDC Single Sign-On is disabled in System Settings', 403);
+    if (!settings.issuerUrl || !settings.clientId) {
+      throw signInError('provider_error', 'Single sign-on is not set up completely.', 503, 'Issuer URL and client ID are needed');
     }
-
-    const doc = await this.discover(cfg.issuerUrl, cfg.allowInternalIssuer);
-    const authEndpoint = cfg.authOverride || doc.authorization_endpoint;
-
-    const state = base64UrlEncode(crypto.randomBytes(32));
-    const nonce = base64UrlEncode(crypto.randomBytes(32));
-    const codeVerifier = base64UrlEncode(crypto.randomBytes(48));
-    const codeChallenge = base64UrlEncode(crypto.createHash('sha256').update(codeVerifier).digest());
-    const cookieSecret = base64UrlEncode(crypto.randomBytes(24));
-
-    await storeOidcState(state, {
-      nonce,
-      codeVerifier,
-      stateCookieHash: sha256Hex(`${state}:${cookieSecret}`),
-      redirectPath: sanitizePostLoginRedirect(options.redirectPath),
-      createdAt: Date.now(),
-    });
-
-    const authUrl = new URL(authEndpoint);
-    authUrl.searchParams.set('response_type', 'code');
-    authUrl.searchParams.set('client_id', cfg.clientId);
-    authUrl.searchParams.set('redirect_uri', options.callbackUrl);
-    authUrl.searchParams.set('scope', cfg.scopes);
-    authUrl.searchParams.set('state', state);
-    authUrl.searchParams.set('nonce', nonce);
-    if (cfg.pkceEnabled) {
-      authUrl.searchParams.set('code_challenge', codeChallenge);
-      authUrl.searchParams.set('code_challenge_method', 'S256');
-    }
-
-    return {
-      authorizationUrl: authUrl.toString(),
-      stateBindingCookieValue: `${state}:${cookieSecret}`,
-    };
+    return settings;
   }
 
+  async beginLogin(options: {
+    callbackUrl: string;
+    redirectPath?: string;
+    isConfirmation?: boolean;
+  }): Promise<{ authorizationUrl: string; stateCookie: string }> {
+    const settings = this.requireSettings();
+    const doc = await this.discover(settings.issuerUrl, settings.allowInternal);
+
+    const state = randomToken();
+    const nonce = randomToken();
+    const codeVerifier = randomToken(48);
+    const cookieSecret = randomToken();
+    await pendingLogins.put(state, {
+      nonce,
+      codeVerifier,
+      cookieHash: sha256Hex(cookieSecret),
+      redirectPath: sanitizePostLoginRedirect(options.redirectPath),
+      isConfirmation: options.isConfirmation === true,
+    });
+
+    const url = new URL(settings.authOverride || doc.authorization_endpoint);
+    const parameters: Record<string, string> = {
+      response_type: 'code',
+      client_id: settings.clientId,
+      redirect_uri: options.callbackUrl,
+      scope: settings.scopes,
+      state,
+      nonce,
+      ...(settings.usesPkce
+        ? {
+            code_challenge: crypto.createHash('sha256').update(codeVerifier).digest('base64url'),
+            code_challenge_method: 'S256',
+          }
+        : {}),
+      ...(options.isConfirmation ? { prompt: 'login', max_age: '0' } : {}),
+    };
+    for (const [name, value] of Object.entries(parameters)) url.searchParams.set(name, value);
+    return { authorizationUrl: url.toString(), stateCookie: cookieSecret };
+  }
+
+  /** Checks the answer of the provider. Every refusal is recorded. */
   async handleCallback(input: {
     code: string;
     state: string;
-    stateCookieValue?: string;
+    /** What the provider answers instead of a code, such as "access_denied". */
+    providerError?: string;
+    stateCookie?: string;
     callbackUrl: string;
     ipAddress?: string;
-  }): Promise<{ ssoCode: string; redirectPath: string }> {
-    const cfg = this.getConfig();
-    if (!cfg.enabled) throw new ExternalAuthError('OIDC Single Sign-On is disabled', 403);
-
-    const pending = await consumeOidcState(input.state);
-    if (!pending) {
-      await safeLogAuditEvent({
-        tenantId: null,
-        actorId: 'unknown',
-        actorType: 'USER',
-        action: 'OIDC_LOGIN_FAILED',
-        resourceType: 'AUTH',
-        resourceId: 'oidc-callback',
-        ipAddress: input.ipAddress,
-        metadata: { reason: 'Invalid or expired OIDC state parameter' },
+  }): Promise<{ ssoCode: string; ticketCookie: string; redirectPath: string }> {
+    try {
+      const { pending, identity, claims } = await this.identify(input);
+      const authTime = typeof claims.auth_time === 'number' ? Math.min(claims.auth_time * 1000, Date.now()) : null;
+      const ssoCode = randomToken();
+      const ticketCookie = randomToken();
+      await tickets.put(ssoCode, {
+        identity,
+        claims,
+        // A provider that was told to ask again and does not say when it did is believed
+        provenAt: authTime ?? (pending.isConfirmation ? Date.now() : null),
+        cookieHash: sha256Hex(ticketCookie),
+        attempts: 0,
       });
-      throw new ExternalAuthError('OIDC login state is invalid or expired. Please try signing in again.', 401);
+      return { ssoCode, ticketCookie, redirectPath: pending.redirectPath };
+    } catch (err) {
+      await this.recordFailure(err, input.ipAddress);
+      throw err;
     }
-
-    // Bind browser state cookie to defeat Login CSRF
-    if (!input.stateCookieValue) {
-      throw new ExternalAuthError('Missing OIDC login CSRF cookie binding', 401, 'OIDC_CSRF_BLOCKED');
-    }
-    const providedHash = sha256Hex(input.stateCookieValue);
-    const a = Buffer.from(providedHash, 'utf8');
-    const b = Buffer.from(pending.stateCookieHash, 'utf8');
-    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
-      throw new ExternalAuthError('OIDC browser CSRF verification failed', 401, 'OIDC_CSRF_BLOCKED');
-    }
-
-    const doc = await this.discover(cfg.issuerUrl, cfg.allowInternalIssuer);
-    const tokenEndpoint = cfg.tokenOverride || doc.token_endpoint;
-    const jwksUri = cfg.jwksOverride || doc.jwks_uri;
-    const userinfoEndpoint = cfg.userinfoOverride || doc.userinfo_endpoint;
-
-    const formParams: Record<string, string> = {
-      grant_type: 'authorization_code',
-      code: input.code,
-      redirect_uri: input.callbackUrl,
-      client_id: cfg.clientId,
-    };
-    if (cfg.clientSecret) formParams.client_secret = cfg.clientSecret;
-    if (cfg.pkceEnabled) formParams.code_verifier = pending.codeVerifier;
-
-    const tokenRes = await safePostFormJson<{ id_token?: string; access_token?: string }>(tokenEndpoint, formParams, {
-      allowInternal: cfg.allowInternalIssuer,
-    });
-    if (!tokenRes.id_token) {
-      throw new ExternalAuthError('OIDC token response did not include an id_token', 401);
-    }
-
-    const verifiedIdClaims = await verifyExternalOidcJwt({
-      token: tokenRes.id_token,
-      jwksUri,
-      issuer: doc.issuer || cfg.issuerUrl,
-      audience: cfg.clientId,
-      allowInternal: cfg.allowInternalIssuer,
-    });
-
-    // Strict constant-time nonce validation against replay/injection
-    const tokenNonce = typeof verifiedIdClaims.nonce === 'string' ? verifiedIdClaims.nonce : '';
-    if (
-      !tokenNonce ||
-      tokenNonce.length !== pending.nonce.length ||
-      !crypto.timingSafeEqual(Buffer.from(tokenNonce), Buffer.from(pending.nonce))
-    ) {
-      throw new ExternalAuthError('OIDC ID token nonce mismatch', 401, 'OIDC_NONCE_MISMATCH');
-    }
-
-    const sub = String(verifiedIdClaims.sub || '').trim();
-    if (!sub) throw new ExternalAuthError('OIDC ID token missing sub claim', 401);
-
-    let mergedClaims: Record<string, unknown> = { ...verifiedIdClaims };
-    if (userinfoEndpoint && tokenRes.access_token) {
-      try {
-        const ui = await safeFetchJson<Record<string, unknown>>(userinfoEndpoint, {
-          allowInternal: cfg.allowInternalIssuer,
-          headers: { Authorization: `Bearer ${tokenRes.access_token}` },
-        });
-        // Preserve authoritative verified `sub`, `iss`, `aud`, `nonce`, and `email_verified` from ID token
-        if (!ui.sub || String(ui.sub) === sub) {
-          mergedClaims = {
-            ...ui,
-            ...verifiedIdClaims,
-            ...(verifiedIdClaims.email_verified === undefined && ui.email_verified !== undefined
-              ? { email_verified: ui.email_verified }
-              : {}),
-            ...(extractNestedClaim(ui, cfg.groupsClaim) !== undefined && extractNestedClaim(verifiedIdClaims, cfg.groupsClaim) === undefined
-              ? { [cfg.groupsClaim]: extractNestedClaim(ui, cfg.groupsClaim) }
-              : {}),
-          };
-        }
-      } catch {
-        // userinfo is supplementary when groups are already in ID token
-      }
-    }
-
-    const rawEmail =
-      extractNestedClaim(mergedClaims, cfg.emailClaim) ??
-      mergedClaims.email ??
-      mergedClaims.preferred_username ??
-      mergedClaims.upn;
-    const email = typeof rawEmail === 'string' ? rawEmail.trim().toLowerCase() : '';
-    if (!email || !email.includes('@')) {
-      throw new ExternalAuthError('OIDC identity does not provide a valid email address', 403);
-    }
-
-    if (cfg.requireVerifiedEmail && mergedClaims.email_verified !== true) {
-      await safeLogAuditEvent({
-        tenantId: null,
-        actorId: sub,
-        actorType: 'USER',
-        action: 'OIDC_UNVERIFIED_EMAIL_BLOCKED',
-        resourceType: 'AUTH',
-        resourceId: email,
-        ipAddress: input.ipAddress,
-      });
-      throw new ExternalAuthError('IdP email_verified claim must be true before signing in', 403);
-    }
-
-    if (cfg.allowedDomains.length > 0) {
-      const domain = email.split('@')[1]?.toLowerCase() || '';
-      if (!cfg.allowedDomains.includes(domain)) {
-        throw new ExternalAuthError(`Email domain "${domain}" is not allowed by OIDC_ALLOWED_DOMAINS policy`, 403);
-      }
-    }
-
-    const displayNameRaw = extractNestedClaim(mergedClaims, cfg.nameClaim);
-    const displayName = typeof displayNameRaw === 'string' ? displayNameRaw.trim().slice(0, 120) : undefined;
-    const groups = extractGroupsArray(mergedClaims, cfg.groupsClaim);
-
-    // Account lookup & anti-pre-hijacking protection
-    let user = await prisma.user.findFirst({
-      where: { externalProvider: 'OIDC', externalSubject: sub },
-    });
-
-    if (!user) {
-      const byEmail = await prisma.user.findUnique({ where: { email } });
-      if (byEmail) {
-        if (!cfg.autoMergeExisting) {
-          await safeLogAuditEvent({
-            tenantId: null,
-            actorId: byEmail.id,
-            actorType: 'USER',
-            action: 'OIDC_PREHIJACK_BLOCKED',
-            resourceType: 'AUTH',
-            resourceId: email,
-            ipAddress: input.ipAddress,
-            metadata: { sub, reason: 'OIDC_AUTO_MERGE_EXISTING is disabled' },
-          });
-          throw new ExternalAuthError(
-            'An account with this email already exists and automatic email linking is disabled (OIDC_AUTO_MERGE_EXISTING=false).',
-            403,
-          );
-        }
-        user = await prisma.user.update({
-          where: { id: byEmail.id },
-          data: {
-            externalProvider: 'OIDC',
-            externalSubject: sub,
-            authProviderId: cfg.issuerUrl,
-            externalGroups: groups,
-            lastSyncedAt: new Date(),
-            ...(displayName && !byEmail.displayName ? { displayName } : {}),
-          },
-        });
-        await safeLogAuditEvent({
-          tenantId: null,
-          actorId: user.id,
-          actorType: 'USER',
-          action: 'OIDC_ACCOUNT_LINKED',
-          resourceType: 'USER',
-          resourceId: user.id,
-          ipAddress: input.ipAddress,
-          metadata: { email, sub, issuer: cfg.issuerUrl },
-        });
-      } else {
-        if (!cfg.autoProvision) {
-          throw new ExternalAuthError('Account does not exist and OIDC auto-provisioning is disabled', 403);
-        }
-        const dummyPassword = await bcrypt.hash(crypto.randomBytes(32).toString('hex'), 12);
-        user = await prisma.user.create({
-          data: {
-            email,
-            password: dummyPassword,
-            displayName: displayName || email.split('@')[0],
-            externalProvider: 'OIDC',
-            externalSubject: sub,
-            authProviderId: cfg.issuerUrl,
-            scimActive: true,
-            externalGroups: groups,
-            lastSyncedAt: new Date(),
-            recoveryCodes: [],
-          },
-        });
-        await safeLogAuditEvent({
-          tenantId: null,
-          actorId: user.id,
-          actorType: 'USER',
-          action: 'OIDC_USER_PROVISIONED',
-          resourceType: 'USER',
-          resourceId: user.id,
-          ipAddress: input.ipAddress,
-          metadata: { email, sub, groups },
-        });
-      }
-    } else {
-      if (!user.scimActive) {
-        throw new ExternalAuthError('This directory account has been deactivated by SCIM policy', 403);
-      }
-      user = await prisma.user.update({
-        where: { id: user.id },
-        data: {
-          externalGroups: groups,
-          lastSyncedAt: new Date(),
-          ...(displayName ? { displayName } : {}),
-        },
-      });
-    }
-
-    await roleMappingService.applyMappingsForUser(user.id, 'OIDC', mergedClaims, groups);
-
-    const ssoCode = base64UrlEncode(crypto.randomBytes(32));
-    await storeSsoTicket(ssoCode, {
-      userId: user.id,
-      authMethod: 'OIDC',
-      skipTotpPolicyCheck: cfg.skipLocalTotp,
-    });
-
-    return { ssoCode, redirectPath: pending.redirectPath };
   }
 
-  async exchangeSsoTicket(
-    ssoCode: string,
-    client: { ipAddress?: string; userAgent?: string },
-  ) {
-    const ticket = await consumeSsoTicket(ssoCode);
-    if (!ticket) {
-      throw new ExternalAuthError('SSO sign-in code is invalid or expired', 401);
-    }
-    return authService.startExternalSession(ticket.userId, ticket.authMethod, client, {
-      skipTotpPolicyCheck: ticket.skipTotpPolicyCheck,
+  private async recordFailure(err: unknown, ipAddress?: string | null): Promise<void> {
+    const known = err instanceof ExternalAuthError ? err : null;
+    await safeLogAuditEvent({
+      tenantId: null,
+      actorId: 'unknown',
+      actorType: 'USER',
+      action: known?.code === 'unverified_email' ? 'OIDC_UNVERIFIED_EMAIL_BLOCKED' : 'OIDC_LOGIN_FAILED',
+      resourceType: 'AUTH',
+      resourceId: 'oidc-callback',
+      ipAddress,
+      metadata: {
+        reason: known?.code ?? 'provider_error',
+        detail: known ? (known.detail ?? known.message) : 'internal error',
+      },
     });
+  }
+
+  private async identify(input: {
+    code: string;
+    state: string;
+    providerError?: string;
+    stateCookie?: string;
+    callbackUrl: string;
+  }): Promise<{ pending: PendingLogin; identity: OutsideIdentity; claims: Claims }> {
+    const settings = this.requireSettings();
+    const pending = await pendingLogins.take(input.state);
+    // Without the cookie somebody else has started this sign-in, and wants it to end in this browser
+    if (!pending || !input.stateCookie || !sameText(sha256Hex(input.stateCookie), pending.cookieHash)) {
+      throw signInError(
+        'state_invalid',
+        'This sign-in has expired or was started in another browser. Please try again.',
+        401,
+        pending ? 'The cookie of this sign-in is missing or wrong' : 'The state is unknown, used or expired',
+      );
+    }
+
+    if (!input.code) {
+      const detail = `The provider refused with "${(input.providerError || 'no code').slice(0, 100)}"`;
+      throw signInError('provider_error', 'The identity provider did not sign you in.', 401, detail);
+    }
+
+    const { allowInternal } = settings;
+    const doc = await this.discover(settings.issuerUrl, allowInternal);
+    const tokens = await safePostFormJson<{ id_token?: string; access_token?: string }>(
+      settings.tokenOverride || doc.token_endpoint,
+      {
+        grant_type: 'authorization_code',
+        code: input.code,
+        redirect_uri: input.callbackUrl,
+        client_id: settings.clientId,
+        ...(settings.clientSecret ? { client_secret: settings.clientSecret } : {}),
+        ...(settings.usesPkce ? { code_verifier: pending.codeVerifier } : {}),
+      },
+      { allowInternal },
+    );
+    const refuseToken = (detail: string) =>
+      signInError('provider_error', 'The identity provider gave an answer that is not valid here.', 401, detail);
+    if (!tokens.id_token) throw refuseToken('The answer contains no ID token');
+
+    const idToken: JwtPayload = await verifyExternalOidcJwt({
+      token: tokens.id_token,
+      jwksUri: settings.jwksOverride || doc.jwks_uri,
+      issuer: settings.issuerUrl,
+      audience: settings.clientId,
+      authorizedParty: settings.clientId,
+      allowInternal,
+    });
+    if (typeof idToken.nonce !== 'string' || !sameText(idToken.nonce, pending.nonce)) {
+      throw refuseToken('The nonce belongs to another sign-in');
+    }
+    const subject = typeof idToken.sub === 'string' ? idToken.sub.trim() : '';
+    if (!subject || subject.length > 255) throw refuseToken('The ID token names nobody');
+
+    const userinfo = await this.readUserinfo(settings, doc, tokens.access_token, subject);
+    const sources: Claims[] = userinfo ? [idToken, userinfo] : [idToken];
+    const address = readEmail(sources, settings.emailClaim);
+    if (!address) {
+      throw signInError('unverified_email', 'Your identity provider did not send an email address.', 403);
+    }
+    if (settings.requiresVerifiedEmail && !address.isVerified) {
+      throw signInError(
+        'unverified_email',
+        'Your identity provider has not verified your email address.',
+        403,
+        `The address ${address.email} comes without email_verified`,
+      );
+    }
+    const domain = address.email.split('@')[1];
+    if (settings.allowedDomains.length > 0 && !settings.allowedDomains.includes(domain)) {
+      throw signInError('not_allowed', 'Your email domain is not allowed to sign in here.', 403, `Domain ${domain}`);
+    }
+
+    // What the signed ID token says comes first
+    const claims: Claims = { ...userinfo, ...idToken };
+    const inIdToken = extractClaimValues(idToken, settings.groupsClaim, []);
+    const groups = inIdToken.length > 0 || !userinfo ? inIdToken : extractClaimValues(userinfo, settings.groupsClaim, []);
+    const [name] = extractClaimValues(claims, settings.nameClaim, []);
+    return {
+      pending,
+      claims,
+      identity: {
+        provider: 'OIDC',
+        source: settings.issuerUrl,
+        subject,
+        email: address.email,
+        emailVerified: address.isVerified,
+        displayName: name?.trim().slice(0, 120) || null,
+        groups: Array.from(new Set(groups)).slice(0, MAX_GROUPS),
+      },
+    };
+  }
+
+  /** More about the person, for providers with small ID tokens. It counts only if it is about the same one. */
+  private async readUserinfo(
+    settings: OidcSettings,
+    doc: OidcDiscoveryDocument,
+    accessToken: string | undefined,
+    subject: string,
+  ): Promise<Claims | null> {
+    const url = settings.userinfoOverride || doc.userinfo_endpoint;
+    if (!url || !accessToken) return null;
+    try {
+      const userinfo = await safeFetchJson<Claims>(url, {
+        allowInternal: settings.allowInternal,
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      return userinfo.sub === subject ? userinfo : null;
+    } catch (err) {
+      logger.warn('[OIDC] The userinfo endpoint could not be read', {
+        error: err instanceof ExternalAuthError ? err.detail : 'unknown',
+      });
+      return null;
+    }
+  }
+
+  /** Turns the one-time code into a session. Asks for the authenticator first if the account has one. */
+  async exchangeSsoTicket(input: { ssoCode: string; ticketCookie?: string; totpCode?: string }, client: ClientInfo) {
+    const settings = this.requireSettings();
+    const ticket = await tickets.take(input.ssoCode);
+    if (!ticket || !input.ticketCookie || !sameText(sha256Hex(input.ticketCookie), ticket.cookieHash)) {
+      const err = signInError('state_invalid', 'This sign-in has expired or was already used. Please sign in again.', 401);
+      await this.recordFailure(err, client.ipAddress);
+      throw err;
+    }
+
+    const { identity, claims, provenAt } = ticket;
+    const account = await externalAccountService.connect(identity, settings, client);
+    const result = await authService.startExternalSession(account.userId, 'OIDC', client, {
+      totpCode: input.totpCode,
+      skipTotp: settings.skipLocalTotp,
+      isLinking: account.link !== undefined,
+      provenAt: provenAt === null ? null : new Date(provenAt),
+      onProven: async () => {
+        await account.link?.();
+        await roleMappingService.applyAtSignIn(account.userId, 'OIDC', claims, identity.groups);
+      },
+    });
+    if (!result.requiresTotp) return result;
+    if (ticket.attempts >= MAX_TICKET_ATTEMPTS) {
+      return { success: false, message: 'Too many wrong codes. Please sign in again.' };
+    }
+    // The code was used up, so the next attempt gets another one
+    const ssoCode = randomToken();
+    await tickets.put(ssoCode, { ...ticket, attempts: ticket.attempts + 1 });
+    return { ...result, ssoCode };
   }
 }
 

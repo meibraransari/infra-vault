@@ -8,6 +8,7 @@ import { PermissionKey } from '../config/permissions';
 import { AuthContext } from '../middlewares/auth';
 import { auditDenial } from '../middlewares/rbac';
 import { loadMemberAuthority } from '../services/access-policy';
+import { findActorNames } from '../utils/actor-names';
 import { csvLine } from '../utils/csv';
 import { safeLogAuditEvent, verifyAuditChain } from '../services/audit.service';
 import { tenantIdSchema, uuidSchema } from '../schemas/common-schema';
@@ -44,7 +45,7 @@ async function resolveAuditScopeWhere(
   }
 
   const memberships = await prisma.userTenant.findMany({
-    where: { userId: authCtx.actorId, tenantId: { not: activeTenantId } },
+    where: { userId: authCtx.actorId, tenantId: { not: activeTenantId }, suspendedAt: null },
     select: { tenant: { select: { id: true, name: true } } },
   });
   const others = await Promise.all(
@@ -160,28 +161,14 @@ export async function listProjectAudit(req: Request, res: Response): Promise<voi
       }),
     ]);
 
-    const userActorIds = Array.from(
-      new Set(
-        entries
-          .filter(e => e.actorType === 'USER' && e.actorId && /^[0-9a-f-]{36}$/i.test(e.actorId))
-          .map(e => e.actorId as string),
-      ),
-    );
-    const users = userActorIds.length
-      ? await prisma.user.findMany({
-          where: { id: { in: userActorIds } },
-          select: { id: true, email: true },
-        })
-      : [];
-    const emailMap = new Map(users.map(u => [u.id, u.email]));
+    const nameOf = await findActorNames(entries);
 
     res.json({
       data: entries.map(entry => ({
         ...entry,
         ipAddress: entry.ipAddress || ((entry.metadata as Record<string, unknown> | null)?.ipAddress as string | undefined) || null,
-        actorEmail:
-          (entry.actorId && emailMap.get(entry.actorId)) ||
-          (entry.actorId && entry.actorId.includes('@') ? entry.actorId : null),
+        actorName: nameOf(entry),
+        actorEmail: entry.actorType === 'USER' ? nameOf(entry) : null,
       })),
       pagination: {
         page,

@@ -11,6 +11,7 @@ import PasswordChangeScreen from '@/components/PasswordChangeScreen';
 import ExistingAccountDialog from '@/components/ExistingAccountDialog';
 import ReauthenticationDialog from '@/components/ReauthenticationDialog';
 import CommandPalette from '@/components/CommandPalette';
+import Modal, { ModalOverlay } from '@/components/Modal';
 import { useStoredValue } from '@/lib/use-stored-value';
 
 const SIDEBAR_STORAGE_KEY = 'infra_vault_sidebar_collapsed';
@@ -176,11 +177,8 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
       <ReauthenticationDialog />
       <ExistingAccountDialog />
       {sessionWarning && (
-        <div className="modal-overlay" style={{ zIndex: 9900 }}>
-          <div
-            className="modal"
-            role="dialog"
-            aria-modal="true"
+        <ModalOverlay style={{ zIndex: 9900 }}>
+          <Modal
             style={{
               maxWidth: 440,
               borderColor: 'rgba(245, 158, 11, 0.45)',
@@ -239,8 +237,8 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                 {sessionWarning.kind === 'idle' ? '✓ Stay Signed In' : 'Continue Working'}
               </button>
             </div>
-          </div>
-        </div>
+          </Modal>
+        </ModalOverlay>
       )}
     </div>
   );

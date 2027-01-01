@@ -61,7 +61,7 @@ export default function ImportCredentialsModal({ projects, start, onClose, onImp
 
   const startEnvironments = useLatestRequest();
   const startFolders = useLatestRequest();
-  const targets = useMemo(() => projects.filter(project => project.role !== 'VIEWER'), [projects]);
+  const targets = useMemo(() => projects.filter(project => project.canEdit), [projects]);
 
   useEffect(() => {
     const isLatest = startEnvironments();

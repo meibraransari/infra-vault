@@ -39,8 +39,10 @@ services:
       - LETSENCRYPT_DNS_RESOLVERS=${LETSENCRYPT_DNS_RESOLVERS:-}
       - CF_DNS_API_TOKEN=${CF_DNS_API_TOKEN:-}
       - CF_ZONE_API_TOKEN=${CF_ZONE_API_TOKEN:-}
+      - TRAEFIK_DASHBOARD_BIND=${TRAEFIK_DASHBOARD_BIND:-127.0.0.1}
       - TRAEFIK_DASHBOARD_PORT=${TRAEFIK_DASHBOARD_PORT:-8088}
       - TRAEFIK_DASHBOARD_ALLOW_IPS=${TRAEFIK_DASHBOARD_ALLOW_IPS:-}
+      - TRAEFIK_DASHBOARD_PASSWORD=${TRAEFIK_DASHBOARD_PASSWORD:-}
       - TRAEFIK_DASHBOARD_USERS=${TRAEFIK_DASHBOARD_USERS:-}
       - TRAEFIK_LOG_LEVEL=${TRAEFIK_LOG_LEVEL:-WARN}
     volumes:
@@ -69,8 +71,13 @@ services:
       - DAC_READ_SEARCH
       - SETUID
       - SETGID
+      # Lets "init" pass the signal to stop on to Traefik, which runs as another user
+      - KILL
     security_opt:
       - no-new-privileges:true
+    # Removes leftover child processes, which would count towards pids_limit. The health check leaves
+    # one every time: the helper of wget for HTTPS
+    init: true
     # Longer than transport.lifecycle.graceTimeOut (30s)
     stop_grace_period: 35s
     restart: unless-stopped
@@ -309,7 +316,7 @@ services:
 volumes:
   postgres_data:
   redis_data:
-  # Private key of the self-signed certificate authority
+  # Private key of the self-signed certificate authority; Traefik itself cannot read it
   traefik_ca:
   traefik_tls:
   # Let's Encrypt ACME account and certificate store (acme.json, mode 0600)

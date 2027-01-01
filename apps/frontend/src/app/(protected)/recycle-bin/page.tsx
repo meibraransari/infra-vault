@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react
 import Link from 'next/link';
 import AppPageHeader from '@/components/AppPageHeader';
 import CloseButton from '@/components/CloseButton';
+import Modal, { ModalOverlay } from '@/components/Modal';
 import ConfirmActionModal from '@/components/ConfirmActionModal';
 import RoutePermissionGuard from '@/components/RoutePermissionGuard';
 import { EmptyState, LoadingState } from '@/components/LoadingState';
@@ -543,7 +544,7 @@ export default function RecycleBinPage() {
                 style={{ flex: 1, minWidth: 220, height: 36 }}
               />
               <div style={{ minWidth: 210 }}>
-                <SmoothSelect
+                <SmoothSelect ariaLabel="Filter by project"
                   value={projectFilter}
                   onChange={setProjectFilter}
                   options={[
@@ -646,7 +647,7 @@ export default function RecycleBinPage() {
             <div
               style={{
                 display: 'grid',
-                gridTemplateColumns: 'repeat(auto-fill, minmax(310px, 1fr))',
+                gridTemplateColumns: 'repeat(auto-fill, minmax(min(310px, 100%), 1fr))',
                 gap: '0.75rem',
               }}
             >
@@ -960,7 +961,7 @@ export default function RecycleBinPage() {
                 <strong>{filteredItems.length}</strong> deleted item(s)
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
-                <SmoothSelect
+                <SmoothSelect ariaLabel="Items per page"
                   value={String(pageSize)}
                   onChange={v => setPageSize(Number(v))}
                   options={[
@@ -1064,8 +1065,8 @@ export default function RecycleBinPage() {
 
       {/* Snapshot Details Inspector Modal */}
       {inspectTarget && (
-        <div className="modal-overlay" onClick={() => setInspectTarget(null)}>
-          <div className="modal" style={{ maxWidth: 560 }} onClick={e => e.stopPropagation()}>
+        <ModalOverlay onClose={() => setInspectTarget(null)}>
+          <Modal style={{ maxWidth: 560 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.75rem', marginBottom: '0.85rem' }}>
               <div>
                 <h3 style={{ margin: 0, display: 'inline-flex', alignItems: 'center', gap: 8 }}>
@@ -1146,21 +1147,19 @@ export default function RecycleBinPage() {
                 </button>
               </div>
             </div>
-          </div>
-        </div>
+          </Modal>
+        </ModalOverlay>
       )}
 
       {/* Empty Recycle Bin Modal */}
       {emptyModalOpen && (
-        <div className="modal-overlay" onClick={() => !emptying && setEmptyModalOpen(false)}>
-          <div
-            className="modal"
+        <ModalOverlay onClose={() => !emptying && setEmptyModalOpen(false)}>
+          <Modal
             style={{
               maxWidth: 480,
               borderColor: 'rgba(244, 63, 94, 0.45)',
               background: 'linear-gradient(160deg, rgba(16, 22, 34, 0.98), rgba(30, 14, 24, 0.95))',
             }}
-            onClick={e => e.stopPropagation()}
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.75rem', marginBottom: '0.85rem' }}>
               <div>
@@ -1191,10 +1190,10 @@ export default function RecycleBinPage() {
                 deleted item(s) and cannot be undone.
               </div>
               <div>
-                <label className="form-label">
+                <label htmlFor="empty-bin-confirmation" className="form-label">
                   Type <code>EMPTY RECYCLE BIN</code> to confirm *
                 </label>
-                <input
+                <input id="empty-bin-confirmation"
                   className="form-input"
                   placeholder="EMPTY RECYCLE BIN"
                   value={emptyConfirmText}
@@ -1220,8 +1219,8 @@ export default function RecycleBinPage() {
                 </button>
               </div>
             </form>
-          </div>
-        </div>
+          </Modal>
+        </ModalOverlay>
       )}
     </RoutePermissionGuard>
   );

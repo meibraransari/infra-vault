@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useRef, type ReactNode } from 'react';
 import CloseButton from '@/components/CloseButton';
+import { keepFocusInside } from '@/components/Modal';
 import styles from './transfer.module.css';
 
 interface TransferDialogProps {
@@ -62,6 +63,7 @@ export default function TransferDialog({
           if (!busy) onSubmit?.();
         }}
         onKeyDown={e => {
+          keepFocusInside(e);
           // An open menu inside the dialog closes with this key first
           const hasOpenMenu = e.currentTarget.querySelector('[aria-expanded="true"]');
           if (e.key === 'Escape' && !busy && !hasOpenMenu) onClose();

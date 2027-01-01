@@ -78,6 +78,7 @@ model Tenant {
   recycleBinEntries  RecycleBinEntry[]
   roleMappingRules   RoleMappingRule[]
   scimTokens         ScimToken[]
+  scimGroups         ScimGroup[]
   federatedPolicies  FederatedCredentialPolicy[]
 
   @@index([slug])
@@ -201,10 +202,15 @@ model User {
   // The organization that created this account. Only it may reset the password on its own.
   homeTenantId               String?   @map("home_tenant_id")
   homeTenant                 Tenant?   @relation("HomeTenant", fields: [homeTenantId], references: [id], onDelete: SetNull)
+  // The identity at the installation's identity provider (OIDC or LDAP) that signs in to this account:
+  // the provider, its address and the id it uses for the person. An id means nothing without its address.
   externalSubject            String?   @map("external_subject")
   externalProvider           String?   @map("external_provider")
   authProviderId             String?   @map("auth_provider_id")
+  // False while the directory of the home organization keeps the whole account deactivated.
+  // Every other organization can only suspend its own membership.
   scimActive                 Boolean   @default(true) @map("scim_active")
+  // Groups the identity provider named at the last sign-in. SCIM groups belong to one organization, see ScimGroup.
   externalGroups             String[]  @default([]) @map("external_groups")
   lastSyncedAt               DateTime? @map("last_synced_at")
   createdAt           DateTime  @default(now())
@@ -224,7 +230,7 @@ model User {
   reviewedAccess          AccessRequest[]     @relation("ReviewedAccessUser")
   sessions                UserSession[]
 
-  @@index([externalProvider, externalSubject])
+  @@unique([externalProvider, authProviderId, externalSubject])
   @@index([scimActive])
 }
 
@@ -271,13 +277,21 @@ model UserTenant {
   customRoleId       String?     @map("custom_role_id")
   grantedPermissions String[]    @default([]) @map("granted_permissions")
   revokedPermissions String[]    @default([]) @map("revoked_permissions")
+  // Set while the organization's directory has deactivated this member. The membership then opens nothing.
+  suspendedAt        DateTime?   @map("suspended_at")
+  // MANUAL, or the directory (OIDC, LDAP, SCIM) whose role mapping chose the role and can take it back.
+  roleSource         String      @default("MANUAL") @map("role_source")
+  // The id this organization's directory uses for the member. Other organizations never see it.
+  scimExternalId     String?     @map("scim_external_id")
   createdAt          DateTime    @default(now())
 
   user         User        @relation(fields: [userId], references: [id], onDelete: Cascade)
   tenant       Tenant      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   customRole   CustomRole? @relation(fields: [customRoleId], references: [id], onDelete: SetNull)
+  scimGroups   ScimGroupMember[]
 
   @@unique([userId, tenantId])
+  @@unique([tenantId, scimExternalId])
   @@index([tenantId])
   @@index([userId])
   @@index([customRoleId])
@@ -336,7 +350,13 @@ model ProjectMember {
   projectId           String      @map("project_id")
   role                ProjectRole @default(VIEWER)
   allowedEnvironments String[]    @default([]) @map("allowed_environments")
+  // End of a membership that is temporary as a whole.
   jitExpiresAt        DateTime?   @map("jit_expires_at")
+  // A higher role for a limited time, on top of the role above, which stays as it is.
+  elevatedRole        ProjectRole? @map("elevated_role")
+  elevatedUntil       DateTime?   @map("elevated_until")
+  // MANUAL, or the directory (OIDC, LDAP, SCIM) whose role mapping gave the role and can take it back.
+  source              String      @default("MANUAL")
   createdAt           DateTime    @default(now())
   updatedAt           DateTime    @updatedAt
 
@@ -347,6 +367,7 @@ model ProjectMember {
   @@index([projectId])
   @@index([userId])
   @@index([jitExpiresAt])
+  @@index([elevatedUntil])
 }
 
 // ==========================================
@@ -762,6 +783,36 @@ model ScimToken {
 
   @@index([tenantId, isActive])
   @@map("scim_token")
+}
+
+// ==========================================
+// SCIM 2.0 GROUPS (each belongs to one organization)
+// ==========================================
+model ScimGroup {
+  id          String            @id @default(uuid())
+  tenantId    String            @map("tenant_id")
+  tenant      Tenant            @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  displayName String            @map("display_name")
+  externalId  String?           @map("external_id")
+  createdAt   DateTime          @default(now()) @map("created_at")
+  updatedAt   DateTime          @updatedAt @map("updated_at")
+
+  members     ScimGroupMember[]
+
+  @@unique([tenantId, displayName])
+  @@map("scim_group")
+}
+
+// Hangs on the membership, so leaving the organization also ends its groups.
+model ScimGroupMember {
+  groupId      String     @map("group_id")
+  group        ScimGroup  @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  membershipId String     @map("membership_id")
+  membership   UserTenant @relation(fields: [membershipId], references: [id], onDelete: Cascade)
+
+  @@id([groupId, membershipId])
+  @@index([membershipId])
+  @@map("scim_group_member")
 }
 
 // ==========================================

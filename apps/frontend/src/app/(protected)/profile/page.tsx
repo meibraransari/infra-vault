@@ -9,6 +9,7 @@ import PasswordInput from '@/components/PasswordInput';
 import RecoveryCodesModal from '@/components/RecoveryCodesModal';
 import { IconCheck, IconClock, IconKey, IconRefresh, IconShield } from '@/components/kv-icons';
 import { useAuth } from '@/lib/auth-context';
+import { describeAuthMethod } from '@/lib/auth-method';
 import { summarizeUserAgent } from '@/lib/format-ua';
 import { useToast } from '@/lib/toast-context';
 import { useResetOnChange } from '@/lib/use-reset-on-change';
@@ -77,6 +78,12 @@ export default function ProfilePage() {
   const [revokingSessions, setRevokingSessions] = useState(false);
   const [mySessions, setMySessions] = useState<api.MyRecentSession[]>([]);
   const [loadingMySessions, setLoadingMySessions] = useState(Boolean(accessToken));
+
+  // Whoever signs in through the organization's directory or identity provider has no password here
+  const hasPassword = user?.identityProofs?.includes('password') ?? true;
+  const passwordKeeper = user?.identityProofs?.includes('directory')
+    ? 'your organization’s directory (LDAP / Active Directory)'
+    : 'your organization’s identity provider';
 
   const detectedTz = useMemo(() => {
     try {
@@ -269,11 +276,11 @@ export default function ProfilePage() {
 
   async function handleDisableTotp(e: React.FormEvent) {
     e.preventDefault();
-    if (!accessToken || !totpDisablePass.trim()) return;
+    if (!accessToken || (hasPassword && !totpDisablePass.trim())) return;
     setTotpBusy(true);
     try {
       const res = await api.disableTotp(accessToken, {
-        password: totpDisablePass,
+        ...(hasPassword ? { password: totpDisablePass } : {}),
         code: totpDisableCode.trim(),
       });
       if (res.accessToken) {
@@ -357,7 +364,7 @@ export default function ProfilePage() {
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-lg)' }}>
           {/* Row 1: Side-by-Side Avatar/Summary + Operator Profile Details */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))', gap: 'var(--space-lg)', alignItems: 'stretch' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(360px, 100%), 1fr))', gap: 'var(--space-lg)', alignItems: 'stretch' }}>
             {/* Left: Avatar & Identity Summary */}
             <div className="card">
               <div style={{ display: 'flex', alignItems: 'center', gap: '1rem', marginBottom: 'var(--space-md)' }}>
@@ -427,10 +434,11 @@ export default function ProfilePage() {
               {/* Avatar Customization Controls */}
               <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
                 <div>
-                  <label className="form-label">Quick Emoji Avatar (or Initials)</label>
-                  <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
+                  <div className="form-label" id="profile-emoji">Quick Emoji Avatar (or Initials)</div>
+                  <div role="group" aria-labelledby="profile-emoji" style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
                     <button
                       type="button"
+                      aria-pressed={!avatarUrl && !avatarIcon}
                       className="btn btn-ghost"
                       style={{
                         padding: '0.28rem 0.6rem',
@@ -448,6 +456,7 @@ export default function ProfilePage() {
                       <button
                         key={ic}
                         type="button"
+                        aria-pressed={!avatarUrl && avatarIcon === ic}
                         className="btn btn-ghost"
                         onClick={() => {
                           setAvatarIcon(ic);
@@ -466,9 +475,9 @@ export default function ProfilePage() {
                 </div>
 
                 <div>
-                  <label className="form-label">Upload Custom Avatar Image (PNG, JPG, WebP · max 280 KB, air-gapped raster only)</label>
+                  <label htmlFor="profile-image" className="form-label">Upload Custom Avatar Image (PNG, JPG, WebP · max 280 KB, air-gapped raster only)</label>
                   <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap', marginBottom: '0.45rem' }}>
-                    <input
+                    <input id="profile-image"
                       type="file"
                       accept="image/png,image/jpeg,image/webp"
                       onChange={handleAvatarUpload}
@@ -513,8 +522,8 @@ export default function ProfilePage() {
               <form onSubmit={handleSaveProfile} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-md)' }}>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 'var(--space-sm)' }}>
                   <div>
-                    <label className="form-label">Display Name</label>
-                    <input
+                    <label htmlFor="profile-display-name" className="form-label">Display Name</label>
+                    <input id="profile-display-name"
                       className="form-input"
                       placeholder="e.g. Ibrar Ansari"
                       value={displayName}
@@ -522,8 +531,8 @@ export default function ProfilePage() {
                     />
                   </div>
                   <div>
-                    <label className="form-label">Job Title / Role</label>
-                    <input
+                    <label htmlFor="profile-job-title-role" className="form-label">Job Title / Role</label>
+                    <input id="profile-job-title-role"
                       className="form-input"
                       placeholder="e.g. Principal DevOps Engineer"
                       value={jobTitle}
@@ -534,8 +543,8 @@ export default function ProfilePage() {
 
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 'var(--space-sm)' }}>
                   <div>
-                    <label className="form-label">Department / Team</label>
-                    <input
+                    <label htmlFor="profile-department-team" className="form-label">Department / Team</label>
+                    <input id="profile-department-team"
                       className="form-input"
                       placeholder="e.g. Platform Security"
                       value={department}
@@ -543,8 +552,8 @@ export default function ProfilePage() {
                     />
                   </div>
                   <div>
-                    <label className="form-label">Phone / On-Call Contact</label>
-                    <input
+                    <label htmlFor="profile-phone-on-call-contact" className="form-label">Phone / On-Call Contact</label>
+                    <input id="profile-phone-on-call-contact"
                       className="form-input"
                       placeholder="e.g. +1 555 0100"
                       value={phone}
@@ -555,7 +564,7 @@ export default function ProfilePage() {
 
                 <div>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-                    <label className="form-label" style={{ margin: 0 }}>Preferred Timezone</label>
+                    <label htmlFor="profile-preferred-timezone" className="form-label" style={{ margin: 0 }}>Preferred Timezone</label>
                     <button
                       type="button"
                       className="calendar-preset-btn"
@@ -564,7 +573,7 @@ export default function ProfilePage() {
                       Use Browser TZ ({detectedTz})
                     </button>
                   </div>
-                  <SmoothSelect
+                  <SmoothSelect id="profile-preferred-timezone"
                     value={timezone || 'UTC'}
                     onChange={setTimezone}
                     searchable
@@ -573,8 +582,8 @@ export default function ProfilePage() {
                 </div>
 
                 <div>
-                  <label className="form-label">Bio / Operational Notes</label>
-                  <textarea
+                  <label htmlFor="profile-bio-operational-notes" className="form-label">Bio / Operational Notes</label>
+                  <textarea id="profile-bio-operational-notes"
                     className="form-input"
                     rows={4}
                     style={{ resize: 'vertical' }}
@@ -595,7 +604,7 @@ export default function ProfilePage() {
           </div>
 
           {/* Row 2: Side-by-Side Password/Recovery + Authenticator 2FA */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))', gap: 'var(--space-lg)', alignItems: 'stretch' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(360px, 100%), 1fr))', gap: 'var(--space-lg)', alignItems: 'stretch' }}>
             {/* Password & Emergency Recovery */}
             <div className="card">
               <div className="section-header">
@@ -607,18 +616,28 @@ export default function ProfilePage() {
                 </div>
               </div>
               <form onSubmit={handleChangePassword} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-sm)' }}>
-                <div>
-                  <label className="form-label">Current Password</label>
-                  <PasswordInput value={currentPassword} onChange={e => setCurrentPassword(e.target.value)} required />
-                </div>
-                <div>
-                  <label className="form-label">New Password (min {minPasswordLength} chars)</label>
-                  <PasswordInput minLength={minPasswordLength} value={newPassword} onChange={e => setNewPassword(e.target.value)} required />
-                </div>
+                {hasPassword ? (
+                  <>
+                    <div>
+                      <label htmlFor="password-current-password" className="form-label">Current Password</label>
+                      <PasswordInput id="password-current-password" value={currentPassword} onChange={e => setCurrentPassword(e.target.value)} required />
+                    </div>
+                    <div>
+                      <label htmlFor="password-new-password" className="form-label">New Password (min {minPasswordLength} chars)</label>
+                      <PasswordInput id="password-new-password" minLength={minPasswordLength} value={newPassword} onChange={e => setNewPassword(e.target.value)} required />
+                    </div>
+                  </>
+                ) : (
+                  <p style={{ margin: 0, fontSize: '0.82rem', color: 'var(--on-surface-variant)', lineHeight: 1.5 }}>
+                    🆔 Your password is kept by {passwordKeeper}, not by Infra Vault. Change it there.
+                  </p>
+                )}
                 <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', marginTop: 4 }}>
-                  <button type="submit" className="btn btn-primary" disabled={changingPass}>
-                    {changingPass ? 'Updating…' : 'Update Password'}
-                  </button>
+                  {hasPassword && (
+                    <button type="submit" className="btn btn-primary" disabled={changingPass}>
+                      {changingPass ? 'Updating…' : 'Update Password'}
+                    </button>
+                  )}
                   <button type="button" className="btn btn-ghost" onClick={() => setRecoveryConfirmOpen(true)} style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
                     <IconRefresh size={14} />
                     <span>Regenerate Recovery Codes</span>
@@ -652,15 +671,17 @@ export default function ProfilePage() {
                     </div>
                   ) : (
                     <form onSubmit={handleDisableTotp} style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem', marginTop: 8 }}>
-                      <div>
-                        <label className="form-label">Current Password (to disable Authenticator 2FA)</label>
-                        <PasswordInput
-                          placeholder="Enter account password to confirm"
-                          value={totpDisablePass}
-                          onChange={e => setTotpDisablePass(e.target.value)}
-                          required
-                        />
-                      </div>
+                      {hasPassword && (
+                        <div>
+                          <label htmlFor="authenticator-current-password" className="form-label">Current Password (to disable Authenticator 2FA)</label>
+                          <PasswordInput id="authenticator-current-password"
+                            placeholder="Enter account password to confirm"
+                            value={totpDisablePass}
+                            onChange={e => setTotpDisablePass(e.target.value)}
+                            required
+                          />
+                        </div>
+                      )}
                       <div>
                         <label className="form-label" htmlFor="totp-disable-code">Current 6-Digit Authenticator Code</label>
                         <input
@@ -837,8 +858,8 @@ export default function ProfilePage() {
                           </div>
                         </td>
                         <td>
-                          <span className="badge" style={{ fontFamily: 'var(--font-mono)', fontSize: '0.7rem' }}>
-                            {s.authMethod}
+                          <span className="badge" style={{ fontSize: '0.7rem' }} title={s.authMethod}>
+                            {describeAuthMethod(s.authMethod)}
                           </span>
                         </td>
                         <td style={{ fontSize: '0.78rem', color: 'var(--on-surface-variant)', whiteSpace: 'nowrap' }}>

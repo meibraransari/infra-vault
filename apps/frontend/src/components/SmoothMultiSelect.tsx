@@ -3,6 +3,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { IconCheck, IconChevronDown, IconPlus, IconSearch, IconX } from '@/components/kv-icons';
+import { handleMenuKeys } from '@/lib/menu-keys';
 import { useResetOnChange } from '@/lib/use-reset-on-change';
 
 export interface SmoothMultiSelectOption {
@@ -125,12 +126,11 @@ export default function SmoothMultiSelect({
       if (triggerRef.current?.contains(target) || menuRef.current?.contains(target)) return;
       setOpen(false);
     };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+    const onKeyDown = (e: KeyboardEvent) =>
+      handleMenuKeys(e, menuRef.current, () => {
         setOpen(false);
         triggerRef.current?.focus();
-      }
-    };
+      });
     window.addEventListener('resize', onResizeOrScroll);
     window.addEventListener('scroll', onResizeOrScroll, true);
     document.addEventListener('mousedown', onMouseDown);
@@ -164,10 +164,14 @@ export default function SmoothMultiSelect({
         aria-label={ariaLabel}
         onClick={() => !disabled && setOpen(prev => !prev)}
         onKeyDown={e => {
-          if (disabled) return;
+          // The buttons that remove a chosen value have these keys for themselves
+          if (disabled || e.target !== e.currentTarget) return;
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
             setOpen(prev => !prev);
+          } else if (e.key === 'ArrowDown' && !open) {
+            e.preventDefault();
+            setOpen(true);
           }
         }}
         className={`smooth-select-trigger smooth-multi-trigger ${open ? 'is-open' : ''} ${disabled ? 'is-disabled' : ''} ${className}`}
@@ -329,7 +333,10 @@ export default function SmoothMultiSelect({
                 type="button"
                 className="btn btn-primary"
                 style={{ fontSize: '0.74rem', padding: '0.26rem 0.72rem', minHeight: 28 }}
-                onClick={() => setOpen(false)}
+                onClick={() => {
+                  setOpen(false);
+                  triggerRef.current?.focus();
+                }}
               >
                 Done
               </button>

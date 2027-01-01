@@ -1,5 +1,6 @@
 import net from 'net';
 import type { Request } from 'express';
+import { ipKeyGenerator } from 'express-rate-limit';
 
 /**
  * Normalize an IP address string:
@@ -43,6 +44,14 @@ export function normalizeClientIp(rawIp: string | undefined | null): string {
 export function extractRequestClientIp(req: Request): string {
   const candidate = req.ip || req.socket?.remoteAddress || '';
   return normalizeClientIp(candidate);
+}
+
+/**
+ * What the limits per client are counted by. With IPv6 a client has a whole /64 network, and could
+ * otherwise use another address for every attempt.
+ */
+export function clientNetwork(req: Request): string {
+  return ipKeyGenerator(extractRequestClientIp(req) || 'unknown', 64);
 }
 
 export function parseAllowlistEntries(raw: string | string[] | undefined | null): string[] {

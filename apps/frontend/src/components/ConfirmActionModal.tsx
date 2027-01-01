@@ -1,7 +1,8 @@
 'use client';
 
-import { useEffect, useState, type ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import CloseButton from '@/components/CloseButton';
+import Modal, { ModalOverlay } from '@/components/Modal';
 import { useResetOnChange } from '@/lib/use-reset-on-change';
 
 export interface ConfirmDetailItem {
@@ -56,17 +57,6 @@ export default function ConfirmActionModal({
 
   useResetOnChange(JSON.stringify([open, title, itemTitle]), () => setChecked(false));
 
-  useEffect(() => {
-    if (!open) return;
-    function onKeyDown(e: KeyboardEvent) {
-      if (e.key === 'Escape' && !busy) {
-        onCancel();
-      }
-    }
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, busy, onCancel]);
-
   if (!open) return null;
 
   const isWarning = tone === 'warning';
@@ -88,18 +78,13 @@ export default function ConfirmActionModal({
   const confirmDisabled = busy || (Boolean(requireCheckboxLabel) && !checked);
 
   return (
-    <div className="modal-overlay" onClick={() => !busy && onCancel()}>
-      <div
-        className="modal"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="confirm-action-modal-title"
+    <ModalOverlay onClose={() => !busy && onCancel()}>
+      <Modal
         style={{
           maxWidth: 500,
           borderColor,
           background: bgGradient,
         }}
-        onClick={e => e.stopPropagation()}
       >
         <div
           style={{
@@ -128,7 +113,7 @@ export default function ConfirmActionModal({
               {icon || (isWarning ? '⚠️' : '🗑️')}
             </div>
             <div style={{ minWidth: 0 }}>
-              <h3 id="confirm-action-modal-title" style={{ margin: 0, fontSize: '1.04rem', color: accentColor }}>
+              <h3 style={{ margin: 0, fontSize: '1.04rem', color: accentColor }}>
                 {title}
               </h3>
               {subtitle && (
@@ -311,7 +296,7 @@ export default function ConfirmActionModal({
             {busy ? confirmBusyLabel : confirmLabel}
           </button>
         </div>
-      </div>
-    </div>
+      </Modal>
+    </ModalOverlay>
   );
 }

@@ -33,7 +33,7 @@
   items:
     - title: "🛡️ Users, Micro-RBAC, Env Roles & JIT"
       url: "/rbac-users-jit.html"
-    - title: "🪪 OIDC SSO, LDAP, SCIM & Workloads"
+    - title: "🆔 OIDC SSO, LDAP, SCIM & Workloads"
       url: "/enterprise-identity.html"
     - title: "🤖 Machine Passports & Runtime CLI"
       url: "/machine-cli.html"

@@ -258,6 +258,8 @@ export async function updateCustomRole(req: Request, res: Response): Promise<voi
         name: updated.name,
         baseRole: updated.baseRole,
         permissions: updated.permissions,
+        previous: { name: existing.name, baseRole: existing.baseRole, permissions: existing.permissions },
+        affectedMembers: updated._count.memberships,
       },
     });
 
@@ -303,7 +305,7 @@ export async function deleteCustomRole(req: Request, res: Response): Promise<voi
       select: { email: true },
     });
 
-    await prisma.$transaction(async tx => {
+    const { count: disabledMappings } = await prisma.$transaction(async tx => {
       await tx.recycleBinEntry.create({
         data: {
           tenantId: tenantCheck.data,
@@ -331,7 +333,13 @@ export async function deleteCustomRole(req: Request, res: Response): Promise<voi
         data: { customRoleId: null, role: 'USER' },
       });
 
+      // Without the custom role, a mapping rule would give the built-in role underneath it, which can be more
+      const disabled = await tx.roleMappingRule.updateMany({
+        where: { tenantId: tenantCheck.data, targetCustomRoleId: existing.id, isActive: true },
+        data: { isActive: false },
+      });
       await tx.customRole.delete({ where: { id: existing.id } });
+      return disabled;
     });
 
     await safeLogAuditEvent({
@@ -341,7 +349,13 @@ export async function deleteCustomRole(req: Request, res: Response): Promise<voi
       action: 'ROLE_DELETE',
       resourceType: 'CUSTOM_ROLE',
       resourceId: existing.id,
-      metadata: { name: existing.name, softDeleted: true, recycleBin: true },
+      metadata: {
+        name: existing.name,
+        permissions: existing.permissions,
+        softDeleted: true,
+        recycleBin: true,
+        ...(disabledMappings > 0 ? { disabledRoleMappings: disabledMappings } : {}),
+      },
     });
 
     res.json({ success: true });
@@ -405,6 +419,8 @@ export async function updateBuiltinRole(req: Request, res: Response): Promise<vo
       metadata: {
         name: updatedRole?.name,
         permissions: updatedRole?.permissions,
+        previousPermissions: current,
+        affectedMembers: memberCount,
       },
     });
 
@@ -451,7 +467,7 @@ export async function resetBuiltinRole(req: Request, res: Response): Promise<voi
       action: 'BUILTIN_ROLE_RESET',
       resourceType: 'BUILTIN_ROLE',
       resourceId: roleKeyRaw,
-      metadata: { resetToDefault: true },
+      metadata: { resetToDefault: true, previousPermissions: versions[0].permissions, affectedMembers: memberCount },
     });
 
     res.json({ role: resetRole });

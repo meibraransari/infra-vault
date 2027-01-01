@@ -3,10 +3,10 @@
  * image that was tested.
  *
  *   node scripts/check-images.mjs                     base images and services of this repository
- *   node scripts/check-images.mjs --release <file>    also API_IMAGE and WEB_IMAGE from an env file
+ *   node scripts/check-images.mjs --release <file>    also API_IMAGE, WEB_IMAGE and TRAEFIK_IMAGE from an env file
  *
  * Prints the inventory as JSON. Keep the --release output of every deployment: to roll back,
- * deploy with the API_IMAGE and WEB_IMAGE values of the previous one.
+ * deploy with these three values of the previous one.
  */
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -40,7 +40,7 @@ export function imagesInCompose(text) {
 }
 
 export function imagesInRelease(text) {
-  return ['API_IMAGE', 'WEB_IMAGE'].map(name => {
+  return ['API_IMAGE', 'WEB_IMAGE', 'TRAEFIK_IMAGE'].map(name => {
     const value = text.match(new RegExp(`^${name}=(.*)$`, 'm'))?.[1].trim().replace(/^(['"])(.*)\1$/, '$2');
     return { name, image: value || '(not set)' };
   });

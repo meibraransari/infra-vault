@@ -6,7 +6,9 @@ import { useRouter } from 'next/navigation';
 import { useAuth } from '@/lib/auth-context';
 import { useToast } from '@/lib/toast-context';
 import * as api from '@/lib/api';
+import AuthenticatorCodeField from '@/components/AuthenticatorCodeField';
 import PasswordInput from '@/components/PasswordInput';
+import { describeSignInProblem } from '@/lib/single-sign-on';
 import { IconEye, IconEyeOff, IconGitHub } from '@/components/kv-icons';
 
 type LoginTab = 'password' | 'otp' | 'ldap';
@@ -95,7 +97,7 @@ export default function AuthSplitScreen() {
       const errParam = new URLSearchParams(window.location.search).get('sso_error');
       if (errParam) {
         queueMicrotask(() => {
-          if (active) setSsoError(errParam);
+          if (active) setSsoError(describeSignInProblem(errParam));
         });
       }
     }
@@ -144,6 +146,34 @@ export default function AuthSplitScreen() {
   const oidcProviderName = runtimeEnvInfo?.oidcProviderName ?? 'Single Sign-On (OIDC)';
   const ldapEnabled = runtimeEnvInfo?.ldapEnabled ?? false;
 
+  /** Whether a code of the authenticator app is needed depends on the person, so it is found out again. */
+  function forgetCodeStep() {
+    setRequiresTotp(false);
+    setTotpCode('');
+  }
+
+  function chooseMethod(tab: LoginTab) {
+    setLoginTab(tab);
+    forgetCodeStep();
+  }
+
+  function changeEmail(value: string) {
+    setEmail(value);
+    forgetCodeStep();
+  }
+
+  /** The server refused the sign-in, or it needs a code of the authenticator app or its setup first. */
+  function showProblem(problem: Pick<api.ApiError, 'message' | 'requiresTotp' | 'requiresTotpSetup' | 'totpSetup'>) {
+    const isNextStep = problem.requiresTotpSetup || (problem.requiresTotp && !requiresTotp);
+    setTotpCode('');
+    if (problem.requiresTotp) setRequiresTotp(true);
+    if (problem.requiresTotpSetup && problem.totpSetup) {
+      setForcedTotpSetup(problem.totpSetup);
+      setEnrollTotpCode('');
+    }
+    addToast(problem.message, isNextStep ? 'warning' : 'error');
+  }
+
   async function handleLdapLogin(e: React.FormEvent) {
     e.preventDefault();
     if (!ldapEnabled) {
@@ -153,22 +183,14 @@ export default function AuthSplitScreen() {
     if (!ldapUsername.trim() || !ldapPassword) return;
     setLoading(true);
     try {
-      const res = await api.ldapLogin(ldapUsername.trim(), ldapPassword);
-      if (res.requiresTotpSetup && res.totpSetup) {
-        setForcedTotpSetup(res.totpSetup);
-        setEnrollTotpCode('');
-        addToast(res.message || 'Complete Authenticator 2FA enrollment', 'error');
-        return;
-      }
-      if (res.success && res.accessToken) {
+      const res = await api.ldapLogin(ldapUsername.trim(), ldapPassword, requiresTotp ? totpCode.trim() : undefined);
+      if (res.accessToken) {
         await applySession(res.accessToken);
         addToast('Signed in via LDAP / Active Directory');
         router.push('/dashboard');
-      } else {
-        addToast(res.message || 'Directory authentication failed', 'error');
       }
     } catch (err: unknown) {
-      addToast((err as Error).message, 'error');
+      showProblem(err as api.ApiError);
     } finally {
       setLoading(false);
     }
@@ -188,12 +210,7 @@ export default function AuthSplitScreen() {
         addToast('Signed in to Infra Vault');
         router.push('/dashboard');
       } else {
-        if (res.requiresTotp) setRequiresTotp(true);
-        if (res.requiresTotpSetup && res.totpSetup) {
-          setForcedTotpSetup(res.totpSetup);
-          setEnrollTotpCode('');
-        }
-        addToast(res.message, 'error');
+        showProblem(res);
       }
     } catch (err: unknown) {
       addToast((err as Error).message, 'error');
@@ -237,12 +254,7 @@ export default function AuthSplitScreen() {
         addToast('Signed in to Infra Vault');
         router.push('/dashboard');
       } else {
-        if (res.requiresTotp) setRequiresTotp(true);
-        if (res.requiresTotpSetup && res.totpSetup) {
-          setForcedTotpSetup(res.totpSetup);
-          setEnrollTotpCode('');
-        }
-        addToast(res.message, 'error');
+        showProblem(res);
       }
     } catch (err: unknown) {
       addToast((err as Error).message, 'error');
@@ -271,7 +283,7 @@ export default function AuthSplitScreen() {
 
   return (
     <div
-      className="relative h-screen w-full overflow-hidden font-body lg:grid lg:grid-cols-[1.15fr_0.85fr]"
+      className="relative h-dvh w-full overflow-hidden font-body lg:grid lg:h-screen lg:grid-cols-[1.15fr_0.85fr]"
       style={{ background: '#050b12', color: 'var(--on-surface)' }}
     >
       <a
@@ -335,8 +347,8 @@ export default function AuthSplitScreen() {
       </section>
 
       {/* Right Side — Login (or First-Time Registration if not initialized) */}
-      <section className="flex h-screen flex-col justify-center overflow-hidden px-6 py-4 sm:px-10 lg:px-12 xl:px-16">
-        <div className="mx-auto w-full max-w-[420px]">
+      <section className="flex h-dvh flex-col overflow-y-auto px-6 py-4 sm:px-10 lg:h-screen lg:px-12 xl:px-16">
+        <div className="mx-auto my-auto w-full max-w-[420px]">
           <div className="mb-5 flex items-center gap-3 lg:hidden">
             <span className="grid h-9 w-9 place-items-center rounded-lg border border-[rgba(56,220,201,0.35)] bg-[#0d1c2b] text-base">
               🛡️
@@ -385,23 +397,13 @@ export default function AuthSplitScreen() {
                 </div>
 
                 <form onSubmit={handleCompleteForcedTotp} className="space-y-3">
-                  <div>
-                    <label className="form-label" htmlFor="enroll-totp-code">6-Digit Verification Code</label>
-                    <input
-                      id="enroll-totp-code"
-                      type="text"
-                      inputMode="numeric"
-                      pattern="\d{6}"
-                      maxLength={6}
-                      className="form-input"
-                      placeholder="123456"
-                      value={enrollTotpCode}
-                      onChange={e => setEnrollTotpCode(e.target.value)}
-                      style={{ fontFamily: 'var(--font-mono)', letterSpacing: '0.18em' }}
-                      autoFocus
-                      required
-                    />
-                  </div>
+                  <AuthenticatorCodeField
+                    id="enroll-totp-code"
+                    label="6-Digit Verification Code"
+                    value={enrollTotpCode}
+                    onChange={setEnrollTotpCode}
+                    autoFocus
+                  />
                   <div className="flex gap-2">
                     <button
                       type="button"
@@ -610,7 +612,7 @@ export default function AuthSplitScreen() {
                 </div>
 
                 {ssoError && (
-                  <div className="mb-4 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+                  <div role="alert" className="mb-4 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
                     ❌ {ssoError}
                   </div>
                 )}
@@ -634,7 +636,7 @@ export default function AuthSplitScreen() {
                           <button
                             key={m.id}
                             type="button"
-                            onClick={() => setLoginTab(m.id)}
+                            onClick={() => chooseMethod(m.id)}
                             className={`rounded-lg px-2 py-2 text-xs font-medium transition ${
                               loginTab === m.id
                                 ? 'bg-[var(--primary-container)] text-[var(--on-primary-container)]'
@@ -669,8 +671,12 @@ export default function AuthSplitScreen() {
                         type="text"
                         className="form-input"
                         placeholder="alice or alice@corp.local"
+                        autoComplete="username"
                         value={ldapUsername}
-                        onChange={e => setLdapUsername(e.target.value)}
+                        onChange={e => {
+                          setLdapUsername(e.target.value);
+                          forgetCodeStep();
+                        }}
                         required
                       />
                     </div>
@@ -679,11 +685,15 @@ export default function AuthSplitScreen() {
                       <PasswordInput
                         id="ldap-pass"
                         placeholder="Active Directory / LDAP password"
+                        autoComplete="current-password"
                         value={ldapPassword}
                         onChange={e => setLdapPassword(e.target.value)}
                         required
                       />
                     </div>
+                    {requiresTotp && (
+                      <AuthenticatorCodeField id="ldap-totp" value={totpCode} onChange={setTotpCode} autoFocus />
+                    )}
                     <button
                       type="submit"
                       className="btn btn-primary"
@@ -703,7 +713,7 @@ export default function AuthSplitScreen() {
                         className="form-input"
                         placeholder="operator@company.com"
                         value={email}
-                        onChange={e => setEmail(e.target.value)}
+                        onChange={e => changeEmail(e.target.value)}
                         required
                         autoFocus
                       />
@@ -733,28 +743,12 @@ export default function AuthSplitScreen() {
                       </div>
                     </div>
                     {requiresTotp && (
-                      <div className="form-group" style={{ marginBottom: 0 }}>
-                        <label className="form-label" htmlFor="auth-totp">6-Digit Authenticator TOTP Code</label>
-                        <input
-                          id="auth-totp"
-                          type="text"
-                          inputMode="numeric"
-                          pattern="\d{6}"
-                          maxLength={6}
-                          className="form-input"
-                          placeholder="123456"
-                          value={totpCode}
-                          onChange={e => setTotpCode(e.target.value)}
-                          style={{ fontFamily: 'var(--font-mono)', letterSpacing: '0.18em' }}
-                          autoFocus
-                          required
-                        />
-                      </div>
+                      <AuthenticatorCodeField id="auth-totp" value={totpCode} onChange={setTotpCode} autoFocus />
                     )}
                     <button
                       type="submit"
                       className="btn btn-primary"
-                      style={{ width: '100%', padding: '0.72rem 1rem', marginTop: '0.25rem' }}
+                      style={{ width: '100%', padding: '0.72rem 1rem' }}
                       disabled={loading || !email || !password}
                     >
                       {loading ? 'Signing in…' : 'Sign In →'}
@@ -771,7 +765,7 @@ export default function AuthSplitScreen() {
                           className="form-input"
                           placeholder="operator@company.com"
                           value={email}
-                          onChange={e => setEmail(e.target.value)}
+                          onChange={e => changeEmail(e.target.value)}
                           required
                         />
                         <button
@@ -819,22 +813,7 @@ export default function AuthSplitScreen() {
                       )}
                     </div>
                     {requiresTotp && (
-                      <div className="form-group" style={{ marginBottom: 0 }}>
-                        <label className="form-label" htmlFor="otp-totp">6-Digit Authenticator TOTP Code</label>
-                        <input
-                          id="otp-totp"
-                          type="text"
-                          inputMode="numeric"
-                          pattern="\d{6}"
-                          maxLength={6}
-                          className="form-input"
-                          placeholder="123456"
-                          value={totpCode}
-                          onChange={e => setTotpCode(e.target.value)}
-                          style={{ fontFamily: 'var(--font-mono)', letterSpacing: '0.18em' }}
-                          required
-                        />
-                      </div>
+                      <AuthenticatorCodeField id="otp-totp" value={totpCode} onChange={setTotpCode} />
                     )}
                     <button
                       type="submit"
@@ -876,11 +855,9 @@ export default function AuthSplitScreen() {
                           ? { borderColor: 'rgba(45, 212, 191, 0.35)', color: 'var(--primary)', fontWeight: 600 }
                           : { fontWeight: 600 }),
                       }}
-                      onClick={() => {
-                        window.location.href = `${api.getApiBase()}/api/v1/auth/oidc/login?redirect=%2Fdashboard`;
-                      }}
+                      onClick={() => api.openSingleSignOn('/dashboard')}
                     >
-                      🪪 Sign in with {oidcProviderName}
+                      🆔 Sign in with {oidcProviderName}
                     </button>
                   </div>
                 )}

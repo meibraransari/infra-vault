@@ -45,7 +45,7 @@ _Encrypt everything in RAM. Share at micro-level with expiry. Own every bit of y
 | **🔗 6-Tier Time-Bound Micro-Sharing** | Share **Tenant**, **Project**, **Environment**, **Folder**, **Sub-Folder**, or **Single Credential** (`READ` / `WRITE` + expiry) across teams **without** granting permanent org/project membership, plus PIN-protected Burn-After-Reading external drops. |
 | **🛡️ Zero-Trust Auth, SSO, LDAP, 2FA, Micro-RBAC & Sessions** | **OIDC SSO (PKCE S256)**, **LDAP / Active Directory (LDAPS/StartTLS)**, **SCIM 2.0 Provisioning**, **Granular Role Mapping**, Built-in + Custom 16-permission RBAC Matrix + **Per-User Micro-Permission Overrides & Permission-Driven GUI**, **Offline RFC 6238 TOTP 2FA** (`REQUIRE_TOTP_2FA`), **Active Session Manager**, and **JIT elevation**. |
 | **🤖 Machine Passports & Federated Workloads** | Secretless **Federated Workload Credentials** (GitHub Actions, GitLab CI, Kubernetes OIDC JWT exchange) + short-lived `bv_...` Machine Passports with **IP/CIDR binding**, **Infisical-style `iv-run.sh` (`run`, `export`, `get`, `--watch`)**, `.infravault.json` config, and single-call atomic `/runtime-bundle`. |
-| **📜 Audit Trail, Alerts & Live Control Plane** | Tamper-evident **HMAC-SHA256 audit logs** with Source IP attribution, **9 native Alert Providers** (**Slack, Google Chat, Discord, Microsoft Teams, PagerDuty, Datadog, Mattermost, Telegram & SIEM**) + **Security Digest**, **49 hot-reloaded PostgreSQL `system_setting` controls**, Encrypted `.ivbackup` Disaster Recovery & Master KEK Re-Wrap, Executive/per-page Analytics Dashboards, and live **`System Info`**. |
+| **📜 Audit Trail, Alerts & Live Control Plane** | Tamper-evident **HMAC-SHA256 audit logs** with Source IP attribution, **9 native Alert Providers** (**Slack, Google Chat, Discord, Microsoft Teams, PagerDuty, Datadog, Mattermost, Telegram & SIEM**) + **Security Digest**, **90 hot-reloaded PostgreSQL `system_setting` controls**, Encrypted `.ivbackup` Disaster Recovery & Master KEK Re-Wrap, Executive/per-page Analytics Dashboards, and live **`System Info`**. |
 
 ---
 
@@ -79,7 +79,7 @@ All documentation has been unified into the structured [**`docs/`**](./docs/inde
 | **Enterprise Identity (OIDC SSO, LDAP/AD, SCIM 2.0 & Role Mapping)** | **Included (PKCE OIDC + Zero-Dep LDAPS/StartTLS + SCIM + Live Claim Simulator)** | Enterprise / Paid SSO & SCIM | Basic / Paid SAML & SCIM | Paid Enterprise Namespaces | Paid Team / Enterprise |
 | **Secretless Federated Workload Identity (CI/CD OIDC)** | **Included (GitHub Actions, GitLab CI, Kubernetes & Custom OIDC JWKS Exchange)** | Machine Identities / Enterprise | Limited / API Keys | AWS/GCP/JWT Auth | OIDC on Enterprise |
 | **Per-Project Environment Roles (`dev`/`qa`-Only Devs)** | **Included (`allowedEnvironments` enforced across API, Vault Explorer, Diff, Export, Recycle Bin & Shares)** | Paid Environment Access | Limited | Complex HCL Path Rules | Per-Config Env Access |
-| **Zero-Restart DB Settings Control Plane** | **Yes (`88` hot-reloaded settings + 7 SMTP Providers + `.ivbackup` & KEK Re-Wrap)** | Restart/env changes required | Admin panel | HCL reload/restart | SaaS UI |
+| **Zero-Restart DB Settings Control Plane** | **Yes (`90` hot-reloaded settings + 7 SMTP Providers + `.ivbackup` & KEK Re-Wrap)** | Restart/env changes required | Admin panel | HCL reload/restart | SaaS UI |
 | **Zero-Trust Auth & Swagger Security** | **Auth-Protected `/api-docs` & `/docs` (`401`), Restart Session Invalidation, Global + Passport IP/CIDR, Incident Freeze (`423`)** | Token revocation + Enterprise IP | 2FA / Password policy | Auth methods + CIDR tokens | Service tokens + Enterprise IP |
 | **HMAC Audit Chain + SSRF-Safe Alerts** | **100% Action Coverage + Source IPs + 9 Alert Providers (Slack, GChat, Discord, Teams, PagerDuty, Datadog, Mattermost, Telegram, SIEM) + Security Digest** | Paid audit retention | Basic org events | File/Syslog audit | Paid audit logs |
 | **Executive & Per-Page Dashboards** | **Executive Control-Plane Dashboard + 10 In-Page Analytics Dashboards + Metadata Inventory CSV** | Basic overview | Vault list only | Metrics endpoint | Config list only |
@@ -103,7 +103,7 @@ Express API
   ├── Redis 8 Rate Limiter, Lockout Tracker, JWT Blocklist & Metadata Cache
   ├── AES-256-GCM Envelope Encryption (Unique DEK per credential wrapped by Master KEK)
   ├── SystemSettingsService (Hot-reloaded from PostgreSQL `system_setting`)
-  └── PostgreSQL 18 (16 tracked Prisma migrations, applied by a separate container and database role)
+  └── PostgreSQL 18 (17 tracked Prisma migrations, applied by a separate container and database role)
 ```
 
 ```text
@@ -125,7 +125,7 @@ Express API
 │   │   ├── Dockerfile            # API multi-stage production container (Node.js 24)
 │   │   ├── prisma/
 │   │   │   ├── schema.prisma     # PostgreSQL 18 Prisma schema
-│   │   │   └── migrations/       # 16 tracked SQL migrations for zero-issue clean installs
+│   │   │   └── migrations/       # 17 tracked SQL migrations for zero-issue clean installs
 │   │   └── src/                  # Express routes, controllers, services, middlewares, schemas
 │   └── frontend/
 │       ├── Dockerfile            # Next.js 16 standalone container (Node.js 24)
@@ -186,12 +186,12 @@ Follow [**Production Deployment (`docs/deployment-production.md`)**](./docs/depl
 | **🖥️ Web Console (Next.js)** | `https://localhost:8443` | `https://<LAN_IP>:8443` |
 | **⚡ Control Plane API** | `https://localhost:8443/api/v1` | `https://<LAN_IP>:8443/api/v1` |
 | **📘 Swagger OpenAPI UI** | `https://localhost:8443/api-docs/` *(auth-protected; launch via Settings)* | `https://<LAN_IP>:8443/api-docs/` |
-| **🧭 Traefik Dashboard (Local IP Only)** | `http://127.0.0.1:8088/dashboard/` | `http://<LAN_IP>:8088/dashboard/` *(when enabled by `start-lan.sh` / `TRAEFIK_DASHBOARD_BIND`)* |
+| **🧭 Traefik Dashboard (Local IP Only)** | `http://127.0.0.1:8088/dashboard/` | `https://<LAN_IP>:8088/dashboard/` *(when enabled by `start-lan.sh` / `TRAEFIK_DASHBOARD_BIND`; user `admin`, password `TRAEFIK_DASHBOARD_PASSWORD` in `.env`)* |
 | **❤️ Health Endpoint** | `https://localhost:8443/health` | `https://<LAN_IP>:8443/health` |
 
 The **Traefik v3** reverse proxy (`infra_vault_traefik`) is the sole external network entrypoint and supports **3 SSL certificate modes** (`TLS_CONFIG=self-signed`, `letsencrypt`, or `custom` — detailed in [**Traefik v3 & 3-Way SSL Setup**](./docs/traefik-ssl.md)). The Traefik Dashboard (`:8088`) is protected by strict `ipAllowList` rules allowing only loopback and private RFC1918 local IPs (plus optional `TRAEFIK_DASHBOARD_USERS` BasicAuth).
 
-Traefik enforces TLS 1.2 and 1.3 (`X25519MLKEM768` post-quantum hybrid key exchange), up to 2 MB per request (12 MB for importing credentials, 64 MB for restoring a backup), 100 requests per second (`burst: 500`) and 300 concurrent requests per client, header-alias rejection (`aliasHeadersStrategy: reject`), and zero Docker daemon socket mounting. Access logs drop `RequestPath`, query strings, and headers so share tokens never reach disk logs.
+Traefik enforces TLS 1.2 and 1.3 (`X25519MLKEM768` post-quantum hybrid key exchange), 100 requests per second (`burst: 500`) and 300 concurrent requests per client, header-alias rejection (`aliasHeadersStrategy: reject`), and zero Docker daemon socket mounting. Access logs drop `RequestPath`, query strings, and headers so share tokens never reach disk logs.
 
 > ⬆️ **Updating an existing installation?** Read [**Upgrades, Admin CLI & Troubleshooting**](./docs/troubleshooting-upgrades.md) first.
 
@@ -203,7 +203,7 @@ Traefik enforces TLS 1.2 and 1.3 (`X25519MLKEM768` post-quantum hybrid key excha
 
 ## 🔧 Environment Variables (`.env.example`)
 
-Only bootstrap infrastructure and cryptographic keys live in `.env`. All 49 runtime application controls (Swagger UI toggle, credential export files, synchronized container logging, `REQUIRE_TOTP_2FA`, `VAULT_READ_ONLY_MODE`, `TRUSTED_PROXIES`, external burn-link/JIT/passport guardrails, trash retention, maintenance banner, password complexity & JWT TTL, single-active SMTP provider relay, Global IP/CIDR allowlist, and webhook SSRF policy) live in PostgreSQL (`system_setting`) under **⚙️ Settings**.
+Only bootstrap infrastructure and cryptographic keys live in `.env`. All 90 runtime application controls (Swagger UI toggle, credential export files, synchronized container logging, `REQUIRE_TOTP_2FA`, `VAULT_READ_ONLY_MODE`, `TRUSTED_PROXIES`, external burn-link/JIT/passport guardrails, trash retention, maintenance banner, password complexity & JWT TTL, single-active SMTP provider relay, Global IP/CIDR allowlist, and webhook SSRF policy) live in PostgreSQL (`system_setting`) under **⚙️ Settings**.
 
 | Variable | Required | Description |
 | :--- | :---: | :--- |
@@ -214,7 +214,7 @@ Only bootstrap infrastructure and cryptographic keys live in `.env`. All 49 runt
 | `TLS_CONFIG` | No | `self-signed` / `internal` (own Root CA), `letsencrypt` (ACME HTTP-01/DNS-01), or `custom` (`/certs/cert.pem /certs/key.pem`) |
 | `TLS_CERT_DIR` | No | Folder with your custom/managed certificate files (default `./deploy/certs`), mounted read-only as `/certs` |
 | `LETSENCRYPT_*` | If `letsencrypt` | `LETSENCRYPT_EMAIL`, `LETSENCRYPT_CHALLENGE` (`http` or `dns`), `LETSENCRYPT_DNS_PROVIDER`, optional `LETSENCRYPT_CA_SERVER` |
-| `TRAEFIK_DASHBOARD_*` | No | Local-IP Traefik Dashboard (`TRAEFIK_DASHBOARD_BIND=127.0.0.1`, `TRAEFIK_DASHBOARD_PORT=8088`, optional `TRAEFIK_DASHBOARD_USERS` / `ALLOW_IPS`) |
+| `TRAEFIK_DASHBOARD_*` | No | Local-IP Traefik Dashboard (`TRAEFIK_DASHBOARD_BIND=127.0.0.1`, `TRAEFIK_DASHBOARD_PORT=8088`, `TRAEFIK_DASHBOARD_PASSWORD` for access from the LAN, optional `TRAEFIK_DASHBOARD_USERS` / `ALLOW_IPS`) |
 | `*_MEMORY_LIMIT` / `*_PIDS_LIMIT` | No | Container RAM & PID ceilings (`API_MEMORY_LIMIT=1g`, `WEB_MEMORY_LIMIT=512m`, `DB_MEMORY_LIMIT=1g`, `TRAEFIK_MEMORY_LIMIT=256m`, `TRAEFIK_PIDS_LIMIT=256`, `REDIS_MEMORY_LIMIT=256m`, `REDIS_PIDS_LIMIT=64`) |
 | `GATEWAY_BIND` | No | Address of this computer that Traefik HTTPS listens on (default `0.0.0.0`, all) |
 | `EDGE_SUBNET`, `EDGE_DYNAMIC_RANGE`, `GATEWAY_IP` | No | Private network between Traefik, web app and API. Change all three if it overlaps with yours |
@@ -236,7 +236,7 @@ Only bootstrap infrastructure and cryptographic keys live in `.env`. All 49 runt
 ## 🛠️ Maintenance & Useful Commands
 
 ```bash
-# 🧹 Clean reset (deletes ALL data and Traefik's local CA/ACME volumes, runs all 16 Prisma migrations fresh, and rebuilds)
+# 🧹 Clean reset (deletes ALL data and Traefik's local CA/ACME volumes, runs all 17 Prisma migrations fresh, and rebuilds)
 docker compose down -v && docker compose up -d --build
 
 # 🩺 Inspect container health & Traefik/API/Web/DB logs

@@ -68,7 +68,7 @@ timedatectl
 | Port | Protocol | Direction | Purpose | Who Should Access It |
 | :---: | :---: | :--- | :--- | :--- |
 | **`8443`** *(or `443`)* | **TCP / HTTPS** | Inbound | **Traefik HTTPS Gateway** (Web Console, API, Swagger, Health) | Authorized users, CI/CD runners (`SITE_ORIGINS` hosts only) |
-| **`8088`** | **TCP / HTTP** | Loopback / Local LAN | **Traefik Dashboard** (`/dashboard/`). Bound to `127.0.0.1` by default + `ipAllowList` local CIDR protection | Server admins on loopback / SSH tunnel / trusted LAN IP only |
+| **`8088`** | **TCP / HTTP** | Loopback / Local LAN | **Traefik Dashboard** (`/dashboard/`). Bound to `127.0.0.1` by default + `ipAllowList` local CIDR protection. From the LAN over HTTPS and only with `TRAEFIK_DASHBOARD_PASSWORD` | Server admins on loopback / SSH tunnel / trusted LAN IP only |
 | **`80`** *(optional)* | **TCP / HTTP** | Inbound *(only LE HTTP-01)* | Let's Encrypt ACME HTTP-01 challenge + HTTP→HTTPS redirect overlay (`deploy/traefik/docker-compose.letsencrypt.yml`) | Public ACME Let's Encrypt validators (not needed for `self-signed`, `custom`, or `DNS-01`) |
 | **`8081`, `8082`, `5432`, `6379`** | **Internal only** | Not published | API, Next.js Web, PostgreSQL, Redis stay on private bridge networks (`edge` & `data`) | Never exposed to outside hosts in production |
 | **Outbound TCP `443` / `587` / `465` / `636`** | Outbound | Egress | SMTP email relay, Slack/Teams/SIEM webhooks, optional OIDC/LDAPS servers | Optional (not needed for strictly air-gapped vault usage) |

@@ -3,6 +3,7 @@
 import AppPageHeader from '@/components/AppPageHeader';
 import CalendarPicker from '@/components/CalendarPicker';
 import CloseButton from '@/components/CloseButton';
+import Modal, { ModalOverlay } from '@/components/Modal';
 import ConfirmActionModal from '@/components/ConfirmActionModal';
 import RoutePermissionGuard from '@/components/RoutePermissionGuard';
 import { ManageOrgsPageDashboard } from '@/components/dashboards/VaultOrgDashboards';
@@ -15,6 +16,7 @@ import ExportCredentialsModal, { type ExportChoice } from '@/components/transfer
 import ImportCredentialsModal from '@/components/transfer/ImportCredentialsModal';
 import { useAuth } from '@/lib/auth-context';
 import { useToast } from '@/lib/toast-context';
+import { listShareLevels, mayShareWholeProject } from '@/lib/share-rights';
 import * as api from '@/lib/api';
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
@@ -91,6 +93,9 @@ export default function OrgsAndProjectsPage() {
   } | null>(null);
   const [scopeEmail, setScopeEmail] = useState('');
   const [scopePerm, setScopePerm] = useState<'READ' | 'WRITE'>('READ');
+  const mayShareWriting = scopeShareTarget?.projectId
+    ? projects.find(project => project.id === scopeShareTarget.projectId)?.canEdit
+    : hasPermission('manage_secrets');
   const [scopeExpiry, setScopeExpiry] = useState(() => {
     const d = new Date(Date.now() + 24 * 3600 * 1000);
     const pad = (n: number) => String(n).padStart(2, '0');
@@ -102,7 +107,7 @@ export default function OrgsAndProjectsPage() {
   // Import and export of credentials as files. The server decides again, row by row
   const [importOpen, setImportOpen] = useState(false);
   const [exportChoice, setExportChoice] = useState<ExportChoice | null>(null);
-  const canImport = canManageProjectsInActive || projects.some(project => project.role !== 'VIEWER');
+  const canImport = canManageProjectsInActive || projects.some(project => project.canEdit);
 
   async function handleCreateOrg(e: React.FormEvent) {
     e.preventDefault();
@@ -320,7 +325,7 @@ export default function OrgsAndProjectsPage() {
         scopeLevel: scopeShareTarget.scopeLevel,
         projectId: scopeShareTarget.projectId,
         email: scopeEmail.trim(),
-        permission: scopePerm,
+        permission: mayShareWriting ? scopePerm : 'READ',
         expiresAt: expDate.toISOString(),
         note: scopeNote.trim() || undefined,
       });
@@ -398,7 +403,7 @@ export default function OrgsAndProjectsPage() {
           }}
         />
       ) : (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))', gap: 'var(--space-lg)' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(360px, 100%), 1fr))', gap: 'var(--space-lg)' }}>
         {/* Organizations Panel */}
         <div className="card">
           <h3 style={{ fontSize: '1rem', marginBottom: 'var(--space-md)' }}>🏢 Organizations ({organizations.length})</h3>
@@ -469,7 +474,7 @@ export default function OrgsAndProjectsPage() {
                         Edit / Icon
                       </button>
                     )}
-                    {active && org.canShare && (
+                    {active && org.canShare && hasPermission('read_secrets') && (
                       <button
                         type="button"
                         className="vault-scope-btn accent"
@@ -540,7 +545,7 @@ export default function OrgsAndProjectsPage() {
                 <input className="form-input" style={{ fontSize: '0.78rem' }} placeholder="Owner Team (Platform)" value={newProjOwnerTeam} onChange={e => setNewProjOwnerTeam(e.target.value)} />
                 <input className="form-input" style={{ fontSize: '0.78rem' }} placeholder="Stack (Next.js/PG18)" value={newProjStack} onChange={e => setNewProjStack(e.target.value)} />
                 <input className="form-input" style={{ fontSize: '0.78rem' }} placeholder="Region (us-east-1)" value={newProjRegion} onChange={e => setNewProjRegion(e.target.value)} />
-                <SmoothSelect
+                <SmoothSelect ariaLabel="Criticality"
                   value={newProjCriticality}
                   onChange={val => setNewProjCriticality(val as 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL')}
                   options={[
@@ -616,7 +621,7 @@ export default function OrgsAndProjectsPage() {
                         Rename / Edit
                       </button>
                     )}
-                    {p.canShare && (
+                    {mayShareWholeProject(p) && (
                       <button
                         type="button"
                         className="vault-scope-btn accent"
@@ -662,8 +667,8 @@ export default function OrgsAndProjectsPage() {
 
       {/* Modal: View Organization Details */}
       {viewOrgDetail && (
-        <div className="modal-overlay" onClick={() => setViewOrgDetail(null)}>
-          <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 520 }}>
+        <ModalOverlay onClose={() => setViewOrgDetail(null)}>
+          <Modal style={{ maxWidth: 520 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.75rem', marginBottom: 'var(--space-md)' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
                 <OrgAvatar name={viewOrgDetail.name} icon={viewOrgDetail.icon} imageUrl={viewOrgDetail.imageUrl} size={48} />
@@ -693,14 +698,14 @@ export default function OrgsAndProjectsPage() {
             <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
               <button type="button" className="btn btn-primary" onClick={() => setViewOrgDetail(null)}>Close</button>
             </div>
-          </div>
-        </div>
+          </Modal>
+        </ModalOverlay>
       )}
 
       {/* Modal: Edit Organization (Rename + Description + Icon / Image) */}
       {editOrgTarget && (
-        <div className="modal-overlay" onClick={() => setEditOrgTarget(null)}>
-          <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 520 }}>
+        <ModalOverlay onClose={() => setEditOrgTarget(null)}>
+          <Modal style={{ maxWidth: 520 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', marginBottom: 'var(--space-md)' }}>
               <h3 style={{ margin: 0 }}>✏️ Edit Organization &amp; Icon</h3>
               <CloseButton onClick={() => setEditOrgTarget(null)} />
@@ -709,23 +714,24 @@ export default function OrgsAndProjectsPage() {
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem', marginBottom: 4 }}>
                 <OrgAvatar name={editOrgName} icon={editOrgIcon} imageUrl={editOrgImageUrl} size={52} />
                 <div style={{ flex: 1 }}>
-                  <label className="form-label">Organization Name *</label>
-                  <input className="form-input" value={editOrgName} onChange={e => setEditOrgName(e.target.value)} required />
+                  <label htmlFor="organization-name" className="form-label">Organization Name *</label>
+                  <input id="organization-name" className="form-input" value={editOrgName} onChange={e => setEditOrgName(e.target.value)} required />
                 </div>
               </div>
 
               <div>
-                <label className="form-label">Description</label>
-                <textarea className="form-input" rows={2} value={editOrgDesc} onChange={e => setEditOrgDesc(e.target.value)} placeholder="Organization scope or team summary" />
+                <label htmlFor="organization-description" className="form-label">Description</label>
+                <textarea id="organization-description" className="form-input" rows={2} value={editOrgDesc} onChange={e => setEditOrgDesc(e.target.value)} placeholder="Organization scope or team summary" />
               </div>
 
               <div>
-                <label className="form-label">Quick Emoji Icon</label>
-                <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
+                <div className="form-label" id="organization-emoji">Quick Emoji Icon</div>
+                <div role="group" aria-labelledby="organization-emoji" style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
                   {CURATED_ORG_ICONS.map(ic => (
                     <button
                       key={ic}
                       type="button"
+                      aria-pressed={!editOrgImageUrl && editOrgIcon === ic}
                       className="btn btn-ghost"
                       onClick={() => {
                         setEditOrgIcon(ic);
@@ -744,9 +750,9 @@ export default function OrgsAndProjectsPage() {
               </div>
 
               <div>
-                <label className="form-label">Custom Logo / Image (Upload PNG/JPG/WebP/SVG or URL)</label>
+                <label htmlFor="organization-image" className="form-label">Custom Logo / Image (Upload PNG/JPG/WebP/SVG or URL)</label>
                 <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap', marginBottom: '0.4rem' }}>
-                  <input type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml" onChange={handleOrgImageUpload} style={{ fontSize: '0.78rem' }} />
+                  <input id="organization-image" type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml" onChange={handleOrgImageUpload} style={{ fontSize: '0.78rem' }} />
                   {editOrgImageUrl && (
                     <button type="button" className="btn btn-ghost" style={{ fontSize: '0.72rem' }} onClick={() => setEditOrgImageUrl('')}>
                       Remove Image
@@ -769,14 +775,14 @@ export default function OrgsAndProjectsPage() {
                 </button>
               </div>
             </form>
-          </div>
-        </div>
+          </Modal>
+        </ModalOverlay>
       )}
 
       {/* Modal: View Project Metadata & Info */}
       {viewProjDetail && (
-        <div className="modal-overlay" onClick={() => setViewProjDetail(null)}>
-          <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 560 }}>
+        <ModalOverlay onClose={() => setViewProjDetail(null)}>
+          <Modal style={{ maxWidth: 560 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.75rem', marginBottom: 'var(--space-md)' }}>
               <div>
                 <h3 style={{ margin: 0, marginBottom: 4 }}>
@@ -848,47 +854,47 @@ export default function OrgsAndProjectsPage() {
               </button>
               <button type="button" className="btn btn-ghost" onClick={() => setViewProjDetail(null)}>Close</button>
             </div>
-          </div>
-        </div>
+          </Modal>
+        </ModalOverlay>
       )}
 
       {/* Modal: Edit / Rename Project & Metadata */}
       {editProjTarget && (
-        <div className="modal-overlay" onClick={() => setEditProjTarget(null)}>
-          <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 540 }}>
+        <ModalOverlay onClose={() => setEditProjTarget(null)}>
+          <Modal style={{ maxWidth: 540 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', marginBottom: 'var(--space-md)' }}>
               <h3 style={{ margin: 0 }}>✏️ Rename / Edit Project</h3>
               <CloseButton onClick={() => setEditProjTarget(null)} />
             </div>
             <form onSubmit={handleSaveProject} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-sm)' }}>
               <div>
-                <label className="form-label">Project Name *</label>
-                <input className="form-input" value={editProjName} onChange={e => setEditProjName(e.target.value)} required />
+                <label htmlFor="project-name" className="form-label">Project Name *</label>
+                <input id="project-name" className="form-input" value={editProjName} onChange={e => setEditProjName(e.target.value)} required />
               </div>
               <div>
-                <label className="form-label">Description</label>
-                <textarea className="form-input" rows={2} value={editProjDesc} onChange={e => setEditProjDesc(e.target.value)} />
+                <label htmlFor="project-description" className="form-label">Description</label>
+                <textarea id="project-description" className="form-input" rows={2} value={editProjDesc} onChange={e => setEditProjDesc(e.target.value)} />
               </div>
               <div>
-                <label className="form-label">Environments (comma-separated)</label>
-                <input className="form-input" value={editProjEnvs} onChange={e => setEditProjEnvs(e.target.value)} />
+                <label htmlFor="project-environments" className="form-label">Environments (comma-separated)</label>
+                <input id="project-environments" className="form-input" value={editProjEnvs} onChange={e => setEditProjEnvs(e.target.value)} />
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.5rem' }}>
                 <div>
-                  <label className="form-label">Owner Team</label>
-                  <input className="form-input" value={editProjOwnerTeam} onChange={e => setEditProjOwnerTeam(e.target.value)} placeholder="Platform / SRE" />
+                  <label htmlFor="project-owner-team" className="form-label">Owner Team</label>
+                  <input id="project-owner-team" className="form-input" value={editProjOwnerTeam} onChange={e => setEditProjOwnerTeam(e.target.value)} placeholder="Platform / SRE" />
                 </div>
                 <div>
-                  <label className="form-label">Tech Stack</label>
-                  <input className="form-input" value={editProjStack} onChange={e => setEditProjStack(e.target.value)} placeholder="Node + PostgreSQL 18" />
+                  <label htmlFor="project-tech-stack" className="form-label">Tech Stack</label>
+                  <input id="project-tech-stack" className="form-input" value={editProjStack} onChange={e => setEditProjStack(e.target.value)} placeholder="Node + PostgreSQL 18" />
                 </div>
                 <div>
-                  <label className="form-label">Primary Region</label>
-                  <input className="form-input" value={editProjRegion} onChange={e => setEditProjRegion(e.target.value)} placeholder="us-east-1" />
+                  <label htmlFor="project-primary-region" className="form-label">Primary Region</label>
+                  <input id="project-primary-region" className="form-input" value={editProjRegion} onChange={e => setEditProjRegion(e.target.value)} placeholder="us-east-1" />
                 </div>
                 <div>
-                  <label className="form-label">Criticality</label>
-                  <SmoothSelect
+                  <label htmlFor="project-criticality" className="form-label">Criticality</label>
+                  <SmoothSelect id="project-criticality"
                     value={editProjCriticality}
                     onChange={setEditProjCriticality}
                     options={[
@@ -901,8 +907,8 @@ export default function OrgsAndProjectsPage() {
                 </div>
               </div>
               <div>
-                <label className="form-label">Repository URL</label>
-                <input className="form-input" value={editProjRepoUrl} onChange={e => setEditProjRepoUrl(e.target.value)} placeholder="https://github.com/..." />
+                <label htmlFor="project-repository-url" className="form-label">Repository URL</label>
+                <input id="project-repository-url" className="form-input" value={editProjRepoUrl} onChange={e => setEditProjRepoUrl(e.target.value)} placeholder="https://github.com/..." />
               </div>
 
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', marginTop: 'var(--space-md)' }}>
@@ -912,14 +918,14 @@ export default function OrgsAndProjectsPage() {
                 </button>
               </div>
             </form>
-          </div>
-        </div>
+          </Modal>
+        </ModalOverlay>
       )}
 
       {/* Modal: Time-Bound Scope Share (Organization / Tenant or Project level) */}
       {scopeShareTarget && (
-        <div className="modal-overlay" onClick={() => setScopeShareTarget(null)}>
-          <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 620, width: '96vw' }}>
+        <ModalOverlay onClose={() => setScopeShareTarget(null)}>
+          <Modal style={{ maxWidth: 620, width: '96vw' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 'var(--space-md)' }}>
               <h3 style={{ margin: 0 }}>🔗 Share {scopeShareTarget.scopeLevel === 'TENANT' ? 'Organization (Tenant)' : 'Project'}</h3>
               <CloseButton onClick={() => setScopeShareTarget(null)} />
@@ -938,24 +944,21 @@ export default function OrgsAndProjectsPage() {
                   />
                 </div>
                 <div style={{ minWidth: 0 }}>
-                  <label className="form-label">Permission *</label>
-                  <SmoothSelect
-                    value={scopePerm}
+                  <label htmlFor="project-share-permission" className="form-label">Permission *</label>
+                  <SmoothSelect id="project-share-permission"
+                    value={mayShareWriting ? scopePerm : 'READ'}
                     onChange={v => setScopePerm(v as 'READ' | 'WRITE')}
-                    options={[
-                      { value: 'READ', label: '👁️ READ ONLY' },
-                      { value: 'WRITE', label: '✏️ READ & WRITE' },
-                    ]}
+                    options={listShareLevels(mayShareWriting)}
                   />
                 </div>
               </div>
               <div>
-                <label className="form-label">Expires At (Date &amp; Time) *</label>
-                <CalendarPicker mode="datetime" minNow allowClear={false} value={scopeExpiry} onChange={setScopeExpiry} />
+                <label htmlFor="project-share-expires-at" className="form-label">Expires At (Date &amp; Time) *</label>
+                <CalendarPicker id="project-share-expires-at" mode="datetime" minNow allowClear={false} value={scopeExpiry} onChange={setScopeExpiry} />
               </div>
               <div>
-                <label className="form-label">Note (Optional)</label>
-                <input className="form-input" placeholder="Auditor / contractor temporary scope" value={scopeNote} onChange={e => setScopeNote(e.target.value)} />
+                <label htmlFor="project-share-note" className="form-label">Note (Optional)</label>
+                <input id="project-share-note" className="form-input" placeholder="Auditor / contractor temporary scope" value={scopeNote} onChange={e => setScopeNote(e.target.value)} />
               </div>
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', marginTop: 'var(--space-sm)' }}>
                 <button type="button" className="btn btn-ghost" onClick={() => setScopeShareTarget(null)}>Cancel</button>
@@ -964,8 +967,8 @@ export default function OrgsAndProjectsPage() {
                 </button>
               </div>
             </form>
-          </div>
-        </div>
+          </Modal>
+        </ModalOverlay>
       )}
 
       <ConfirmActionModal
@@ -991,15 +994,13 @@ export default function OrgsAndProjectsPage() {
       />
 
       {deleteOrgTarget && (
-        <div className="modal-overlay" onClick={() => !deletingOrg && setDeleteOrgTarget(null)}>
-          <div
-            className="modal"
+        <ModalOverlay onClose={() => !deletingOrg && setDeleteOrgTarget(null)}>
+          <Modal
             style={{
               maxWidth: 500,
               borderColor: 'rgba(244, 63, 94, 0.45)',
               background: 'linear-gradient(160deg, rgba(16, 22, 34, 0.98), rgba(30, 14, 24, 0.95))',
             }}
-            onClick={e => e.stopPropagation()}
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.75rem', marginBottom: '0.85rem' }}>
               <div>
@@ -1046,10 +1047,10 @@ export default function OrgsAndProjectsPage() {
                 <span>I understand this permanently deletes this entire organization and cannot be undone.</span>
               </label>
               <div>
-                <label className="form-label">
+                <label htmlFor="delete-type-to-confirm" className="form-label">
                   Type <code>{deleteOrgTarget.name}</code> to confirm *
                 </label>
-                <input
+                <input id="delete-type-to-confirm"
                   className="form-input"
                   placeholder={deleteOrgTarget.name}
                   value={deleteOrgTyped}
@@ -1075,8 +1076,8 @@ export default function OrgsAndProjectsPage() {
                 </button>
               </div>
             </form>
-          </div>
-        </div>
+          </Modal>
+        </ModalOverlay>
       )}
 
       {importOpen && (

@@ -29,6 +29,7 @@ export interface UiAccessMap {
   canAccessProjects: boolean;
   canManageTenant: boolean;
   canManageProjects: boolean;
+  /** Whether the person manages something on "Access & Roles". Everybody else finds only the request for temporary access there. */
   canAccessAccessRoles: boolean;
   accessTabs: {
     org: boolean;
@@ -40,6 +41,8 @@ export interface UiAccessMap {
     federation: boolean;
   };
   canAccessAudit: boolean;
+  /** Browse the entries. With `verify_audit` alone the page only checks the chain and exports. */
+  canReadAudit: boolean;
   canVerifyAudit: boolean;
   canAccessAlerts: boolean;
   canAccessRuntimeCli: boolean;
@@ -202,8 +205,7 @@ export function evaluateUiAccess({ user, activeOrganization, projects = [] }: Ac
 
   const isPlainUser = !customRoleId && rawRole === 'USER';
   const isPlainAuditor = !customRoleId && rawRole === 'AUDITOR';
-  const hasProjectWriteOrAdmin =
-    isPlainUser && projects.some(p => p.role === 'EDITOR' || p.role === 'ADMIN');
+  const editsProject = isPlainUser && projects.some(p => p.canEdit);
 
   const canAccessVault =
     isUnrestrictedOwner ||
@@ -234,7 +236,7 @@ export function evaluateUiAccess({ user, activeOrganization, projects = [] }: Ac
       'invite_users',
       'manage_tenant',
     ]) ||
-    hasProjectWriteOrAdmin;
+    editsProject;
 
   const canManageProjects = isUnrestrictedOwner || has('manage_projects');
   const canManageTenant = isUnrestrictedOwner || has('manage_tenant');
@@ -244,7 +246,8 @@ export function evaluateUiAccess({ user, activeOrganization, projects = [] }: Ac
     org: isUnrestrictedOwner || has('invite_users'),
     roles: isUnrestrictedOwner || hasAny(['manage_roles', 'invite_users']),
     project: isUnrestrictedOwner || has('manage_projects'),
-    jit: isUnrestrictedOwner || has('invite_users'),
+    // Asking for temporary access is for every member; the server shows them only their own requests
+    jit: true,
     passports: isUnrestrictedOwner || has('manage_identities'),
     sessions: isUnrestrictedOwner || hasAny(['invite_users', 'manage_tenant']),
     federation: isUnrestrictedOwner || hasAny(['manage_identities', 'manage_roles']),
@@ -254,18 +257,20 @@ export function evaluateUiAccess({ user, activeOrganization, projects = [] }: Ac
     hasAny(['invite_users', 'manage_roles', 'manage_projects', 'manage_identities']);
 
   const canAccessAudit = isUnrestrictedOwner || hasAny(['read_audit', 'verify_audit']);
+  const canReadAudit = isUnrestrictedOwner || has('read_audit');
   const canVerifyAudit = isUnrestrictedOwner || has('verify_audit');
   const canAccessAlerts = isUnrestrictedOwner || has('manage_webhooks');
   const canAccessRuntimeCli =
     isUnrestrictedOwner ||
     hasAny(['manage_identities', 'manage_secrets', 'rotate_secrets', 'export_secrets', 'manage_projects']) ||
-    hasProjectWriteOrAdmin;
+    editsProject;
   const canAccessSystemInfo = isPlatformAdmin;
 
   const settingsSections = {
     platform: isPlatformAdmin,
     sessions: isPlatformAdmin || isUnrestrictedOwner || hasAny(['invite_users', 'manage_tenant']),
-    guardrails: isPlatformAdmin || isUnrestrictedOwner || has('manage_tenant'),
+    // Belongs to the organization: a platform administrator needs the right there as well
+    guardrails: isUnrestrictedOwner || has('manage_tenant'),
     federation: isPlatformAdmin || isUnrestrictedOwner || hasAny(['manage_identities', 'manage_roles']),
   };
   const canAccessSettings =
@@ -290,6 +295,7 @@ export function evaluateUiAccess({ user, activeOrganization, projects = [] }: Ac
     canAccessAccessRoles,
     accessTabs,
     canAccessAudit,
+    canReadAudit,
     canVerifyAudit,
     canAccessAlerts,
     canAccessRuntimeCli,
@@ -313,6 +319,7 @@ export function canVisitHref(href: string, access: UiAccessMap): boolean {
     case '/projects':
       return access.canAccessProjects;
     case '/access':
+      return access.canAccessAccessRoles || access.accessTabs.jit;
     case '/identities':
       return access.canAccessAccessRoles;
     case '/audit':
@@ -377,6 +384,8 @@ export function describePermissionsGuiAccess(
       emoji: '🛡️',
       scope: enabledTabs.join(', '),
     });
+  } else {
+    pages.push({ href: '/access?tab=jit', label: 'Temporary Access (request)', emoji: '⏳' });
   }
   if (access.canAccessAudit) pages.push({ href: '/audit', label: 'Audit Logs', emoji: '📜' });
   if (access.canAccessAlerts) pages.push({ href: '/alerts', label: 'Alerts', emoji: '🔔' });

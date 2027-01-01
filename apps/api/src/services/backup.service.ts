@@ -19,6 +19,7 @@ import {
 } from './encryption';
 import { safeLogAuditEvent } from './audit.service';
 import { prepareRestoredSetting, systemSettingsService } from './system-settings.service';
+import { logger } from '../utils/logger';
 
 const BACKUP_FORMAT = 'infra-vault-backup-v1' as const;
 const ENC_SETTING_PREFIX = 'enc:';
@@ -64,7 +65,50 @@ const parseStored = (raw: string): StoredCiphertext | null => {
   }
 };
 
+/** How many stored secrets of each kind are tried at the start: the oldest and the newest ones. */
+const KEY_CHECK_SAMPLE = 20;
+
 export class BackupService {
+  /**
+   * Stops the start when ENCRYPTION_MASTER_KEY belongs to another database, for example after a restore
+   * on a new server. Nobody could open a credential, and everything new would get a second key.
+   */
+  async assertMasterKeyFits(): Promise<void> {
+    const sample = async <T>(find: (sort: 'asc' | 'desc') => Promise<T[]>) => (await Promise.all([find('asc'), find('desc')])).flat();
+    const secrets = await sample(createdAt =>
+      prisma.secret.findMany({
+        take: KEY_CHECK_SAMPLE,
+        orderBy: { createdAt },
+        select: { id: true, tenantId: true, encryptedData: true, encryptedDek: true, algorithm: true, iv: true, authTag: true, dekIv: true, dekAuthTag: true },
+      }),
+    );
+    const people = await sample(createdAt =>
+      prisma.user.findMany({
+        where: { totpSecretEncrypted: { not: null } },
+        take: KEY_CHECK_SAMPLE,
+        orderBy: { createdAt },
+        select: { id: true, totpSecretEncrypted: true },
+      }),
+    );
+    const isReadable = (record: StoredCiphertext | null, context: EncryptionContext) =>
+      record !== null && encryptionService.decrypt(record, context).keyValid;
+    const results = [
+      ...secrets.map(secret => isReadable(secret, encryptionContext.secret(secret.tenantId, secret.id))),
+      ...people.map(({ id, totpSecretEncrypted }) => isReadable(parseStored(totpSecretEncrypted!), encryptionContext.totp(id))),
+    ];
+    const unreadable = results.filter(readable => !readable).length;
+    if (unreadable === 0) return;
+    if (unreadable < results.length) {
+      logger.error('[Startup] Some stored secrets cannot be read with ENCRYPTION_MASTER_KEY', { checked: results.length, unreadable });
+      return;
+    }
+    throw new Error(
+      'ENCRYPTION_MASTER_KEY does not belong to this database: none of the stored secrets can be read with it. Put the right key back into .env. ' +
+        'If you changed it on purpose, run the command rotate-key first, see "Rotating" in docs/settings-operations.md.' +
+        (config.REQUIRE_BOUND_CIPHERTEXT ? ' The reason can also be REQUIRE_BOUND_CIPHERTEXT=true without the command crypto-upgrade before.' : ''),
+    );
+  }
+
   async exportEncryptedSnapshot(
     actorId: string,
     tenantId: string | null,

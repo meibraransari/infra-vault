@@ -8,7 +8,7 @@ import {
   updateVaultEnvironmentSchema,
   updateVaultFolderSchema,
 } from '../schemas/common-schema';
-import { openEnvironment, openProject } from './project-scope';
+import { openEnvironment, openProject, refuseAccess } from './project-scope';
 
 // A passport may look at the environments it covers. Changing the structure is reserved to people
 // with the matching project role, so those functions state no machine requirement.
@@ -56,9 +56,14 @@ export async function createVaultEnvironment(req: Request, res: Response): Promi
   const access = await openProject(req, res, 'ADMIN', ['manage_projects', 'manage_secrets']);
   if (!access) return;
   if (access.allowedEnvironments && access.allowedEnvironments.length > 0) {
-    res.status(403).json({
+    const denial = {
+      status: 403,
       error: `Forbidden: Your project role is restricted to [${access.allowedEnvironments.join(', ')}]; creating new environments requires All Environments access`,
       code: 'ENV_SCOPE_DENIED',
+    };
+    await refuseAccess(req, res, access.authCtx, access.projectId, denial, {
+      level: 'ADMIN',
+      permissions: ['manage_projects', 'manage_secrets'],
     });
     return;
   }

@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import bcrypt from 'bcryptjs';
 import prisma from '../../src/lib/prisma';
 import * as auditService from '../../src/services/audit.service';
-import { encryptionService } from '../../src/services/encryption';
+import { encryptionContext, encryptionService } from '../../src/services/encryption';
 import { systemSettingsService } from '../../src/services/system-settings.service';
 import {
   assertInternalShareExpiryWithinLimit,
@@ -10,6 +10,7 @@ import {
   hasValidScopeShareBounds,
   shareService,
 } from '../../src/services/share.service';
+import { createSecret, createWorld } from '../helpers/world';
 
 describe('Security: 6-Tier Micro-Sharing Boundaries & Audit Logging', () => {
   beforeEach(() => {
@@ -33,6 +34,8 @@ describe('Security: 6-Tier Micro-Sharing Boundaries & Audit Logging', () => {
     vi.spyOn(prisma.user, 'findUnique').mockResolvedValueOnce({
       id: 'user-target',
       email: 'target@company.com',
+      scimActive: true,
+      memberships: [{ suspendedAt: null }],
     } as any);
     vi.spyOn(prisma.project, 'findFirst').mockResolvedValueOnce({
       id: 'proj-1',
@@ -79,82 +82,41 @@ describe('Security: 6-Tier Micro-Sharing Boundaries & Audit Logging', () => {
     expect(() => assertInternalShareExpiryWithinLimit(new Date(Date.now() + 7 * 86400_000))).not.toThrow();
   });
 
-  it('updates full ciphertext fields in SecretVersion.upsert for folder WRITE shares and logs FOLDER_SHARE_WRITE', async () => {
-    const future = new Date(Date.now() + 3600_000);
-    vi.spyOn(prisma.folderShare, 'findFirst').mockResolvedValueOnce({
-      id: 'fs-1',
-      tenantId: 'tenant-1',
-      projectId: 'proj-1',
-      environment: 'production',
-      folderPath: 'server-9/db',
-      permission: 'WRITE',
-      revokedAt: null,
-      expiresAt: future,
-    } as any);
-    vi.spyOn(prisma.secret, 'findFirst').mockResolvedValueOnce({
-      id: 'sec-1',
-      name: 'DB_PASSWORD',
-      version: 2,
-      credentialType: 'RAW',
-      folderPath: 'server-9/db',
-      environment: 'production',
-    } as any);
-    vi.spyOn(encryptionService, 'encrypt').mockReturnValue({
-      encryptedData: 'new-cipher-data',
-      encryptedDek: 'new-dek',
-      algorithm: 'aes-256-gcm',
-      iv: 'new-iv',
-      authTag: 'new-tag',
-      dekIv: 'new-dek-iv',
-      dekAuthTag: 'new-dek-tag',
-    } as any);
-
-    const upsertSpy = vi.fn().mockResolvedValueOnce({});
-    const txMock = {
-      secretVersion: {
-        updateMany: vi.fn().mockResolvedValueOnce({ count: 1 }),
-        findFirst: vi.fn().mockResolvedValueOnce({ version: 2 }),
-        upsert: upsertSpy,
+  it('saves a change through a WRITE folder share as a complete new version and logs FOLDER_SHARE_WRITE', async () => {
+    const { tenant, projectA, owner, viewer } = await createWorld();
+    const secret = await createSecret(tenant.id, projectA.id, 'production', 'DB_PASSWORD', 'old-value', 'server-9/db');
+    const share = await prisma.folderShare.create({
+      data: {
+        tenantId: tenant.id,
+        projectId: projectA.id,
+        environment: 'production',
+        folderPath: 'server-9',
+        sharedByUserId: owner.id,
+        sharedWithUserId: viewer.id,
+        permission: 'WRITE',
+        expiresAt: new Date(Date.now() + 3600_000),
       },
-      secret: {
-        update: vi.fn().mockResolvedValueOnce({
-          id: 'sec-1',
-          name: 'DB_PASSWORD',
-          credentialType: 'RAW',
-          version: 3,
-          updatedAt: new Date(),
-        }),
-      },
-    };
-    vi.spyOn(prisma, '$transaction').mockImplementationOnce(async (cb: any) => cb(txMock));
-    vi.spyOn(prisma.folderShare, 'update').mockResolvedValueOnce({} as any);
-    const auditSpy = vi.spyOn(auditService, 'safeLogAuditEvent').mockResolvedValueOnce(undefined as any);
-
-    const result = await shareService.updateFolderShareSecretValue('user-2', 'fs-1', 'sec-1', {
-      value: 'rotated-secret-value',
     });
+    const auditSpy = vi.spyOn(auditService, 'safeLogAuditEvent');
 
-    expect(result.version).toBe(3);
-    expect(upsertSpy).toHaveBeenCalledTimes(1);
-    const upsertArg = upsertSpy.mock.calls[0]?.[0];
-    expect(upsertArg.update).toMatchObject({
-      isActive: true,
-      encryptedData: 'new-cipher-data',
-      encryptedDek: 'new-dek',
-      iv: 'new-iv',
-      authTag: 'new-tag',
-      dekIv: 'new-dek-iv',
-      dekAuthTag: 'new-dek-tag',
-      changeNote: 'Updated via folder micro-share',
-    });
+    const result = await shareService.updateFolderShareSecretValue(viewer.id, share.id, secret.id, { value: 'rotated-secret-value' });
+
+    expect(result.version).toBe(2);
+    const saved = await prisma.secret.findUniqueOrThrow({ where: { id: secret.id } });
+    const { encryptedData, encryptedDek, algorithm, iv, authTag, dekIv, dekAuthTag } = saved;
+    const cipher = { encryptedData, encryptedDek, algorithm, iv, authTag, dekIv, dekAuthTag };
+    expect(encryptionService.decrypt(saved, encryptionContext.secret(tenant.id, secret.id)).decryptedData).toBe('rotated-secret-value');
+    const versions = await prisma.secretVersion.findMany({ where: { secretId: secret.id }, orderBy: { version: 'asc' } });
+    expect(versions.map(({ version, isActive }) => [version, isActive])).toEqual([[1, false], [2, true]]);
+    expect(versions[1]).toMatchObject({ ...cipher, createdByUserId: viewer.id, changeNote: 'Updated via folder micro-share' });
     expect(auditSpy).toHaveBeenCalledWith(
       expect.objectContaining({
-        tenantId: 'tenant-1',
-        projectId: 'proj-1',
-        actorId: 'user-2',
+        tenantId: tenant.id,
+        projectId: projectA.id,
+        actorId: viewer.id,
         action: 'FOLDER_SHARE_WRITE',
         resourceType: 'FOLDER_SHARE',
-        resourceId: 'fs-1',
+        resourceId: share.id,
       }),
     );
   });

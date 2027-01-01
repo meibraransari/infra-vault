@@ -18,9 +18,13 @@ import { Prisma } from '@prisma/client';
 import prisma from '../lib/prisma';
 import { encryptionContext, encryptionService, EncryptionResult, StoredCiphertext } from './encryption';
 import { logAuditEvent } from './audit.service';
+import { changeSecret, ContentChange } from './credential-merge';
 import { Located, LONG_TRANSACTION, moveToRecycleBin, originalName, relocate, restoreFromRecycleBin } from './credential-moves';
+import { decodeSecretPayload, encodeSecretPayload, parseStoredSecret, StoredSecret } from './secret-content';
 import { vaultStructureService } from './vault-structure.service';
+import type { CredentialType } from '../schemas/secret-schema';
 import { normalizeFolderPath } from '../utils/folder-path';
+import type { ProjectReach } from '../utils/project-access';
 
 export interface CreateCredentialInput {
   name: string;
@@ -111,7 +115,6 @@ const MAX_WITHOUT_PAUSE = 256 * 1024;
 const LIST_BATCH = { maxCount: 500, maxLength: 512 * 1024 };
 const WRITE_BATCH = { maxCount: 500, maxLength: 2 * 1024 * 1024 };
 
-const STRUCTURED_PREFIX = '__INFRA_VAULT_JSON__:';
 const REFERENCE = /\$\{([A-Za-z0-9._:-]+)\}/g;
 /** The names of the credentials that a value refers to. */
 export const findReferences = (value: string): string[] => [...new Set([...value.matchAll(REFERENCE)].map(([, name]) => name))];
@@ -136,48 +139,6 @@ const cipherOf = (row: StoredCiphertext | EncryptionResult) => ({
   dekIv: row.dekIv,
   dekAuthTag: row.dekAuthTag,
 });
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
-
-export function encodeSecretPayload(value = '', payload?: Record<string, unknown> | null): string {
-  if (payload && Object.keys(payload).length > 0) {
-    return `${STRUCTURED_PREFIX}${JSON.stringify({ value, payload })}`;
-  }
-  // A text that looks like the structured form would come back as something else
-  return value.startsWith(STRUCTURED_PREFIX) ? `${STRUCTURED_PREFIX}${JSON.stringify({ value, payload: null })}` : value;
-}
-
-export interface StoredSecret {
-  value: string;
-  payload: Record<string, unknown> | null;
-}
-
-/** What is stored. The value of a structured credential can be empty, see withMainValue(). */
-function parseStoredSecret(decrypted: string): StoredSecret {
-  const asText = { value: decrypted, payload: null };
-  if (!decrypted.startsWith(STRUCTURED_PREFIX)) return asText;
-  try {
-    const { value, payload } = JSON.parse(decrypted.slice(STRUCTURED_PREFIX.length)) as Record<string, unknown>;
-    return typeof value === 'string' && (payload === null || isRecord(payload)) ? { value, payload } : asText;
-  } catch {
-    return asText;
-  }
-}
-
-export const MAIN_FIELDS = ['password', 'secretAccessKey', 'apiKey', 'token', 'privateKey', 'uri'];
-
-/** The field that represents a structured credential without a value of its own. */
-export const findMainField = (payload: Record<string, unknown>): string | undefined =>
-  MAIN_FIELDS.find(field => payload[field] !== null && payload[field] !== undefined);
-
-export function withMainValue({ value, payload }: StoredSecret): StoredSecret {
-  if (value || !payload) return { value, payload };
-  const field = findMainField(payload);
-  return { value: field ? String(payload[field]) : JSON.stringify(payload), payload };
-}
-
-export const decodeSecretPayload = (decrypted: string): StoredSecret => withMainValue(parseStoredSecret(decrypted));
 
 /** In the given order, without the ones that have no size. */
 function splitBySize(ids: string[], sizes: Map<string, number>, { maxCount, maxLength }: typeof READ_BATCH): string[][] {
@@ -268,6 +229,16 @@ export class SecretService {
     return decryptedData;
   }
 
+  /** The content after a change of this type or to another one, which has other fields. */
+  private contentAfter(current: FullCredential, tenantId: string, change: ContentChange & { credentialType?: string }): string {
+    const { decryptedData, keyValid } = encryptionService.decrypt(current, encryptionContext.secret(tenantId, current.id));
+    const keepsType = change.credentialType === undefined || change.credentialType === current.credentialType;
+    // One that cannot be read any more can still be replaced
+    if (!keyValid || !keepsType) return encodeSecretPayload(change.value, change.payload);
+    const { value, payload } = changeSecret(current.credentialType as CredentialType, parseStoredSecret(decryptedData), change);
+    return encodeSecretPayload(value, payload);
+  }
+
   private seal(tenantId: string, secretId: string, plaintext: string) {
     return cipherOf(encryptionService.encrypt(plaintext, encryptionContext.secret(tenantId, secretId)));
   }
@@ -278,7 +249,7 @@ export class SecretService {
   private changeLocked<T>(
     tenantId: string,
     secretId: string,
-    projectId: string,
+    projectId: string | null,
     change: (tx: Tx, current: FullCredential) => Promise<T>,
   ): Promise<T> {
     return prisma.$transaction(async tx => {
@@ -402,13 +373,21 @@ export class SecretService {
    */
   async listSecrets(
     tenantId: string,
-    filter: { projectIds: string[]; environment?: string; folderPath?: string },
+    filter: { reach: ProjectReach[]; environment?: string; folderPath?: string },
   ) {
-    const { projectIds, environment } = filter;
+    const { reach, environment } = filter;
+    const projectIds = reach.map(({ projectId }) => projectId);
+    const unlimited = reach.filter(({ environments }) => environments === null).map(({ projectId }) => projectId);
+    const limits = reach.flatMap(({ projectId, environments }) => (environments ?? []).map(name => ({ projectId, name })));
     const folderPath = filter.folderPath === undefined ? undefined : normalizeFolderPath(filter.folderPath);
     const sizes = await prisma.$queryRaw<Array<{ id: string; size: number }>>`
       SELECT "id", coalesce(length("metadata"::text), 0) AS "size" FROM "Secret"
-      WHERE "tenant_id" = ${tenantId} AND "project_id" = ANY(${projectIds}::text[]) AND NOT "isDeleted"
+      WHERE "tenant_id" = ${tenantId} AND NOT "isDeleted" AND (
+        "project_id" = ANY(${unlimited}::text[])
+        OR ("project_id", lower("environment")) IN (
+          SELECT * FROM unnest(${limits.map(({ projectId }) => projectId)}::text[], ${limits.map(({ name }) => name)}::text[])
+        )
+      )
         ${environment ? Prisma.sql`AND "environment" = ${environment}` : Prisma.empty}
         ${folderPath === undefined ? Prisma.empty : Prisma.sql`AND "folder_path" = ${folderPath}`}
       ORDER BY "folder_path", "name"`;
@@ -522,7 +501,7 @@ export class SecretService {
     tenantId: string,
     secretId: string,
     input: UpdateCredentialInput,
-    projectId: string,
+    projectId: string | null,
     actorId?: string,
   ) {
     const change: Prisma.SecretUpdateInput = {};
@@ -531,16 +510,16 @@ export class SecretService {
     if (input.folderPath !== undefined) change.folderPath = normalizeFolderPath(input.folderPath);
     if (input.description !== undefined) change.description = input.description;
     if (input.metadata !== undefined) change.metadata = input.metadata;
-    if (input.value !== undefined || input.payload !== undefined) {
-      Object.assign(change, this.seal(tenantId, secretId, encodeSecretPayload(input.value, input.payload)));
-    }
 
-    const updated = await this.changeLocked(tenantId, secretId, projectId, (tx, current) =>
-      this.commitNextVersion(tx, current, change, {
+    const updated = await this.changeLocked(tenantId, secretId, projectId, (tx, current) => {
+      if (input.value !== undefined || input.payload !== undefined) {
+        Object.assign(change, this.seal(tenantId, secretId, this.contentAfter(current, tenantId, input)));
+      }
+      return this.commitNextVersion(tx, current, change, {
         actorId,
         changeNote: input.changeNote?.trim() || 'Credential updated',
-      }),
-    );
+      });
+    });
 
     return {
       id: updated.id,
@@ -563,7 +542,9 @@ export class SecretService {
   ) {
     const next = await this.changeLocked(tenantId, secretId, projectId, (tx, current) => {
       const plaintext =
-        input.newValue === undefined ? this.open(tenantId, secretId, current) : encodeSecretPayload(input.newValue);
+        input.newValue === undefined
+          ? this.open(tenantId, secretId, current)
+          : this.contentAfter(current, tenantId, { value: input.newValue });
       return this.commitNextVersion(tx, current, this.seal(tenantId, secretId, plaintext), {
         actorId: input.actorId,
         changeNote: input.newValue === undefined ? 'Key rotation (fresh DEK)' : 'Value rotated',

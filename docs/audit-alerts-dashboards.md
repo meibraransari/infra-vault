@@ -27,6 +27,10 @@ Every core workspace page (**Org & Project**, **Vault Explorer**, **Shared With 
 
 Every action across Infra Vault appends an immutable row cryptographically chained (`previousHash` + `entryHash`) with `HMAC-SHA256` and stamped automatically with **`AuditLog.ip_address` (`🌐 Source IP`)**.
 
+- **🚫 No Refusal Goes Unnoticed:** Every request of a signed-in person or machine that is refused for lack of a right is recorded with the reason, the method and the address: `RBAC_DENIED`, or a more exact event such as `ENV_SCOPE_DENIED`, `PASSPORT_ACCESS_DENIED` or `MEMBER_CHANGE_DENIED`.
+- **🤖 Machines by Name:** Entries say `Passport: …`, `Workload: …` or `Directory: …` instead of showing only an id.
+- **🔎 From Entry to Connection:** `metadata.requestId` is the `X-Request-Id` of the answer and is also in the access log of the gateway. Clients cannot choose it.
+
 ### Forensic Capabilities
 - **Audit Scope Switcher:** Toggle between **`🌐 All Orgs & Global System`** *(Platform Admins / Org Owners)* and **`🏢 Active Org Chain`**.
 - **Cross-Org Share Mirroring:** Decrypting or writing a credential shared from another organization via **Shared With Me (`/shares`)** writes correlated audit events into **both** the owning organization's chain and the accessor's active organization so shared access is never invisible.
@@ -40,9 +44,11 @@ Every action across Infra Vault appends an immutable row cryptographically chain
 | **Vault & Transfers** | `CREATE`, `LIST`, `ACCESS_VALUE`, `UPDATE`, `ROTATE`, `VERSION_ACTIVATE`, `DELETE`, `SSH_KEYGEN`, `ENV_*`, `FOLDER_*`, `VAULT_DIFF`, `BULK_IMPORT`, `CREDENTIAL_IMPORT_PREVIEW`, `CREDENTIAL_IMPORT`, `CREDENTIAL_IMPORT_DENIED`, `CREDENTIAL_EXPORT`, `CREDENTIAL_EXPORT_DENIED`, `VAULT_INVENTORY_EXPORT`, `RUNTIME_BUNDLE_FETCH` |
 | **Recycle Bin** | `SECRET_RESTORE`, `SECRET_PURGE`, `SECRET_TRASH_AUTO_PURGE`, `VAULT_TRASH_LIST`, `*_RESTORE`, `*_PURGE`, `RECYCLE_BIN_BULK_RESTORE`, `RECYCLE_BIN_BULK_PURGE`, `RECYCLE_BIN_EMPTY` |
 | **Sharing & Burn Drops** | `SHARE_*`, `SHARES_VIEW_RECEIVED`, `SHARE_RECIPIENTS_QUERY`, `FOLDER_SHARE_*`, `SCOPE_SHARE_*`, `OFFBOARD_SHARES_REVOKED`, `EXTERNAL_LINK_*`, `EXTERNAL_LINK_ACKNOWLEDGED`, `EXTERNAL_LINK_BLOCKED`, `EXTERNAL_LINK_DISABLED_BLOCKED`, `EXTERNAL_LINK_PIN_FAILED` |
-| **Auth, Sessions & 2FA** | `LOGIN`, `LOGOUT`, `LOGIN_FAILED`, `LOGIN_LOCKED`, `OTP_SEND`, `OTP_LOGIN_BLOCKED`, `PASSWORD_LOGIN_BLOCKED`, `TOTP_*`, `SESSION_KICK`, `SESSION_KICK_USER_ALL`, `SESSIONS_REVOKED_ALL`, `SESSIONS_REVOKED_GLOBAL`, `SESSIONS_INVALIDATED_ON_RESTART`, `SWAGGER_DOCS_ACCESS` |
-| **RBAC, JIT & Federation** | `MEMBER_*`, `MEMBER_PERMISSIONS_UPDATE`, `ROLE_*`, `PROJECT_*`, `ORG_*`, `JIT_*`, `JIT_DURATION_EXCEEDED`, `JIT_SELF_APPROVAL_DENIED`, `ENV_SCOPE_DENIED`, `RBAC_DENIED`, `OIDC_*`, `LDAP_*`, `SCIM_*`, `ROLE_MAPPING_*`, `WORKLOAD_POLICY_*`, `FEDERATED_LOGIN_*` |
-| **Passports & Operations** | `PASSPORT_LOGIN`, `PASSPORT_LOGIN_FAILED`, `PASSPORT_IP_DENIED`, `PASSPORT_IP_ALLOWLIST_REQUIRED`, `PASSPORT_TTL_DENIED`, `GLOBAL_IP_DENIED`, `VAULT_READ_ONLY_BLOCKED`, `WEBHOOK_*`, `SECURITY_DIGEST_SENT`, `SYSTEM_SETTINGS_*`, `SYSTEM_BACKUP_*`, `KEK_REWRAP`, `SMTP_TEST`, `AUDIT_VERIFY`, `AUDIT_EXPORT` |
+| **Auth, Sessions & 2FA** | `LOGIN`, `LOGOUT`, `LOGIN_FAILED`, `LOGIN_LOCKED`, `OTP_SEND`, `OTP_LOGIN_BLOCKED`, `PASSWORD_LOGIN_BLOCKED`, `PASSWORD_CHANGE`, `REAUTHENTICATED`, `REAUTHENTICATION_FAILED`, `RECOVERY_CODES_REGENERATE`, `TOTP_*`, `SESSION_REFRESH_REUSE` *(stolen refresh token)*, `SESSION_CONCURRENCY_EVICT`, `SESSION_KICK`, `SESSION_KICK_USER_ALL`, `SESSIONS_REVOKED_ALL`, `SESSIONS_REVOKED_GLOBAL`, `SESSIONS_INVALIDATED_ON_RESTART`, `SWAGGER_DOCS_ACCESS` |
+| **RBAC & JIT** | `MEMBER_*`, `MEMBER_PERMISSIONS_UPDATE`, `MEMBER_CHANGE_DENIED`, `ROLE_*`, `BUILTIN_ROLE_*`, `PROJECT_*`, `ORG_*`, `JIT_*`, `JIT_DURATION_EXCEEDED`, `JIT_SELF_APPROVAL_DENIED`, `ENV_SCOPE_DENIED`, `RBAC_DENIED`, `PLATFORM_ADMIN_GRANTED`, `PLATFORM_ADMIN_REVOKED` |
+| **SSO, LDAP, SCIM & Role Mapping** | `OIDC_LOGIN_FAILED`, `OIDC_USER_PROVISIONED`, `OIDC_ACCOUNT_LINKED`, `OIDC_PREHIJACK_BLOCKED`, `OIDC_UNVERIFIED_EMAIL_BLOCKED`, the same for `LDAP_*`, `LOGIN_BLOCKED_DEPROVISIONED`, `ROLE_MAPPING_*` *(`ROLE_MAPPING_APPLIED`: a rule changed the roles of a person)*, `SCIM_USER_*`, `SCIM_GROUP_*`, `SCIM_TOKEN_*`, `SCIM_TOKEN_REJECTED`, `SCIM_IP_REJECTED`, `SCIM_PREHIJACK_BLOCKED`, `SCIM_USER_DEPROVISION_REFUSED` |
+| **Keyless Workloads** | `FEDERATED_POLICY_*`, `FEDERATED_TOKEN_EXCHANGE`, `FEDERATED_TOKEN_DENIED` |
+| **Passports & Operations** | `PASSPORT_LOGIN`, `PASSPORT_LOGIN_FAILED`, `PASSPORT_IP_DENIED`, `PASSPORT_IP_ALLOWLIST_REQUIRED`, `PASSPORT_TTL_DENIED`, `PASSPORT_ACCESS_DENIED`, `PASSPORT_GRANT_DENIED`, `GLOBAL_IP_DENIED`, `VAULT_READ_ONLY_BLOCKED`, `WEBHOOK_*`, `SECURITY_DIGEST_SENT`, `SYSTEM_SETTINGS_*`, `SYSTEM_BACKUP_*`, `KEK_REWRAP`, `SMTP_TEST`, `AUDIT_VERIFY`, `AUDIT_EXPORT` |
 
 ---
 
@@ -61,6 +67,18 @@ Configure instant change & security alert channels with customizable event subsc
 | **📣 Mattermost Webhook** | Formatted Mattermost Markdown attachments |
 | **✈️ Telegram Bot API** | Formats clean HTML alerts targeting `?chat_id=` |
 | **🔌 Custom Webhook / SIEM** | Signed JSON payload with `X-InfraVault-Signature` (`HMAC-SHA256`) & `X-InfraVault-Event` headers |
+
+### 🚨 Worth an Alert in Every Organization
+| Event | Why |
+| :--- | :--- |
+| `SESSION_REFRESH_REUSE` | An old refresh token was used again, which points to a stolen session. The session has been ended |
+| `PASSPORT_LOGIN_FAILED`, `PASSPORT_IP_DENIED` | Somebody tries a revoked or expired passport, or uses one from an unknown address |
+| `LOGIN_LOCKED`, `LDAP_LOGIN_FAILED` | Passwords are being guessed |
+| `OIDC_PREHIJACK_BLOCKED`, `SCIM_PREHIJACK_BLOCKED` | Somebody or a directory tried to take over an existing account |
+| `CREDENTIAL_EXPORT`, `SYSTEM_BACKUP_EXPORT` | Secrets have left the vault |
+| `ROLE_MAPPING_*`, `SCIM_TOKEN_CREATE` | Decide who gets access without anybody looking |
+
+Events that belong to no organization, such as a failed sign-in with an unknown address, are visible to platform administrators under **All Orgs & Global System**, and are not sent to the channels of an organization.
 
 ### Alert Hardening & Diagnostics
 - **DNS-Pinned SSRF Defense:** Every delivery resolves DNS dynamically, blocks private/loopback/link-local CIDRs (`PRIVATE_CIDR_TARGETS`, overridable via `ALLOW_INTERNAL_WEBHOOK_URLS`), pins the TCP socket to the verified IP, and disables HTTP redirects.

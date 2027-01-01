@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { connection } from "next/server";
 import "@fontsource/space-grotesk/400.css";
 import "@fontsource/space-grotesk/500.css";
 import "@fontsource/space-grotesk/600.css";
@@ -21,11 +22,13 @@ export const metadata: Metadata = {
     "Multi-organization, project-scoped infrastructure and DevOps secrets vault with AES-256-GCM envelope encryption, micro-level time-bound sharing, and HMAC audit trails.",
 };
 
-export default function RootLayout({
+export default async function RootLayout({
   children,
 }: Readonly<{
   children: React.ReactNode;
 }>) {
+  // The scripts of a page prepared at build time could not carry the one-time value from src/proxy.ts
+  await connection();
   return (
     <html lang="en">
       <body>

@@ -25,9 +25,16 @@ const ROLE_MATRIX: Record<Role, Role[]> = {
 /** Actions for the whole installation need a proof of identity that is at most this old. */
 export const FRESH_AUTH_WINDOW_MS = 10 * 60 * 1000;
 
-export async function auditDenial(req: Request, authCtx: AuthContext, metadata: Record<string, unknown>): Promise<void> {
+/** `projectId` has to be one of the active organization. */
+export async function auditDenial(
+  req: Request,
+  authCtx: AuthContext,
+  metadata: Record<string, unknown>,
+  projectId?: string,
+): Promise<void> {
   await safeLogAuditEvent({
     tenantId: authCtx.tenantId || null,
+    projectId,
     actorId: authCtx.actorId,
     actorType: authCtx.actorType,
     action: 'RBAC_DENIED',

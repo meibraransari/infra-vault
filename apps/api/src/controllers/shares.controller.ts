@@ -1,12 +1,14 @@
 import { Request, Response } from 'express';
 import prisma from '../lib/prisma';
-import { shareService, withinReach } from '../services/share.service';
+import { isWithinReach, shareService, withinReach } from '../services/share.service';
 import { outsideAccountWarning } from '../services/access-policy';
+import { RequestError } from '../utils/client-error';
 import { getAuthContext } from '../utils/request';
 import { AuthContext } from '../middlewares/auth';
-import { auditDenial } from '../middlewares/rbac';
+import { auditDenial, holdsPermission } from '../middlewares/rbac';
+import { PermissionKey } from '../config/permissions';
 import { logger } from '../utils/logger';
-import { assertProjectAccess, findShareReach, limitToOwnEnd } from '../utils/project-access';
+import { assertProjectAccess, findShareReach, limitToOwnEnd, ShareReach } from '../utils/project-access';
 import {
   createExternalLinkSchema,
   createFolderShareSchema,
@@ -120,23 +122,31 @@ async function refuseIfNotAllowedToShareAll(
   if ((await findShareReach(authCtx)) !== undefined) {
     return forbid('Forbidden: Sharing the whole organization requires access to all projects');
   }
-  const needed = permission === 'WRITE' ? ['read_secrets', 'manage_secrets'] : ['read_secrets'];
-  const missing = needed.filter(p => !(authCtx.permissions || []).includes(p));
-  if (authCtx.orgRole === 'OWNER' || missing.length === 0) return false;
+  const needed: PermissionKey[] = permission === 'WRITE' ? ['read_secrets', 'manage_secrets'] : ['read_secrets'];
+  const missing = needed.filter(p => !holdsPermission(authCtx, p));
+  if (missing.length === 0) return false;
   return forbid(`Forbidden: Granting ${permission} access requires the '${missing.join("' and '")}' permission`);
 }
 
 /**
  * Extending a share or changing its permission is limited like creating it. A share that does not
- * exist is left to the service, which answers with "not found".
+ * exist, or that the caller does not manage, is left to the service, which answers with "not found".
  */
 async function refuseShareUpdate(
   res: Response,
   authCtx: AuthContext,
-  share: { projectId: string | null; permission: 'READ' | 'WRITE'; expiresAt: Date; sharedWithUserId: string } | null,
+  reach: ShareReach,
+  share: {
+    projectId: string | null;
+    /** Null for a share that opens a whole project or organization. */
+    environment: string | null;
+    permission: 'READ' | 'WRITE';
+    expiresAt: Date;
+    sharedWithUserId: string;
+  } | null,
   updates: { permission?: 'READ' | 'WRITE'; expiresAt?: Date | string },
 ): Promise<boolean> {
-  if (!share || (!updates.permission && !updates.expiresAt)) return false;
+  if (!share || !isWithinReach(reach, share) || (!updates.permission && !updates.expiresAt)) return false;
   if (share.sharedWithUserId === authCtx.actorId) {
     // It would outlast the role that allows this
     const error = 'Forbidden: You cannot change a share that was given to you';
@@ -144,8 +154,37 @@ async function refuseShareUpdate(
   }
   const permission = updates.permission ?? share.permission;
   return share.projectId
-    ? refuseIfNotAllowedToShare(res, authCtx, share.projectId, permission, new Date(updates.expiresAt ?? share.expiresAt))
+    ? refuseIfNotAllowedToShare(
+        res,
+        authCtx,
+        share.projectId,
+        permission,
+        new Date(updates.expiresAt ?? share.expiresAt),
+        share.environment ? [share.environment] : 'ALL',
+      )
     : refuseIfNotAllowedToShareAll(res, authCtx, permission);
+}
+
+/** The shares and links of one credential are for people who may share it, in the environment it is in. */
+async function refuseIfNotAllowedToSeeShares(
+  res: Response,
+  authCtx: AuthContext,
+  projectId: string,
+  secretId: string,
+): Promise<boolean> {
+  const secret = await prisma.secret.findFirst({
+    where: { id: secretId, projectId, tenantId: authCtx.tenantId },
+    select: { environment: true },
+  });
+  const access = await assertProjectAccess(
+    authCtx,
+    projectId,
+    'ADMIN',
+    ['share_secrets'],
+    undefined,
+    secret ? [secret.environment] : undefined,
+  );
+  return access.allowed ? false : refuse(res, authCtx, access, { projectId, secretId });
 }
 
 const PUBLIC_SHARE_ERRORS: Record<string, number> = {
@@ -237,11 +276,7 @@ export async function listCredentialShares(req: Request, res: Response): Promise
     return;
   }
 
-  const access = await assertProjectAccess(authCtx, projectCheck.data, 'ADMIN', ['share_secrets']);
-  if (!access.allowed) {
-    res.status(access.status).json({ error: access.error });
-    return;
-  }
+  if (await refuseIfNotAllowedToSeeShares(res, authCtx, projectCheck.data, secretCheck.data)) return;
 
   try {
     const shares = await shareService.listSharesForSecret(
@@ -314,9 +349,16 @@ export async function updateCredentialShare(req: Request, res: Response): Promis
   const reach = await findShareReach(authCtx);
   const current = await prisma.credentialShare.findFirst({
     where: { id: shareCheck.data, tenantId: authCtx.tenantId, ...withinReach(reach) },
-    select: { projectId: true, permission: true, expiresAt: true, sharedWithUserId: true },
+    select: {
+      projectId: true,
+      permission: true,
+      expiresAt: true,
+      sharedWithUserId: true,
+      secret: { select: { environment: true } },
+    },
   });
-  if (await refuseShareUpdate(res, authCtx, current, parsed.data)) return;
+  const share = current && { ...current, environment: current.secret.environment };
+  if (await refuseShareUpdate(res, authCtx, reach, share, parsed.data)) return;
 
   try {
     const share = await shareService.updateShare(authCtx.tenantId, shareCheck.data, authCtx.actorId, {
@@ -478,6 +520,10 @@ export async function updateReceivedShareValue(req: Request, res: Response): Pro
       res.status(403).json({ error: err.message });
       return;
     }
+    if (err instanceof RequestError) {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
     res.status(500).json({ error: 'Failed to update shared credential' });
   }
 }
@@ -579,9 +625,9 @@ export async function updateFolderShare(req: Request, res: Response): Promise<vo
   const reach = await findShareReach(authCtx);
   const current = await prisma.folderShare.findFirst({
     where: { id: idCheck.data, tenantId: authCtx.tenantId, ...withinReach(reach) },
-    select: { projectId: true, permission: true, expiresAt: true, sharedWithUserId: true },
+    select: { projectId: true, environment: true, permission: true, expiresAt: true, sharedWithUserId: true },
   });
-  if (await refuseShareUpdate(res, authCtx, current, parsed.data)) return;
+  if (await refuseShareUpdate(res, authCtx, reach, current, parsed.data)) return;
   try {
     const share = await shareService.updateFolderShare(authCtx.tenantId, idCheck.data, authCtx.actorId, {
       permission: parsed.data.permission,
@@ -712,6 +758,10 @@ export async function updateFolderShareSecretValue(req: Request, res: Response):
       res.status(403).json({ error: err.message });
       return;
     }
+    if (err instanceof RequestError) {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
     res.status(500).json({ error: 'Failed to update folder credential' });
   }
 }
@@ -816,9 +866,9 @@ export async function updateScopeShare(req: Request, res: Response): Promise<voi
   const reach = await findShareReach(authCtx);
   const current = await prisma.scopeShare.findFirst({
     where: { id: idCheck.data, tenantId: authCtx.tenantId, ...withinReach(reach) },
-    select: { projectId: true, permission: true, expiresAt: true, sharedWithUserId: true },
+    select: { projectId: true, environment: true, permission: true, expiresAt: true, sharedWithUserId: true },
   });
-  if (await refuseShareUpdate(res, authCtx, current, parsed.data)) return;
+  if (await refuseShareUpdate(res, authCtx, reach, current, parsed.data)) return;
   try {
     const share = await shareService.updateScopeShare(authCtx.tenantId, idCheck.data, authCtx.actorId, {
       permission: parsed.data.permission,
@@ -949,6 +999,10 @@ export async function updateScopeShareSecretValue(req: Request, res: Response): 
       res.status(403).json({ error: err.message });
       return;
     }
+    if (err instanceof RequestError) {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
     res.status(500).json({ error: 'Failed to update scope credential' });
   }
 }
@@ -1020,11 +1074,7 @@ export async function listExternalLinks(req: Request, res: Response): Promise<vo
     res.status(400).json({ error: 'Invalid projectId or secretId' });
     return;
   }
-  const access = await assertProjectAccess(authCtx, projCheck.data, 'ADMIN', ['share_secrets']);
-  if (!access.allowed) {
-    res.status(access.status).json({ error: access.error });
-    return;
-  }
+  if (await refuseIfNotAllowedToSeeShares(res, authCtx, projCheck.data, secCheck.data)) return;
   try {
     const data = await shareService.listExternalShareLinks(authCtx.tenantId, secCheck.data, projCheck.data);
     res.json({ data });

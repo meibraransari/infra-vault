@@ -18,6 +18,11 @@ const eslintConfig = defineConfig([
     files: ["*.cjs"],
     rules: { "@typescript-eslint/no-require-imports": "off" },
   },
+  {
+    // A label that is only drawn next to its field says nothing to a screen reader, and a click on it does nothing.
+    files: ["**/*.tsx"],
+    rules: { "jsx-a11y/label-has-associated-control": ["error", { assert: "either", depth: 5 }] },
+  },
 ]);
 
 export default eslintConfig;

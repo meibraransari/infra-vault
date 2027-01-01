@@ -2,6 +2,7 @@
 
 import AppPageHeader from '@/components/AppPageHeader';
 import CloseButton from '@/components/CloseButton';
+import Modal, { ModalOverlay } from '@/components/Modal';
 import ConfirmActionModal from '@/components/ConfirmActionModal';
 import RoutePermissionGuard from '@/components/RoutePermissionGuard';
 import { EmptyState, LoadingState } from '@/components/LoadingState';
@@ -22,7 +23,9 @@ import { useAuth } from '@/lib/auth-context';
 import { useToast } from '@/lib/toast-context';
 import { useLatestRequest } from '@/lib/use-latest-request';
 import { useResetOnChange } from '@/lib/use-reset-on-change';
+import { useSecretClipboard } from '@/lib/use-secret-clipboard';
 import * as api from '@/lib/api';
+import { ALERT_EVENTS, type AuditEventName } from '@/lib/audit-events';
 import { useCallback, useEffect, useState } from 'react';
 
 const CHANNEL_OPTIONS = (Object.keys(api.WEBHOOK_CHANNEL_META) as api.WebhookChannelType[]).map(key => ({
@@ -32,117 +35,68 @@ const CHANNEL_OPTIONS = (Object.keys(api.WEBHOOK_CHANNEL_META) as api.WebhookCha
 
 const ALERT_EVENT_OPTIONS: SmoothMultiSelectOption[] = [
   { value: '*', label: '* (All Security & Vault Events)', description: 'Receive every audit event across the organization', group: 'Global Wildcard' },
-
-  { value: 'CREATE', label: 'CREATE', description: 'New credential stored in vault', group: 'Vault Credentials' },
-  { value: 'UPDATE', label: 'UPDATE', description: 'Credential edited (creates new version)', group: 'Vault Credentials' },
-  { value: 'ROTATE', label: 'ROTATE', description: 'Credential value or DEK rotated', group: 'Vault Credentials' },
-  { value: 'ACTIVATE_VERSION', label: 'ACTIVATE_VERSION', description: 'Historical credential version reactivated', group: 'Vault Credentials' },
-  { value: 'DELETE', label: 'DELETE', description: 'Credential soft-deleted from vault', group: 'Vault Credentials' },
-  { value: 'SECRET_RESTORE', label: 'SECRET_RESTORE', description: 'Soft-deleted credential restored from Vault Trash', group: 'Vault Credentials' },
-  { value: 'SECRET_PURGE', label: 'SECRET_PURGE', description: 'Soft-deleted credential permanently purged from Trash', group: 'Vault Credentials' },
-  { value: 'ACCESS_VALUE', label: 'ACCESS_VALUE', description: 'Decrypted plaintext credential viewed/fetched', group: 'Vault Credentials' },
-  { value: 'RUNTIME_BUNDLE_FETCH', label: 'RUNTIME_BUNDLE_FETCH', description: 'Batch runtime secret bundle injected via iv-run.sh / API', group: 'Vault Credentials' },
-  { value: 'BULK_IMPORT', label: 'BULK_IMPORT', description: '.env batch import executed', group: 'Vault Credentials' },
-  { value: 'CREDENTIAL_EXPORT', label: 'CREDENTIAL_EXPORT', description: 'Credentials taken out of the vault as a file', group: 'Vault Credentials' },
-  { value: 'CREDENTIAL_EXPORT_DENIED', label: 'CREDENTIAL_EXPORT_DENIED', description: 'Attempt to export credentials without the right to do so', group: 'Vault Credentials' },
-  { value: 'CREDENTIAL_IMPORT', label: 'CREDENTIAL_IMPORT', description: 'Credentials created or updated from a file', group: 'Vault Credentials' },
-  { value: 'CREDENTIAL_IMPORT_DENIED', label: 'CREDENTIAL_IMPORT_DENIED', description: 'Attempt to import credentials without the right to do so', group: 'Vault Credentials' },
-  { value: 'BULK_MOVE', label: 'BULK_MOVE', description: 'Bulk credentials moved between folders', group: 'Vault Credentials' },
-  { value: 'BULK_DELETE', label: 'BULK_DELETE', description: 'Bulk credentials moved to Vault Trash', group: 'Vault Credentials' },
-
-  { value: 'ENV_CREATE', label: 'ENV_CREATE', description: 'Environment created', group: 'Environments & Folders' },
-  { value: 'ENV_RENAME', label: 'ENV_RENAME', description: 'Environment slug renamed', group: 'Environments & Folders' },
-  { value: 'ENV_UPDATE', label: 'ENV_UPDATE', description: 'Environment metadata or protection updated', group: 'Environments & Folders' },
-  { value: 'ENV_DELETE', label: 'ENV_DELETE', description: 'Environment moved to Recycle Bin', group: 'Environments & Folders' },
-  { value: 'ENV_RESTORE', label: 'ENV_RESTORE', description: 'Deleted environment restored from Recycle Bin', group: 'Environments & Folders' },
-  { value: 'ENV_PURGE', label: 'ENV_PURGE', description: 'Deleted environment permanently purged from Recycle Bin', group: 'Environments & Folders' },
-  { value: 'FOLDER_CREATE', label: 'FOLDER_CREATE', description: 'Server folder / subfolder created', group: 'Environments & Folders' },
-  { value: 'FOLDER_RENAME', label: 'FOLDER_RENAME', description: 'Folder moved or renamed', group: 'Environments & Folders' },
-  { value: 'FOLDER_UPDATE', label: 'FOLDER_UPDATE', description: 'Folder server metadata updated', group: 'Environments & Folders' },
-  { value: 'FOLDER_DELETE', label: 'FOLDER_DELETE', description: 'Folder moved to Recycle Bin', group: 'Environments & Folders' },
-  { value: 'FOLDER_RESTORE', label: 'FOLDER_RESTORE', description: 'Deleted folder restored from Recycle Bin', group: 'Environments & Folders' },
-  { value: 'FOLDER_PURGE', label: 'FOLDER_PURGE', description: 'Deleted folder permanently purged from Recycle Bin', group: 'Environments & Folders' },
-
-  { value: 'SHARE_RECIPIENTS_QUERY', label: 'SHARE_RECIPIENTS_QUERY', description: 'Recipient user directory queried during sharing', group: 'Sharing & External Drops' },
-  { value: 'SHARE_CREATE', label: 'SHARE_CREATE', description: 'Micro-level user credential share granted', group: 'Sharing & External Drops' },
-  { value: 'SHARE_ACCESS', label: 'SHARE_ACCESS', description: 'Micro-level user credential share decrypted/viewed', group: 'Sharing & External Drops' },
-  { value: 'SHARE_UPDATE', label: 'SHARE_UPDATE', description: 'User share permission/expiry/value updated', group: 'Sharing & External Drops' },
-  { value: 'SHARE_REVOKE', label: 'SHARE_REVOKE', description: 'User credential share revoked', group: 'Sharing & External Drops' },
-  { value: 'FOLDER_SHARE_CREATE', label: 'FOLDER_SHARE_CREATE', description: 'Folder / sub-folder user share granted', group: 'Sharing & External Drops' },
-  { value: 'FOLDER_SHARE_ACCESS', label: 'FOLDER_SHARE_ACCESS', description: 'Folder / sub-folder shared credential accessed', group: 'Sharing & External Drops' },
-  { value: 'FOLDER_SHARE_UPDATE', label: 'FOLDER_SHARE_UPDATE', description: 'Folder share permission or expiry updated', group: 'Sharing & External Drops' },
-  { value: 'FOLDER_SHARE_WRITE', label: 'FOLDER_SHARE_WRITE', description: 'Credential updated via READ & WRITE folder share', group: 'Sharing & External Drops' },
-  { value: 'FOLDER_SHARE_REVOKE', label: 'FOLDER_SHARE_REVOKE', description: 'Folder / sub-folder user share revoked', group: 'Sharing & External Drops' },
-  { value: 'SCOPE_SHARE_CREATE', label: 'SCOPE_SHARE_CREATE', description: 'Tenant / Project / Environment scope share granted', group: 'Sharing & External Drops' },
-  { value: 'SCOPE_SHARE_ACCESS', label: 'SCOPE_SHARE_ACCESS', description: 'Credential accessed via Tenant / Project / Environment share', group: 'Sharing & External Drops' },
-  { value: 'SCOPE_SHARE_UPDATE', label: 'SCOPE_SHARE_UPDATE', description: 'Scope share permission or expiry updated', group: 'Sharing & External Drops' },
-  { value: 'SCOPE_SHARE_WRITE', label: 'SCOPE_SHARE_WRITE', description: 'Credential updated via READ & WRITE scope share', group: 'Sharing & External Drops' },
-  { value: 'SCOPE_SHARE_REVOKE', label: 'SCOPE_SHARE_REVOKE', description: 'Tenant / Project / Environment scope share revoked', group: 'Sharing & External Drops' },
-  { value: 'EXTERNAL_LINK_CREATE', label: 'EXTERNAL_LINK_CREATE', description: 'Burn-after-reading external share created', group: 'Sharing & External Drops' },
-  { value: 'EXTERNAL_LINK_ACCESS', label: 'EXTERNAL_LINK_ACCESS', description: 'External burn-after-reading link opened', group: 'Sharing & External Drops' },
-  { value: 'EXTERNAL_LINK_ACKNOWLEDGED', label: 'EXTERNAL_LINK_ACKNOWLEDGED', description: 'Recipient confirmed copying credential and closed external view', group: 'Sharing & External Drops' },
-  { value: 'EXTERNAL_LINK_DISABLED_BLOCKED', label: 'EXTERNAL_LINK_DISABLED_BLOCKED', description: 'External share create/reveal blocked while ALLOW_EXTERNAL_SHARE_LINKS is off', group: 'Sharing & External Drops' },
-  { value: 'EXTERNAL_LINK_PIN_FAILED', label: 'EXTERNAL_LINK_PIN_FAILED', description: 'Failed PIN attempt on external burn-after-reading link', group: 'Sharing & External Drops' },
-  { value: 'EXTERNAL_LINK_REVOKE', label: 'EXTERNAL_LINK_REVOKE', description: 'External burn-after-reading link revoked', group: 'Sharing & External Drops' },
-  { value: 'SECRET_TRASH_AUTO_PURGE', label: 'SECRET_TRASH_AUTO_PURGE', description: 'Scheduled TRASH_RETENTION_DAYS purged expired deleted secrets', group: 'Vault Credentials' },
-
-  { value: 'LOGIN', label: 'LOGIN', description: 'Operator signed in successfully', group: 'Auth, JIT & Passports' },
-  { value: 'OTP_SEND', label: 'OTP_SEND', description: 'One-time login verification code requested', group: 'Auth, JIT & Passports' },
-  { value: 'SIGNUP_OTP_SEND', label: 'SIGNUP_OTP_SEND', description: 'Initial owner signup verification code requested', group: 'Auth, JIT & Passports' },
-  { value: 'LOGOUT', label: 'LOGOUT', description: 'Operator signed out and JWT session revoked', group: 'Auth, JIT & Passports' },
-  { value: 'TOTP_ENABLED', label: 'TOTP_ENABLED', description: 'Offline Authenticator 2FA enabled on user account', group: 'Auth, JIT & Passports' },
-  { value: 'TOTP_DISABLED', label: 'TOTP_DISABLED', description: 'Offline Authenticator 2FA disabled on user account', group: 'Auth, JIT & Passports' },
-  { value: 'SESSIONS_REVOKED_ALL', label: 'SESSIONS_REVOKED_ALL', description: 'User invalidated all active JWT sessions globally', group: 'Auth, JIT & Passports' },
-  { value: 'SESSIONS_REVOKED_GLOBAL', label: 'SESSIONS_REVOKED_GLOBAL', description: 'Superadmin executed emergency global session kill-switch', group: 'Auth, JIT & Passports' },
-  { value: 'OFFBOARD_SHARES_REVOKED', label: 'OFFBOARD_SHARES_REVOKED', description: 'All org shares revoked for offboarded user', group: 'Sharing & External Drops' },
-  { value: 'LOGIN_FAILED', label: 'LOGIN_FAILED', description: 'Failed login or OTP attempt', group: 'Auth, JIT & Passports' },
-  { value: 'LOGIN_LOCKED', label: 'LOGIN_LOCKED', description: 'Account temporarily locked after repeated failed attempts', group: 'Auth, JIT & Passports' },
-  { value: 'PASSPORT_LOGIN', label: 'PASSPORT_LOGIN', description: 'Machine Passport API login exchanged', group: 'Auth, JIT & Passports' },
-  { value: 'PASSPORT_LOGIN_FAILED', label: 'PASSPORT_LOGIN_FAILED', description: 'Failed or invalid Machine Passport authentication attempt', group: 'Auth, JIT & Passports' },
-  { value: 'PASSPORT_IP_DENIED', label: 'PASSPORT_IP_DENIED', description: 'Blocked Machine Passport call from unauthorized IP', group: 'Auth, JIT & Passports' },
-  { value: 'PASSPORT_IP_ALLOWLIST_REQUIRED', label: 'PASSPORT_IP_ALLOWLIST_REQUIRED', description: 'Passport create/update blocked by REQUIRE_PASSPORT_IP_ALLOWLIST', group: 'Auth, JIT & Passports' },
-  { value: 'PASSPORT_TTL_DENIED', label: 'PASSPORT_TTL_DENIED', description: 'Passport login rejected because expiresIn exceeded MAX_PASSPORT_TOKEN_TTL', group: 'Auth, JIT & Passports' },
-  { value: 'GLOBAL_IP_DENIED', label: 'GLOBAL_IP_DENIED', description: 'Blocked request from unauthorized IP against Global Allowlist', group: 'Auth, JIT & Passports' },
-  { value: 'RBAC_DENIED', label: 'RBAC_DENIED', description: 'Unauthorized RBAC or permission access attempt blocked', group: 'Auth, JIT & Passports' },
-  { value: 'VAULT_READ_ONLY_BLOCKED', label: 'VAULT_READ_ONLY_BLOCKED', description: 'Write/share blocked during Incident Read-Only Freeze', group: 'Auth, JIT & Passports' },
-  { value: 'JIT_REQUEST_CREATE', label: 'JIT_REQUEST_CREATE', description: 'JIT project elevation requested', group: 'Auth, JIT & Passports' },
-  { value: 'JIT_DURATION_EXCEEDED', label: 'JIT_DURATION_EXCEEDED', description: 'JIT request blocked because duration exceeded MAX_JIT_DURATION_HOURS', group: 'Auth, JIT & Passports' },
-  { value: 'JIT_APPROVE', label: 'JIT_APPROVE', description: 'JIT project elevation approved', group: 'Auth, JIT & Passports' },
-  { value: 'JIT_DENY', label: 'JIT_DENY', description: 'JIT project elevation denied', group: 'Auth, JIT & Passports' },
-  { value: 'JIT_EXPIRE', label: 'JIT_EXPIRE', description: 'Temporary JIT project elevation expired automatically', group: 'Auth, JIT & Passports' },
-
-  { value: 'MEMBER_INVITE', label: 'MEMBER_INVITE', description: 'Organization member provisioned/invited', group: 'RBAC, Orgs & Settings' },
-  { value: 'MEMBER_ROLE_UPDATE', label: 'MEMBER_ROLE_UPDATE', description: 'Member organization role updated', group: 'RBAC, Orgs & Settings' },
-  { value: 'MEMBER_REMOVE', label: 'MEMBER_REMOVE', description: 'Member removed and moved to Recycle Bin', group: 'RBAC, Orgs & Settings' },
-  { value: 'MEMBER_RESTORE', label: 'MEMBER_RESTORE', description: 'Removed member restored from Recycle Bin', group: 'RBAC, Orgs & Settings' },
-  { value: 'MEMBER_PURGE', label: 'MEMBER_PURGE', description: 'Removed member permanently purged from Recycle Bin', group: 'RBAC, Orgs & Settings' },
-  { value: 'RECYCLE_BIN_BULK_RESTORE', label: 'RECYCLE_BIN_BULK_RESTORE', description: 'Batch items restored from Recycle Bin', group: 'Vault Credentials' },
-  { value: 'RECYCLE_BIN_BULK_PURGE', label: 'RECYCLE_BIN_BULK_PURGE', description: 'Batch items permanently purged from Recycle Bin', group: 'Vault Credentials' },
-  { value: 'RECYCLE_BIN_EMPTY', label: 'RECYCLE_BIN_EMPTY', description: 'Recycle Bin emptied by organization admin', group: 'Vault Credentials' },
-  { value: 'SECURITY_DIGEST', label: 'SECURITY_DIGEST', description: 'Scheduled or manual rotation & expiring-share digest', group: 'RBAC, Orgs & Settings' },
-  { value: 'ROLE_CREATE', label: 'ROLE_CREATE', description: 'Custom RBAC role created', group: 'RBAC, Orgs & Settings' },
-  { value: 'ROLE_UPDATE', label: 'ROLE_UPDATE', description: 'Custom RBAC role updated', group: 'RBAC, Orgs & Settings' },
-  { value: 'ROLE_DELETE', label: 'ROLE_DELETE', description: 'Custom RBAC role deleted', group: 'RBAC, Orgs & Settings' },
-  { value: 'BUILTIN_ROLE_UPDATE', label: 'BUILTIN_ROLE_UPDATE', description: 'Built-in role override updated', group: 'RBAC, Orgs & Settings' },
-  { value: 'ORG_UPDATE', label: 'ORG_UPDATE', description: 'Organization profile updated', group: 'RBAC, Orgs & Settings' },
-  { value: 'PROJECT_CREATE', label: 'PROJECT_CREATE', description: 'Project created', group: 'RBAC, Orgs & Settings' },
-  { value: 'PROJECT_UPDATE', label: 'PROJECT_UPDATE', description: 'Project updated', group: 'RBAC, Orgs & Settings' },
-  { value: 'PROJECT_DELETE', label: 'PROJECT_DELETE', description: 'Project deleted', group: 'RBAC, Orgs & Settings' },
-  { value: 'SYSTEM_SETTINGS_UPDATE', label: 'SYSTEM_SETTINGS_UPDATE', description: 'Global System Settings updated', group: 'RBAC, Orgs & Settings' },
-  { value: 'WEBHOOK_CREATE', label: 'WEBHOOK_CREATE', description: 'Alert webhook created', group: 'RBAC, Orgs & Settings' },
-  { value: 'WEBHOOK_UPDATE', label: 'WEBHOOK_UPDATE', description: 'Alert webhook updated', group: 'RBAC, Orgs & Settings' },
-  { value: 'WEBHOOK_DELETE', label: 'WEBHOOK_DELETE', description: 'Alert webhook deleted', group: 'RBAC, Orgs & Settings' },
+  ...ALERT_EVENTS.map(({ name, description, group }) => ({ value: name, label: name, description, group })),
 ];
 
-const EVENT_QUICK_PRESETS = [
+const EVENT_QUICK_PRESETS: Array<{ label: string; values: Array<AuditEventName | '*'> }> = [
   { label: 'All Events (*)', values: ['*'] },
   {
     label: 'Edit / Update / Delete',
-    values: ['CREATE', 'UPDATE', 'CREDENTIAL_IMPORT', 'ROTATE', 'ACTIVATE_VERSION', 'DELETE', 'ENV_RENAME', 'ENV_DELETE', 'FOLDER_RENAME', 'FOLDER_DELETE', 'PROJECT_UPDATE', 'PROJECT_DELETE'],
+    values: ['CREATE', 'UPDATE', 'CREDENTIAL_IMPORT', 'ROTATE', 'VERSION_ACTIVATE', 'DELETE', 'ENV_RENAME', 'ENV_DELETE', 'FOLDER_RENAME', 'FOLDER_DELETE', 'PROJECT_UPDATE', 'PROJECT_DELETE'],
   },
   {
-    label: 'Auth & IP Security',
-    values: ['LOGIN_FAILED', 'PASSPORT_IP_DENIED', 'PASSPORT_LOGIN', 'SYSTEM_SETTINGS_UPDATE'],
+    label: 'Sign-in & Attacks',
+    values: [
+      'LOGIN_FAILED',
+      'LOGIN_LOCKED',
+      'LOGIN_BLOCKED_DEPROVISIONED',
+      'REAUTHENTICATION_FAILED',
+      'SESSION_REFRESH_REUSE',
+      'OIDC_LOGIN_FAILED',
+      'OIDC_PREHIJACK_BLOCKED',
+      'LDAP_LOGIN_FAILED',
+      'LDAP_PREHIJACK_BLOCKED',
+      'GLOBAL_IP_DENIED',
+      'RBAC_DENIED',
+      'EXTERNAL_LINK_PIN_LOCKED',
+    ],
+  },
+  {
+    label: 'Machines & Workloads',
+    values: [
+      'PASSPORT_LOGIN_FAILED',
+      'PASSPORT_IP_DENIED',
+      'PASSPORT_ACCESS_DENIED',
+      'PASSPORT_GRANT_DENIED',
+      'FEDERATED_POLICY_CREATE',
+      'FEDERATED_POLICY_UPDATE',
+      'FEDERATED_TOKEN_DENIED',
+      'SCIM_TOKEN_CREATE',
+      'SCIM_TOKEN_REJECTED',
+      'SCIM_IP_REJECTED',
+      'SCIM_PREHIJACK_BLOCKED',
+    ],
+  },
+  {
+    label: 'Members & Roles',
+    values: [
+      'MEMBER_INVITE',
+      'MEMBER_ROLE_UPDATE',
+      'MEMBER_PERMISSIONS_UPDATE',
+      'MEMBER_CHANGE_DENIED',
+      'MEMBER_REMOVE',
+      'MEMBER_PASSWORD_RESET',
+      'ROLE_UPDATE',
+      'BUILTIN_ROLE_UPDATE',
+      'ROLE_CHANGE_DENIED',
+      'ROLE_MAPPING_CREATE',
+      'ROLE_MAPPING_UPDATE',
+      'ROLE_MAPPING_APPLIED',
+      'SCIM_USER_PROVISION',
+      'SCIM_USER_DEPROVISION',
+      'SCIM_USER_DELETE',
+      'SYSTEM_SETTINGS_UPDATE',
+    ],
   },
   {
     label: 'Import & Export',
@@ -154,13 +108,24 @@ const EVENT_QUICK_PRESETS = [
   },
 ];
 
-const DEFAULT_SELECTED_EVENTS = [
+const DEFAULT_SELECTED_EVENTS: AuditEventName[] = [
   'CREATE',
   'UPDATE',
   'ROTATE',
   'DELETE',
   'LOGIN_FAILED',
+  'LOGIN_LOCKED',
+  'LDAP_LOGIN_FAILED',
+  'OIDC_LOGIN_FAILED',
+  'SESSION_REFRESH_REUSE',
+  'GLOBAL_IP_DENIED',
+  'PASSPORT_LOGIN_FAILED',
   'PASSPORT_IP_DENIED',
+  'FEDERATED_TOKEN_DENIED',
+  'SCIM_TOKEN_REJECTED',
+  'MEMBER_ROLE_UPDATE',
+  'MEMBER_PERMISSIONS_UPDATE',
+  'ROLE_MAPPING_UPDATE',
   'SHARE_CREATE',
   'EXTERNAL_LINK_ACCESS',
   'CREDENTIAL_EXPORT',
@@ -197,6 +162,7 @@ function getChannelBadge(channelType?: string): string {
 export default function AlertsPage() {
   const { accessToken, activeOrganization, user, hasPermission } = useAuth();
   const { addToast } = useToast();
+  const { copySecret } = useSecretClipboard();
 
   const canManageWebhooks =
     (user?.role === 'owner' && !user?.customRoleId) ||
@@ -521,8 +487,8 @@ export default function AlertsPage() {
 
             <form onSubmit={handleCreateChannel} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))', gap: 'var(--space-md)', alignItems: 'end' }}>
               <div>
-                <label className="form-label">Channel Name *</label>
-                <input
+                <label htmlFor="channel-name" className="form-label">Channel Name *</label>
+                <input id="channel-name"
                   className="form-input"
                   placeholder="e.g. #secops-prod-alerts"
                   value={name}
@@ -532,8 +498,8 @@ export default function AlertsPage() {
               </div>
 
               <div>
-                <label className="form-label">Channel Type *</label>
-                <SmoothSelect
+                <label htmlFor="channel-type" className="form-label">Channel Type *</label>
+                <SmoothSelect id="channel-type"
                   value={channelType}
                   onChange={val => setChannelType(val as api.WebhookChannelType)}
                   options={CHANNEL_OPTIONS.map(c => ({
@@ -545,8 +511,8 @@ export default function AlertsPage() {
               </div>
 
               <div style={{ gridColumn: '1 / -1' }}>
-                <label className="form-label">Webhook Endpoint URL *</label>
-                <input
+                <label htmlFor="channel-webhook-endpoint-url" className="form-label">Webhook Endpoint URL *</label>
+                <input id="channel-webhook-endpoint-url"
                   className="form-input"
                   type="url"
                   style={{ fontFamily: 'var(--font-mono)', fontSize: '0.8rem' }}
@@ -568,7 +534,7 @@ export default function AlertsPage() {
               </div>
 
               <div style={{ gridColumn: '1 / -1' }}>
-                <label className="form-label">Trigger Events *</label>
+                <div className="form-label">Trigger Events *</div>
                 <SmoothMultiSelect
                   ariaLabel="Alert Events"
                   values={events}
@@ -629,10 +595,7 @@ export default function AlertsPage() {
                   <button
                     type="button"
                     className="vault-scope-btn accent"
-                    onClick={() => {
-                      navigator.clipboard.writeText(createdSecret);
-                      addToast('Webhook signing secret copied');
-                    }}
+                    onClick={() => copySecret(createdSecret, 'Webhook signing secret')}
                   >
                     <IconCopy size={12} />
                     <span>Copy Secret</span>
@@ -663,7 +626,7 @@ export default function AlertsPage() {
                   onChange={e => setAlertSearch(e.target.value)}
                 />
                 <div style={{ minWidth: 165 }}>
-                  <SmoothSelect
+                  <SmoothSelect ariaLabel="Filter by channel type"
                     compact
                     value={filterChannel}
                     onChange={v => setFilterChannel(v as 'ALL' | api.WebhookChannelType)}
@@ -674,7 +637,7 @@ export default function AlertsPage() {
                   />
                 </div>
                 <div style={{ minWidth: 130 }}>
-                  <SmoothSelect
+                  <SmoothSelect ariaLabel="Filter by status"
                     compact
                     value={filterStatus}
                     onChange={v => setFilterStatus(v as 'ALL' | 'ACTIVE' | 'PAUSED' | 'FAILING')}
@@ -863,8 +826,8 @@ export default function AlertsPage() {
 
       {/* Edit Alert Channel Modal */}
       {editTarget && (
-        <div className="modal-overlay" onClick={() => setEditTarget(null)}>
-          <div className="modal" style={{ maxWidth: 600 }} onClick={e => e.stopPropagation()}>
+        <ModalOverlay onClose={() => setEditTarget(null)}>
+          <Modal style={{ maxWidth: 600 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', marginBottom: 'var(--space-md)' }}>
               <h3 style={{ margin: 0 }}>🔔 Edit Alert Channel</h3>
               <CloseButton onClick={() => setEditTarget(null)} />
@@ -873,12 +836,12 @@ export default function AlertsPage() {
             <form onSubmit={handleSaveEdit} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-md)' }}>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 'var(--space-sm)' }}>
                 <div>
-                  <label className="form-label">Channel Name *</label>
-                  <input className="form-input" value={editName} onChange={e => setEditName(e.target.value)} required />
+                  <label htmlFor="edit-channel-channel-name" className="form-label">Channel Name *</label>
+                  <input id="edit-channel-channel-name" className="form-input" value={editName} onChange={e => setEditName(e.target.value)} required />
                 </div>
                 <div>
-                  <label className="form-label">Channel Type *</label>
-                  <SmoothSelect
+                  <label htmlFor="edit-channel-channel-type" className="form-label">Channel Type *</label>
+                  <SmoothSelect id="edit-channel-channel-type"
                     value={editChannelType}
                     onChange={val => setEditChannelType(val as api.WebhookChannelType)}
                     options={CHANNEL_OPTIONS.map(c => ({
@@ -890,8 +853,8 @@ export default function AlertsPage() {
               </div>
 
               <div>
-                <label className="form-label">Webhook Endpoint URL *</label>
-                <input
+                <label htmlFor="edit-channel-webhook-endpoint-url" className="form-label">Webhook Endpoint URL *</label>
+                <input id="edit-channel-webhook-endpoint-url"
                   className="form-input"
                   type="url"
                   style={{ fontFamily: 'var(--font-mono)', fontSize: '0.78rem' }}
@@ -910,7 +873,7 @@ export default function AlertsPage() {
               </div>
 
               <div>
-                <label className="form-label">Trigger Events *</label>
+                <div className="form-label">Trigger Events *</div>
                 <SmoothMultiSelect
                   ariaLabel="Edit Alert Events"
                   values={editEvents}
@@ -932,14 +895,14 @@ export default function AlertsPage() {
                 </button>
               </div>
             </form>
-          </div>
-        </div>
+          </Modal>
+        </ModalOverlay>
       )}
 
       {/* Payload Preview Modal */}
       {previewData && (
-        <div className="modal-overlay" onClick={() => setPreviewData(null)}>
-          <div className="modal" style={{ maxWidth: 640 }} onClick={e => e.stopPropagation()}>
+        <ModalOverlay onClose={() => setPreviewData(null)}>
+          <Modal style={{ maxWidth: 640 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.6rem' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
                 <h3 style={{ margin: 0 }}>👁️ Live Webhook Payload Preview</h3>
@@ -979,8 +942,8 @@ export default function AlertsPage() {
                 </button>
               </div>
             </div>
-          </div>
-        </div>
+          </Modal>
+        </ModalOverlay>
       )}
 
       <ConfirmActionModal

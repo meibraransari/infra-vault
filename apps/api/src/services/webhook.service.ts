@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import prisma from '../lib/prisma';
+import { findActorNames } from '../utils/actor-names';
 import { logger } from '../utils/logger';
 import { encryptionContext, encryptionService } from './encryption';
 import { systemSettingsService } from './system-settings.service';
@@ -624,13 +625,16 @@ export class WebhookService {
           : Promise.resolve(null),
       ]);
 
+      const actor = {
+        tenantId,
+        actorId: typeof payload.actorId === 'string' ? payload.actorId : null,
+        actorType: String(payload.actorType || 'ACTOR'),
+      };
       const actorLabel = actorUser
         ? actorUser.displayName
           ? `${actorUser.displayName} (${actorUser.email})`
           : actorUser.email
-        : typeof payload.actorId === 'string'
-          ? `${payload.actorType || 'ACTOR'}:${payload.actorId}`
-          : 'system';
+        : ((await findActorNames([actor]))(actor) ?? (actor.actorId ? `${actor.actorType}:${actor.actorId}` : 'system'));
 
       await Promise.allSettled(
         matching.map(async hook => {

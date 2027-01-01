@@ -5,6 +5,8 @@ export interface RequestMetaContext {
   requestId?: string;
   ipAddress?: string;
   userAgent?: string;
+  /** Set as soon as the audit log says that something in this request was refused. */
+  refusalRecorded?: boolean;
 }
 
 const storage = new AsyncLocalStorage<RequestMetaContext>();

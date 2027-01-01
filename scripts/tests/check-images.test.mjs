@@ -25,6 +25,7 @@ test('finds the images of a compose file and of a release', () => {
   assert.deepEqual(imagesInRelease(`API_IMAGE=me/api:1@${digest}\n`), [
     { name: 'API_IMAGE', image: `me/api:1@${digest}` },
     { name: 'WEB_IMAGE', image: '(not set)' },
+    { name: 'TRAEFIK_IMAGE', image: '(not set)' },
   ]);
 });
 

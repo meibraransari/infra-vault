@@ -15,6 +15,7 @@ import {
   IconBuilding,
   IconChevronsLeft,
   IconChevronsRight,
+  IconClock,
   IconCompass,
   IconCpu,
   IconDashboard,
@@ -88,7 +89,9 @@ export default function Sidebar({
     { href: '/shares', label: 'Shared With Me', Icon: IconLink, badge: sharedCount },
     { href: '/recycle-bin', label: 'Recycle Bin', Icon: IconTrash, badge: recycleBinCount },
     { href: '/projects', label: 'Manage Orgs', Icon: IconBuilding },
-    { href: '/access', label: 'Access & Roles', Icon: IconShield },
+    uiAccess.canAccessAccessRoles
+      ? { href: '/access', label: 'Access & Roles', Icon: IconShield }
+      : { href: '/access', label: 'Temporary Access', Icon: IconClock },
     { href: '/audit', label: 'Audit Logs', Icon: IconScroll },
     { href: '/alerts', label: 'Alerts', Icon: IconBell },
     { href: '/runtime-cli', label: 'Runtime CLI', Icon: IconTerminal },

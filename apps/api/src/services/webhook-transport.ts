@@ -9,11 +9,9 @@ import dns from 'dns/promises';
 import http from 'http';
 import https from 'https';
 import net from 'net';
+import { classifyAddress, ResolvedAddress } from '../utils/address-rules';
 
-export interface ResolvedAddress {
-  address: string;
-  family: 4 | 6;
-}
+export type { ResolvedAddress };
 
 export interface WebhookRequest {
   url: URL;
@@ -32,52 +30,9 @@ export class WebhookTargetError extends Error {}
 
 const TIMEOUT_MS = 5000;
 
-function blockList(ranges: string[]): net.BlockList {
-  const list = new net.BlockList();
-  for (const range of ranges) {
-    const [address, prefix] = range.split('/');
-    list.addSubnet(address, Number(prefix), net.isIPv6(address) ? 'ipv6' : 'ipv4');
-  }
-  return list;
-}
-
-/** This host, cloud metadata, multicast, reserved and translated ranges. Never a webhook receiver. */
-const NEVER_ALLOWED = blockList([
-  '0.0.0.0/8',
-  '127.0.0.0/8',
-  '169.254.0.0/16',
-  '192.0.0.0/24',
-  '192.0.2.0/24',
-  '192.88.99.0/24',
-  '198.18.0.0/15',
-  '198.51.100.0/24',
-  '203.0.113.0/24',
-  '224.0.0.0/4',
-  '240.0.0.0/4',
-  '::/128',
-  '::1/128',
-  '64:ff9b::/96',
-  '64:ff9b:1::/48',
-  '100::/64',
-  '2001::/23',
-  '2001:db8::/32',
-  '2002::/16',
-  'fe80::/10',
-  'fec0::/10',
-  'ff00::/8',
-  // The metadata address of AWS inside the otherwise private range below
-  'fd00:ec2::/32',
-]);
-
-/** Company networks. Reachable only when an administrator allows internal receivers. */
-const PRIVATE = blockList(['10.0.0.0/8', '100.64.0.0/10', '172.16.0.0/12', '192.168.0.0/16', 'fc00::/7']);
-
-function isAllowedAddress({ address, family }: ResolvedAddress, allowInternal: boolean): boolean {
-  // An IPv4 address written as IPv6 is judged by the IPv4 rules
-  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(address)?.[1];
-  const [value, type] = mapped ? [mapped, 'ipv4' as const] : [address, family === 6 ? ('ipv6' as const) : ('ipv4' as const)];
-  if (!net.isIP(value) || NEVER_ALLOWED.check(value, type)) return false;
-  return allowInternal || !PRIVATE.check(value, type);
+function isAllowedAddress(address: ResolvedAddress, allowInternal: boolean): boolean {
+  const kind = classifyAddress(address);
+  return kind === 'public' || (allowInternal && kind === 'private');
 }
 
 export const systemNetwork: WebhookNetwork = {

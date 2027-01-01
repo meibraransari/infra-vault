@@ -16,7 +16,7 @@ import { safeLogAuditEvent } from '../services/audit.service';
 import { systemSettingsService } from '../services/system-settings.service';
 import { createPassportSchema, identityIdSchema, tenantIdSchema, updatePassportSchema } from '../schemas/common-schema';
 import { parseAllowlistEntries, validateAllowlist } from '../utils/ip-allowlist';
-import { assertProjectAccess, limitToOwnEnd, ProjectAccessResult } from '../utils/project-access';
+import { assertCanDelegateScopes, limitToOwnEnd, ProjectAccessResult } from '../utils/project-access';
 import { getAuthContext } from '../utils/request';
 import { logger } from '../utils/logger';
 
@@ -35,20 +35,6 @@ function parseAllowedIps(input: string | string[] | null | undefined): { ips: st
   const check = validateAllowlist(entries);
   if (!check.valid) return { error: `Invalid allowedIps entry: ${check.invalid.join('; ')}` };
   return { ips: check.normalized };
-}
-
-/** A machine with "write" can create, change and delete, so its creator needs all of that. */
-async function mayDelegate(authCtx: AuthContext, projectId: string, scopes: string[]): Promise<ProjectAccessResult> {
-  const actions = new Set(scopes.map(scope => scope.split(':')[1]));
-  let result = await assertProjectAccess(authCtx, projectId, 'VIEWER');
-  if (result.allowed && (actions.has('read') || actions.has('*'))) {
-    result = await assertProjectAccess(authCtx, projectId, 'VIEWER', ['read_secrets']);
-  }
-  if (result.allowed && (actions.has('write') || actions.has('*'))) {
-    result = await assertProjectAccess(authCtx, projectId, 'EDITOR', ['manage_secrets']);
-    if (result.allowed) result = await assertProjectAccess(authCtx, projectId, 'ADMIN', ['delete_secrets']);
-  }
-  return result;
 }
 
 async function refuseDelegation(
@@ -121,7 +107,7 @@ export async function createPassport(req: Request, res: Response): Promise<void>
       return;
     }
     const expiresAt = parsed.data.expiresAt ? new Date(parsed.data.expiresAt) : null;
-    const delegation = limitToOwnEnd(await mayDelegate(authCtx, projectId, scopes), expiresAt);
+    const delegation = limitToOwnEnd(await assertCanDelegateScopes(authCtx, projectId, scopes), expiresAt);
     if (!delegation.allowed) {
       await refuseDelegation(res, authCtx, tenantCheck.data, name, delegation, { name, scopes, projectId });
       return;
@@ -254,14 +240,14 @@ export async function updatePassport(req: Request, res: Response): Promise<void>
     // Both what the passport opens now and what it will open afterwards. A project that was deleted
     // in the meantime does not stop anybody from moving the passport to another one.
     if (current.projectId && current.projectId !== next.projectId) {
-      const before = await mayDelegate(authCtx, current.projectId, current.scopes);
+      const before = await assertCanDelegateScopes(authCtx, current.projectId, current.scopes);
       if (!before.allowed && before.status !== 404) {
         await refuseDelegation(res, authCtx, tenantCheck.data, current.id, before, { projectId: current.projectId });
         return;
       }
     }
     if (next.projectId) {
-      const after = limitToOwnEnd(await mayDelegate(authCtx, next.projectId, next.scopes), current.expiresAt);
+      const after = limitToOwnEnd(await assertCanDelegateScopes(authCtx, next.projectId, next.scopes), current.expiresAt);
       if (!after.allowed) {
         await refuseDelegation(res, authCtx, tenantCheck.data, current.id, after, {
           scopes: next.scopes,

@@ -2,7 +2,7 @@ import bcrypt from 'bcryptjs';
 import { createHash, generateKeyPairSync, randomBytes, randomUUID } from 'crypto';
 import prisma from '../lib/prisma';
 import { encryptionContext, encryptionService } from './encryption';
-import { encodeSecretPayload } from './secret-service';
+import { encodeSecretPayload } from './secret-content';
 import { safeLogAuditEvent } from './audit.service';
 import { BUILTIN_ROLE_PERMISSIONS } from '../config/permissions';
 import { authService } from './user-auth';

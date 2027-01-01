@@ -43,6 +43,8 @@ export function computeRuntimeBundleEtag(
   return hash.digest('hex');
 }
 
+const asText = (field: unknown): string => (typeof field === 'object' ? JSON.stringify(field) : String(field));
+
 /**
  * Flatten any credential (ENV_VAR or structured 35-type infra credential) into environment variables.
  * Preserves `NAME__JSON` and `NAME__FIELD` naming for backward-compatible consumption by `iv-run.sh`.
@@ -58,7 +60,7 @@ export function flattenCredentialToEnvVars(
 ): void {
   if (detail.credentialType === 'ENV_VAR' && detail.payload && typeof detail.payload === 'object') {
     for (const [k, v] of Object.entries(detail.payload)) {
-      if (k) target[k] = v === null || v === undefined ? '' : String(v);
+      if (k) target[k] = v === null || v === undefined ? '' : asText(v);
     }
     return;
   }
@@ -72,7 +74,7 @@ export function flattenCredentialToEnvVars(
     for (const [fieldKey, fieldVal] of Object.entries(detail.payload)) {
       if (fieldVal !== null && fieldVal !== undefined && String(fieldVal) !== '') {
         const subKey = `${envKey}__${sanitizeEnvVarKey(fieldKey)}`;
-        if (subKey) target[subKey] = String(fieldVal);
+        if (subKey) target[subKey] = asText(fieldVal);
       }
     }
   }

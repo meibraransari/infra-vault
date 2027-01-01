@@ -1,6 +1,12 @@
 import { Request, Response } from 'express';
 import prisma from '../lib/prisma';
-import { assertCanGrantProjectRole } from '../utils/project-access';
+import { auditDenial } from '../middlewares/rbac';
+import {
+  addTemporaryRole,
+  assertCanGrantProjectRole,
+  endExpiredAccess,
+  PROJECT_MEMBERSHIP_FIELDS,
+} from '../utils/project-access';
 import { getAuthContext, isActiveTenant } from '../utils/request';
 import { safeLogAuditEvent } from '../services/audit.service';
 import { systemSettingsService } from '../services/system-settings.service';
@@ -12,6 +18,7 @@ import {
 } from '../schemas/common-schema';
 
 class NotAMemberError extends Error {}
+class AccessChangedError extends Error {}
 
 /** POST /api/v1/organizations/:tenantId/projects/:projectId/access-requests */
 export async function createAccessRequest(req: Request, res: Response): Promise<void> {
@@ -196,9 +203,24 @@ export async function reviewAccessRequest(req: Request, res: Response): Promise<
       parsed.data.decision === 'APPROVED'
         ? new Date(Date.now() + existing.durationHours * 3600 * 1000)
         : null;
+    const key = { userId_projectId: { userId: existing.requesterUserId, projectId: existing.projectId } };
+    let limit: string[] = [];
     if (expiresAt) {
-      const grant = await assertCanGrantProjectRole(authCtx, existing.projectId, existing.requestedRole, expiresAt);
+      await endExpiredAccess({ userId: existing.requesterUserId, projectId: existing.projectId });
+      // The temporary role works where the own one does: a limit to some environments stays
+      const current = await prisma.projectMember.findUnique({ where: key, select: { allowedEnvironments: true } });
+      limit = current?.allowedEnvironments ?? [];
+      const grant = await assertCanGrantProjectRole(authCtx, existing.projectId, existing.requestedRole, expiresAt, limit);
       if (!grant.allowed) {
+        if (grant.status !== 404) {
+          const metadata = {
+            attempted: 'approval of temporary access',
+            requestId: existing.id,
+            requestedRole: existing.requestedRole,
+            reason: grant.error,
+          };
+          await auditDenial(req, authCtx, metadata, existing.projectId);
+        }
         res.status(grant.status).json({ error: grant.error });
         return;
       }
@@ -216,27 +238,19 @@ export async function reviewAccessRequest(req: Request, res: Response): Promise<
         // Someone who left the organization after asking does not come back through the approval.
         const member = await tx.userTenant.findUnique({
           where: { userId_tenantId: { userId: existing.requesterUserId, tenantId: orgCheck.data } },
-          select: { id: true },
+          select: { suspendedAt: true },
         });
-        if (!member) throw new NotAMemberError();
+        if (!member || member.suspendedAt) throw new NotAMemberError();
 
-        const key = { userId_projectId: { userId: existing.requesterUserId, projectId: existing.projectId } };
-        const current = await tx.projectMember.findUnique({ where: key, select: { role: true, jitExpiresAt: true } });
-        const rank = { VIEWER: 1, EDITOR: 2, ADMIN: 3 };
-        const hasPermanentAccess =
-          current && !current.jitExpiresAt && rank[current.role] >= rank[existing.requestedRole];
-        if (!hasPermanentAccess) {
-          await tx.projectMember.upsert({
-            where: key,
-            create: {
-              userId: existing.requesterUserId,
-              projectId: existing.projectId,
-              role: existing.requestedRole,
-              jitExpiresAt: expiresAt,
-            },
-            update: { role: existing.requestedRole, jitExpiresAt: expiresAt },
-          });
-        }
+        const current = await tx.projectMember.findUnique({ where: key, select: PROJECT_MEMBERSHIP_FIELDS });
+        // The reviewer's own access was compared with these environments
+        if ((current?.allowedEnvironments ?? []).join() !== limit.join()) throw new AccessChangedError();
+        const access = addTemporaryRole(current, existing.requestedRole, expiresAt as Date);
+        await tx.projectMember.upsert({
+          where: key,
+          create: { userId: existing.requesterUserId, projectId: existing.projectId, ...access },
+          update: access,
+        });
       }
       return tx.accessRequest.findUniqueOrThrow({ where: { id: existing.id } });
     });
@@ -259,6 +273,10 @@ export async function reviewAccessRequest(req: Request, res: Response): Promise<
         projectName: existing.project.name,
         requestedRole: existing.requestedRole,
         durationHours: existing.durationHours,
+        ...(expiresAt && {
+          expiresAt: expiresAt.toISOString(),
+          allowedEnvironments: limit.length > 0 ? limit : ['ALL'],
+        }),
       },
     });
 
@@ -266,6 +284,10 @@ export async function reviewAccessRequest(req: Request, res: Response): Promise<
   } catch (err) {
     if (err instanceof NotAMemberError) {
       res.status(409).json({ error: 'The requester is no longer a member of this organization' });
+      return;
+    }
+    if (err instanceof AccessChangedError) {
+      res.status(409).json({ error: 'The access of the requester was changed a moment ago. Review the request again' });
       return;
     }
     res.status(500).json({ error: 'Failed to review access request' });
